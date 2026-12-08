@@ -1846,42 +1846,33 @@ fn callback(server: &Server, conn: u64, msg: &Value, tx: Sender) {
 static ACCOUNT_TO: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// The id of the account a chat's agent runs under ("": the CLI's own sign-in, or a model on no subscription).
-pub(crate) fn profile(meta: &Value) -> String {
-    let program = crate::sessions::program(&meta["model"]);
+pub(crate) fn profile(meta: &crate::meta::SessionMeta) -> String {
+    let program = crate::sessions::program(meta.model.as_deref());
     if !store::PROVIDERS.contains(&program) {
         return String::new();
     }
-    if let Some(to) = meta["id"]
-        .as_str()
-        .and_then(|id| ACCOUNT_TO.lock().unwrap().get(id).cloned())
-    {
+    if let Some(to) = ACCOUNT_TO.lock().unwrap().get(&meta.id).cloned() {
         return to;
     }
-    meta["profiles"][program]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
+    meta.profiles.get(program).cloned().unwrap_or_default()
 }
 
 /// A chat's subscription's usage key, or None for a model on none.
-pub(crate) fn subscription(meta: &Value) -> Option<String> {
-    let program = crate::sessions::program(&meta["model"]);
+pub(crate) fn subscription(meta: &crate::meta::SessionMeta) -> Option<String> {
+    let program = crate::sessions::program(meta.model.as_deref());
     store::PROVIDERS
         .contains(&program)
         .then(|| store::usage_key(program, &profile(meta)))
 }
 
 /// What a session's listing says of its account: (account, account_gone, account_disabled).
-pub(crate) fn listed(meta: &Value) -> (Value, bool, bool) {
+pub(crate) fn listed(meta: &crate::meta::SessionMeta) -> (Option<Value>, bool, bool) {
     let profile = profile(meta);
-    let account = store::account(&profile).unwrap_or(Value::Null);
-    let child_draft = meta["draft"] == true && crate::state::truthy(&meta["spawned_by"]);
+    let account = store::account(&profile);
+    let child_draft = meta.draft && meta.spawned_by.is_some();
     let disabled = !child_draft && subscription(meta).is_some_and(|k| store::disabled(&k));
-    (
-        account.clone(),
-        !profile.is_empty() && account.is_null(),
-        disabled,
-    )
+    let gone = !profile.is_empty() && account.is_none();
+    (account, gone, disabled)
 }
 
 /// A provider's account a new chat takes, picked: kept, and the new chats not written in yet take it.
@@ -1891,16 +1882,13 @@ pub(crate) fn account_kept(server: &mut Server, program: &str, profile: &str) {
     }
     let dir = server.dir.clone();
     for s in server.sessions.values_mut() {
-        if s.meta["draft"] == true
+        if s.meta.draft
             && s.process.is_none()
-            && !crate::state::truthy(&s.meta["fork_from"])
-            && !crate::state::truthy(&s.meta["spawned_by"])
-            && !crate::state::truthy(&s.meta["account_picked"])
+            && !s.meta.fork_from.as_deref().is_some_and(|s| !s.is_empty())
+            && !s.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty())
+            && !s.meta.account_picked
         {
-            if !s.meta["profiles"].is_object() {
-                s.meta["profiles"] = json!({});
-            }
-            s.meta["profiles"][program] = json!(profile);
+            s.meta.profiles.insert(program.to_string(), profile.to_string());
             let _ = s.save(&dir);
         }
     }
@@ -1917,10 +1905,7 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
         }
         // (not resumed onto it: disabled by hand)
         if !crate::hostresume::wanted(&s.meta)
-            && s.meta
-                .as_object_mut()
-                .and_then(|m| m.shift_remove("resume_at"))
-                .is_some()
+            && s.meta.resume_at.take().is_some()
         {
             let _ = s.save(&dir);
         }
@@ -1941,7 +1926,7 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
         let mut server = host.lock().unwrap();
         let dir = server.dir.clone();
         let s = sid.as_str().and_then(|sid| server.sessions.get(sid));
-        let program = s.map(|s| crate::sessions::program(&s.meta["model"]));
+        let program = s.map(|s| crate::sessions::program(s.meta.model.as_deref()));
         let Some(program) = program.filter(|p| store::PROVIDERS.contains(p)) else {
             return Err(StoreError::Say("subscriptions.no_account_here"));
         };
@@ -1950,16 +1935,13 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
             return Err(StoreError::Say("subscriptions.gone"));
         }
         let sid = s.session_id().to_owned();
-        let was = s.meta["profiles"][program]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let was = s.meta.profiles.get(program).cloned().unwrap_or_default();
         if profile == was {
             ACCOUNT_TO.lock().unwrap().remove(&sid);
             account_kept(&mut server, program, profile);
             return Ok(());
         }
-        if program == "antigravity" && s.meta["draft"] != true {
+        if program == "antigravity" && !s.meta.draft {
             return Err(StoreError::Say("subscriptions.antigravity_switch_existing"));
         }
         if s.busy {
@@ -1977,7 +1959,7 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
             program,
             was,
             transcript,
-            s.meta["cli_id"].as_str().map(str::to_owned),
+            s.meta.cli_id.as_deref().map(str::to_owned),
         )
     };
     let sid = sid.as_str().unwrap_or_default().to_owned();
@@ -1997,19 +1979,16 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
     let Some(s) = server.sessions.get_mut(&sid) else {
         return Ok(());
     };
-    if !s.meta["profiles"].is_object() {
-        s.meta["profiles"] = json!({});
-    }
-    s.meta["profiles"][program] = json!(profile);
+    s.meta.profiles.insert(program.to_string(), profile.to_string());
     if program == "antigravity" {
-        s.meta.as_object_mut().unwrap().shift_remove("cli_id");
+        s.meta.cli_id = Default::default();
     }
-    s.meta["account_picked"] = json!(true);
+    s.meta.account_picked = true;
     ACCOUNT_TO.lock().unwrap().remove(&sid);
     if program == "claude" {
         let _ = store::use_claude_session(&sid, profile);
         if let Some(path) = path {
-            s.meta["path"] = json!(path);
+            s.meta.path = Some(path);
         }
     }
     if let Some(proc) = s.process.as_mut().filter(|p| !p.stopping) {
@@ -2188,14 +2167,15 @@ pub(crate) fn claude_message(
             return true;
         }
         (Some("system"), Some("codex_discard_empty_thread")) => {
-            session.meta.as_object_mut().unwrap().shift_remove("cli_id");
+            session.meta.cli_id = Default::default();
             let _ = session.save(&server.dir);
             return true;
         }
         (Some("system"), Some("codex_turn_started")) => {
-            if session.meta["ephemeral"] != true && session.meta["cli_id"] != msg["session_id"] {
-                session.meta["cli_id"] = msg["session_id"].clone();
-                session.meta["codex_started"] = json!(true);
+            let thread = msg["session_id"].as_str().map(str::to_owned);
+            if !session.meta.ephemeral && session.meta.cli_id != thread {
+                session.meta.cli_id = thread;
+                session.meta.codex_started = true;
                 let _ = session.save(&server.dir);
             }
             return false;
@@ -2206,7 +2186,7 @@ pub(crate) fn claude_message(
         }
         _ => {}
     }
-    if crate::sessions::program(&session.meta["model"]) != "claude" {
+    if crate::sessions::program(session.meta.model.as_deref()) != "claude" {
         return false;
     }
     let profile = profile(&session.meta);
@@ -2303,10 +2283,10 @@ fn claude_limit(msg: &Value) -> Option<f64> {
 /// account's token goes on a pipe whose reading end only the child gets, nothing in its environment that would sign it
 /// in otherwise. The reading end returned is the caller's to drop once the child's started.
 pub(crate) fn claude_account(
-    meta: &Value,
+    meta: &crate::meta::SessionMeta,
     command: &mut tokio::process::Command,
 ) -> std::io::Result<Option<crate::platform::TokenGuard>> {
-    let profile = meta["profiles"]["claude"].as_str().unwrap_or_default();
+    let profile = meta.profiles.get("claude").map_or("", String::as_str);
     if profile.is_empty() {
         return Ok(None);
     }

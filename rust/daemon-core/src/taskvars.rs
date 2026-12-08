@@ -298,7 +298,7 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
             .any(|m| m["value"] == *value)
             || value
                 .as_str()
-                .is_some_and(|v| !v.contains('/') && crate::sessions::program(value) == "claude");
+                .is_some_and(|v| !v.contains('/') && crate::sessions::program(value.as_str()) == "claude");
         return (!ok).then_some("tasks.model_missing");
     }
     let got = lists.get(server, list_of(kind)?);

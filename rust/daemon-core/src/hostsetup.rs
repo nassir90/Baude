@@ -3,7 +3,7 @@
 //! Python's access.OPS has it, then answered at once or on a blocking task of its own (where Python's handler takes a
 //! thread: a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::server::{Host, Sender, Server, deny, reply};
 
@@ -102,7 +102,7 @@ pub(crate) fn handle(
                 .sessions
                 .values()
                 .filter_map(|s| {
-                    crate::state::text(&s.meta["cwd"])
+                    Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty())
                         .map(|c| crate::state::real(std::path::Path::new(c)))
                 })
                 .collect();
@@ -383,8 +383,8 @@ pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Sessio
             server.id(),
             session.session_id(),
             msg,
-            &session.meta["model"],
-            &session.meta["effort"],
+            &json!(session.meta.model),
+            &json!(session.meta.effort),
             None,
         );
     }
@@ -400,34 +400,19 @@ fn local_chats(server: &Server) -> Vec<Value> {
         .sessions
         .values()
         .filter_map(|s| {
-            let model = s.meta["model"].as_str()?;
+            let model = s.meta.model.as_deref()?;
             let proc = s.process.as_ref()?;
             if !(model.starts_with("mlx-") || model.starts_with("ollama/")) {
                 return None;
             }
-            let used = &s.meta["context_usage"]["totalTokens"];
-            Some(serde_json::json!({"session": s.session_id(), "title": chat_name(s), "model": model,
-                                    "tokens": if used.is_i64() || used.is_u64() { used.clone() } else { Value::Null },
+            let used = s.meta.context_usage.as_ref().and_then(|c| c.total_tokens.clone().flatten());
+            Some(serde_json::json!({"session": s.session_id(), "title": s.name(), "model": model,
+                                    "tokens": used,
                                     "pid": proc.os_pid()}))
         })
         .collect()
 }
 
-/// What a session's called wherever it's named: a Bot's name alone, else its title (None if it has none).
-fn chat_name(s: &crate::state::Session) -> Value {
-    if crate::state::truthy(&s.meta["bot"]) {
-        return s.meta["bot"]["name"]
-            .as_str()
-            .filter(|n| !n.is_empty())
-            .map_or(serde_json::json!("Bot"), |n| serde_json::json!(n));
-    }
-    let prompt = crate::state::tidy(s.meta["prompt"].as_str().unwrap_or_default(), 90);
-    match crate::state::text(&s.meta["title"]) {
-        Some(t) => serde_json::json!(t),
-        None if !prompt.is_empty() => serde_json::json!(prompt),
-        None => Value::Null,
-    }
-}
 
 /// A connection's latest requests (Python's Conn.asked): each one's req, op and trace, the latest 64; and what its
 /// hello said it is, for one with no trace of its own.
@@ -553,41 +538,41 @@ pub(crate) fn spawn_adapter(
     server: &mut Server,
     session: &mut crate::state::Session,
 ) -> Result<crate::agent::Agent, String> {
-    let model = crate::state::text(&session.meta["model"])
+    let model = session.meta.model.as_deref().filter(|s| !s.is_empty())
         .unwrap_or_default()
         .to_owned();
     let tools = crate::agenttools::agent_tools(server, session);
-    match crate::sessions::program(&session.meta["model"]) {
+    match crate::sessions::program(session.meta.model.as_deref()) {
         "codex" => {
             let profile = crate::accounts::profile(&session.meta);
             let catalog = crate::codex::models(Some(&profile));
-            let ephemeral = session.meta["ephemeral"] == true;
-            let cli_id = crate::state::text(&session.meta["cli_id"]).map(str::to_owned);
+            let ephemeral = session.meta.ephemeral;
+            let cli_id = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
             let start = crate::codex::Start {
-                cwd: session.meta["cwd"].as_str().unwrap_or(".").to_owned(),
+                cwd: Some(session.meta.cwd.as_str()).unwrap_or(".").to_owned(),
                 effort: crate::codex::effort(
                     &catalog,
                     &model,
-                    crate::state::text(&session.meta["effort"]).map(str::to_owned),
+                    session.meta.effort.as_deref().filter(|s| !s.is_empty()).map(str::to_owned),
                 ),
                 model,
                 resume: cli_id.clone().filter(|_| !ephemeral),
                 ephemeral,
                 catalog,
-                mode: crate::codex::mode(session.meta["mode"].as_str()).to_owned(),
+                mode: crate::codex::mode(session.meta.mode.as_deref()).to_owned(),
                 recover_empty: cli_id.is_some() && codex_empty_thread(server, session),
                 profile,
                 // (the host's MCP servers, as claude's; what it tells a chat as it starts: not given claude yet either)
                 servers: tools.as_ref().and_then(|t| {
                     crate::codex::servers(
                         &t.config["mcpServers"],
-                        session.meta["mode"].as_str().unwrap_or("default"),
+                        session.meta.mode.as_deref().unwrap_or("default"),
                         &crate::agenttools::ASKED,
                     )
                 }),
                 instructions: crate::bot::told(server, session).0,
                 // (a Bot's memory's folder its to edit, as the chat's own is, without asking)
-                writable: if crate::state::truthy(&session.meta["bot"]) {
+                writable: if session.meta.bot.is_some() {
                     vec![
                         crate::state::bot_dir(&server.dir, &session.meta)
                             .join("docs")
@@ -609,10 +594,10 @@ pub(crate) fn spawn_adapter(
         }
         "antigravity" => {
             let start = crate::antigravity::Start {
-                cwd: session.meta["cwd"].as_str().unwrap_or(".").to_owned(),
+                cwd: Some(session.meta.cwd.as_str()).unwrap_or(".").to_owned(),
                 model,
-                resume: crate::state::text(&session.meta["cli_id"]).map(str::to_owned),
-                mode: crate::antigravity::mode(session.meta["mode"].as_str()).to_owned(),
+                resume: session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).map(str::to_owned),
+                mode: crate::antigravity::mode(session.meta.mode.as_deref()).to_owned(),
                 instructions: crate::bot::told(server, session).0,
                 profile: crate::accounts::profile(&session.meta),
                 home: None,
@@ -637,8 +622,8 @@ pub(crate) fn spawn_adapter(
 
 /// Whether a chat's Codex thread id was kept by an older Baude before Codex had a rollout for it.
 fn codex_empty_thread(server: &Server, session: &crate::state::Session) -> bool {
-    if crate::state::truthy(&session.meta["codex_started"])
-        || crate::state::truthy(&session.meta["context_usage"])
+    if session.meta.codex_started
+        || session.meta.context_usage.is_some()
     {
         return false;
     }

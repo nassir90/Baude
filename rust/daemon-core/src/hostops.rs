@@ -74,7 +74,7 @@ pub(crate) fn managed_folder(server: &crate::server::Server, conn: u64, path: &V
     };
     let resolved = real(&path);
     let own = server.sessions.values().any(|s| {
-        text(&s.meta["cwd"]).is_some_and(|cwd| {
+        Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty()).is_some_and(|cwd| {
             let folder = real(Path::new(cwd));
             resolved.starts_with(&folder)
         }) && server.allowed(conn, "manage_read", Some(s))

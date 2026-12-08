@@ -1999,10 +1999,9 @@ pub(crate) fn relay_sender(server: &Server, msg: &Value) -> Value {
         );
     }
     if let Some(source) = source {
-        let listing = crate::bot::listing(server, &source);
-        let bot = &listing["bot"]["name"];
-        return clean_sender(&json!({"kind":if bot.is_string() {"bot"} else {"chat"},
-            "name":text(bot).or_else(||text(&listing["title"])),
+        let bot = source.meta.bot_name().filter(|n| !n.is_empty());
+        return clean_sender(&json!({"kind":if bot.is_some() {"bot"} else {"chat"},
+            "name":bot.map(str::to_owned).or_else(|| source.title()),
             "host":server.id(),"host_name":server.name(),"session":source.session_id()}));
     }
     Value::Null

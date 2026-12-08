@@ -506,39 +506,17 @@ pub(crate) fn downloaded_models() -> Vec<Value> {
 }
 
 /// (the member of the mesh, its value there) of a model run on another host as an agent.
-pub(crate) fn proxied(value: &Value) -> Option<(String, String)> {
-    let rest = value.as_str()?.strip_prefix(AGENT)?;
+pub(crate) fn proxied(model: Option<&str>) -> Option<(String, String)> {
+    let rest = model?.strip_prefix(AGENT)?;
     let (member, inner) = rest.split_once('/').unwrap_or((rest, ""));
     (!member.is_empty() && !inner.is_empty()).then(|| (member.to_owned(), inner.to_owned()))
 }
 
-/// The program a model runs on: claude, codex, antigravity, apple, or pi.
-pub(crate) fn model_program(value: &Value) -> &'static str {
-    let Some(v) = value.as_str() else {
-        return "claude";
-    };
-    if matches!(v, "opus" | "sonnet" | "haiku" | "fable") || v.starts_with("claude-") {
-        return "claude";
-    }
-    if let Some((_, inner)) = proxied(value) {
-        return if inner == "apple" { "apple" } else { "pi" };
-    }
-    if v.starts_with("codex/") {
-        return "codex";
-    }
-    if v.starts_with("antigravity/") {
-        return "antigravity";
-    }
-    if v == "apple" {
-        return "apple";
-    }
-    if SERVED.iter().any(|p| v.starts_with(p)) {
-        return "pi";
-    }
-    if v.starts_with("mlx-") || mlx_models().iter().any(|m| m["value"] == v) {
-        "pi"
-    } else {
-        "claude"
+/// The program a model runs on (sessions::program), an MLX model in this machine's folder pi's too.
+pub(crate) fn model_program(model: Option<&str>) -> &'static str {
+    match crate::sessions::program(model) {
+        "claude" if model.is_some_and(|v| mlx_models().iter().any(|m| m["value"] == v)) => "pi",
+        program => program,
     }
 }
 
@@ -548,15 +526,15 @@ mod tests {
 
     #[test]
     fn programs() {
-        assert_eq!(model_program(&json!("opus")), "claude");
-        assert_eq!(model_program(&json!("apple")), "apple");
-        assert_eq!(model_program(&json!("ollama/qwen3:4b")), "pi");
-        assert_eq!(model_program(&json!("mlx-qwen")), "pi");
-        assert_eq!(model_program(&json!("agent/abc/apple")), "apple");
-        assert_eq!(model_program(&json!("codex/default")), "codex");
+        assert_eq!(model_program(Some("opus")), "claude");
+        assert_eq!(model_program(Some("apple")), "apple");
+        assert_eq!(model_program(Some("ollama/qwen3:4b")), "pi");
+        assert_eq!(model_program(Some("mlx-qwen")), "pi");
+        assert_eq!(model_program(Some("agent/abc/apple")), "apple");
+        assert_eq!(model_program(Some("codex/default")), "codex");
         assert_eq!(slug("Qwen3 4B_MLX"), "mlx-qwen3-4b-mlx");
         assert_eq!(
-            proxied(&json!("agent/m/x/y")),
+            proxied(Some("agent/m/x/y")),
             Some(("m".into(), "x/y".into()))
         );
     }
@@ -564,12 +542,7 @@ mod tests {
 
 /// Might Claude's fast mode be on for model (an Opus, or the CLI's default, which is one), so its claude is started
 /// with it: the CLI's own supportsFastMode says for sure, as the window's toggle shows it (BaudeInternal#440).
-pub(crate) fn fast_capable(model: &serde_json::Value) -> bool {
-    let m = match model {
-        serde_json::Value::String(s) if !s.is_empty() => s.to_lowercase(),
-        serde_json::Value::Null | serde_json::Value::Bool(false) => "default".to_owned(),
-        serde_json::Value::String(_) => "default".to_owned(),
-        other => other.to_string().to_lowercase(),
-    };
+pub(crate) fn fast_capable(model: Option<&str>) -> bool {
+    let m = model.filter(|m| !m.is_empty()).map_or_else(|| "default".to_owned(), str::to_lowercase);
     crate::sessions::program(model) == "claude" && (m == "default" || m.contains("opus"))
 }

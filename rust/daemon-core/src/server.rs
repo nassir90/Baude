@@ -168,7 +168,7 @@ pub(crate) struct Server {
     exit: Duration,
     last_connection: Instant,
     last_ping: Instant,
-    last_sessions: Value,
+    last_sessions: Vec<wire::Session>,
     last_info: Value,
 }
 
@@ -206,29 +206,22 @@ impl Server {
         self.next
     }
 
-    pub fn listing(&self, archived: bool) -> Vec<Value> {
+    pub fn listing(&self, archived: bool) -> Vec<wire::Session> {
         let mut listing: Vec<_> = self
             .sessions
             .values()
-            .filter(|s| s.meta["ephemeral"] != true && (archived || s.meta["archived"] != true))
+            .filter(|s| !s.meta.ephemeral && (archived || !s.meta.archived))
             .map(|s| crate::bot::listing(self, s))
             .collect();
-        listing.sort_by(|a, b| {
-            b["said"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .total_cmp(&a["said"].as_f64().unwrap_or(0.0))
-        });
+        let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
+        listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
         listing
     }
 
-    pub fn listing_for(&self, conn: u64, listing: &[Value]) -> Vec<Value> {
+    pub fn listing_for(&self, conn: u64, listing: &[wire::Session]) -> Vec<wire::Session> {
         listing
             .iter()
-            .filter(|v| {
-                let session = id(&v["id"]).and_then(|id| self.sessions.get(id));
-                self.allowed(conn, "manage_read", session)
-            })
+            .filter(|v| self.allowed(conn, "manage_read", self.sessions.get(&v.id)))
             .cloned()
             .collect()
     }
@@ -280,9 +273,10 @@ impl Server {
     }
 
     pub fn info(&self) -> Value {
-        let groups: BTreeSet<_> = std::iter::once(&self.identity["group"])
-            .chain(self.sessions.values().map(|s| &s.meta["group"]))
-            .filter_map(text)
+        let groups: BTreeSet<&str> = text(&self.identity["group"])
+            .into_iter()
+            .chain(self.sessions.values().filter_map(|s| s.meta.group.as_deref()))
+            .filter(|g| !g.is_empty())
             .collect();
         let mesh = self.mesh.view(self);
         let mut info = json!({
@@ -318,7 +312,7 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .filter(|m| !matches!(sessions::program(m["value"].as_str()), "codex" | "antigravity"))
             .cloned()
             .chain(crate::codex::models(None))
             .chain(crate::antigravity::models(None))
@@ -332,7 +326,7 @@ impl Server {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|m| !matches!(sessions::program(&m["value"]), "codex" | "antigravity"))
+            .filter(|m| !matches!(sessions::program(m["value"].as_str()), "codex" | "antigravity"))
             .map(|m| json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}))
             // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
             .chain(crate::codex::models(None))
@@ -385,11 +379,9 @@ impl Server {
         let count = self.sessions.len();
         self.sessions.retain(|sid, s| {
             let temporary =
-                s.meta["draft"] == true && s.meta["bot"].is_null() || s.meta["ephemeral"] == true;
-            let wait = if s.attached && s.meta["ephemeral"] == true {
-                s.meta["grace"]
-                    .as_f64()
-                    .unwrap_or(constants::EPHEMERAL_S as f64)
+                s.meta.draft && s.meta.bot.is_none() || s.meta.ephemeral;
+            let wait = if s.attached && s.meta.ephemeral {
+                s.meta.grace.unwrap_or(constants::EPHEMERAL_S as f64)
             } else {
                 30.0
             };
@@ -440,9 +432,7 @@ impl Server {
                 let _ = session.rescan(&self.dir);
             }
             let listing = self.listing(true);
-            let listing_value = json!(listing);
-            self.dirty |= listing_value != self.last_sessions;
-            self.last_sessions = listing_value;
+            self.dirty |= listing != self.last_sessions;
             if self.dirty || self.info_dirty {
                 let info = self.info();
                 for (&id, conn) in &self.connections {
@@ -453,7 +443,7 @@ impl Server {
                         let visible = self.listing_for(id, &listing);
                         let visible: Vec<_> = visible
                             .into_iter()
-                            .filter(|s| conn.archived || s["archived"] != true)
+                            .filter(|s| conn.archived || s.archived != Some(true))
                             .collect();
                         self.send(
                             id,
@@ -465,6 +455,7 @@ impl Server {
                 }
                 self.last_info = info;
             }
+            self.last_sessions = listing;
         }
         for (sid, session) in &mut self.sessions {
             if !session.busy
@@ -534,7 +525,7 @@ impl Server {
         let mut out: Vec<Value> = self.sessions.values().filter_map(|session| {
             let command = session.running_commands().into_iter().next()?;
             Some(json!({"kind":"chat","session":session.session_id(),
-                "name":text(&session.meta["bot"]["name"]).or_else(||text(&session.meta["title"])).unwrap_or_default(),
+                "name":session.meta.bot_name().filter(|n| !n.is_empty()).or_else(||session.meta.title.as_deref().filter(|s| !s.is_empty())).unwrap_or_default(),
                 "what":command["what"]}))
         }).collect();
         out.extend(crate::tasks::blocking(self));
@@ -554,7 +545,7 @@ impl Server {
         for session in self.sessions.values_mut() {
             if let Some(proc) = session.process.as_mut() {
                 if session.busy || !session.asks.is_empty() {
-                    session.meta["cut"] = json!(now());
+                    session.meta.cut = Some(now());
                 }
                 proc.stop(true, false);
                 total += 1;
@@ -654,7 +645,7 @@ fn restore_wanted(server: &Server, conn: u64, msg: &Value) -> Option<(String, Op
         .sessions
         .get(id(&msg["session"])?)
         .filter(|s| runs && s.deleting.is_none())?;
-    let cwd = text(&session.meta["cwd"]).filter(|c| !Path::new(c).is_dir())?;
+    let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).filter(|c| !Path::new(c).is_dir())?;
     server
         .allowed(conn, "manage_write", Some(session))
         .then(|| (cwd.to_owned(), session.transcript(&server.dir)))
@@ -750,12 +741,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         if server.connections[&conn].task.is_none()
             && let Some(started) = id(&msg["as"])
                 .and_then(|sid| server.sessions.get(sid))
-                .map(|s| &s.meta["started_by"])
-            && let Some(member) = id(&started["id"])
+                .and_then(|s| s.meta.started_by.as_ref())
         {
             let origin = Origin {
-                member: member.to_owned(),
-                verified: started["verified"] == true,
+                member: started.id.clone(),
+                verified: started.verified,
                 sender: Value::Null,
             };
             server.connections.get_mut(&conn).unwrap().origin = Some(origin);
@@ -856,7 +846,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 let _ = session.rescan(&dir);
             }
             let listing = server.listing(archived);
-            server.last_sessions = json!(server.listing(true));
+            server.last_sessions = server.listing(true);
             Some(reply(
                 &msg,
                 "sessions",
@@ -1378,7 +1368,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         exit: options.exit,
         last_connection: Instant::now(),
         last_ping: Instant::now(),
-        last_sessions: Value::Null,
+        last_sessions: Vec::new(),
         last_info: Value::Null,
     }));
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;

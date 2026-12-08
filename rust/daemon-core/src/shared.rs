@@ -36,8 +36,13 @@ const PAGES_MAX: usize = 400;
 const TOLD_MAX: usize = 60;
 
 /// Its owner's meta, as a Bot's session's is: its folder state_dir/shared (bot_dir).
-pub(crate) fn owner() -> Value {
-    json!({"id": SESSION, "shared": true, "bot": {"name": NOTEBOOK}})
+pub(crate) fn owner() -> crate::meta::SessionMeta {
+    crate::meta::SessionMeta {
+        id: SESSION.into(),
+        shared: true,
+        bot: Some(crate::meta::BotMeta { name: NOTEBOOK.into(), since: None }),
+        ..Default::default()
+    }
 }
 
 #[derive(Default)]

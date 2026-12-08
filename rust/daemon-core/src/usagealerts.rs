@@ -57,7 +57,7 @@ fn subscriptions(server: &Server) -> Vec<Subscription> {
         let Some(key) = crate::accounts::subscription(&s.meta) else {
             continue;
         };
-        if crate::state::truthy(&s.meta["archived"]) {
+        if s.meta.archived {
             continue;
         }
         let working = s.process.is_some() && s.asks.is_empty() && s.busy;

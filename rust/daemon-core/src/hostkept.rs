@@ -35,7 +35,7 @@ pub(crate) fn keep(
     let rec = json!({"parentUuid": null, "isSidechain": false, "type": kind,
         "uuid": said.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
         "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
-        "sessionId": session.session_id(), "cwd": session.meta.get("cwd").cloned().unwrap_or(Value::Null),
+        "sessionId": session.session_id(), "cwd": session.meta.cwd,
         "entrypoint": "baude-server", "message": message});
     let line = serde_json::to_string(&rec).unwrap_or_default();
     let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -94,7 +94,7 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
     let started = (kind == "stream_event" && msg["event"]["type"] == "message_start")
         .then(|| msg["event"]["message"].clone());
     let entry = server.setup.kept.entry(sid.clone()).or_default();
-    let steers = crate::sessions::steers(&session.meta["model"]);
+    let steers = crate::sessions::steers(session.meta.model.as_deref());
     if !entry.queued.is_empty()
         && top
         && steers

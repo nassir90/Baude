@@ -140,10 +140,10 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
         .sessions
         .values()
         .filter(|s| {
-            server.allowed(conn, "manage_read", Some(s)) && (truthy(&s.meta["bot"]) || !bots)
+            server.allowed(conn, "manage_read", Some(s)) && (s.meta.bot.is_some() || !bots)
         })
         .map(|s| {
-            let bot = text(&s.meta["bot"]["name"])
+            let bot = s.meta.bot_name().filter(|n| !n.is_empty())
                 .filter(|b| !b.is_empty())
                 .map(str::to_owned);
             (
@@ -157,7 +157,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
     let since = msg["since"].as_f64().filter(|s| *s != 0.0);
     let (host, msg) = (host.clone(), msg.clone());
     tokio::task::spawn_blocking(move || {
-        let mut chats: Vec<(String, Value, Option<String>, PathBuf, u128)> = found
+        let mut chats: Vec<(String, Option<String>, Option<String>, PathBuf, u128)> = found
             .into_iter()
             .filter_map(|(sid, title, bot, finder)| {
                 let path = finder.find()?;

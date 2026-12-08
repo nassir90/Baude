@@ -482,19 +482,14 @@ fn bot_books(server: &Server) -> BotBooks {
     let mut bots: Vec<&crate::state::Session> = server
         .sessions
         .values()
-        .filter(|s| s.meta["bot"].is_object() && !truthy(&s.meta["archived"]))
+        .filter(|s| s.meta.bot.is_some() && !s.meta.archived)
         .collect();
-    bots.sort_by(|a, b| {
-        a.meta["created"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .total_cmp(&b.meta["created"].as_f64().unwrap_or(0.0))
-    });
+    bots.sort_by(|a, b| a.meta.created.total_cmp(&b.meta.created));
     BotBooks {
         bots: bots
             .into_iter()
             .map(|session| {
-                let name = crate::state::text(&session.meta["bot"]["name"]).unwrap_or("Bot");
+                let name = session.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot");
                 (
                     format!("{BOT_BOOK}{}", session.session_id()),
                     format!("{name} (Bot)"),
@@ -531,13 +526,13 @@ fn read_bot_notebooks(books: BotBooks) -> Vec<Value> {
 /// Shared notebook's changed. Given each Bot's meta (taken under the host's lock); run off it, one at a time.
 fn write_bot_notebooks(
     dir: &std::path::Path,
-    changes: &[(Value, Value)],
+    changes: &[(Value, crate::meta::SessionMeta)],
 ) -> Result<(Vec<Value>, bool), String> {
     let mut done = Vec::new();
     let mut shared = false;
     for (c, meta) in changes {
         let sid = &s(&c["id"])[BOT_BOOK.len()..];
-        if !meta["bot"].is_object() {
+        if meta.bot.is_none() {
             continue;
         }
         for (page, text) in c["pages"].as_object().into_iter().flatten() {
@@ -607,7 +602,7 @@ async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
             // (each Bot's meta taken under the host's lock; its docs written, and kept in git, off it)
             let (dir, metas) = {
                 let server = host.lock().unwrap();
-                let metas: Vec<(Value, Value)> = bots
+                let metas: Vec<(Value, crate::meta::SessionMeta)> = bots
                     .iter()
                     .filter_map(|c| {
                         let sid = &s(&c["id"])[BOT_BOOK.len()..];

@@ -499,7 +499,7 @@ pub(crate) fn turn_over(session: &mut Session, at_now: f64) {
     let Some(began) = session.turn_began else {
         return;
     };
-    let Some(af) = session.meta.get_mut("autofix").filter(|af| truthy(af)) else {
+    let Some(af) = session.meta.autofix.as_mut().filter(|af| truthy(af)) else {
         return;
     };
     let mut turns = af["turns"].as_array().cloned().unwrap_or_default();
@@ -519,7 +519,7 @@ fn sender(server: &Server) -> Value {
 /// A note in the chat (a system message its apps show as one): to those viewing it now, else held for the next.
 fn note(server: &Server, session: &mut Session, said: &str) {
     if session.viewers.is_empty() {
-        session.meta["autofix_note"] = json!(said);
+        session.meta.autofix_note = Some(said.to_owned());
         return;
     }
     let sid = session.session_id().to_owned();
@@ -530,17 +530,12 @@ fn note(server: &Server, session: &mut Session, said: &str) {
 
 /// A note held for the chat sent conn, just attached, once its attach is answered.
 pub(crate) fn held(server: &Server, session: &mut Session, conn: u64) {
-    let Some(said) = session
-        .meta
-        .as_object_mut()
-        .unwrap()
-        .shift_remove("autofix_note")
-    else {
+    let Some(said) = session.meta.autofix_note.take() else {
         return;
     };
-    let Some(said) = said.as_str().filter(|s| !s.is_empty()).map(str::to_owned) else {
+    if said.is_empty() {
         return;
-    };
+    }
     let _ = session.save(&server.dir);
     HELD.lock().unwrap().push((
         Instant::now() + Duration::from_millis(500),
@@ -552,7 +547,7 @@ pub(crate) fn held(server: &Server, session: &mut Session, conn: u64) {
 
 /// What's waiting for the chat sent it, as a message from Auto-fix.
 fn send(server: &mut Server, sid: &str) {
-    let Some(af) = server.sessions.get(sid).map(|s| s.meta["autofix"].clone()) else {
+    let Some(af) = server.sessions.get(sid).map(|s| s.meta.autofix.clone().unwrap_or_default()) else {
         return;
     };
     let found = af["waiting"].as_array().cloned().unwrap_or_default();
@@ -566,7 +561,7 @@ fn send(server: &mut Server, sid: &str) {
     let Some(session) = server.sessions.get_mut(sid) else {
         return;
     };
-    let Some(af) = session.meta.get_mut("autofix").filter(|af| truthy(af)) else {
+    let Some(af) = session.meta.autofix.as_mut().filter(|af| truthy(af)) else {
         return;
     };
     if let Err(e) = sent {
@@ -599,11 +594,11 @@ fn due(host: &Host, server: &mut Server) {
         let Some(s) = server.sessions.get(&sid) else {
             continue;
         };
-        let af = s.meta["autofix"].clone();
+        let af = s.meta.autofix.clone().unwrap_or_default();
         if !truthy(&af)
             || s.deleting.is_some()
-            || truthy(&s.meta["archived"])
-            || truthy(&s.meta["desktop"])
+            || s.meta.archived
+            || s.meta.desktop
         {
             continue;
         }
@@ -653,7 +648,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
     let Some(mut session) = server.sessions.remove(sid) else {
         return;
     };
-    let have = session.meta["autofix"].clone();
+    let have = session.meta.autofix.clone().unwrap_or_default();
     if session.deleting.is_some()
         || !truthy(&have)
         || (have["repo"].clone(), have["number"].clone())
@@ -673,11 +668,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
             };
             eprintln!("baude-server: auto-fix of {sid}: {}", e.said());
             if signed_out >= STOP_AFTER {
-                session
-                    .meta
-                    .as_object_mut()
-                    .unwrap()
-                    .shift_remove("autofix");
+                session.meta.autofix = Default::default();
                 note(
                     &server,
                     &mut session,
@@ -691,7 +682,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
                 kept["next"] = serde_json::Value::from(
                     at_now + (AGAIN * 2f64.powi(fails as i32 - 1)).min(AGAIN_MAX),
                 );
-                session.meta["autofix"] = kept;
+                session.meta.autofix = Some(kept).filter(truthy);
             }
         }
         Ok((me, view, lines)) => {
@@ -703,18 +694,14 @@ fn read(host: &Host, sid: &str, af: &Value) {
             let (kept, found) = look(&have, &view, &lines, at_now, Some(&me), began);
             match kept {
                 None => {
-                    session
-                        .meta
-                        .as_object_mut()
-                        .unwrap()
-                        .shift_remove("autofix");
+                    session.meta.autofix = Default::default();
                     eprintln!(
                         "baude-server: auto-fix of {sid}: #{number} is {}, off",
                         crate::text::str_of(&view["state"]).to_lowercase()
                     );
                 }
                 Some(kept) => {
-                    session.meta["autofix"] = kept;
+                    session.meta.autofix = Some(kept).filter(truthy);
                     if !found.is_empty() {
                         let kinds: Vec<String> = found
                             .iter()
@@ -731,7 +718,7 @@ fn read(host: &Host, sid: &str, af: &Value) {
         }
     }
     let _ = session.save(&server.dir);
-    let changed = listing(&session.meta["autofix"]) != listing(&have);
+    let changed = listing(session.meta.autofix.as_ref().unwrap_or(&Value::Null)) != listing(&have);
     server.sessions.insert(sid.to_owned(), session);
     if send_now {
         send(&mut server, sid);
@@ -775,10 +762,10 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
     let Some(session) = server.sessions.get(&sid) else {
         return fail(format!("no session {sid}"));
     };
-    if on != json!(false) && truthy(&session.meta["desktop"]) {
+    if on != json!(false) && session.meta.desktop {
         return fail(say("autofix.not_desktop", &[]));
     }
-    let cwd = text(&session.meta["cwd"]).unwrap_or_default().to_owned();
+    let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).unwrap_or_default().to_owned();
     let (host, msg) = (host.clone(), msg.clone());
     tokio::task::spawn_blocking(move || {
         let pr = if on == json!(true) {
@@ -806,7 +793,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
                     json!({"error": format!("no session {sid}"), "plain": true}),
                 ),
                 Some(s) => {
-                    let af = &s.meta["autofix"];
+                    let af = s.meta.autofix.as_ref().unwrap_or(&Value::Null);
                     if let Some(Ok(pr)) = pr {
                         if !(truthy(af) && af["repo"] == pr["repo"] && af["number"] == pr["number"])
                         {
@@ -824,12 +811,12 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
                             ] {
                                 started[k] = v;
                             }
-                            s.meta["autofix"] = started;
+                            s.meta.autofix = Some(started).filter(truthy);
                         }
                     } else if on == json!(false) {
-                        s.meta.as_object_mut().unwrap().shift_remove("autofix");
+                        s.meta.autofix = Default::default();
                     }
-                    let listed = listing(&s.meta["autofix"]);
+                    let listed = listing(s.meta.autofix.as_ref().unwrap_or(&Value::Null));
                     if !on.is_null() {
                         let _ = s.save(&server.dir);
                         server.dirty = true;

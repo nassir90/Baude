@@ -149,7 +149,7 @@ pub(crate) fn start(
     }
     let model_v = msg.get("model").cloned().unwrap_or(Value::Null);
     let model = crate::text::str_of(&model_v);
-    let program = models::model_program(&model_v);
+    let program = models::model_program(model_v.as_str());
     if split(&model_v).is_some() || program == "claude" {
         return error(msg, format!("not a model run as an agent here: {model}"));
     }

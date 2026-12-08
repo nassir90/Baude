@@ -20,40 +20,6 @@ use crate::{
     wording::say,
 };
 
-const THREAD_KEYS: &[&str] = &[
-    "path",
-    "cli_id",
-    "title",
-    "prompt",
-    "said",
-    "written",
-    "cut",
-    "context_usage",
-    "codex_started",
-    "fork_from",
-    "adopted",
-    "desktop",
-    "ended",
-    "seen",
-];
-const BOT_KEYS: &[&str] = &[
-    "bot",
-    "autofix",
-    "held",
-    "waits_on",
-    "reports",
-    "follow_ups",
-    "routines",
-    "task_run",
-    "spawned_by",
-    "start_key",
-    "rotated",
-    "last_thread",
-    "composer",
-    "bot_folder",
-    "bot_moving",
-    "queue",
-];
 const ROTATE_SLOW_S: f64 = 1.0;
 
 /// Why it can't be rotated: a plain error, or BackgroundRunning (what it's running).
@@ -85,7 +51,7 @@ fn background(session: &Session) -> Vec<String> {
 /// Refused if a session can't be rotated now (it isn't a Bot, it's at a turn or has turns queued, it runs something in
 /// the background, or asking: a task's ask waits on it).
 fn can_rotate(session: &Session, anyway: bool, asking: bool) -> Result<(), Refused> {
-    if !truthy(&session.meta["bot"]) {
+    if session.meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]).into());
     }
     if session.busy || !session.asks.is_empty() || crate::sessions::queued(session) {
@@ -131,19 +97,17 @@ fn undo(dir: &Path, bot: &str, thread: &str) {
 pub(crate) fn settle(dir: &Path, sessions: &mut BTreeMap<String, Session>) {
     let rotating: Vec<String> = sessions
         .iter()
-        .filter(|(_, s)| truthy(&s.meta["rotating"]))
+        .filter(|(_, s)| s.meta.rotating)
         .map(|(id, _)| id.clone())
         .collect();
     for tid in rotating {
-        let of = text(&sessions[&tid].meta["thread_of"])
-            .unwrap_or_default()
-            .to_owned();
+        let of = sessions[&tid].meta.thread_of.clone().unwrap_or_default();
         if sessions
             .get(&of)
-            .is_some_and(|b| b.meta["last_thread"] == json!(tid))
+            .is_some_and(|b| b.meta.last_thread.as_deref() == Some(tid.as_str()))
         {
             let t = sessions.get_mut(&tid).unwrap();
-            t.meta.as_object_mut().unwrap().shift_remove("rotating");
+            t.meta.rotating = Default::default();
             let _ = t.save(dir);
         } else {
             eprintln!("baude-server: rotating {of}: undone, the host stopped before it was");
@@ -176,17 +140,6 @@ fn day(at: f64) -> String {
     )
 }
 
-fn bot_of(server: &Server, session: &Session) -> Value {
-    let name = text(&session.meta["bot"]["name"])
-        .filter(|n| !n.is_empty())
-        .unwrap_or("Bot");
-    let name: String = crate::text::words(name)
-        .join(" ")
-        .chars()
-        .take(60)
-        .collect();
-    json!({"id": session.session_id(), "name": name, "host": server.id()})
-}
 
 /// The Bot's conversation archived as a past thread, and the Bot carried on afresh. The thread's id.
 fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<String, Refused> {
@@ -209,47 +162,35 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     let _ = session.rescan(&server.dir);
     step("read");
     let sid = session.session_id().to_owned();
-    let listed = crate::bot::listing(server, &session);
+    let listed = session.listing(&server.dir);
     let mut meta = session.meta.clone();
-    {
-        let m = meta.as_object_mut().unwrap();
-        for key in BOT_KEYS {
-            m.shift_remove(*key);
-        }
-    }
-    let title = text(&listed["title"])
+    meta.clear_bot();
+    let created = listed.created.clone().flatten().and_then(|c| c.as_f64()).filter(|c| *c != 0.0);
+    let title = session
+        .title()
         .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            day(listed["created"]
-                .as_f64()
-                .filter(|c| *c != 0.0)
-                .unwrap_or_else(now))
-        });
+        .unwrap_or_else(|| day(created.unwrap_or_else(now)));
     let tid = uuid::Uuid::new_v4().to_string();
-    let bot_name = text(&session.meta["bot"]["name"])
+    let bot_name = session.meta.bot_name().filter(|n| !n.is_empty())
         .unwrap_or_default()
         .to_owned();
-    let native = |meta: &Value| matches!(program(&meta["model"]), "codex" | "antigravity");
-    let cli_id = if truthy(&session.meta["cli_id"]) {
-        session.meta["cli_id"].clone()
+    let native = |meta: &crate::meta::SessionMeta| matches!(program(meta.model.as_deref()), "codex" | "antigravity");
+    let cli_id = if session.meta.cli_id.as_deref().is_some_and(|s| !s.is_empty()) {
+        session.meta.cli_id.clone()
     } else if native(&session.meta) {
-        Value::Null
+        None
     } else {
-        json!(sid)
+        Some(sid.clone())
     };
-    meta["id"] = json!(tid);
-    meta["archived"] = json!(true);
-    meta["thread_of"] = json!(sid);
-    meta["title"] = json!(format!("{bot_name} / {title}"));
-    meta["bot_of"] = bot_of(server, session);
-    meta["rotating"] = json!(true);
-    meta["cli_id"] = cli_id;
-    if !truthy(&meta["cli_id"]) {
-        meta.as_object_mut().unwrap().shift_remove("cli_id");
-    }
-    if truthy(&meta["ended"]) {
-        meta["seen"] = meta["ended"].clone();
+    meta.id = tid.clone();
+    meta.archived = true;
+    meta.thread_of = Some(sid.clone());
+    meta.title = Some(format!("{bot_name} / {title}"));
+    meta.bot_of = crate::bot::bot_itself(session, server.id());
+    meta.rotating = true;
+    meta.cli_id = cli_id;
+    if meta.ended.is_some() {
+        meta.seen = meta.ended.clone();
     }
     let mut thread = Session {
         meta,
@@ -268,21 +209,16 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
                 fs::rename(&src, &dst).map_err(|e| os(e, &src))?;
             }
         }
-        let ended = session.meta["ended"].clone();
-        let m = session.meta.as_object_mut().unwrap();
-        for key in THREAD_KEYS {
-            m.shift_remove(*key);
-        }
-        if truthy(&ended) {
-            session.meta["seen"] = ended;
-        }
+        let ended = session.meta.ended.clone();
+        session.meta.clear_thread();
+        session.meta.seen = ended;
         if !native(&session.meta) {
-            session.meta["cli_id"] = json!(uuid::Uuid::new_v4().to_string());
+            session.meta.cli_id = Some(uuid::Uuid::new_v4().to_string());
         }
-        session.meta["said"] = listed["said"].clone();
-        session.meta["rotated"] = serde_json::Value::from(now());
-        session.meta["senders"] = json!(session.meta["senders"].as_i64().unwrap_or(0) + 1);
-        session.meta["last_thread"] = json!(tid);
+        session.meta.said = listed.said.clone().flatten().and_then(|s| s.as_f64());
+        session.meta.rotated = Some(now());
+        session.meta.senders += 1;
+        session.meta.last_thread = Some(tid.clone());
         session
             .save(&server.dir)
             .map_err(|e| os(e, &session_file(&server.dir, &sid)))?;
@@ -295,11 +231,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
         return Err(e);
     }
     let_go(session);
-    thread
-        .meta
-        .as_object_mut()
-        .unwrap()
-        .shift_remove("rotating");
+    thread.meta.rotating = Default::default();
     if let Err(e) = thread.save(&server.dir) {
         eprintln!("baude-server: rotating {sid}: {tid} not marked done yet: {e}");
     }
@@ -323,26 +255,22 @@ fn demote(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     let tid = rotate(server, session, anyway)?;
     let prefix = format!(
         "{} / ",
-        text(&session.meta["bot"]["name"]).unwrap_or_default()
+        session.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or_default()
     );
-    let bot = bot_of(server, session);
+    let bot = crate::bot::bot_itself(session, server.id());
     let thread = server.sessions.get_mut(&tid).unwrap();
-    let m = thread.meta.as_object_mut().unwrap();
-    for key in [
-        "archived",
-        "thread_of",
-        "seen",
-        "fork_from",
-        "desktop",
-        "bot_child_archive_at",
-    ] {
-        m.shift_remove(key);
-    }
-    let listed = text(&thread.meta["title"]).unwrap_or_default().to_owned();
-    thread.meta["spawned_by"] = json!(session.session_id());
-    thread.meta["title"] = json!(listed.strip_prefix(&prefix).unwrap_or(&listed));
-    thread.meta["bot_of"] = bot;
-    thread.meta["bot_child_reused"] = json!(true);
+    let m = &mut thread.meta;
+    m.archived = false;
+    m.thread_of = None;
+    m.seen = None;
+    m.fork_from = None;
+    m.desktop = false;
+    m.bot_child_archive_at = None;
+    let listed = m.title.clone().unwrap_or_default();
+    m.spawned_by = Some(session.session_id().to_owned());
+    m.title = Some(listed.strip_prefix(&prefix).unwrap_or(&listed).to_owned());
+    m.bot_of = bot;
+    thread.meta.bot_child_reused = true;
     thread
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, &tid)))?;
@@ -353,49 +281,25 @@ fn demote(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     Ok(tid)
 }
 
-/// models.program_mode, with whether the program has modes and effort (PROGRAMS).
-fn launch(model: &Value, mode: &Value, effort: &Value) -> (&'static str, Value, Value) {
-    let p = program(model);
+/// The program model runs on, and the mode and effort it's started with: those of the program's that it has.
+fn launch(model: &str, mode: Option<&str>, effort: Option<String>) -> (&'static str, String, Option<String>) {
+    let p = program(Some(model));
     let (modes, efforts) = match p {
         "antigravity" => (true, false),
         "apple" => (false, false),
         "pi" => (false, true),
         _ => (true, true),
     };
-    let mode = match p {
-        "codex" => {
-            if mode
-                .as_str()
-                .is_some_and(|m| ["default", "auto", "bypassPermissions"].contains(&m))
-            {
-                mode.clone()
-            } else {
-                json!("default")
-            }
-        }
-        "antigravity" => {
-            if mode.as_str().is_some_and(|m| {
-                [
-                    "default",
-                    "acceptEdits",
-                    "plan",
-                    "auto",
-                    "bypassPermissions",
-                ]
-                .contains(&m)
-            }) {
-                mode.clone()
-            } else {
-                json!("default")
-            }
-        }
-        _ => mode.clone(),
+    let known: &[&str] = match p {
+        "codex" => &["default", "auto", "bypassPermissions"],
+        "antigravity" => &["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+        _ => &[],
     };
-    (
-        p,
-        if modes { mode } else { json!("default") },
-        if efforts { effort.clone() } else { Value::Null },
-    )
+    let mode = match mode {
+        Some(m) if modes && (known.is_empty() || known.contains(&m)) => m.to_owned(),
+        _ => "default".to_owned(),
+    };
+    (p, mode, effort.filter(|_| efforts))
 }
 
 /// The Bot moved onto model: rotated if anything's been said in it, and carried on afresh on it. Its past thread.
@@ -425,23 +329,25 @@ fn rotate_to(
     } else {
         None
     };
-    let was = program(&session.meta["model"]);
-    let effort = if effort.as_str().is_some_and(|e| !e.is_empty()) {
-        effort.clone()
-    } else {
-        session.meta["effort"].clone()
-    };
-    let (now_on, mode, effort) = launch(model, &session.meta["mode"], &effort);
-    session.meta["model"] = model.clone();
-    session.meta["mode"] = mode;
-    session.meta["effort"] = effort;
+    let was = program(session.meta.model.as_deref());
+    let effort = effort
+        .as_str()
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+        .or_else(|| session.meta.effort.clone());
+    let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
+    session.meta.model = Some(name.to_owned());
+    session.meta.mode = Some(mode);
+    session.meta.effort = effort;
     if now_on != was {
-        let m = session.meta.as_object_mut().unwrap();
-        for key in ["cli_id", "path", "codex_started", "context_usage", "init"] {
-            m.shift_remove(key);
-        }
+        let m = &mut session.meta;
+        m.cli_id = None;
+        m.path = None;
+        m.codex_started = false;
+        m.context_usage = None;
+        m.init = None;
         if !matches!(now_on, "codex" | "antigravity") {
-            session.meta["cli_id"] = json!(uuid::Uuid::new_v4().to_string());
+            m.cli_id = Some(uuid::Uuid::new_v4().to_string());
         }
     }
     session

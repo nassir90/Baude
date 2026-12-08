@@ -212,9 +212,9 @@ fn change(server: &mut Server, session: Option<&str>, msg: &Value) -> Result<(),
         }
         let before = session.meta.clone();
         if own.as_object().unwrap().is_empty() {
-            session.meta.as_object_mut().unwrap().shift_remove("access");
+            session.meta.access = Default::default();
         } else {
-            session.meta["access"] = own;
+            session.meta.access = Some(own);
         }
         if let Err(issue) = session.save(&server.dir) {
             session.meta = before;
@@ -277,7 +277,8 @@ fn everybody() -> Value {
 }
 
 fn own_rules(session: &Session) -> Value {
-    let rule = &session.meta["access"];
+    let none = Value::Null;
+    let rule = session.meta.access.as_ref().unwrap_or(&none);
     if rule.get("who").is_some() {
         let all = clean_rule(rule).unwrap_or_else(|_| nobody());
         return json!({"manage_read":all,"manage_write":all});

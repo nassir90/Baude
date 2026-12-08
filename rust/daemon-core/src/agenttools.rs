@@ -7,11 +7,12 @@ use std::{
     sync::OnceLock,
 };
 
+use baude_wire::types::BotRef;
 use serde_json::{Value, json};
 
 use crate::{
     server::Server,
-    state::{Session, id, truthy},
+    state::Session,
 };
 
 const TOOLED: [&str; 4] = ["claude", "pi", "codex", "antigravity"];
@@ -43,85 +44,20 @@ fn names(list: &str) -> Vec<String> {
         .collect()
 }
 
-/// A BotOf ({id, name, host?}) cleaned, its host this one's where it says none (serverstate.clean_bot_of).
-fn clean_bot_of(bot: &Value, host: &str) -> Option<Value> {
-    let bid = id(&bot["id"])?;
-    let name: String = crate::text::words(&if truthy(&bot["name"]) {
-        crate::text::str_of(&bot["name"])
-    } else {
-        "Bot".into()
-    })
-    .join(" ")
-    .chars()
-    .take(60)
-    .collect();
-    let host = bot["host"]
-        .as_str()
-        .filter(|h| !h.is_empty())
-        .unwrap_or(host);
-    let mut out = json!({"id": bid, "name": name});
-    if !host.is_empty() {
-        out["host"] = json!(host);
-    }
-    Some(out)
-}
-
-/// The Bot this chat is of ({id, name, host}), as Session.bot_of finds it.
-pub(crate) fn bot_of(server: &Server, session: &Session) -> Option<Value> {
-    let meta = &session.meta;
-    if meta["ephemeral"] == true {
-        return None;
-    }
-    let me = server.id().to_owned();
-    if truthy(&meta["bot"]) {
-        let name = if truthy(&meta["bot"]["name"]) {
-            meta["bot"]["name"].clone()
-        } else {
-            json!("Bot")
-        };
-        return clean_bot_of(&json!({"id": session.session_id(), "name": name}), &me);
-    }
-    if let Some(got) = clean_bot_of(&meta["bot_of"], &me) {
-        return Some(got);
-    }
-    let mut seen = vec![session.session_id().to_owned()];
-    let mut cur = meta.clone();
-    loop {
-        let pid = cur["spawned_by"].as_str().unwrap_or_default().to_owned();
-        if pid.is_empty() || seen.contains(&pid) {
-            return None;
-        }
-        seen.push(pid.clone());
-        let parent = server.sessions.get(&pid)?;
-        if parent.meta["ephemeral"] == true {
-            return None;
-        }
-        if truthy(&parent.meta["bot"]) {
-            return bot_of(server, parent);
-        }
-        if let Some(got) = clean_bot_of(&parent.meta["bot_of"], &me) {
-            return Some(got);
-        }
-        cur = parent.meta.clone();
-    }
-}
-
 /// The browser profile its browser tools drive (Session.browser_as).
-fn browser_as(server: &Server, session: &Session) -> Value {
-    if let Some(named) = session.meta["browser_profile"]
-        .as_str()
-        .filter(|n| !n.trim().is_empty())
+pub(crate) fn browser_as(server: &Server, session: &Session) -> BotRef {
+    if let Some(named) = session.meta.browser_profile.as_deref().filter(|n| !n.trim().is_empty())
     {
         let named: String = crate::text::words(named)
             .join(" ")
             .chars()
             .take(60)
             .collect();
-        return json!({"id": format!("profile:{named}"), "name": named});
+        return BotRef { id: format!("profile:{named}"), name: Some(Some(named)) };
     }
-    match bot_of(server, session) {
-        Some(bot) => json!({"id": bot["id"], "name": bot["name"]}),
-        None => json!({"id": "chats", "name": "Chats"}),
+    match crate::bot::bot_of(server, session) {
+        Some(bot) => BotRef { id: bot.id, name: bot.name },
+        None => BotRef { id: "chats".into(), name: Some(Some("Chats".into())) },
     }
 }
 
@@ -134,8 +70,8 @@ pub(crate) struct Tools {
 }
 
 pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
-    let program = crate::sessions::program(&session.meta["model"]);
-    if !TOOLED.contains(&program) || session.meta["ephemeral"] == true {
+    let program = crate::sessions::program(session.meta.model.as_deref());
+    if !TOOLED.contains(&program) || session.meta.ephemeral {
         return None;
     }
     let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
@@ -147,20 +83,20 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         .iter()
         .map(|t| format!("mcp__chat__{t}"))
         .collect();
-    let bot = bot_of(server, session);
+    let bot = crate::bot::bot_of(server, session);
     let server_of = |cmd: &str| {
-        let mut env = json!({"BAUDE_SESSION": sid, "BAUDE_BROWSER_AS": crate::text::json_str(&browser_as(server, session))});
+        let mut env = json!({"BAUDE_SESSION": sid, "BAUDE_BROWSER_AS": serde_json::to_string(&browser_as(server, session)).unwrap_or_default()});
         if let Some(bot) = &bot {
-            env["BAUDE_BOT_OF"] = json!(crate::text::json_str(bot));
+            env["BAUDE_BOT_OF"] = json!(serde_json::to_string(bot).unwrap_or_default());
         }
         json!({"command": exe, "args": [cmd, "--socket", socket], "env": env})
     };
     servers.insert("emission".into(), server_of("emission-tools"));
-    let unattended = truthy(&session.meta["spawned_by"]) || truthy(&session.meta["task_run"]);
-    let mesh_tools = truthy(&session.meta["bot"]) || bot.is_some();
+    let unattended = session.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty()) || session.meta.task_run.is_some();
+    let mesh_tools = session.meta.bot.is_some() || bot.is_some();
     if mesh_tools {
         servers.insert("mesh".into(), server_of("mesh-tools"));
-        if truthy(&session.meta["bot"]) {
+        if session.meta.bot.is_some() {
             servers.insert("multiplex".into(), server_of("multiplex-tools"));
         }
         rules.extend(
@@ -171,7 +107,7 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
                 })
                 .map(|t| format!("mcp__mesh__{t}")),
         );
-        if truthy(&session.meta["bot"]) {
+        if session.meta.bot.is_some() {
             rules.extend(
                 names(crate::tools::lists::EMISSION)
                     .iter()

@@ -1523,11 +1523,8 @@ fn store<'a>(tasks: &'a mut Tasks, dir: &Path, s: &mut Session) -> &'a mut Store
         }
     }
     let st = tasks.stores.get_mut(&sid).unwrap();
-    if let Some(routines) = s.meta["routines"]
-        .as_array()
-        .filter(|r| !r.is_empty())
-        .cloned()
-    {
+    if !s.meta.routines.is_empty() {
+        let routines = std::mem::take(&mut s.meta.routines);
         for r in routines.iter().filter(|r| r.is_object()) {
             let (task, prompt) = from_routine(r);
             if st.find(&task["id"]).is_none() && st.tasks.len() < TASKS_MAX {
@@ -1536,7 +1533,6 @@ fn store<'a>(tasks: &'a mut Tasks, dir: &Path, s: &mut Session) -> &'a mut Store
             }
         }
         st.save();
-        s.meta.as_object_mut().unwrap().shift_remove("routines");
         let _ = s.save(dir);
         eprintln!("baude-server: routines of {sid} moved to tasks");
     }
@@ -1642,7 +1638,7 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, msg: &Value, s: &mut Se
         "task_bind" => bind(server, s, msg),
         "task_choices" => choices(server, conn, s, msg),
         "answer_task" => {
-            if !truthy(&s.meta["bot"]) {
+            if s.meta.bot.is_none() {
                 Err(copy("host_errors.tasks_bot_only"))
             } else {
                 answer(server, s, msg)
@@ -1671,7 +1667,7 @@ fn task_op(
     by: Value,
 ) -> Result<(&'static str, Value), String> {
     let op = msg["op"].as_str().unwrap_or_default();
-    if !truthy(&s.meta["bot"]) {
+    if s.meta.bot.is_none() {
         return Err(copy("host_errors.tasks_bot_only"));
     }
     let sid = s.session_id().to_owned();
@@ -1741,7 +1737,7 @@ fn task_op(
         }
         "run_task" => {
             let (task, script, stop_on) = if !msg["script"].is_null() {
-                if s.meta["archived"] == true {
+                if s.meta.archived {
                     return Err(copy("host_errors.no_task"));
                 }
                 let (task, script) = inline(msg, truthy(&msg["waited"]))?;
@@ -1749,7 +1745,7 @@ fn task_op(
             } else {
                 let stop_on = clean_stop_on(&msg["stop_on"])?;
                 let st = &server.tasks.stores[&sid];
-                let Some(i) = st.find(&msg["id"]).filter(|_| s.meta["archived"] != true) else {
+                let Some(i) = st.find(&msg["id"]).filter(|_| !s.meta.archived) else {
                     return Err(copy("host_errors.no_task"));
                 };
                 (st.tasks[i].clone(), None, stop_on)
@@ -1784,7 +1780,7 @@ fn task_op(
             }
             let st = &server.tasks.stores[&sid];
             let mut out = json!({"session": sid, "run": st.runs[&rid], "log": st.read_log(&rid, LOG_SHOWN),
-                "bot": s.meta["bot"]["name"]});
+                "bot": s.meta.bot_name()});
             if truthy(&msg["pictures"]) {
                 out["pictures"] = json!(st.pictures(&rid));
             }
@@ -1799,7 +1795,7 @@ fn bind(
     s: &mut Session,
     msg: &Value,
 ) -> Result<(&'static str, Value), String> {
-    if !truthy(&s.meta["bot"]) {
+    if s.meta.bot.is_none() {
         return Err(copy("host_errors.tasks_bot_only"));
     }
     let sid = s.session_id().to_owned();
@@ -1853,7 +1849,7 @@ fn choices(
     let Some(kind) = kind else {
         return Err(copy("tasks.no_variable"));
     };
-    if !truthy(&s.meta["bot"]) {
+    if s.meta.bot.is_none() {
         return Err(copy("host_errors.tasks_bot_only"));
     }
     let allowed = taskvars::needs(kind).is_none_or(|need| server.allowed(conn, need, None));
@@ -1894,7 +1890,7 @@ fn check_all(server: &mut Server) {
         .sessions
         .iter()
         .filter(|(_, s)| {
-            truthy(&s.meta["bot"]) && s.meta["archived"] != true && s.deleting.is_none()
+            s.meta.bot.is_some() && !s.meta.archived && s.deleting.is_none()
         })
         .map(|(sid, _)| sid.clone())
         .collect();
@@ -1929,7 +1925,7 @@ fn begin(
     stop_on: Vec<String>,
 ) -> Result<Value, String> {
     let sid = s.session_id().to_owned();
-    let started_by = s.meta["started_by"].clone();
+    let started_by = json!(s.meta.started_by);
     let dir = server.dir.clone();
     store(&mut server.tasks, &dir, s);
     let empty = json!({});
@@ -2279,7 +2275,7 @@ async fn run_script(
         let cwd = server
             .sessions
             .get(sid)
-            .and_then(|s| text(&s.meta["cwd"]).map(PathBuf::from))
+            .and_then(|s| Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty()).map(PathBuf::from))
             .filter(|c| c.is_dir())
             .unwrap_or(st_folder);
         let bot = bot_of(&server, &json!({"run": rid, "token": token}));
@@ -2564,8 +2560,8 @@ pub(crate) fn blocking(server: &Server) -> Vec<Value> {
 pub(crate) fn keeps_host(server: &Server) -> bool {
     !server.tasks.running.is_empty()
         || server.sessions.values().any(|s| {
-            truthy(&s.meta["bot"])
-                && s.meta["archived"] != true
+            s.meta.bot.is_some()
+                && !s.meta.archived
                 && server.tasks.stores.get(s.session_id()).is_some_and(|st| {
                     st.tasks.iter().any(|t| {
                         !truthy(&t["paused"])
@@ -2724,7 +2720,7 @@ pub(crate) fn bot_of(server: &Server, given: &Value) -> Value {
     let name = server
         .sessions
         .get(&sid)
-        .and_then(|s| text(&s.meta["bot"]["name"]).map(str::to_owned))
+        .and_then(|s| s.meta.bot_name().filter(|n| !n.is_empty()).map(str::to_owned))
         .unwrap_or_else(|| "Bot".to_owned());
     json!({"id": sid, "name": name, "host": server.id()})
 }
@@ -2749,7 +2745,7 @@ pub(crate) fn hello(server: &mut Server, conn: u64, msg: &Value) -> Result<Value
     Ok(server
         .sessions
         .get(&sid)
-        .map_or(Value::Null, |s| s.meta["started_by"].clone()))
+        .map_or(Value::Null, |s| json!(s.meta.started_by)))
 }
 
 /// task_report and task_ask, a task's script's on this machine's socket.
@@ -2866,7 +2862,7 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
         }
         let tool = server.sessions.get(&sid).is_some_and(|s| {
             matches!(
-                sessions::program(&s.meta["model"]),
+                sessions::program(s.meta.model.as_deref()),
                 "claude" | "pi" | "codex"
             )
         });
@@ -3178,7 +3174,7 @@ async fn send(
         let Some(mut s) = server.sessions.remove(sid) else {
             return Some((copy("host_errors.no_task"), true));
         };
-        if s.deleting.is_some() || s.meta["archived"] == true {
+        if s.deleting.is_some() || s.meta.archived {
             server.sessions.insert(sid.to_owned(), s);
             return Some((copy("host_errors.no_task"), true));
         }
@@ -3411,13 +3407,13 @@ pub(crate) fn add_chat(server: &mut Server, rid: &str, sid: &str, chat: &str) {
 
 /// s, a chat a task's run started, at a turn's end: its Bot told, as a message from it.
 pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, over: &str) {
-    let came = s.meta["task_run"].clone();
-    if !came.is_object() || truthy(&came["ended"]) || truthy(&came["told"]) {
-        return;
-    }
-    let Some(bot) = text(&came["bot"]).map(str::to_owned) else {
+    let Some(came) = s.meta.task_run.clone().filter(|c| !c.ended && !c.told) else {
         return;
     };
+    let bot = came.run.bot.clone();
+    if bot.is_empty() {
+        return;
+    }
     let Server {
         tasks,
         sessions,
@@ -3428,7 +3424,7 @@ pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, ov
         return;
     };
     let st = store(tasks, dir, b);
-    let rid = py_str(&came["run"]);
+    let rid = came.run.run.clone();
     let said = if truthy(result) {
         py_str(result)
     } else {
@@ -3462,11 +3458,9 @@ pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, ov
             ],
         );
     }
-    let mut pending = came["pending"].as_array().cloned().unwrap_or_default();
-    pending.push(json!({"id": new_id(), "text": text, "over": over}));
-    s.meta["task_run"]["pending"] = json!(pending);
-    if over == "finished" {
-        s.meta["task_run"]["ended"] = json!(true);
+    if let Some(run) = s.meta.task_run.as_mut() {
+        run.pending.push(crate::meta::TaskRunSaid { id: new_id(), text, over: over.to_owned() });
+        run.ended |= over == "finished";
     }
     let _ = s.save(dir);
     telling(server, s.session_id());
@@ -3477,7 +3471,7 @@ fn resume_told(server: &mut Server) {
     let cids: Vec<String> = server
         .sessions
         .iter()
-        .filter(|(_, s)| s.meta["task_run"].is_object() && truthy(&s.meta["task_run"]["pending"]))
+        .filter(|(_, s)| s.meta.task_run.as_ref().is_some_and(|t| !t.pending.is_empty()))
         .map(|(cid, _)| cid.clone())
         .collect();
     for cid in cids {
@@ -3500,7 +3494,7 @@ fn telling(server: &mut Server, cid: &str) {
         let mut server = host.lock().unwrap();
         server.tasks.tellers.remove(&cid);
         let more = server.sessions.get(&cid).is_some_and(|c| {
-            c.meta["task_run"].is_object() && truthy(&c.meta["task_run"]["pending"])
+            c.meta.task_run.as_ref().is_some_and(|t| !t.pending.is_empty())
         });
         if !server.stopped && more {
             telling(&mut server, &cid);
@@ -3513,7 +3507,7 @@ fn telling(server: &mut Server, cid: &str) {
 async fn tell(host: &Host, cid: &str) {
     let (mut said, mut at, mut begun, mut retry): (
         BTreeSet<(String, String)>,
-        Option<Value>,
+        Option<String>,
         Instant,
         Option<Instant>,
     ) = (BTreeSet::new(), None, Instant::now(), None);
@@ -3527,25 +3521,27 @@ async fn tell(host: &Host, cid: &str) {
             let Some(c) = server.sessions.get(cid).filter(|c| c.deleting.is_none()) else {
                 return;
             };
-            let came = c.meta["task_run"].clone();
-            let pending = came["pending"].as_array().cloned().unwrap_or_default();
-            if pending.is_empty() {
+            let Some(came) = c.meta.task_run.clone() else {
                 return;
-            }
-            let bot = text(&came["bot"]).unwrap_or_default().to_owned();
+            };
+            let Some(report) = came.pending.first().cloned() else {
+                return;
+            };
+            let bot = came.run.bot.clone();
             if server
                 .sessions
                 .get(&bot)
                 .is_none_or(|b| b.deleting.is_some())
             {
                 let c = server.sessions.get_mut(cid).unwrap();
-                c.meta["task_run"]["pending"] = Value::Null;
+                if let Some(run) = c.meta.task_run.as_mut() {
+                    run.pending.clear();
+                }
                 let _ = c.save(&dir);
                 return;
             }
-            let report = &pending[0];
-            if Some(&report["id"]) != at.as_ref() {
-                at = Some(report["id"].clone());
+            if at.as_deref() != Some(report.id.as_str()) {
+                at = Some(report.id.clone());
                 begun = Instant::now();
                 retry = None;
             }
@@ -3554,18 +3550,18 @@ async fn tell(host: &Host, cid: &str) {
             if free {
                 let b = &server.sessions[&bot];
                 let mut gave = false;
-                if b.deleting.is_none() && !b.busy && b.meta["archived"] != true {
+                if b.deleting.is_none() && !b.busy && !b.meta.archived {
                     let c = &server.sessions[cid];
-                    let sender = json!({"kind": "subagent", "name": c.listing(&dir)["title"].as_str().unwrap_or_default(),
+                    let sender = json!({"kind": "subagent", "name": c.title().unwrap_or_default(),
                         "host": server.id(), "host_name": server.name(), "session": cid, "bot": bot,
-                        "task": text(&came["task"]).unwrap_or_default(), "task_name": text(&came["name"]).unwrap_or_default(),
-                        "run": text(&came["run"]).unwrap_or_default(), "over": text(&report["over"]).unwrap_or("finished")});
-                    let value = json!({"type": "user", "uuid": report["id"], "message": {"role": "user", "content": report["text"]}});
+                        "task": came.run.task, "task_name": came.run.name.clone().unwrap_or_default(),
+                        "run": came.run.run, "over": if report.over.is_empty() { "finished" } else { report.over.as_str() }});
+                    let value = json!({"type": "user", "uuid": report.id, "message": {"role": "user", "content": report.text}});
                     let sent = sessions::take_input(&mut server, &bot, value, sender.clone());
                     match sent {
                         Err(e) => {
                             eprintln!("baude-server: telling {bot} what {cid} said: {e}");
-                            let key = ("error".to_owned(), py_str(at.as_ref().unwrap()));
+                            let key = ("error".to_owned(), at.clone().unwrap_or_default());
                             if said.insert(key) {
                                 let note = say(
                                     "tasks.agent_not_told",
@@ -3575,41 +3571,29 @@ async fn tell(host: &Host, cid: &str) {
                                         ("error", json!(e)),
                                     ],
                                 );
-                                said_on_run(&mut server, &bot, &came, &note);
+                                said_on_run(&mut server, &bot, &came.run.run, &note);
                             }
                             retry = Some(Instant::now() + Duration::from_secs_f64(RETELL_S));
                         }
                         Ok(()) => {
                             let c = server.sessions.get_mut(cid).unwrap();
-                            let rest: Vec<Value> = c.meta["task_run"]["pending"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter(|r| Some(&r["id"]) != at.as_ref())
-                                .cloned()
-                                .collect();
-                            c.meta["task_run"]["pending"] = if rest.is_empty() {
-                                Value::Null
-                            } else {
-                                json!(rest)
-                            };
+                            if let Some(run) = c.meta.task_run.as_mut() {
+                                run.pending.retain(|r| Some(&r.id) != at.as_ref());
+                            }
                             let _ = c.save(&dir);
                             gave = true;
                         }
                     }
                 } else if begun.elapsed().as_secs_f64() > BUSY_SAID_S
-                    && said.insert(("busy".to_owned(), py_str(at.as_ref().unwrap())))
+                    && said.insert(("busy".to_owned(), at.clone().unwrap_or_default()))
                 {
-                    let title = server.sessions[cid].listing(&dir)["title"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
+                    let title = server.sessions[cid].title().unwrap_or_default();
                     let name = bot_name(&server, &bot);
                     let note = say(
                         "tasks.agent_waiting",
                         &[("bot", json!(name)), ("name", json!(title))],
                     );
-                    said_on_run(&mut server, &bot, &came, &note);
+                    said_on_run(&mut server, &bot, &came.run.run, &note);
                 }
                 server.tasks.turns.remove(&bot);
                 if gave {
@@ -3621,11 +3605,10 @@ async fn tell(host: &Host, cid: &str) {
     }
 }
 
-fn said_on_run(server: &mut Server, bot: &str, came: &Value, note: &str) {
+fn said_on_run(server: &mut Server, bot: &str, rid: &str, note: &str) {
     if let Some(st) = store_of(server, bot) {
-        let rid = py_str(&came["run"]);
-        if st.runs.contains_key(&rid) {
-            st.log(&rid, "status", note, &[]);
+        if st.runs.contains_key(rid) {
+            st.log(rid, "status", note, &[]);
         }
     }
 }
@@ -3634,7 +3617,7 @@ fn bot_name(server: &Server, bot: &str) -> String {
     server
         .sessions
         .get(bot)
-        .and_then(|b| text(&b.meta["bot"]["name"]).map(str::to_owned))
+        .and_then(|b| b.meta.bot_name().filter(|n| !n.is_empty()).map(str::to_owned))
         .unwrap_or_else(|| "Bot".to_owned())
 }
 
@@ -3656,7 +3639,7 @@ fn due(server: &mut Server) {
         .sessions
         .iter()
         .filter(|(_, s)| {
-            truthy(&s.meta["bot"]) && s.meta["archived"] != true && s.deleting.is_none()
+            s.meta.bot.is_some() && !s.meta.archived && s.deleting.is_none()
         })
         .map(|(sid, _)| sid.clone())
         .collect();

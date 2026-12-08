@@ -733,7 +733,7 @@ fn refresh(exe: &Path, profile: &str) {
     if let Some(host) = host {
         let mut server = host.lock().unwrap();
         for session in server.sessions.values() {
-            if crate::sessions::program(&session.meta["model"]) == "codex"
+            if crate::sessions::program(session.meta.model.as_deref()) == "codex"
                 && crate::accounts::profile(&session.meta) == profile
                 && let Some(proc) = session.process.as_ref()
             {

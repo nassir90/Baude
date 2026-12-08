@@ -108,7 +108,7 @@ pub(crate) fn handle(server: &mut Server, msg: &Value) -> Value {
     }
     let folder = msg["folder"].as_str().unwrap_or_default();
     let config = msg["config"].as_str().unwrap_or_default();
-    match trust(folder, config, s.meta["cwd"].as_str()) {
+    match trust(folder, config, Some(s.meta.cwd.as_str())) {
         Ok(()) => reply(msg, "trusted", json!({"session": sid})),
         Err(e) => error(msg, e),
     }

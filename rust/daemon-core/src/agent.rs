@@ -13,7 +13,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::state::{GRACE_S, Session, home, text};
+use crate::state::{GRACE_S, Session, home};
 
 /// How long a turn's result waits, so the transcript lines claude writes with it are counted in its end.
 const RESULT_SETTLE: std::time::Duration = std::time::Duration::from_millis(5);
@@ -115,7 +115,7 @@ impl Agent {
         events: mpsc::UnboundedSender<Event>,
         tools: Option<crate::agenttools::Tools>,
     ) -> io::Result<Self> {
-        let program = crate::models::model_program(&session.meta["model"]);
+        let program = crate::models::model_program(session.meta.model.as_deref());
         if matches!(program, "apple" | "pi") {
             return Self::spawn_program(program, session, told, events, tools);
         }
@@ -123,7 +123,7 @@ impl Agent {
             io::Error::new(io::ErrorKind::NotFound, "Claude Code isn't installed")
         })?;
         let mut command = Command::new(&exe);
-        let mode = text(&session.meta["mode"]).unwrap_or("default");
+        let mode = session.meta.mode.as_deref().filter(|s| !s.is_empty()).unwrap_or("default");
         command.args([
             "-p",
             "--input-format",
@@ -138,11 +138,11 @@ impl Agent {
             "--permission-mode",
             if mode == "default" { "manual" } else { mode },
         ]);
-        if let Some(model) = text(&session.meta["model"]) {
+        if let Some(model) = session.meta.model.as_deref().filter(|s| !s.is_empty()) {
             command.args(["--model", model]);
         }
-        let sid = text(&session.meta["cli_id"]).unwrap_or_else(|| session.session_id());
-        if let Some(source) = text(&session.meta["fork_from"]).filter(|_| !resumed) {
+        let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or_else(|| session.session_id());
+        if let Some(source) = session.meta.fork_from.as_deref().filter(|s| !s.is_empty()).filter(|_| !resumed) {
             command.args([
                 "--resume",
                 source,
@@ -153,10 +153,10 @@ impl Agent {
         } else {
             command.args([if resumed { "--resume" } else { "--session-id" }, sid]);
         }
-        if let Some(effort) = text(&session.meta["effort"]) {
+        if let Some(effort) = session.meta.effort.as_deref().filter(|s| !s.is_empty()) {
             command.args(["--effort", effort]);
         }
-        if session.meta["ephemeral"] == true {
+        if session.meta.ephemeral {
             command.arg("--no-session-persistence");
         }
         // (Claude in Chrome, as claude --chrome: browser use, in the browser you're signed in to; off with
@@ -164,76 +164,39 @@ impl Agent {
         if env::var("BAUDE_CHROME").map_or(true, |v| v != "0") && has_flag(&exe, "--chrome") {
             command.arg("--chrome");
         }
-        for (field, flag) in [
-            ("system", "--append-system-prompt"),
-            ("add_dirs", "--add-dir"),
-            ("allowed_tools", "--allowedTools"),
-            ("disallowed_tools", "--disallowedTools"),
-        ] {
-            let option = &session.meta["options"][field];
-            // (the host's tool servers' tools never asked about: their rules first, the chat's own after them)
-            // (a Bot's memory folder its to edit, never asked about: serversessions' --add-dir and Edit/Write rules)
-            let bot_rules: Vec<String> = bot_folder
-                .map(|f| {
-                    ["Edit", "Write"]
-                        .iter()
-                        .map(|tool| format!("{tool}(/{}/**)", f.display()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if field == "add_dirs"
-                && let Some(folder) = bot_folder
-            {
-                if let Some(arg) = text(option) {
-                    command.args([flag, arg]);
-                } else if let Some(list) = option.as_array().filter(|list| !list.is_empty()) {
-                    command
-                        .arg(flag)
-                        .args(list.iter().filter_map(Value::as_str));
-                }
-                command.arg(flag).arg(folder);
-                continue;
-            }
-            if field == "allowed_tools"
-                && (tools.as_ref().is_some_and(|t| !t.rules.is_empty()) || !bot_rules.is_empty())
-            {
-                let tool_rules: &[String] = tools.as_ref().map_or(&[], |t| &t.rules);
-                let own: Vec<&str> = text(option).map_or_else(
-                    || {
-                        option
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .collect()
-                    },
-                    |arg| vec![arg],
-                );
-                command
-                    .arg(flag)
-                    .args(tool_rules)
-                    .args(&bot_rules)
-                    .args(own);
-                continue;
-            }
-            if field == "system"
-                && let Some(told) = &told
-            {
-                // (what the host tells every chat, after its own system prompt)
-                let system =
-                    text(option).map_or_else(|| told.clone(), |own| format!("{own}\n\n{told}"));
-                command.args([flag, &system]);
-            } else if let Some(arg) = text(option) {
-                command.args([flag, arg]);
-            } else if let Some(list) = option.as_array().filter(|list| !list.is_empty()) {
-                command
-                    .arg(flag)
-                    .args(list.iter().filter_map(Value::as_str));
-            }
+        let options = &session.meta.options;
+        // (a Bot's memory folder its to edit, never asked about: its --add-dir and Edit/Write rules)
+        let bot_rules: Vec<String> = bot_folder
+            .map(|f| ["Edit", "Write"].iter().map(|tool| format!("{tool}(/{}/**)", f.display())).collect())
+            .unwrap_or_default();
+        let tool_rules: &[String] = tools.as_ref().map_or(&[], |t| &t.rules);
+        match (&options.system, &told) {
+            // (what the host tells every chat, after its own system prompt)
+            (Some(own), Some(told)) => command.args(["--append-system-prompt", &format!("{own}\n\n{told}")]),
+            (None, Some(told)) => command.args(["--append-system-prompt", told]),
+            (Some(own), None) => command.args(["--append-system-prompt", own]),
+            (None, None) => &mut command,
+        };
+        if !options.add_dirs.is_empty() {
+            command.arg("--add-dir").args(&options.add_dirs);
+        }
+        if let Some(folder) = bot_folder {
+            command.arg("--add-dir").arg(folder);
+        }
+        // (the host's tool servers' tools never asked about: their rules first, the chat's own after them)
+        if !tool_rules.is_empty() || !bot_rules.is_empty() || !options.allowed_tools.is_empty() {
+            command
+                .arg("--allowedTools")
+                .args(tool_rules)
+                .args(&bot_rules)
+                .args(&options.allowed_tools);
+        }
+        if !options.disallowed_tools.is_empty() {
+            command.arg("--disallowedTools").args(&options.disallowed_tools);
         }
         // (Claude's fast mode, as it was left, where its model and its claude have it: #440)
-        if session.meta["fast"] == true
-            && crate::models::fast_capable(&session.meta["model"])
+        if session.meta.fast
+            && crate::models::fast_capable(session.meta.model.as_deref())
             && has_flag(&exe, "--fast-mode")
         {
             command.args(["--fast-mode", "on"]);
@@ -254,7 +217,7 @@ impl Agent {
             }
         }
         command
-            .current_dir(session.meta["cwd"].as_str().unwrap_or("."))
+            .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
             .envs(&session.environment);
         // (its Claude account's sign-in: claude.py's claude_launch)
         let token = crate::accounts::claude_account(&session.meta, &mut command)?;
@@ -306,13 +269,13 @@ impl Agent {
             "--permission-mode",
             "manual",
         ]);
-        if let Some(model) = text(&session.meta["model"]) {
+        if let Some(model) = session.meta.model.as_deref().filter(|s| !s.is_empty()) {
             command.args(["--model", model]);
         }
-        let sid = text(&session.meta["cli_id"]).unwrap_or_else(|| session.session_id());
+        let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or_else(|| session.session_id());
         command.args(["--resume", sid]);
         if program == "pi" {
-            if let Some(effort) = text(&session.meta["effort"]) {
+            if let Some(effort) = session.meta.effort.as_deref().filter(|s| !s.is_empty()) {
                 command.args(["--effort", effort]);
             }
             if let Some(told) = &told {
@@ -332,7 +295,7 @@ impl Agent {
             }
         }
         command
-            .current_dir(session.meta["cwd"].as_str().unwrap_or("."))
+            .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
             .envs(&session.environment);
         let agent = Self::run(
             command,

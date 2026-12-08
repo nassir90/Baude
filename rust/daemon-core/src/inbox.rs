@@ -456,18 +456,17 @@ fn chat_of(server: &Server, sid: &str) -> Value {
     let Some(session) = server.sessions.get(sid) else {
         return Value::Null;
     };
-    if let Some(name) = text(&session.meta["bot"]["name"]) {
+    if let Some(name) = session.meta.bot_name().filter(|n| !n.is_empty()) {
         return json!(name);
     }
-    let title = session.listing(&server.dir)["title"].clone();
-    if truthy(&title) { title } else { Value::Null }
+    json!(session.title())
 }
 
 fn bot_name(server: &Server, sid: &str) -> Value {
     server
         .sessions
         .get(sid)
-        .and_then(|s| text(&s.meta["bot"]["name"]))
+        .and_then(|s| s.meta.bot_name().filter(|n| !n.is_empty()))
         .map_or(Value::Null, |n| json!(n))
 }
 
@@ -503,7 +502,7 @@ impl Inbox {
             {
                 continue;
             }
-            let archived = chat.is_some_and(|c| truthy(&c.meta["archived"]));
+            let archived = chat.is_some_and(|c| c.meta.archived);
             if status == "waiting"
                 && (!is_chats(&a) || chat.is_none() || archived || truthy(&a["question"]))
             {
@@ -818,7 +817,7 @@ fn own(server: &Server, conn: u64, sid: Option<&str>) -> Result<String> {
                 && !has_task(server, conn)
                 && server.allowed(conn, "manage_write", Some(session)) =>
         {
-            if truthy(&session.meta["archived"]) {
+            if session.meta.archived {
                 return Err(say("inbox.chat_archived", &[]));
             }
             Ok(session.session_id().to_owned())
@@ -1312,9 +1311,9 @@ fn thread_reply(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         return Err(say("inbox.reply_not_yours", &[]));
     }
     let by = server.sessions.get(s(&ask["session"])).map(|session| {
-        text(&session.meta["bot"]["name"])
+        session.meta.bot_name().filter(|n| !n.is_empty())
             .map(|n| json!(n))
-            .unwrap_or_else(|| session.listing(&server.dir)["title"].clone())
+            .unwrap_or_else(|| json!(session.title()))
     });
     let comments = ask["comments"].as_array().cloned().unwrap_or_default();
     if !matches!(s(&ask["status"]), "waiting" | "answered")
@@ -1438,7 +1437,7 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
         && server
             .sessions
             .get(s(&ask["session"]))
-            .is_some_and(|asking| crate::sessions::program(&asking.meta["model"]) != "claude")
+            .is_some_and(|asking| crate::sessions::program(asking.meta.model.as_deref()) != "claude")
     {
         return Err("this chat's model takes images, not PDFs".into());
     }
@@ -1452,7 +1451,7 @@ fn say_op(server: &mut Server, conn: u64, msg: &Value) -> Result<Value> {
     let n = last(&ask).get("n").cloned().unwrap_or(Value::Null);
     let busy = match server.sessions.get(s(&ask["session"])) {
         Some(session) if session.deleting.is_none() => {
-            if is_chats(&ask) && truthy(&session.meta["archived"]) {
+            if is_chats(&ask) && session.meta.archived {
                 return Err(say("inbox.chat_archived", &[]));
             }
             session.busy
@@ -1650,10 +1649,10 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: &Value) ->
     let name = match server.sessions.get(sid) {
         Some(b)
             if b.deleting.is_none()
-                && truthy(&b.meta["bot"])
+                && b.meta.bot.is_some()
                 && server.allowed(conn, "manage_write", Some(b)) =>
         {
-            text(&b.meta["bot"]["name"]).unwrap_or("Bot").to_owned()
+            b.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot").to_owned()
         }
         _ => return Err(format!("no Bot {sid} here")),
     };
@@ -1810,11 +1809,11 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
         Some(session) => (
             true,
             session.deleting.is_some(),
-            truthy(&session.meta["archived"]),
+            session.meta.archived,
             session.busy,
-            session.meta["model"].clone(),
+            session.meta.model.clone(),
         ),
-        None => (false, false, false, false, Value::Null),
+        None => (false, false, false, false, None),
     };
     if exists && !deleting && archived {
         chat_gone(server, &sid, false);
@@ -1840,7 +1839,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
         if !force {
             return Ok(false);
         }
-        if !crate::sessions::steers(&model) {
+        if !crate::sessions::steers(model.as_deref()) {
             mut_ask(server, aid)["_urgent"] = json!(true);
             if let Some(process) = server.sessions.get(&sid).and_then(|s| s.process.as_ref()) {
                 process.send(json!({"type": "control_request", "request_id": format!("inbox_{}", uuid::Uuid::new_v4()),
@@ -2027,10 +2026,9 @@ pub(crate) fn question(
             return;
         }
     };
-    let bot = text(&session.meta["bot"]["name"]).map_or(Value::Null, |n| json!(n));
+    let bot = session.meta.bot_name().filter(|n| !n.is_empty()).map_or(Value::Null, |n| json!(n));
     let chat = if bot.is_null() {
-        let title = session.listing(&server.dir)["title"].clone();
-        if truthy(&title) { title } else { Value::Null }
+        json!(session.title())
     } else {
         bot.clone()
     };
@@ -2112,7 +2110,7 @@ pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, ms
     let sid = session.session_id().to_owned();
     *server.inbox.turns.entry(sid.clone()).or_default() += 1;
     server.inbox.changed.notify_waiters();
-    let key = s(&session.meta["start_key"]).to_owned();
+    let key = session.meta.start_key.as_deref().unwrap_or_default().to_owned();
     let aid = server.inbox.proposing.remove(&key);
     if server
         .inbox
@@ -2140,7 +2138,7 @@ pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
     let sid = session.session_id().to_owned();
     *server.inbox.turns.entry(sid).or_default() += 1;
     server.inbox.changed.notify_waiters();
-    if let Some(aid) = server.inbox.proposing.remove(s(&session.meta["start_key"])) {
+    if let Some(aid) = server.inbox.proposing.remove(session.meta.start_key.as_deref().unwrap_or_default()) {
         proposed(server, &aid, None, Some(say("tasks.agent_gone", &[])));
     }
 }

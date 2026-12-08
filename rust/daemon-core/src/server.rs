@@ -982,8 +982,8 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
             None
         }
-        _ if crate::notes::OPS.contains(&op) => {
-            crate::notes::op(host, &mut server, conn, &msg);
+        _ if crate::notes::takes(&request) => {
+            crate::notes::op(host, &mut server, conn, &request, &msg);
             None
         }
         Request::BotDocs(_) | Request::Memory(_) if request.session() == Some(crate::shared::SESSION) => {

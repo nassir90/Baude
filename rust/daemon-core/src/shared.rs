@@ -347,19 +347,23 @@ pub(crate) fn told(server: &Server) -> Option<String> {
 }
 
 /// The Shared notebook as one of Record's notebooks, read from the docs folder off the lock: {id: bot:shared, name, pages}.
-pub(crate) fn notebook_read(dir: &Path) -> Value {
+pub(crate) fn notebook_read(dir: &Path) -> baude_wire::types::Notebook {
     let mut local = BTreeMap::new();
     local.insert("Home.md".to_owned(), local_read(dir, "Home.md"));
     for path in local_list(dir) {
         let text = local_read(dir, &path);
         local.insert(path, text);
     }
-    let pages: Map<String, Value> = local
+    let pages = local
         .into_iter()
         .filter(|(p, _)| p.ends_with(".md"))
-        .map(|(p, t)| (p[..p.len() - 3].replace('/', ":"), json!(t)))
+        .map(|(p, t)| (p[..p.len() - 3].replace('/', ":"), t))
         .collect();
-    json!({"id": format!("bot:{SESSION}"), "name": NOTEBOOK, "pages": pages})
+    baude_wire::types::Notebook {
+        id: Some(Some(format!("bot:{SESSION}"))),
+        name: Some(NOTEBOOK.to_owned()),
+        pages: Some(pages),
+    }
 }
 
 /// (the host that keeps it, whether that's sure).

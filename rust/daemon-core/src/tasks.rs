@@ -1505,19 +1505,20 @@ pub(crate) struct Tasks {
 }
 
 /// What every listing says of a Bot's tasks (task_asks, task_runs), kept as they change.
-static LISTED: Mutex<BTreeMap<String, (Value, Value)>> = Mutex::new(BTreeMap::new());
+static LISTED: Mutex<BTreeMap<String, (Vec<String>, Vec<wire::SessionTaskRunsItem>)>> =
+    Mutex::new(BTreeMap::new());
 
 /// (task_asks, task_runs) of a chat, as its listing has them.
-pub(crate) fn listed(sid: &str, bot: bool) -> (Value, Value) {
+pub(crate) fn listed(sid: &str, bot: bool) -> (Vec<String>, Vec<wire::SessionTaskRunsItem>) {
     if !bot {
-        return (json!([]), json!([]));
+        return (Vec::new(), Vec::new());
     }
     LISTED
         .lock()
         .unwrap()
         .get(sid)
         .cloned()
-        .unwrap_or_else(|| (json!([]), json!([])))
+        .unwrap_or_default()
 }
 
 fn changed(server: &mut Server) {
@@ -1526,34 +1527,34 @@ fn changed(server: &mut Server) {
 }
 
 fn publish(tasks: &Tasks) {
-    let mut out: BTreeMap<String, (Value, Value)> = BTreeMap::new();
-    let mut runs: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let mut out: BTreeMap<String, (Vec<String>, Vec<wire::SessionTaskRunsItem>)> = BTreeMap::new();
+    let mut runs: BTreeMap<&str, Vec<(f64, wire::SessionTaskRunsItem)>> = BTreeMap::new();
     for (rid, r) in &tasks.running {
-        runs.entry(&r.sid)
-            .or_default()
-            .push(json!({"run": rid, "task": r.task, "name": r.name,
-            "started": r.started, "asking": r.asking > 0}));
+        runs.entry(&r.sid).or_default().push((
+            r.started,
+            wire::SessionTaskRunsItem {
+                run: Some(rid.clone()),
+                task: Some(r.task.clone()),
+                name: Some(r.name.clone()),
+                started: Some(Some(number(r.started))),
+                asking: Some(r.asking > 0),
+                ..Default::default()
+            },
+        ));
     }
     for (sid, mut list) in runs {
-        list.sort_by(|a, b| {
-            a["started"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .total_cmp(&b["started"].as_f64().unwrap_or(0.0))
-        });
-        out.entry(sid.to_owned())
-            .or_insert((json!([]), json!([])))
-            .1 = json!(list);
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out.entry(sid.to_owned()).or_default().1 = list.into_iter().map(|(_, item)| item).collect();
     }
     for (sid, keys) in &tasks.waiting {
-        let asks: Vec<Value> = keys
+        let asks: Vec<String> = keys
             .iter()
             .filter_map(|k| tasks.waits.get(k))
             .filter(|w| w.live && !w.said.is_empty())
-            .map(|w| json!(w.said))
+            .map(|w| w.said.clone())
             .collect();
         if !asks.is_empty() {
-            out.entry(sid.clone()).or_insert((json!([]), json!([]))).0 = json!(asks);
+            out.entry(sid.clone()).or_default().0 = asks;
         }
     }
     *LISTED.lock().unwrap() = out;

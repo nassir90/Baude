@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::{
     server::{Server, req_of},
     sessions::program,
-    state::{Session, encode, now, session_file, text, truthy},
+    state::{Session, encode, now, session_file, truthy},
     wording::say,
 };
 
@@ -42,8 +42,8 @@ fn os(e: std::io::Error, path: &Path) -> Refused {
 fn background(session: &Session) -> Vec<String> {
     let mut whats: Vec<String> = session
         .running_commands()
-        .iter()
-        .map(|c| text(&c["what"]).unwrap_or_default().to_owned())
+        .into_iter()
+        .map(|c| c.what.unwrap_or_default())
         .collect();
     whats.extend(session.track.background_agents());
     whats

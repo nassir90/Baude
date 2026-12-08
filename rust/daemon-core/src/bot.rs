@@ -56,8 +56,9 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
         if let Some(bytes) = data {
             write_strict(&path, &bytes, None).map_err(|e| e.to_string())?;
         } else if picture == Some("") && path.symlink_metadata().is_ok() {
-            fs::remove_file(path).map_err(|e| e.to_string())?;
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
         }
+        session.scan.picture_mtime = fs::metadata(&path).ok().map(|st| crate::state::mtime(&st));
     }
     session.save(&server.dir).map_err(|e| e.to_string())?;
     Ok(encode(wire::BotSetReply {
@@ -389,17 +390,17 @@ pub(crate) fn parent_bot(server: &Server, session: &Session) -> Option<BotOf> {
 }
 
 /// A session's listing, with its Bot as every head's told it (a Bot's subchat: its Bot; a sub-Bot: its parent).
-pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {
+pub(crate) fn listing_snapshot(server: &Server, session: &Session) -> crate::state::ListingSnapshot {
     let bot_of = if session.meta.bot.is_some() {
         parent_bot(server, session)
     } else {
         bot_of(server, session)
     };
-    wire::Session {
-        bot_of: Some(bot_of),
-        browser: Some(Some(crate::agenttools::browser_as(server, session))),
-        ..session.listing(&server.dir)
-    }
+    session.listing_snapshot(bot_of, crate::agenttools::browser_as(server, session))
+}
+
+pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {
+    listing_snapshot(server, session).into_session(&server.dir)
 }
 
 /// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first

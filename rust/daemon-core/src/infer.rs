@@ -19,10 +19,7 @@ const CHUNK: usize = 64 << 10;
 
 /// infer, answered on tx as it comes.
 pub(crate) fn infer(tx: Sender, host_name: String, msg: Value) {
-    std::thread::Builder::new()
-        .name("infer".into())
-        .spawn(move || run(&tx, &host_name, &msg))
-        .ok();
+    tokio::task::spawn_blocking(move || run(&tx, &host_name, &msg));
 }
 
 fn run(tx: &Sender, me: &str, msg: &Value) {

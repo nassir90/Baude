@@ -205,7 +205,7 @@ impl Track {
 
     /// What it's running, oldest first: its calls (but one waiting on its own permission ask: not started yet) and
     /// its background tasks other than subagents.
-    pub fn commands(&self, asked: &[&Value]) -> Vec<Value> {
+    pub fn commands(&self, asked: &[&Value]) -> Vec<baude_wire::types::Command> {
         let mut running: Vec<&Value> = self
             .order
             .iter()
@@ -221,7 +221,12 @@ impl Track {
         });
         running
             .into_iter()
-            .map(|c| json!({"id": c["id"], "what": c["what"], "since": c["since"], "background": c["background"]}))
+            .map(|c| baude_wire::types::Command {
+                id: c["id"].as_str().unwrap_or_default().to_owned(),
+                what: c["what"].as_str().map(str::to_owned),
+                since: c["since"].as_f64().map(crate::state::number),
+                background: c["background"].as_bool(),
+            })
             .collect()
     }
 
@@ -312,7 +317,7 @@ mod tests {
     fn a_backgrounded_shell_and_a_subagent_are_followed_till_they_end() {
         let mut t = Track::default();
         t.follow(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"sleep 9\nx"}}]}}));
-        assert_eq!(t.commands(&[])[0]["what"], "sleep 9");
+        assert_eq!(t.commands(&[])[0].what.as_deref(), Some("sleep 9"));
         t.follow(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1",
             "content":"Command running in background with ID: bash_1. Output is being written to: /tmp/o"}]}}));
         assert_eq!(t.running_tasks(), ["bash_1"]);

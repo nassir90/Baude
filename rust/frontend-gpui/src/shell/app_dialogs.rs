@@ -17,11 +17,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_component::{Disableable, input::Input};
-use serde_json::{Value, json};
 
 use super::{
     Shell,
-    area::{AccountForm, Choice, DRAFT, FormKind, Overlay, ToastAction},
+    area::{AccountForm, AlertAction, Choice, DRAFT, FormKind, Overlay, ToastAction},
     prefs_kit::{self as kit, Look, Response},
 };
 
@@ -333,7 +332,7 @@ impl Shell {
                                                     kind: Response::Destructive,
                                                 },
                                             ],
-                                            data: json!({"key": k2}),
+                                            action: AlertAction::RemoveHost { key: k2.clone() },
                                         });
                                         cx.notify();
                                     })),
@@ -829,7 +828,7 @@ impl Shell {
                                     kind: Response::Destructive,
                                 },
                             ],
-                            data: Value::Null,
+                            action: AlertAction::Quit,
                         });
                     }
                     Ok(restart::QuitReply::Busy(_)) => {
@@ -926,9 +925,12 @@ impl Shell {
             self.network.read(|app| {
                 let r = app.hosts.remotes.get(&item.host)?;
                 r.mine().then_some(())?;
-                serde_json::to_value(r.chats.iter().find(|c| c.id == item.id)?).ok()?["path"]
-                    .as_str()
-                    .map(str::to_owned)
+                r.chats
+                    .iter()
+                    .find(|c| c.id == item.id)?
+                    .transcript
+                    .clone()
+                    .flatten()
             })
         });
         let chat = chat.filter(|p| std::path::Path::new(p).exists());
@@ -950,8 +952,7 @@ impl Shell {
                 .remotes
                 .get(&item.host)
                 .and_then(|r| r.chats.iter().find(|c| c.id == item.id))
-                .and_then(|s| serde_json::to_value(s).ok())
-                .is_some_and(|v| v["archived"].as_bool() == Some(true))
+                .is_some_and(|s| s.archived == Some(true))
         });
         (
             client_core::main_menu::read_only(&self.area.settings, &item.id) || archived,
@@ -1935,17 +1936,19 @@ impl Shell {
         if i >= self.area.overlays.len() {
             return;
         }
-        let Overlay::Alert { id, data, .. } = self.area.overlays.remove(i) else {
+        let Overlay::Alert { action, .. } = self.area.overlays.remove(i) else {
             return;
         };
         cx.notify();
-        match (id, answer) {
-            ("remove-account", "remove") => {
-                let (hk, remote, aid) = (
-                    data["host"].as_str().unwrap_or_default().to_owned(),
-                    data["remote"].as_str().unwrap_or_default().to_owned(),
-                    data["id"].as_str().unwrap_or_default().to_owned(),
-                );
+        match (action, answer) {
+            (
+                AlertAction::RemoveAccount {
+                    host: hk,
+                    remote,
+                    id: aid,
+                },
+                "remove",
+            ) => {
                 self.call_host::<_, client_core::wire::types::AccountsReply>(
                     &remote,
                     subs::remove_msg(&aid),
@@ -1964,12 +1967,10 @@ impl Shell {
                     },
                 );
             }
-            ("mesh-remove", "remove") => {
-                if let Some(key) = data["key"].as_str() {
-                    self.network.remove(key);
-                }
+            (AlertAction::RemoveHost { key }, "remove") => {
+                self.network.remove(&key);
             }
-            ("quit", "quit") => self.quit_all(true, cx),
+            (AlertAction::Quit, "quit") => self.quit_all(true, cx),
             _ => {}
         }
     }
@@ -2666,10 +2667,11 @@ impl Shell {
                             .chats
                             .iter()
                             .find(|c| c.id == id)?;
-                        let v = serde_json::to_value(s).ok()?;
-                        v["bot"]["name"]
-                            .as_str()
-                            .or(v["title"].as_str())
+                        s.bot
+                            .as_ref()
+                            .and_then(Option::as_ref)
+                            .map(|b| b.name.as_str())
+                            .or(s.title.as_ref().and_then(Option::as_deref))
                             .map(str::to_owned)
                     })
                     .unwrap_or_default();

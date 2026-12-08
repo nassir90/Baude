@@ -470,13 +470,7 @@ impl Sidebar {
                 .remotes
                 .values()
                 .flat_map(|remote| remote.inbox.iter())
-                .filter(|ask| {
-                    serde_json::to_value(&ask.status)
-                        .ok()
-                        .and_then(|s| s.as_str().map(str::to_owned))
-                        .as_deref()
-                        == Some("waiting")
-                })
+                .filter(|ask| ask.status == client_core::wire::types::InboxAskStatus::Waiting)
                 .count()
         });
         self.inbox_count.set_visible(asks > 0);

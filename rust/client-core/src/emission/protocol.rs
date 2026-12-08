@@ -2,6 +2,7 @@
 //! download, cookie, pointer event and watch frame (serde derive, no hand-built JSON).
 
 use serde::{Deserialize, Deserializer, Serialize, de};
+// Arbitrary JS REPL/DOM results from PAGE_JS and form_input values.
 use serde_json::Value;
 
 // ----------------------------------------------------------------------------------------------- serde helpers

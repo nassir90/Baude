@@ -212,6 +212,7 @@ fn keep(state: &mut State) {
 fn show_gallery(shell: &mut Shell, on: bool, folder: Option<String>, save: bool) {
     let state = &mut shell.side.files;
     if save {
+        // Free-form user preferences stored in settings.json.
         core::set_setting(core::GALLERY_KEY, serde_json::Value::Bool(on));
     }
     state.now.gallery = if on {

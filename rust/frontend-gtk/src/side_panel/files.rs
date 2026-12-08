@@ -700,6 +700,7 @@ impl View {
             self.0.toggling.set(false);
         }
         if save {
+            // Free-form user preferences stored in settings.json.
             core::set_setting(core::GALLERY_KEY, serde_json::Value::Bool(on));
         }
         let root = self.0.root.borrow().clone();

@@ -16,7 +16,8 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::ActiveTheme;
-use serde_json::{Value, json};
+// Free-form user/theme preferences stored in settings.json.
+use serde_json::Value;
 
 use super::{
     Shell,
@@ -211,7 +212,7 @@ impl Shell {
     ) -> AnyElement {
         let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).when(enabled, |s| {
             s.on_click(cx.listener(move |this, _, _, cx| {
-                this.save_setting(key, json!(!on));
+                this.save_setting(key, Value::Bool(!on));
                 cx.notify();
             }))
         });
@@ -235,7 +236,7 @@ impl Shell {
         id: &'static str,
         title: String,
         subtitle: Option<String>,
-        options: Vec<(String, Option<AnyElement>, bool, Value)>,
+        options: Vec<(String, Option<AnyElement>, bool, Option<String>)>,
         key: &'static str,
         extra: Vec<AnyElement>,
         enabled: bool,
@@ -288,7 +289,10 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.area.drop = None;
-                        this.save_setting(key, value.clone());
+                        this.save_setting(
+                            key,
+                            value.clone().map_or(Value::Null, Value::String),
+                        );
                         cx.notify();
                     }))
                     .into_any_element()
@@ -331,11 +335,11 @@ impl Shell {
     ) -> AnyElement {
         let (face, down, up) = kit::spin(id, value, look);
         let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(key, json!(prefs::step_scale(key, value, false)));
+            this.save_setting(key, Value::from(prefs::step_scale(key, value, false)));
             cx.notify();
         }));
         let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(key, json!(prefs::step_scale(key, value, true)));
+            this.save_setting(key, Value::from(prefs::step_scale(key, value, true)));
             cx.notify();
         }));
         kit::action_row(
@@ -402,7 +406,7 @@ impl Shell {
                 note,
                 fonts
                     .iter()
-                    .map(|f| (f.clone(), None, *f == font, json!(f)))
+                    .map(|f| (f.clone(), None, *f == font, Some(f.clone())))
                     .collect(),
                 "code_font",
                 restart.into_iter().collect(),
@@ -418,7 +422,7 @@ impl Shell {
             "System".to_owned(),
             Some(dot(system)),
             picked.is_none(),
-            Value::Null,
+            None,
         )];
         for name in prefs::ACCENTS {
             let colour = accent_hsla(Some(name)).unwrap_or(system);
@@ -426,7 +430,7 @@ impl Shell {
                 prefs::accent_label(name),
                 Some(dot(colour)),
                 picked.as_deref() == Some(name),
-                json!(name),
+                Some(name.to_owned()),
             ));
         }
         rows.push(self.drop_row(
@@ -455,7 +459,7 @@ impl Shell {
                             prefs::theme_label(n),
                             None,
                             *n == theme,
-                            if n.is_empty() { Value::Null } else { json!(n) },
+                            (!n.is_empty()).then(|| n.clone()),
                         )
                     })
                     .collect(),
@@ -595,7 +599,7 @@ impl Shell {
         let picked = meta_settings::entry(&value, &offered).cloned();
         let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
         let mut rows = vec![];
-        let model_options: Vec<(String, Option<AnyElement>, bool, Value)> = listed
+        let model_options: Vec<(String, Option<AnyElement>, bool, String)> = listed
             .iter()
             .map(|m| {
                 let icon = client_core::models::icon(&m.value, &m.label).map(|i| {
@@ -607,7 +611,7 @@ impl Shell {
                     meta_settings::ellipsize(&m.label, 40),
                     icon,
                     picked.as_ref().is_some_and(|p| p.value == m.value),
-                    json!(m.value),
+                    m.value.clone(),
                 )
             })
             .collect();
@@ -648,7 +652,7 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.area.drop = None;
-                        this.save_setting("meta_model", value.clone());
+                        this.save_setting("meta_model", Value::String(value.clone()));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -683,7 +687,7 @@ impl Shell {
         );
         if let Some((hosts, pid)) = meta_settings::providers(&s, &offered) {
             let count: usize = hosts.iter().map(|(_, l)| l.len()).sum();
-            let options: Vec<(String, Option<AnyElement>, bool, Value)> = hosts
+            let options: Vec<(String, Option<AnyElement>, bool, Option<String>)> = hosts
                 .iter()
                 .flat_map(|(host, list)| {
                     list.iter().map(move |(id, name)| {
@@ -691,9 +695,7 @@ impl Shell {
                     })
                 })
                 .map(|(label, id)| {
-                    let to = meta_settings::provider_model(&s, &offered, &id)
-                        .map(Value::String)
-                        .unwrap_or(Value::Null);
+                    let to = meta_settings::provider_model(&s, &offered, &id);
                     (label, None, id == pid, to)
                 })
                 .collect();
@@ -715,14 +717,14 @@ impl Shell {
             say("meta_settings.effort_default", &[]),
             None,
             effort.is_none(),
-            Value::Null,
+            None,
         )];
         options.extend(efforts.iter().map(|l| {
             (
                 meta_settings::effort_label(l),
                 None,
                 effort.as_deref() == Some(l),
-                json!(l),
+                Some((*l).to_owned()),
             )
         }));
         rows.push(self.drop_row(

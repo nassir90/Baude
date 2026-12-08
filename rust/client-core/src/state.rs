@@ -23,6 +23,7 @@ use notify::{RecommendedWatcher, RecursiveMode};
 #[cfg(not(target_arch = "wasm32"))]
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use serde::{Deserialize, Serialize};
+// Free-form settings.json preferences and Transcript.live raw Claude stream-json frames.
 use serde_json::{Map, Value};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;

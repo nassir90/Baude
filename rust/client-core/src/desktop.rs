@@ -9,7 +9,7 @@ use std::{
 use crate::{
     copy::say,
     state::{AppState, HostItem, ViewState},
-    wire::types::Session,
+    wire::types::{HealthItem, HealthItemKind, Session},
 };
 
 /// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: Bots first with no heading, Claude
@@ -155,6 +155,23 @@ pub fn chat_title(chat: &Session) -> String {
         .or(chat.title.as_ref().and_then(Option::as_deref))
         .filter(|title| !title.trim().is_empty())
         .map_or_else(|| say("sidebar.new_session", &[]), str::to_owned)
+}
+
+/// One line describing a host's health item, using schema/copy/health.json.
+pub fn health_item_label(item: &HealthItem) -> String {
+    match item.kind {
+        HealthItemKind::Memory => say("health.memory_pressure", &[]),
+        HealthItemKind::Disk => say("health.disk_pressure", &[]),
+        HealthItemKind::Oom => {
+            let time = item
+                .at
+                .as_ref()
+                .and_then(|n| n.as_ref()?.as_f64())
+                .map(crate::when::clock_time)
+                .unwrap_or_default();
+            say("health.oom", &[("time", time.into())])
+        }
+    }
 }
 
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
@@ -454,11 +471,12 @@ impl crate::connection::Client {
     ) -> Result<Option<Vec<u8>>, crate::connection::Error> {
         use base64::Engine;
         let reply = self
-            .call::<_, baude_wire::types::BotPictureReply>(&serde_json::from_value::<
-                baude_wire::types::BotPicture,
-            >(
-                serde_json::json!({"op": "bot_picture", "session": session}),
-            )?)
+            .call::<_, baude_wire::types::BotPictureReply>(&baude_wire::types::BotPicture {
+                op: baude_wire::types::BotPictureOp::Value,
+                req: None,
+                trace: None,
+                session: session.to_owned(),
+            })
             .await?;
         Ok(reply
             .picture

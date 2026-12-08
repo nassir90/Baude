@@ -17,6 +17,7 @@ use baude_wire::{
 };
 use regex::Regex;
 use serde::Deserialize;
+// Raw Claude stream-json frames, tool_use.input, and Subagents.have [size, mtime] wire tuples.
 use serde_json::Value;
 
 use super::{

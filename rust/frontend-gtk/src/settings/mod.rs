@@ -23,7 +23,8 @@ use client_core::{
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use serde_json::{Value, json};
+// Free-form user/theme preferences stored in settings.json.
+use serde_json::Value;
 
 use crate::app::Shell;
 
@@ -150,7 +151,7 @@ fn switch_row(
         if !quiet.get()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, key, json!(row.is_active()));
+            save(&shell, key, Value::Bool(row.is_active()));
         }
     });
     let shown = row.downgrade();
@@ -180,7 +181,7 @@ fn size_row(
         if !quiet.get()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, key, json!(prefs::scale_value(key, row.value())));
+            save(&shell, key, Value::from(prefs::scale_value(key, row.value())));
         }
     });
     let shown = row.downgrade();
@@ -309,7 +310,7 @@ fn code_font_row(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Co
             && let Some(shell) = weak.upgrade()
             && let Some(font) = list.get(row.selected() as usize)
         {
-            save(&shell, "code_font", json!(font));
+            save(&shell, "code_font", Value::String(font.clone()));
         }
     });
     let shown = row.downgrade();
@@ -396,7 +397,7 @@ fn accent_row(shell: &Rc<Shell>) -> adw::ComboRow {
         }
         let Some(shell) = weak.upgrade() else { return };
         let name = prefs::ACCENTS.get((row.selected() as usize).wrapping_sub(1));
-        save(&shell, "accent", name.map_or(Value::Null, |n| json!(n)));
+        save(&shell, "accent", name.map_or(Value::Null, |n| Value::String((*n).to_owned())));
     });
     let shown = row.downgrade();
     follow(shell, &row, syncing, move |settings| {
@@ -478,7 +479,7 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
             if name.is_empty() {
                 Value::Null
             } else {
-                json!(name)
+                Value::String(name)
             },
         );
     });
@@ -548,7 +549,7 @@ fn auto_restart_row(shell: &Rc<Shell>) -> adw::SwitchRow {
             && row.is_sensitive()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, "auto_update", json!(row.is_active()));
+            save(&shell, "auto_update", Value::Bool(row.is_active()));
         }
     });
     let shown = row.downgrade();
@@ -655,7 +656,7 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
             if !quiet.get()
                 && let Some(shell) = weak.upgrade()
             {
-                save(&shell, key, json!(row.is_active()));
+                save(&shell, key, Value::Bool(row.is_active()));
             }
         });
     }
@@ -838,7 +839,7 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
                     pop.popdown();
                 }
                 if let Some(shell) = weak.upgrade() {
-                    save(&shell, "meta_model", json!(value));
+                    save(&shell, "meta_model", Value::String(value.clone()));
                 }
             });
             row.add_controller(click);
@@ -902,7 +903,7 @@ fn provider_menu(
                     .network
                     .read(|app| meta_settings::models(&settings, app));
                 if let Some(value) = meta_settings::provider_model(&settings, &offered, &pid) {
-                    save(&shell, "meta_model", json!(value));
+                    save(&shell, "meta_model", Value::String(value));
                 }
             });
             content.append(&button);

@@ -21,11 +21,10 @@ use gpui::{
     px,
 };
 use gpui_component::input::Input;
-use serde_json::json;
 
 use super::{
     Shell,
-    area::{AccessHost, DepsHost, Overlay},
+    area::{AccessHost, AlertAction, DepsHost, Overlay},
     prefs_kit::{self as kit, Look},
 };
 
@@ -543,7 +542,11 @@ impl Shell {
                             kind: kit::Response::Destructive,
                         },
                     ],
-                    data: json!({"host": host.key, "remote": host.remote, "id": card.account_id()}),
+                    action: AlertAction::RemoveAccount {
+                        host: host.key,
+                        remote: host.remote,
+                        id: card.account_id().to_owned(),
+                    },
                 });
                 cx.notify();
             }

@@ -8,6 +8,7 @@
 
 use baude_wire::types::{Start, StartOp, Started};
 use serde::{Deserialize, Serialize};
+// Raw Claude stream-json frames held in Transcript.live.
 use serde_json::Value;
 
 use super::rows::Mark;

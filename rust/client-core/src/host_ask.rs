@@ -7,7 +7,6 @@ use baude_wire::{
     Message,
     types::{BrowserOpen, BrowserOpenOp, Error as WireError, Themes, ThemesOp},
 };
-use serde_json::{Value, json};
 use tokio::time;
 
 use crate::{
@@ -74,61 +73,4 @@ pub fn browser_open_msg() -> BrowserOpen {
         req: None,
         trace: None,
     }
-}
-
-// Transitional untyped helpers kept only while Area 4 settings pages migrate; deleted once unused.
-pub async fn ask(client: Option<Client>, msg: Value) -> Value {
-    let Some(client) = client else {
-        return error(say("host_status.no_answer", &[]));
-    };
-    let op = msg.get("op").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let answer = time::timeout(ASK_TIMEOUT, async {
-        let mut replies = client.request(msg).await.ok()?;
-        loop {
-            let reply = replies.recv().await.ok()?;
-            // (a sign-in's lines and states come first on the same request: callers that want them use stream)
-            let progress = reply.get("line").is_some() || reply.get("login").is_some();
-            if reply.get("op").and_then(Value::as_str) == Some(op.as_str())
-                && progress
-                && reply.get("accounts").is_none()
-            {
-                continue;
-            }
-            return Some(reply);
-        }
-    })
-    .await;
-    match answer {
-        Ok(Some(reply)) if reply.get("op").and_then(Value::as_str) == Some(op.as_str()) => reply,
-        Ok(Some(reply)) => error(said(&reply)),
-        Ok(None) => error(say("host_status.connection_dropped", &[])),
-        Err(_) => error(say("host_status.no_answer", &[])),
-    }
-}
-
-/// What a refusal says (wire.said): its error, else its message, else its op.
-pub fn said(reply: &Value) -> String {
-    for key in ["error", "message", "reason"] {
-        if let Some(text) = reply
-            .get(key)
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-        {
-            return text.to_owned();
-        }
-    }
-    reply
-        .get("op")
-        .and_then(Value::as_str)
-        .unwrap_or("unexpected host reply")
-        .to_owned()
-}
-
-pub fn error(why: String) -> Value {
-    json!({ "error": why })
-}
-
-/// An answer's error, if it is one.
-pub fn failed(reply: &Value) -> Option<&str> {
-    reply.get("error").and_then(Value::as_str)
 }

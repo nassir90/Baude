@@ -49,7 +49,7 @@ fn send_tip() -> String {
     say("side_questions.ask_tip", &[("key", key.into())])
 }
 
-/// What a side question's session has sent this connection so far.
+/// What a side question's session has sent this connection so far (raw agent stream-json frames from `Transcript.live`).
 fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
     let Some(session) = &q.session else {
         return Vec::new();

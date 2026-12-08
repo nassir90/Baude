@@ -13,6 +13,7 @@ use baude_wire::types::{
     Catalogue, CatalogueOp, CatalogueReply, Databases, DatabasesOp, DatabasesReply, DatabasesWhat,
 };
 use serde::Deserialize;
+// Signal schema-open `item` map decoded into RawCatalogueItem.
 use serde_json::Value;
 
 use super::{

@@ -21,6 +21,7 @@ use baude_wire::{
     },
 };
 use serde::Deserialize;
+// BrowserCall schema-open `call` and `result` JSON maps.
 use serde_json::Value;
 use tokio::{
     runtime::Handle,

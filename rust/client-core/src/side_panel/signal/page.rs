@@ -3,6 +3,7 @@
 //! here, drawn by both frontends. Rich lines are Pango markup (<b>, <tt>, <a href>, <span alpha>), which gtk-rs draws
 //! as it is and GPUI reads with runs().
 
+// Raw Claude stream-json frames held in Transcript.live.
 use serde_json::Value;
 
 use super::{

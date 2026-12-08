@@ -21,7 +21,6 @@ use baude_wire::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -195,11 +194,6 @@ impl Frame {
     /// Raw JSON line text as received on the wire.
     pub fn raw(&self) -> &str {
         &self.raw
-    }
-
-    // Transitional bridge for callers still migrating from untyped Replies; deleted once none remain.
-    pub(crate) fn into_value(self) -> Result<Value, Error> {
-        serde_json::from_str(&self.raw).map_err(Error::Json)
     }
 }
 
@@ -644,36 +638,6 @@ impl Client {
     async fn send_line(&self, line: String) -> Result<(), Error> {
         self.outgoing.send(line).await.map_err(|_| Error::Closed)
     }
-
-    // Transitional untyped helpers kept only while remaining callers migrate; deleted once unused.
-    pub async fn notify(&self, message: Value) -> Result<(), Error> {
-        if message.get("op").and_then(Value::as_str).is_none() {
-            return Err(Error::Protocol("a request needs an operation".into()));
-        }
-        self.send_line(message.to_string()).await
-    }
-
-    pub async fn request(&self, mut message: Value) -> Result<Replies, Error> {
-        let Some(obj) = message.as_object_mut() else {
-            return Err(Error::Protocol("a request must be a JSON object".into()));
-        };
-        if obj.get("op").and_then(Value::as_str).is_none() {
-            return Err(Error::Protocol("a request needs an operation".into()));
-        }
-        let id = self.sequence.fetch_add(1, Ordering::Relaxed);
-        obj.insert("req".into(), json!(id));
-        let (tx, rx) = mpsc::channel(QUEUE_SIZE);
-        self.pending.lock().unwrap().insert(id, tx);
-        let replies = Replies {
-            inner: FrameReplies {
-                id,
-                pending: Arc::clone(&self.pending),
-                rx,
-            },
-        };
-        self.send_line(message.to_string()).await?;
-        Ok(replies)
-    }
 }
 
 /// Drop this when the last expected reply arrives or the caller cancels.
@@ -702,20 +666,5 @@ impl FrameReplies {
 impl Drop for FrameReplies {
     fn drop(&mut self) {
         self.pending.lock().unwrap().remove(&self.id);
-    }
-}
-
-/// Transitional untyped reply stream; deleted once every caller uses `FrameReplies` / `call`.
-pub struct Replies {
-    inner: FrameReplies,
-}
-
-impl Replies {
-    pub fn id(&self) -> i64 {
-        self.inner.id()
-    }
-
-    pub async fn recv(&mut self) -> Result<Value, Error> {
-        self.inner.recv().await?.into_value()
     }
 }

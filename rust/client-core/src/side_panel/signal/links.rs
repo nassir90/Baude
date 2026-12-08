@@ -100,7 +100,7 @@ pub fn link_in(
     if names::cloud_provider(&key) {
         return None;
     }
-    if backticked && regex::Regex::new(r"^#\d+$").unwrap().is_match(&key) {
+    if backticked && (*ISSUE_REF).is_match(&key) {
         return None;
     }
     let exact = state.refs.get(&key).is_some_and(|r| {
@@ -238,7 +238,7 @@ pub fn links(state: &State, md: &str) -> Vec<Link> {
             } else {
                 let skip = skipped(&part);
                 let mut taken: Vec<(usize, usize)> = Vec::new();
-                let tool = regex::Regex::new(r"\b([A-Z][A-Za-z]+|mcp__[\w-]+) tool\b").unwrap();
+                let tool = &*TOOL_WORD;
                 let mut found: Vec<(usize, usize, String)> = tool
                     .find_iter(&part)
                     .map(|m| (m.start(), m.end(), m.as_str().to_owned()))
@@ -316,7 +316,7 @@ fn word_edges(text: &str, s: usize, e: usize) -> bool {
 
 /// Where a markdown link or a web address is, in a stretch of prose: left alone.
 fn skipped(text: &str) -> Vec<(usize, usize)> {
-    let re = regex::Regex::new(r"\[[^\]]*\]\([^)\s]*\)|(?:https?|file)://\S+").unwrap();
+    let re = &*LINK_OR_URL;
     re.find_iter(text).map(|m| (m.start(), m.end())).collect()
 }
 
@@ -395,3 +395,14 @@ mod tests {
         assert_eq!(decode("https://x"), None);
     }
 }
+
+static ISSUE_REF: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r"^#\d+$").unwrap());
+
+static TOOL_WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\b([A-Z][A-Za-z]+|mcp__[\w-]+) tool\b").unwrap()
+});
+
+static LINK_OR_URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\[[^\]]*\]\([^)\s]*\)|(?:https?|file)://\S+").unwrap()
+});

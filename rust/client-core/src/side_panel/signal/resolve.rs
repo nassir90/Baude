@@ -110,8 +110,19 @@ impl Repo {
         self.files.as_ref().unwrap()
     }
 
-    /// git grep over the folder's files: [(path, line, text)] (lookup._grep).
+    /// git grep over the folder's files: [(path, line, text)] (lookup._grep). Outside a git checkout, never the home
+    /// folder or / (every file under them read); its lines read as they come and the search stopped at limit, or
+    /// after GREP_MOST, so a big folder neither holds the caller nor fills memory.
     pub fn grep(&self, args: &[&str], paths: &[&str], limit: usize) -> Vec<(String, i64, String)> {
+        use std::io::BufRead;
+        const GREP_MOST: std::time::Duration = std::time::Duration::from_secs(5);
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        if self.top.is_none()
+            && (home.as_deref() == Some(Path::new(&self.root))
+                || Path::new(&self.root) == Path::new("/"))
+        {
+            return Vec::new();
+        }
         let mut cmd = git();
         cmd.arg("-C").arg(&self.root).args(["grep", "-n", "-I"]);
         if self.top.is_some() {
@@ -131,19 +142,32 @@ impl Repo {
             ":(exclude)*.min.js",
             ":(exclude).baude",
         ]);
-        let Ok(out) = cmd.output() else {
+        let Ok(mut child) = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
             return Vec::new();
         };
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .take(limit)
-            .filter_map(|line| {
+        let started = std::time::Instant::now();
+        let mut out = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
                 let mut parts = line.splitn(3, ':');
-                let path = parts.next()?;
-                let n = parts.next()?.parse().ok()?;
-                Some((path.to_owned(), n, parts.next().unwrap_or("").to_owned()))
-            })
-            .collect()
+                if let (Some(path), Some(Ok(n))) = (parts.next(), parts.next().map(str::parse)) {
+                    out.push((path.to_owned(), n, parts.next().unwrap_or("").to_owned()));
+                }
+                if out.len() >= limit || started.elapsed() > GREP_MOST {
+                    break;
+                }
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        out
     }
 
     fn text(&self, path: &str) -> String {

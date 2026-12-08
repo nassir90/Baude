@@ -53,7 +53,11 @@ thread_local! {
 
 /// A window of one inside under its bar: frame (its .baude-frame, the bar on it, inside set into it) put in the
 /// overlay a theme's scene goes under, which is returned for the window's content.
-pub fn window(win: &impl IsA<gtk::Window>, frame: &impl IsA<gtk::Widget>, inside: &impl IsA<gtk::Widget>) -> gtk::Overlay {
+pub fn window(
+    win: &impl IsA<gtk::Window>,
+    frame: &impl IsA<gtk::Widget>,
+    inside: &impl IsA<gtk::Widget>,
+) -> gtk::Overlay {
     inside.add_css_class("over-scene");
     hook(win, frame, inside.upcast_ref(), None)
 }
@@ -69,7 +73,12 @@ pub fn window_on_glass(
     hook(win, frame, stage.upcast_ref(), Some(Box::new(glass)))
 }
 
-fn hook(win: &impl IsA<gtk::Window>, frame: &impl IsA<gtk::Widget>, inside: &gtk::Widget, glass: Option<Glass>) -> gtk::Overlay {
+fn hook(
+    win: &impl IsA<gtk::Window>,
+    frame: &impl IsA<gtk::Widget>,
+    inside: &gtk::Widget,
+    glass: Option<Glass>,
+) -> gtk::Overlay {
     let host = gtk::Overlay::new();
     host.set_child(Some(frame));
     let hooked = Rc::new(RefCell::new(Hooked {
@@ -83,7 +92,8 @@ fn hook(win: &impl IsA<gtk::Window>, frame: &impl IsA<gtk::Widget>, inside: &gtk
         attach(&hooked, &path);
     }
     let weak = Rc::downgrade(&hooked);
-    win.upcast_ref::<gtk::Window>().connect_destroy(move |_| forget(&weak));
+    win.upcast_ref::<gtk::Window>()
+        .connect_destroy(move |_| forget(&weak));
     HOOKED.with(|h| h.borrow_mut().push(hooked));
     host
 }
@@ -110,7 +120,11 @@ pub fn apply(path: Option<&Path>) {
 }
 
 fn load(path: &Path) -> Option<baude_theme::Theme> {
-    let theme = if path.is_dir() { baude_theme::Theme::load_directory(path, VERSION) } else { baude_theme::Theme::load(path, VERSION) };
+    let theme = if path.is_dir() {
+        baude_theme::Theme::load_directory(path, VERSION)
+    } else {
+        baude_theme::Theme::load(path, VERSION)
+    };
     theme.ok()
 }
 
@@ -119,7 +133,12 @@ fn has_scene(path: &Path) -> bool {
 }
 
 fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
-    let (Some(win), Some(host)) = (hooked.borrow().win.upgrade(), hooked.borrow().host.upgrade()) else { return };
+    let (Some(win), Some(host)) = (
+        hooked.borrow().win.upgrade(),
+        hooked.borrow().host.upgrade(),
+    ) else {
+        return;
+    };
     let picture = gtk::Picture::new();
     picture.set_content_fit(gtk::ContentFit::Fill);
     picture.set_can_target(false);
@@ -131,10 +150,15 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
     let (views, wanted) = mpsc::channel();
     let (frames_tx, frames) = mpsc::channel::<Result<image::RgbaImage, String>>();
     let path = path.to_path_buf();
-    std::thread::Builder::new().name("scene".into()).spawn(move || run(&path, wanted, frames_tx)).ok();
+    std::thread::Builder::new()
+        .name("scene".into())
+        .spawn(move || run(&path, wanted, frames_tx))
+        .ok();
     let weak = Rc::downgrade(hooked);
     let tick = glib::timeout_add_local(FRAME, move || {
-        let Some(hooked) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let Some(hooked) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
         follow(&hooked);
         let mut last = None;
         loop {
@@ -155,35 +179,70 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
         if let (Some(frame), Some(b)) = (last, hooked.borrow().backdrop.as_ref()) {
             let (w, h) = frame.dimensions();
             let bytes = glib::Bytes::from_owned(frame.into_raw());
-            let texture = gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4);
+            let texture = gdk::MemoryTexture::new(
+                w as i32,
+                h as i32,
+                gdk::MemoryFormat::R8g8b8a8,
+                &bytes,
+                w as usize * 4,
+            );
             b.picture.set_paintable(Some(&texture));
         }
         glib::ControlFlow::Continue
     });
-    hooked.borrow_mut().backdrop = Some(Backdrop { picture, views, tick: Some(tick) });
+    hooked.borrow_mut().backdrop = Some(Backdrop {
+        picture,
+        views,
+        tick: Some(tick),
+    });
     follow(hooked);
 }
 
 /// The size and the stage (the inside's area, where the shot's framed) sent to the scene's thread.
 fn follow(hooked: &Rc<RefCell<Hooked>>) {
     let h = hooked.borrow();
-    let (Some(b), Some(host)) = (h.backdrop.as_ref(), h.host.upgrade()) else { return };
+    let (Some(b), Some(host)) = (h.backdrop.as_ref(), h.host.upgrade()) else {
+        return;
+    };
     let (w, ht) = (host.width().max(1) as u32, host.height().max(1) as u32);
-    let rect = |r: gtk::graphene::Rect| Rect { x: r.x(), y: r.y(), width: r.width(), height: r.height() };
-    let stage = h.inside.upgrade().filter(WidgetExt::is_mapped).and_then(|inside| inside.compute_bounds(&host)).map(rect);
-    let (shot, panes) = h.glass.as_ref().map_or((Shot::Chat, Vec::new()), |glass| glass());
+    let rect = |r: gtk::graphene::Rect| Rect {
+        x: r.x(),
+        y: r.y(),
+        width: r.width(),
+        height: r.height(),
+    };
+    let stage = h
+        .inside
+        .upgrade()
+        .filter(WidgetExt::is_mapped)
+        .and_then(|inside| inside.compute_bounds(&host))
+        .map(rect);
+    let (shot, panes) = h
+        .glass
+        .as_ref()
+        .map_or((Shot::Chat, Vec::new()), |glass| glass());
     let frost = panes
         .iter()
         .filter(|p| p.is_mapped())
         .filter_map(|p| p.compute_bounds(&host))
-        .map(|r| Pane { rect: rect(r), radius: 0. })
+        .map(|r| Pane {
+            rect: rect(r),
+            radius: 0.,
+        })
         .collect();
-    let _ = b.views.send(View { size: (w, ht), stage, shot, frost });
+    let _ = b.views.send(View {
+        size: (w, ht),
+        stage,
+        shot,
+        frost,
+    });
 }
 
 fn detach(hooked: &Rc<RefCell<Hooked>>) {
     let mut h = hooked.borrow_mut();
-    let Some(mut b) = h.backdrop.take() else { return };
+    let Some(mut b) = h.backdrop.take() else {
+        return;
+    };
     if let Some(tick) = b.tick.take() {
         tick.remove();
     }
@@ -219,7 +278,12 @@ fn run(path: &Path, views: Receiver<View>, frames: Sender<Result<image::RgbaImag
         scene.set_stage(view.stage);
         scene.set_frost(view.frost.clone());
         let begun = Instant::now();
-        match scene.render(view.size.0, view.size.1, started.elapsed().as_secs_f64(), view.shot) {
+        match scene.render(
+            view.size.0,
+            view.size.1,
+            started.elapsed().as_secs_f64(),
+            view.shot,
+        ) {
             Ok(frame) => {
                 if frames.send(Ok(frame)).is_err() {
                     return;

@@ -78,5 +78,7 @@ impl Style {
 
 fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool) {
     let skin = crate::skin::css(theme);
-    provider.load_from_string(&(theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }) + "\n" + &skin));
+    provider.load_from_string(
+        &(theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }) + "\n" + &skin),
+    );
 }

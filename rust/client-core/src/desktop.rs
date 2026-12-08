@@ -205,11 +205,18 @@ pub fn sidebar_groups(
             .collect();
         chats.sort_by(|a, b| last_used(b).total_cmp(&last_used(a)));
         let listed: BTreeSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
+        let archived_ids: BTreeSet<&str> = chats
+            .iter()
+            .filter(|chat| chat.archived == Some(true))
+            .map(|chat| chat.id.as_str())
+            .collect();
+        // (an archived chat under a live one stands on its own, under Archived: not among the live one's children)
         let parent = |chat: &Session| -> Option<String> {
             chat.spawned_by
                 .as_ref()
                 .and_then(Option::as_deref)
                 .filter(|id| listed.contains(id))
+                .filter(|id| chat.archived != Some(true) || archived_ids.contains(id))
                 .map(str::to_owned)
         };
         let row = |chat: &Session, depth| SidebarRow {

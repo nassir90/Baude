@@ -73,11 +73,18 @@ pub fn inside(widget: &impl IsA<gtk::Widget>) {
 /// cache, as each app's themed_icon puts it: the window's icon from then on.
 pub fn app_icon(display: &gtk::gdk::Display, app_id: &str, svgs: &[(&str, &str)]) {
     use etcetera::BaseStrategy;
-    let Some(root) = etcetera::choose_base_strategy().ok().map(|b| b.cache_dir().join("baude").join("app-icons")) else {
+    let Some(root) = etcetera::choose_base_strategy()
+        .ok()
+        .map(|b| b.cache_dir().join("baude").join("app-icons"))
+    else {
         return;
     };
     for (size, svg) in svgs {
-        let path = root.join("hicolor").join(size).join("apps").join(format!("{app_id}.svg"));
+        let path = root
+            .join("hicolor")
+            .join(size)
+            .join("apps")
+            .join(format!("{app_id}.svg"));
         if std::fs::read_to_string(&path).ok().as_deref() != Some(*svg) {
             let _ = std::fs::create_dir_all(path.parent().expect("a folder"));
             let _ = std::fs::write(&path, svg);
@@ -96,7 +103,9 @@ pub fn baude_icons(display: &gtk::gdk::Display) {
         .and_then(|exe| Some(exe.parent()?.join("icons")));
     let icons = beside
         .filter(|folder| folder.join("baude").is_dir())
-        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons"));
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons")
+        });
     let theme = gtk::IconTheme::for_display(display);
     for folder in ["baude", "kube", "adwaita", "models"] {
         theme.add_search_path(icons.join(folder));

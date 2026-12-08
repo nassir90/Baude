@@ -313,11 +313,23 @@ impl Server {
                 match (msg.get("id"), msg.get("method").and_then(Value::as_str)) {
                     (Some(id), Some(method)) => {
                         // (its requests: configuration as the Python's settings say nothing, progress tokens made)
+                        // (pyright's analysis as Python's Signal set it: no type checking, open files only)
                         let result = if method == "workspace/configuration" {
                             json!(
                                 msg["params"]["items"]
                                     .as_array()
-                                    .map(|i| vec![Value::Null; i.len()])
+                                    .map(|items| items
+                                        .iter()
+                                        .map(|i| match i["section"].as_str() {
+                                            Some("python.analysis") => json!({"typeCheckingMode": "off",
+                                                "diagnosticMode": "openFilesOnly", "autoSearchPaths": true,
+                                                "useLibraryCodeForTypes": true}),
+                                            Some("python") => json!({"analysis": {"typeCheckingMode": "off",
+                                                "diagnosticMode": "openFilesOnly", "autoSearchPaths": true,
+                                                "useLibraryCodeForTypes": true}}),
+                                            _ => Value::Null,
+                                        })
+                                        .collect::<Vec<_>>())
                                     .unwrap_or_default()
                             )
                         } else {
@@ -623,13 +635,39 @@ fn col(text: &str, byte: usize) -> u32 {
 }
 
 impl Signal {
-    fn server(&self, lang: &'static str) -> Option<Arc<Server>> {
-        let key = (lang, self.root.clone());
+    /// Where a language server for path starts (_python, signal_place's scope): the nearest package of path's
+    /// within the chat's folder (a pyproject.toml, setup.py or setup.cfg; a package.json or tsconfig.json), else the
+    /// chat's folder only when it's a git checkout that isn't the home folder. None: no server at all, as one started
+    /// on a folder like the home folder indexes everything under it (gigabytes of memory and disk).
+    fn package_root(&self, lang: &str, path: &str) -> Option<String> {
+        let root = Path::new(&self.root);
+        let markers: &[&str] = if lang == "python" {
+            &["pyproject.toml", "setup.py", "setup.cfg"]
+        } else {
+            &["package.json", "tsconfig.json"]
+        };
+        let mut dir = root.join(path);
+        while dir.pop() && dir.starts_with(root) {
+            if markers.iter().any(|m| dir.join(m).is_file()) {
+                return Some(dir.display().to_string());
+            }
+            if dir == root {
+                break;
+            }
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        (root.join(".git").exists() && home.as_deref() != Some(root) && root != Path::new("/"))
+            .then(|| self.root.clone())
+    }
+
+    fn server(&self, lang: &'static str, path: &str) -> Option<Arc<Server>> {
+        let start_in = self.package_root(lang, path)?;
+        let key = (lang, start_in.clone());
         if let Some(s) = self.code.lock().unwrap().servers.get(&key) {
             return Some(s.clone());
         }
         let argv = commands().get(lang)?.clone();
-        let server = Arc::new(Server::start(&argv, &self.root)?);
+        let server = Arc::new(Server::start(&argv, &start_in)?);
         self.code
             .lock()
             .unwrap()
@@ -669,7 +707,7 @@ impl Signal {
                 continue;
             };
             let Some(i) = text.find(&name) else { continue };
-            let Some(server) = self.server(lang) else {
+            let Some(server) = self.server(lang, path) else {
                 continue;
             };
             self.update(|st| {
@@ -712,7 +750,7 @@ impl Signal {
             && parts.len() == 1
             && let Some((path, _, _)) = used.first()
             && let Some((lang, id)) = language(path)
-            && let Some(server) = self.server(lang)
+            && let Some(server) = self.server(lang, path)
         {
             let full = Path::new(&self.root).join(path);
             for (p, line) in server.workspace(&full, id, &name) {
@@ -815,7 +853,7 @@ impl Signal {
                 let Some((lang, id)) = language(&path) else {
                     break;
                 };
-                let Some(server) = self.server(lang) else {
+                let Some(server) = self.server(lang, &path) else {
                     break;
                 };
                 let full = Path::new(&self.root).join(&path);
@@ -853,7 +891,7 @@ impl Signal {
                 let Some((lang, id)) = language(&path) else {
                     break;
                 };
-                let Some(server) = self.server(lang) else {
+                let Some(server) = self.server(lang, &path) else {
                     break;
                 };
                 match server

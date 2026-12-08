@@ -11,13 +11,28 @@ pub const MORE_EXT: &str =
     "lock|txt|log|csv|png|jpe?g|gif|webp|pdf|xml|tpl|j2|mako|dockerfile|env|example|sample|bak";
 pub const KUBE_NAME: &str = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?";
 
-fn re(pattern: &str) -> Regex {
+fn compile(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a Signal pattern")
+}
+
+/// A pattern compiled once on this thread and kept: they're a fixed few, and compiling one each time a name was
+/// looked at took half the time a long chat took to draw.
+fn re(pattern: &str) -> std::rc::Rc<Regex> {
+    thread_local! {
+        static COMPILED: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Regex>>> =
+            std::cell::RefCell::default();
+    }
+    COMPILED.with(|c| {
+        c.borrow_mut()
+            .entry(pattern.to_owned())
+            .or_insert_with(|| std::rc::Rc::new(compile(pattern)))
+            .clone()
+    })
 }
 
 macro_rules! pattern {
     ($name:ident, $pat:expr) => {
-        static $name: LazyLock<Regex> = LazyLock::new(|| re(&$pat));
+        static $name: LazyLock<Regex> = LazyLock::new(|| compile(&$pat));
     };
 }
 
@@ -70,7 +85,7 @@ pub fn commit_range(t: &str) -> Option<(String, String)> {
 /// Whether a name looks like code: a call, a dotted name, snake_case, camelCase or a PascalCase compound (ref_symbolish).
 pub fn symbolish(t: &str) -> bool {
     static M: LazyLock<Regex> = LazyLock::new(|| {
-        re(r"^([A-Za-z_]\w*(?:\[\d*\*?\])?(?:\.[A-Za-z_]\w*(?:\[\d*\*?\])?)*)(\([^()]*\))?$")
+        compile(r"^([A-Za-z_]\w*(?:\[\d*\*?\])?(?:\.[A-Za-z_]\w*(?:\[\d*\*?\])?)*)(\([^()]*\))?$")
     });
     let Ok(Some(caps)) = M.captures(t) else {
         return false;
@@ -538,7 +553,8 @@ pub struct Candidate {
 
 /// What's said in fenced code blocks taken out (and returned, for their routes).
 fn without_blocks(text: &str) -> (String, Vec<String>) {
-    static BLOCKS: LazyLock<Regex> = LazyLock::new(|| re(r"(?ms)^\s*```.*?(?:^\s*```[^\n]*$|\z)"));
+    static BLOCKS: LazyLock<Regex> =
+        LazyLock::new(|| compile(r"(?ms)^\s*```.*?(?:^\s*```[^\n]*$|\z)"));
     let blocks = BLOCKS
         .find_iter(text)
         .flatten()

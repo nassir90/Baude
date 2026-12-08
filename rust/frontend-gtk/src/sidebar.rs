@@ -699,10 +699,13 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
         .size(px("gap.avatar"))
         .text(name)
         .show_initials(true)
-        .valign(gtk::Align::Center)
         .build();
+    // (the frame hugs the picture, so its shade sits on it: stretched to the row's height, it ringed it)
     let frame = gtk::Overlay::builder()
         .child(&avatar)
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Start)
+        .overflow(gtk::Overflow::Hidden)
         .css_classes(["picture-frame"])
         .build();
     let shade = gtk::Box::builder()

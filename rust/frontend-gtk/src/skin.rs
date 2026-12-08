@@ -15,13 +15,18 @@ use serde_json::Value;
 
 /// A skin's colour (#rrggbb, or #aarrggbb as the phone's are) as CSS's rgb()/rgba(), else fallback (themeskin.rgba).
 pub fn rgba(value: Option<&Value>, fallback: &str) -> String {
-    let Some(hex) = value.and_then(Value::as_str).and_then(|v| v.strip_prefix('#')) else {
+    let Some(hex) = value
+        .and_then(Value::as_str)
+        .and_then(|v| v.strip_prefix('#'))
+    else {
         return fallback.to_string();
     };
     let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
     match hex.len() {
         8 => match (byte(0), byte(2), byte(4), byte(6)) {
-            (Some(a), Some(r), Some(g), Some(b)) => format!("rgba({r},{g},{b},{:.3})", f64::from(a) / 255.0),
+            (Some(a), Some(r), Some(g), Some(b)) => {
+                format!("rgba({r},{g},{b},{:.3})", f64::from(a) / 255.0)
+            }
             _ => fallback.to_string(),
         },
         6 => match (byte(0), byte(2), byte(4)) {
@@ -52,12 +57,26 @@ fn get<'a>(v: Option<&'a Value>, key: &str) -> Option<&'a Value> {
 /// Where the package's files are unpacked for CSS to name (the cache's, a folder per theme).
 fn unpacked(theme: &Theme, path: &str) -> Option<PathBuf> {
     let bytes = theme.artwork()?.asset(path)?;
-    let safe: String = theme.name.chars().map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let safe: String = theme
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let file = etcetera::choose_base_strategy().ok().map(|b| {
         use etcetera::BaseStrategy;
-        b.cache_dir().join("baude").join("theme-art").join(safe).join(path)
+        b.cache_dir()
+            .join("baude")
+            .join("theme-art")
+            .join(safe)
+            .join(path)
     })?;
-    if std::fs::metadata(&file).map(|m| m.len() as usize) .ok() != Some(bytes.len()) {
+    if std::fs::metadata(&file).map(|m| m.len() as usize).ok() != Some(bytes.len()) {
         std::fs::create_dir_all(file.parent()?).ok()?;
         std::fs::write(&file, bytes).ok()?;
     }
@@ -65,7 +84,10 @@ fn unpacked(theme: &Theme, path: &str) -> Option<PathBuf> {
 }
 
 fn url(path: &Path) -> String {
-    format!("url(\"file://{}\")", path.display().to_string().replace('"', "\\\""))
+    format!(
+        "url(\"file://{}\")",
+        path.display().to_string().replace('"', "\\\"")
+    )
 }
 
 fn scaled(theme: &Theme, one: Option<&str>, two: Option<&str>) -> Option<String> {
@@ -78,13 +100,26 @@ fn scaled(theme: &Theme, one: Option<&str>, two: Option<&str>) -> Option<String>
 
 /// CSS putting sel on a skin's 3-slice art (themeskin.three_slice): its caps as they are, the middle repeated a whole
 /// number of times, its middle's opaque part under it; "" without the picture.
-fn three_slice(sel: &str, theme: &Theme, spec: &ThreeSlice, ink: Option<&Value>, selected: bool) -> String {
+fn three_slice(
+    sel: &str,
+    theme: &Theme,
+    spec: &ThreeSlice,
+    ink: Option<&Value>,
+    selected: bool,
+) -> String {
     let (art, art2, middle, middle2) = if selected {
-        (&spec.selected, &spec.selected2x, &spec.selected_middle, &spec.selected_middle2x)
+        (
+            &spec.selected,
+            &spec.selected2x,
+            &spec.selected_middle,
+            &spec.selected_middle2x,
+        )
     } else {
         (&spec.art, &spec.art2x, &spec.middle, &spec.middle2x)
     };
-    let Some(source) = scaled(theme, art.as_deref(), art2.as_deref()) else { return String::new() };
+    let Some(source) = scaled(theme, art.as_deref(), art2.as_deref()) else {
+        return String::new();
+    };
     let [left, right] = spec.slice;
     let [top, pr, bottom, pl] = spec.padding;
     let height = spec.height;
@@ -109,12 +144,20 @@ fn three_slice(sel: &str, theme: &Theme, spec: &ThreeSlice, ink: Option<&Value>,
 
 /// Emission's address bar and the tab strips on the skin's art (themeskin.chrome_css).
 fn chrome_css(theme: &Theme, artwork: &Artwork) -> String {
-    let Some(skin) = artwork.skin.as_ref() else { return String::new() };
+    let Some(skin) = artwork.skin.as_ref() else {
+        return String::new();
+    };
     let props = &skin.properties;
     let mut parts = Vec::new();
     if let Some(address) = &skin.address {
         let ink_v = get(props.get("address"), "ink");
-        let rule = three_slice("entry.skin-address, entry.skin-address:focus-within", theme, address, ink_v, false);
+        let rule = three_slice(
+            "entry.skin-address, entry.skin-address:focus-within",
+            theme,
+            address,
+            ink_v,
+            false,
+        );
         if !rule.is_empty() {
             let ink = rgba(ink_v, "currentColor");
             parts.push(format!(
@@ -126,7 +169,13 @@ fn chrome_css(theme: &Theme, artwork: &Artwork) -> String {
     }
     if let Some(tabs) = &skin.tabs {
         let tab = ".skin-tabs tabbar tab";
-        let rule = three_slice(&format!("{tab}, {tab}:hover"), theme, tabs, get(props.get("tabs"), "ink"), false);
+        let rule = three_slice(
+            &format!("{tab}, {tab}:hover"),
+            theme,
+            tabs,
+            get(props.get("tabs"), "ink"),
+            false,
+        );
         if !rule.is_empty() {
             parts.push(rule);
             if tabs.selected.is_some() {
@@ -170,12 +219,19 @@ pub fn give_fonts(artwork: &Artwork) {
     let map = pango::FontMap::from(pangocairo::FontMap::default());
     let mut added = false;
     for (path, font) in &artwork.fonts {
-        let name = format!("{:016x}-{}", seahash(&font.bytes), path.rsplit('/').next().unwrap_or("font"));
+        let name = format!(
+            "{:016x}-{}",
+            seahash(&font.bytes),
+            path.rsplit('/').next().unwrap_or("font")
+        );
         if !given.insert(name.clone()) {
             continue;
         }
         let file = dir.join(&name);
-        if !file.exists() && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, &font.bytes).is_err()) {
+        if !file.exists()
+            && (std::fs::create_dir_all(&dir).is_err()
+                || std::fs::write(&file, &font.bytes).is_err())
+        {
             continue;
         }
         added |= map.add_font_file(&file).is_ok();
@@ -187,7 +243,9 @@ pub fn give_fonts(artwork: &Artwork) {
 
 fn seahash(bytes: &[u8]) -> u64 {
     // FNV-1a: a name for a font's bytes, the same each run.
-    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    })
 }
 
 /// With a scene behind the window: the frame see-through, the inside on glass, the bar's words in the header's ink
@@ -207,7 +265,11 @@ fn scene_css(artwork: &Artwork) -> String {
         Some(t) => format!("font-family: \"{t}\"; font-weight: normal;"),
         None => "font-weight: bold;".into(),
     };
-    let (title_em, tab_em) = if title.is_some() { (1.5, 1.25) } else { (1.1, 1.0) };
+    let (title_em, tab_em) = if title.is_some() {
+        (1.5, 1.25)
+    } else {
+        (1.1, 1.0)
+    };
     let folder_em = if title.is_some() { 1.45 } else { 1.2 };
     format!(
         "
@@ -242,9 +304,15 @@ window.scene-on .over-scene .baude-inside, window.scene-on .baude-inside.over-sc
 
 /// The skin's CSS for a theme (empty: none, or Default).
 pub fn css(theme: &Theme) -> String {
-    let Some(artwork) = theme.artwork() else { return String::new() };
+    let Some(artwork) = theme.artwork() else {
+        return String::new();
+    };
     give_fonts(artwork);
-    [chrome_css(theme, artwork), scene_css(artwork)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n")
+    [chrome_css(theme, artwork), scene_css(artwork)]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -253,7 +321,10 @@ mod tests {
 
     #[test]
     fn skin_colours_are_androids() {
-        assert_eq!(rgba(Some(&Value::from("#73000000")), "x"), "rgba(0,0,0,0.451)");
+        assert_eq!(
+            rgba(Some(&Value::from("#73000000")), "x"),
+            "rgba(0,0,0,0.451)"
+        );
         assert_eq!(rgba(Some(&Value::from("#ffffff")), "x"), "rgb(255,255,255)");
         assert_eq!(rgba(None, "white"), "white");
     }

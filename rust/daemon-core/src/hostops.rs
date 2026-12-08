@@ -8,8 +8,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::{
-    server::{Host, Sender, deny, error, reply},
-    state::{expand, real, text},
+    server::{Host, Sender, deny, error, req_of},
+    state::{expand, from_json, real, text},
 };
 
 /// The ops answered here; the rest go on to sessions.
@@ -157,9 +157,30 @@ pub(crate) fn handle(
             ("signal_names", Ok(Request::SignalNames(asked))) => crate::hostfiles::signal_names(&host, &asked)
                 .map(|s| encode(wire::SignalNamesReply { req: asked.req.clone(), ..s })),
             ("list_dir" | "git" | "signal_names", Err(not)) => Err(Failure(not.to_string())),
-            ("kube", _) => crate::hostkube::answer(&host, &msg).map(|v| reply(&msg, "kube", v)),
-            ("docker", _) => crate::hostdocker::answer(&host, &msg).map(|v| reply(&msg, "docker", v)),
-            _ => crate::hostdb::answer(&host, &msg).map(|v| reply(&msg, "databases", v)),
+            ("kube", _) => crate::hostkube::answer(&host, &msg).map(|mut v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("op".into(), serde_json::json!("kube"));
+                }
+                let mut reply: wire::KubeReply = from_json(v);
+                reply.req = req_of(&msg);
+                encode(reply)
+            }),
+            ("docker", _) => crate::hostdocker::answer(&host, &msg).map(|mut v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("op".into(), serde_json::json!("docker"));
+                }
+                let mut reply: wire::DockerReply = from_json(v);
+                reply.req = req_of(&msg);
+                encode(reply)
+            }),
+            _ => crate::hostdb::answer(&host, &msg).map(|mut v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("op".into(), serde_json::json!("databases"));
+                }
+                let mut reply: wire::DatabasesReply = from_json(v);
+                reply.req = req_of(&msg);
+                encode(reply)
+            }),
         };
         let _ = tx.send(match answered {
             Ok(answer) => answer,

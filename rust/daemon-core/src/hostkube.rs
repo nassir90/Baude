@@ -1029,11 +1029,21 @@ impl Drop for Gone {
 }
 
 fn end(req: &Value, code: i64, extra: Option<(&str, Value)>) -> Value {
-    let mut m = json!({"op": "kube_end", "req": req, "code": code});
+    use baude_wire::types as wire;
+    let mut out = wire::KubeEnd {
+        req: serde_json::from_value(req.clone()).ok(),
+        code: Some(code.into()),
+        ..Default::default()
+    };
     if let Some((k, v)) = extra {
-        m[k] = v;
+        match k {
+            "said" => out.said = v.as_str().map(str::to_owned),
+            "fault" => out.fault = serde_json::from_value(v).ok(),
+            "removed" => out.removed = v.as_bool(),
+            _ => {}
+        }
     }
-    m
+    crate::state::encode(out)
 }
 
 fn key_error(k: &str) -> KErr {
@@ -1195,7 +1205,11 @@ fn log_lines(
             text = held.take().unwrap();
         }
         if !text.is_empty() {
-            let _ = tx.send(json!({"op": "kube_text", "req": req, "text": text}));
+            let _ = tx.send(crate::state::encode(baude_wire::types::KubeText {
+                req: serde_json::from_value(req.clone()).ok(),
+                text: Some(text),
+                ..Default::default()
+            }));
         }
         if finished {
             break;
@@ -1294,10 +1308,13 @@ fn watching(tx: &Sender, req: &Value, msg: &Value, gone: &Gone, proc: &Proc) -> 
         let columns = kd::kube_page_columns(&context, &page, &items);
         let mut ctx = state.lock().unwrap().ctx.clone();
         ctx.now = now();
-        let _ = tx.send(
-            json!({"op": "kube_rows", "req": req, "rows": rows(&page, &items, &ctx, &columns),
-            "metrics": metrics(&page, &ctx), "note": note}),
-        );
+        let _ = tx.send(crate::state::encode(baude_wire::types::KubeRows {
+            req: serde_json::from_value(req.clone()).ok(),
+            rows: serde_json::from_value(json!(rows(&page, &items, &ctx, &columns))).ok(),
+            metrics: Some(metrics(&page, &ctx).as_bool()),
+            note: Some(note.to_owned()),
+            ..Default::default()
+        }));
     };
     let mut args = vec![
         "--context".to_string(),
@@ -1453,12 +1470,14 @@ fn follow_contexts(tx: &Sender, req: &Value) {
         *c.0.lock().unwrap() = true;
         c.1.notify_all();
     });
-    let reply = |fields: Map<String, Value>| {
-        let mut m = json!({"op": "kube_contexts", "req": req});
-        m.as_object_mut().unwrap().extend(fields);
-        let _ = tx.send(m);
+    let send_contexts = |mut fields: Map<String, Value>| {
+        fields.insert("op".into(), json!("kube_contexts"));
+        let mut msg: baude_wire::types::KubeContexts =
+            crate::state::from_json(Value::Object(fields));
+        msg.req = serde_json::from_value(req.clone()).ok();
+        let _ = tx.send(crate::state::encode(msg));
     };
-    reply(contexts(None));
+    send_contexts(contexts(None));
     while !tx.is_closed() {
         let flag = changed.0.lock().unwrap();
         let (mut flag, _) = changed
@@ -1467,7 +1486,7 @@ fn follow_contexts(tx: &Sender, req: &Value) {
             .unwrap();
         if std::mem::take(&mut *flag) {
             drop(flag);
-            reply(contexts(None));
+            send_contexts(contexts(None));
         }
     }
     unwatch();
@@ -1498,7 +1517,11 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         "logs" => logs(tx, &req, msg),
         "watch" => watch(tx, &req, msg),
         _ => {
-            let _ = tx.send(json!({"op": "error", "req": req, "error": "kube_follow takes contexts, logs or watch"}));
+            let _ = tx.send(crate::state::encode(baude_wire::types::Error {
+                req: serde_json::from_value(req.clone()).ok(),
+                error: "kube_follow takes contexts, logs or watch".into(),
+                ..Default::default()
+            }));
             Ok(())
         }
     };

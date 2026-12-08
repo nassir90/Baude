@@ -624,18 +624,6 @@ impl Server {
     }
 }
 
-/// A reply as Python's `{"op": op, "req": req, **fields}` orders it.
-pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
-    let mut out = serde_json::Map::new();
-    out.insert("op".into(), json!(op));
-    out.insert("req".into(), message["req"].clone());
-    if let Value::Object(fields) = fields {
-        // (a field named op or req overwrites it where it is, as **fields does)
-        out.extend(fields);
-    }
-    Value::Object(out)
-}
-
 /// A part of Info a module still builds as JSON, as the wire's type: None, and said in the log, if it isn't one
 /// (BaudeInternal#618: each typed where it's made).
 fn retype<T: serde::de::DeserializeOwned>(what: &str, value: impl serde::Serialize) -> Option<T> {

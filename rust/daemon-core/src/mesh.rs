@@ -25,11 +25,11 @@ use tokio::{
 
 use crate::{
     server::{
-        Host, Origin, PING, Sender, Server, behind, error, mesh_commit, reply, send, serve_channel,
+        Host, Origin, PING, Sender, Server, behind, error, mesh_commit, req_of, send, serve_channel,
     },
     state::{
-        id, new_id, now, output, own_socket, read_json, shorten, text, timestamp, write_json,
-        write_strict,
+        encode, id, new_id, now, output, own_socket, read_json, shorten, text, timestamp,
+        write_json, write_strict,
     },
     wording::say,
 };
@@ -1001,7 +1001,11 @@ impl Mesh {
                 server.info_dirty = true;
                 Self::changed(&mut server);
             }
-            return reply(msg, "linking", json!({"where":msg["where"]}));
+            return encode(wire::Linking {
+                req: req_of(msg),
+                r#where: serde_json::from_value(msg["where"].clone()).ok(),
+                ..Default::default()
+            });
         }
 
         let member = id(&msg["id"]);
@@ -1099,12 +1103,23 @@ impl Mesh {
             Self::publish(&mut server);
             Self::changed(&mut server);
         }
-        let result = match op {
-            "activate" => "activated",
-            "deactivate" => "deactivated",
-            _ => "unlinked",
-        };
-        reply(msg, result, json!({"any":changed}))
+        match op {
+            "activate" => encode(wire::Activated {
+                req: req_of(msg),
+                any: Some(changed),
+                ..Default::default()
+            }),
+            "deactivate" => encode(wire::Deactivated {
+                req: req_of(msg),
+                any: Some(changed),
+                ..Default::default()
+            }),
+            _ => encode(wire::Unlinked {
+                req: req_of(msg),
+                any: Some(changed),
+                ..Default::default()
+            }),
+        }
     }
 
     pub async fn join<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, msg: Value)
@@ -1139,7 +1154,12 @@ impl Mesh {
         };
         match result {
             Ok(hello) => {
-                if send(&mut writer, &reply(&msg, "joined", json!({"host":hello}))).await {
+                let joined = encode(wire::Joined {
+                    req: req_of(&msg),
+                    host: serde_json::from_value(hello).ok(),
+                    ..Default::default()
+                });
+                if send(&mut writer, &joined).await {
                     Self::run_link(host, input, writer, peer.unwrap(), None, straight).await;
                 }
             }
@@ -2019,12 +2039,12 @@ impl Mesh {
         };
         match timeout(OPEN, rx.recv()).await {
             Ok(Some(frame)) if frame["op"] == "opened" => {
-                if send(
-                    &mut writer,
-                    &reply(&msg, "relayed", json!({"to":msg["to"]})),
-                )
-                .await
-                {
+                let relayed = encode(wire::Relayed {
+                    req: req_of(&msg),
+                    to: msg["to"].as_str().map(str::to_owned),
+                    ..Default::default()
+                });
+                if send(&mut writer, &relayed).await {
                     pump(&host, link, tunnel, input, writer, rx).await;
                     return;
                 }

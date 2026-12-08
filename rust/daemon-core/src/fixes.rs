@@ -13,11 +13,12 @@ use std::{
 };
 
 use base64::Engine as _;
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::{
-    server::{Host, error, reply},
-    state::{now, read_json, text, truthy, xdg},
+    server::{Host, error, req_of},
+    state::{encode, now, read_json, text, truthy, xdg},
     wording::say,
 };
 
@@ -950,19 +951,27 @@ fn fixes_do(w: &Where, what: &str, msg: &Value) -> Result<Value, String> {
     Ok(json!({}))
 }
 
-/// fixes: its reply's fields (an error for a request that couldn't be done).
-fn fixes_answer(w: &Where, msg: &Value) -> Value {
-    let what = msg["what"].clone();
-    let mut out = json!({"what": what});
-    match fixes_do(w, what.as_str().unwrap_or_default(), msg) {
-        Ok(fields) => {
-            for (k, v) in fields.as_object().into_iter().flatten() {
-                out[k] = v.clone();
+/// fixes: its reply (an error for a request that couldn't be done).
+fn fixes_answer(w: &Where, msg: &Value) -> wire::FixesReply {
+    let what = msg["what"].as_str().map(str::to_owned);
+    match fixes_do(w, what.as_deref().unwrap_or_default(), msg) {
+        Ok(mut fields) => {
+            if let Some(o) = fields.as_object_mut() {
+                o.insert("op".into(), json!("fixes"));
             }
+            let mut reply: wire::FixesReply =
+                serde_json::from_value(fields).unwrap_or_default();
+            reply.req = req_of(msg);
+            reply.what = what;
+            reply
         }
-        Err(e) => out["error"] = json!(e),
+        Err(e) => wire::FixesReply {
+            req: req_of(msg),
+            what,
+            error: Some(e),
+            ..Default::default()
+        },
     }
-    out
 }
 
 /// The fixes op, on a thread of its own as gh may take a while.
@@ -970,10 +979,8 @@ pub(crate) fn fixes(host: &Host, conn: u64, msg: &Value, checkout: &Path) {
     let w = Where::of(checkout);
     let (host, msg) = (host.clone(), msg.clone());
     tokio::task::spawn_blocking(move || {
-        let fields = fixes_answer(&w, &msg);
-        host.lock()
-            .unwrap()
-            .send(conn, reply(&msg, "fixes", fields));
+        let answer = encode(fixes_answer(&w, &msg));
+        host.lock().unwrap().send(conn, answer);
     });
 }
 
@@ -1483,10 +1490,21 @@ pub(crate) fn feedback(
     );
     tokio::task::spawn_blocking(move || {
         let (kind, fields) = feedback_run(&w, &dir, &me_name, &msg);
-        let answer = if kind == "error" {
-            error(&msg, fields["error"].as_str().unwrap_or_default())
-        } else {
-            reply(&msg, kind, fields)
+        let req = req_of(&msg);
+        let answer = match kind {
+            "feedback_target" => encode(wire::FeedbackTarget {
+                req,
+                repo: fields["repo"].as_str().map(str::to_owned),
+                ..Default::default()
+            }),
+            "feedback_filed" => encode(wire::FeedbackFiled {
+                req,
+                url: fields["url"].as_str().map(str::to_owned),
+                number: Some(fields["number"].as_i64().map(Into::into)),
+                repo: fields["repo"].as_str().map(str::to_owned),
+                ..Default::default()
+            }),
+            _ => error(&msg, fields["error"].as_str().unwrap_or_default()),
         };
         host.lock().unwrap().send(conn, answer);
     });

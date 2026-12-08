@@ -3,9 +3,13 @@
 //! Python's access.OPS has it, then answered at once or on a blocking task of its own (where Python's handler takes a
 //! thread: a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
-use crate::server::{Host, Sender, Server, deny, reply};
+use crate::{
+    server::{Host, Sender, Server, deny, req_of},
+    state::{encode, from_json},
+};
 
 /// The access rule op is checked for, as Python's access.OPS has it for these modules' ops.
 fn rule(msg: &Value) -> Option<&'static str> {
@@ -121,14 +125,15 @@ pub(crate) fn handle(
                 server.allowed(conn, "databases", None),
             );
             later(tx, msg, move |msg| {
-                let got = crate::catalogue::answer(
+                let mut got = crate::catalogue::answer(
                     &msg["cwd"],
                     crate::state::truthy(&msg["wait"]),
                     &folders,
                     kube,
                     dbs,
                 );
-                Ok(reply(msg, "catalogue", Value::Object(got)))
+                got.req = req_of(msg);
+                Ok(encode(got))
             });
             None
         }
@@ -169,16 +174,19 @@ pub(crate) fn handle(
             later(tx, msg, move |msg| {
                 let failed = |e: std::io::Error| crate::state::os_text(&e, None);
                 if msg["op"] == "telemetry_set" {
-                    let state = telemetry.set(msg).map_err(failed)?;
-                    Ok(reply(
-                        msg,
-                        "telemetry_set",
-                        serde_json::json!({"state": state}),
-                    ))
+                    let state: wire::TelemetryState = from_json(telemetry.set(msg).map_err(failed)?);
+                    Ok(encode(wire::TelemetrySetReply {
+                        req: req_of(msg),
+                        state,
+                        ..Default::default()
+                    }))
                 } else {
-                    let out =
+                    let mut out =
                         telemetry.read(msg, &host_id, || crate::providers::local_models(&chats));
-                    Ok(reply(msg, "telemetry_read", Value::Object(out)))
+                    out.insert("op".into(), json!("telemetry_read"));
+                    let mut reply: wire::TelemetryReadReply = from_json(Value::Object(out));
+                    reply.req = req_of(msg);
+                    Ok(encode(reply))
                 }
             });
             None

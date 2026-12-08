@@ -312,7 +312,7 @@ impl Server {
             telemetry: retype("telemetry", telemetry),
             front: retype("front", front),
             health: Some(self.health.state()),
-            usage_alerts: retype("usage_alerts", &self.usage_alerts.items),
+            usage_alerts: Some(self.usage_alerts.items.clone()),
             tool_names: retype("tool_names", crate::toolnames::table(&self.identity["mcp_servers"])),
         }
     }
@@ -937,7 +937,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Dispatch::Continue
             };
         }
-        Request::UsageAlertDismiss(_) => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        Request::UsageAlertDismiss(d) => Some(crate::usagealerts::dismiss(&mut server, d, req.clone())),
         Request::SearchChats(_) => crate::search::op(host, &server, conn, &msg),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);

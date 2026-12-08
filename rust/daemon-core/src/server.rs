@@ -579,6 +579,47 @@ pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
     Value::Object(out)
 }
 
+/// The capability a connection needs for a request, before it's taken (those of a chat's are its own module's: the
+/// chats' path, the Inbox's, notes' as they come).
+fn needs(request: &Request) -> Option<&'static str> {
+    use Request as R;
+    Some(match request {
+        R::Terminal(_) | R::TerminalIn(_) | R::TerminalResize(_) | R::TerminalClose(_) | R::Terminals(_) | R::Multiplex(_) => {
+            "shell"
+        }
+        R::EmissionWatch(w) if w.default == Some(true) => "browser_write",
+        R::EmissionWatch(_) | R::EmissionWatchSay(_) => "browser_read",
+        R::Emission(_) | R::EmissionServe(_) | R::EmissionAnswer(_) | R::BrowserOpen(_) => "browser_write",
+        R::Quit(_)
+        | R::Restart(_)
+        | R::Link(_)
+        | R::Unlink(_)
+        | R::Activate(_)
+        | R::Deactivate(_)
+        | R::UpdateNow(_)
+        | R::AccessSet(_)
+        | R::Feedback(_) => "access_write",
+        R::Start(_) => "spawn",
+        R::ReadFile(_) => "manage_read",
+        R::Access(_) | R::UsageAlertDismiss(_) => "access_read",
+        R::Notes(n) if n.action.as_deref() == Some("write") => "manage_write",
+        R::Notes(_) | R::Edits(_) => "manage_read",
+        R::EditPropose(_) | R::EditRevise(_) | R::EditWithdraw(_) | R::EditDecide(_) | R::EditAdopt(_) => "manage_write",
+        R::Deciders(d)
+            if matches!(
+                d.what,
+                Some(wire::DecidersWhat::Add | wire::DecidersWhat::Remove | wire::DecidersWhat::Test)
+            ) =>
+        {
+            "access_write"
+        }
+        R::Deciders(_) | R::Decide(_) => "providers",
+        R::Fixes(f) if matches!(f.what, Some(wire::FixesWhat::List | wire::FixesWhat::Shot)) => "access_read",
+        R::Fixes(_) => "access_write",
+        _ => return None,
+    })
+}
+
 /// What a host answers a line that isn't a request it knows.
 fn not_a_request(message: &Value, not: &NotARequest) -> Value {
     let (error, code) = match not {
@@ -764,32 +805,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     }
     let op = msg["op"].as_str().unwrap().to_owned();
     let op = op.as_str();
-    let cap = match op {
-        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals"
-        | "multiplex" => Some("shell"),
-        "emission_watch" if msg["default"] == true => Some("browser_write"),
-        "emission_watch" | "emission_watch_say" => Some("browser_read"),
-        "emission" | "emission_serve" | "emission_answer" | "browser_open" => Some("browser_write"),
-        "quit" | "restart" | "link" | "unlink" | "activate" | "deactivate" | "update"
-        | "access_set" => Some("access_write"),
-        "start" => Some("spawn"),
-        "read_file" => Some("manage_read"),
-        "access" | "usage_alert_dismiss" => Some("access_read"),
-        // (the Inbox's, notes', feedback's and deciders' ops, chatless: checked as they come, as Python's are)
-        "notes" if msg["action"] == "write" => Some("manage_write"),
-        "notes" | "edits" => Some("manage_read"),
-        "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => {
-            Some("manage_write")
-        }
-        "feedback" => Some("access_write"),
-        "deciders" if matches!(msg["what"].as_str(), Some("add" | "remove" | "test")) => {
-            Some("access_write")
-        }
-        "deciders" | "decide" => Some("providers"),
-        "fixes" if matches!(msg["what"].as_str(), Some("list" | "shot")) => Some("access_read"),
-        "fixes" => Some("access_write"),
-        _ => None,
-    };
+    let cap = needs(&request);
     if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
         server.send(conn, deny(&msg, cap));
         return Dispatch::Continue;
@@ -801,34 +817,29 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         }
         return Dispatch::Continue;
     }
-    let result = match op {
-        "join" | "relay" => {
+    let req = Some(request.req().cloned());
+    let result = match &request {
+        Request::Join(_) | Request::Relay(_) => {
+            let join = matches!(request, Request::Join(_));
             let tunneled = server.connections[&conn].origin.is_some();
-            if tunneled && op == "join" {
+            if tunneled && join {
                 Some(error(&msg, "no host given"))
             } else {
                 server.remove_connection(conn, false);
-                return if op == "join" {
-                    Dispatch::Join(msg)
-                } else {
-                    Dispatch::Relay(msg)
-                };
+                return if join { Dispatch::Join(msg) } else { Dispatch::Relay(msg) };
             }
         }
-        "hello" => {
-            if matches!(
-                msg["client"].as_str(),
-                Some("baude" | "record" | "baude-android")
-            ) && msg["here"] == true
-            {
-                let commit = mesh_commit(&msg["commit"]);
-                server.connections.get_mut(&conn).unwrap().head =
-                    Some(json!({"client":msg["client"],"commit":commit}));
+        Request::Hello(hello) => {
+            let head = hello.client.as_deref().filter(|c| matches!(*c, "baude" | "record" | "baude-android"));
+            if let Some(client) = head.filter(|_| hello.here == Some(true)) {
+                let commit = hello.commit.as_deref().filter(|c| is_commit(c));
+                server.connections.get_mut(&conn).unwrap().head = Some(json!({"client": client, "commit": commit}));
             }
+            // (its server: Info, as JSON till info() builds the wire's Info: BaudeInternal#618)
             Some(reply(&msg, "hello", json!({"server":server.info()})))
         }
-        "subscribe" => {
-            let archived = msg["archived"] == true;
+        Request::Subscribe(subscribe) => {
+            let archived = subscribe.archived == Some(true);
             let connection = server.connections.get_mut(&conn).unwrap();
             let first = !connection.subscribed;
             let head_changed = first && connection.head.is_some();
@@ -853,31 +864,32 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 json!({"sessions":server.listing_for(conn, &listing),"server":server.info()}),
             ))
         }
-        "access" | "access_set" => Some(access::handle(&mut server, conn, &msg)),
-        "health_seen" => {
+        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &msg)),
+        Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
-            if server.health.seen(msg["kind"].as_str().unwrap_or_default()) {
+            let kind = serde_json::to_value(seen.kind).ok().and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
+            if server.health.seen(&kind) {
                 server.info_dirty = true;
             }
             Some(reply(&msg, "accepted", json!({})))
         }
-        "restart" if msg["do"] != "now" => {
-            if msg["do"] == "free" {
+        Request::Restart(restart) if restart.r#do != wire::RestartDo::Now => {
+            if restart.r#do == wire::RestartDo::Free {
                 server.restart_holds.remove(&conn);
                 server.restart_requested = true;
             } else if server.restart_requested {
                 server.restart_holds.insert(conn);
             }
             server.info_dirty = true;
-            Some(reply(
-                &msg,
-                "restart_pending",
-                json!({"restart":server.restart_state()}),
-            ))
+            Some(reply(&msg, "restart_pending", json!({"restart":server.restart_state()})))
         }
-        "quit" | "restart" => {
+        Request::Quit(_) | Request::Restart(_) => {
+            let (if_idle, restart) = match &request {
+                Request::Quit(q) => (q.if_idle == Some(true), q.restart == Some(true)),
+                _ => (false, true),
+            };
             let commands = server.blockers();
-            if msg["if_idle"] == true && !commands.is_empty() {
+            if if_idle && !commands.is_empty() {
                 let sessions: BTreeSet<_> = commands
                     .iter()
                     .filter_map(|cmd| id(&cmd["session"]))
@@ -892,11 +904,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 );
                 return Dispatch::Continue;
             }
-            server.send(conn, reply(&msg, "quitting", json!({})));
-            server.halt(op == "restart" || msg["restart"] == true);
+            server.send(conn, encode(wire::Quitting { req, ..Default::default() }));
+            server.halt(restart);
             return Dispatch::Stop;
         }
-        "link" | "unlink" | "activate" | "deactivate" => {
+        Request::Link(_) | Request::Unlink(_) | Request::Activate(_) | Request::Deactivate(_) => {
             drop(server);
             return {
                 let result = Mesh::change(host, &msg);
@@ -904,11 +916,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Dispatch::Continue
             };
         }
-        "usage_alert_dismiss" => Some(crate::usagealerts::dismiss(&mut server, &msg)),
-        "search_chats" => crate::search::op(host, &server, conn, &msg),
-        "autofix" => {
-            let session = text(&msg["session"]).and_then(|sid| server.sessions.get(sid));
-            let cap = if msg["on"].is_null() {
+        Request::UsageAlertDismiss(_) => Some(crate::usagealerts::dismiss(&mut server, &msg)),
+        Request::SearchChats(_) => crate::search::op(host, &server, conn, &msg),
+        Request::Autofix(autofix) => {
+            let session = server.sessions.get(&autofix.session);
+            let cap = if autofix.on.is_none() {
                 "manage_read"
             } else {
                 "manage_write"
@@ -919,19 +931,19 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 crate::autofix::op(host, &server, conn, &msg)
             }
         }
-        "deciders" => {
+        Request::Deciders(_) => {
             crate::deciders::op(host, &server, conn, &msg);
             None
         }
-        "decide" => {
+        Request::Decide(_) => {
             crate::deciders::decide(host, conn, &msg);
             None
         }
-        "fixes" => {
+        Request::Fixes(_) => {
             crate::fixes::fixes(host, conn, &msg, &server.checkout);
             None
         }
-        "feedback" => {
+        Request::Feedback(_) => {
             let name = server.name().to_owned();
             crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
             None
@@ -940,28 +952,30 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::notes::op(host, &mut server, conn, &msg);
             None
         }
-        "bot_docs" | "memory" if msg["session"] == crate::shared::SESSION => {
+        Request::BotDocs(_) | Request::Memory(_) if request.session() == Some(crate::shared::SESSION) => {
             crate::shared::op(&mut server, conn, &msg)
         }
         _ if crate::inbox::takes(&request) => crate::inbox::op(host, &mut server, conn, &request, &msg),
-        "terminal" | "terminal_in" | "terminal_resize" | "terminal_close" | "terminals" => {
-            crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad))
-        }
-        "emission" | "browser_open" | "emission_watch" | "emission_watch_say" => {
+        Request::Terminal(_)
+        | Request::TerminalIn(_)
+        | Request::TerminalResize(_)
+        | Request::TerminalClose(_)
+        | Request::Terminals(_) => crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad)),
+        Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
             crate::emission::take(&mut server, conn, &msg)
         }
-        "emission_serve" => {
+        Request::EmissionServe(_) => {
             crate::phones::serve(&mut server, conn, &msg);
             None
         }
-        "emission_answer" => {
+        Request::EmissionAnswer(_) => {
             crate::phones::answer(&mut server, conn, &msg);
             None
         }
-        "multiplex" => multiplex(&mut server, conn, &msg),
-        "task_report" | "task_ask" => crate::tasks::script_op(&mut server, conn, &msg),
-        "task_output" => Some(crate::tasks::task_output(&server, conn, &msg)),
-        op if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
+        Request::Multiplex(_) => multiplex(&mut server, conn, &msg),
+        Request::TaskReport(_) | Request::TaskAsk(_) => crate::tasks::script_op(&mut server, conn, &msg),
+        Request::TaskOutput(_) => Some(crate::tasks::task_output(&server, conn, &msg)),
+        _ if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
         _ => sessions::handle(&mut server, conn, &request, &msg),
     };
     if let Some(result) = result {

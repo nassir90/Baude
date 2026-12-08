@@ -225,36 +225,30 @@ impl Mesh {
         client::reach(place, secs(10.0), &self.from)
     }
 
-    pub fn here(&self) -> R<Value> {
+    pub fn here(&self) -> R<HostSaid> {
         let (ch, info) = self.channel(&self.local)?;
         ch.close();
-        Ok(info)
+        Ok(said_of_host(info))
     }
 
     pub fn hosts(&self) -> R<Value> {
         let here = self.here()?;
-        let models = |info: &Value| -> Vec<Value> {
-            info["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|m| m["value"].clone())
-                .collect()
-        };
+        let models = |info: &HostSaid| -> Vec<String> { info.models.iter().filter_map(|m| m.value.clone()).collect() };
+        // (the hosts tool's answer: a JSON list its caller reads)
         let mut out = vec![
-            json!({"id": here["id"], "name": here["name"], "here": true, "reachable": true, "models": models(&here)}),
+            json!({"id": here.id, "name": here.name, "here": true, "reachable": true, "models": models(&here)}),
         ];
-        let found: Vec<Value> = here["mesh"]["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| json!({"id": m["id"], "name": m["name"], "here": false, "reachable": false, "models": []}))
+        let found: Vec<Value> = here
+            .mesh
+            .members
+            .iter()
+            .map(|m| json!({"id": m.id, "name": m.name, "here": false, "reachable": false, "models": []}))
             .collect();
-        let gone: Vec<Value> = here["mesh"]["gone"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| json!({"id": m["id"], "name": m["name"], "here": false, "reachable": false, "models": [],
+        let gone: Vec<Value> = here
+            .mesh
+            .gone
+            .iter()
+            .map(|m| json!({"id": m.id, "name": m.name, "here": false, "reachable": false, "models": [],
                 "error": "out of reach now (restarting, say)"}))
             .collect();
         let found: Vec<Arc<Mutex<Value>>> =
@@ -271,7 +265,7 @@ impl Mesh {
                             ch.close();
                             let mut e = entry.lock().unwrap();
                             e["reachable"] = json!(true);
-                            e["models"] = json!(models(&info));
+                            e["models"] = json!(models(&said_of_host(info)));
                         }
                         Err(err) => entry.lock().unwrap()["error"] = json!(err.text),
                     }
@@ -366,20 +360,16 @@ impl Mesh {
             return Ok(self.local.clone());
         };
         let here = self.here()?;
-        if here["id"] == host || here["name"] == host {
+        if here.id == host || here.name.as_deref() == Some(host) {
             return Ok(self.local.clone());
         }
-        let view = &here["mesh"];
-        let inactive = view["inactive"].as_array().cloned().unwrap_or_default();
-        for m in ["members", "gone", "links"]
-            .iter()
-            .flat_map(|k| view[*k].as_array().cloned().unwrap_or_default())
-        {
-            if (m["id"] == host || m["name"] == host)
-                && truthy(&m["id"])
-                && !inactive.contains(&m["id"])
+        let view = &here.mesh;
+        for m in view.members.iter().chain(&view.gone).chain(&view.links) {
+            if let Some(id) = m.id.as_deref().filter(|id| !id.is_empty())
+                && (id == host || m.name.as_deref() == Some(host))
+                && !view.inactive.iter().any(|i| i == id)
             {
-                return Ok(self.mesh(&crate::text::str_of(&m["id"])));
+                return Ok(self.mesh(id));
             }
         }
         Err(Error::value(format!(
@@ -408,15 +398,10 @@ impl Mesh {
             return json!({"host": place.host(), "host_name": null});
         };
         let Some(host) = place.host() else {
-            return json!({"host": here["id"], "host_name": here["name"]});
+            return json!({"host": here.id, "host_name": here.name});
         };
-        let view = &here["mesh"];
-        let m = ["members", "gone"]
-            .iter()
-            .flat_map(|k| view[*k].as_array().cloned().unwrap_or_default())
-            .find(|m| m["id"] == host)
-            .unwrap_or(json!({}));
-        json!({"host": host, "host_name": m.get("name").cloned().unwrap_or(Value::Null)})
+        let name = here.mesh.members.iter().chain(&here.mesh.gone).find(|m| m.id.as_deref() == Some(host)).and_then(|m| m.name.clone());
+        json!({"host": host, "host_name": name})
     }
 
     pub fn call_op(&self, a: &Value) -> R<Value> {
@@ -486,6 +471,53 @@ impl Mesh {
         result
     }
 
+}
+
+/// What the tools read of a host's Info (its hello's): read leniently, each list item by item, as a host a version
+/// apart may say more or less.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub(crate) struct HostSaid {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "each")]
+    pub models: Vec<Named>,
+    #[serde(default)]
+    pub mesh: MeshSaid,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub(crate) struct MeshSaid {
+    #[serde(default, deserialize_with = "each")]
+    pub members: Vec<Named>,
+    #[serde(default, deserialize_with = "each")]
+    pub gone: Vec<Named>,
+    #[serde(default, deserialize_with = "each")]
+    pub links: Vec<Named>,
+    #[serde(default, deserialize_with = "each")]
+    pub inactive: Vec<String>,
+}
+
+/// A member, a link or a model as a host names it.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub(crate) struct Named {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// A list, those of its items that are what it holds (null or not a list: none).
+fn each<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let raw: Option<Vec<Value>> = serde::Deserialize::deserialize(d).unwrap_or(None);
+    Ok(raw.unwrap_or_default().into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect())
+}
+
+fn said_of_host(info: Value) -> HostSaid {
+    serde_json::from_value(info).unwrap_or_default()
 }
 
 /// What a listed chat's called: its Bot's name, else its title (None for one with neither).

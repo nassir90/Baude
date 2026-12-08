@@ -321,7 +321,7 @@ impl Server {
             ops: None,
             telemetry: retype("telemetry", telemetry),
             front: retype("front", front),
-            health: retype("health", self.health.state()),
+            health: Some(self.health.state()),
             usage_alerts: retype("usage_alerts", &self.usage_alerts.items),
             tool_names: retype("tool_names", crate::toolnames::table(&self.identity["mcp_servers"])),
         }
@@ -899,8 +899,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &msg)),
         Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
-            let kind = serde_json::to_value(seen.kind).ok().and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
-            if server.health.seen(&kind) {
+            if server.health.seen(seen.kind) {
                 server.info_dirty = true;
             }
             Some(reply(&msg, "accepted", json!({})))
@@ -1532,11 +1531,11 @@ async fn watch_health(host: Host) {
                 .filter_map(|s| s.process.as_ref())
                 .filter_map(|p| p.os_pid())
                 .collect();
-            (server.dir.clone(), agents, server.health.oom().cloned())
+            (server.dir.clone(), agents, server.health.oom())
         };
         let Ok(look) = tokio::task::spawn_blocking(move || {
             crate::health::beat(&dir);
-            crate::health::look(&dir, &agents, oom.as_ref())
+            crate::health::look(&dir, &agents, oom)
         })
         .await
         else {

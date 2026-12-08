@@ -795,7 +795,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         return Dispatch::Continue;
     }
     // BaudeInternal#603's modules: accounts, providers, models, telemetry, themes, deps, updates (hostsetup.rs).
-    if let Some(result) = crate::hostsetup::handle(host, &mut server, conn, &msg) {
+    if let Some(result) = crate::hostsetup::handle(host, &mut server, conn, &request, &msg) {
         if let Some(result) = result {
             server.send(conn, result);
         }

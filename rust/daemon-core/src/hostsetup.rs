@@ -53,6 +53,7 @@ pub(crate) fn handle(
     host: &Host,
     server: &mut Server,
     conn: u64,
+    request: &baude_wire::Request,
     msg: &Value,
 ) -> Option<Option<Value>> {
     let op = msg["op"].as_str()?;
@@ -137,7 +138,10 @@ pub(crate) fn handle(
         }
         "telemetry" => {
             let telemetry = telemetry(server);
-            Some(match telemetry.keep(msg) {
+            let baude_wire::Request::Telemetry(told) = request else {
+                return Some(None);
+            };
+            Some(match telemetry.keep(told) {
                 Ok(changed) => {
                     server.info_dirty |= changed;
                     reply(msg, "telemetry_kept", serde_json::json!({}))

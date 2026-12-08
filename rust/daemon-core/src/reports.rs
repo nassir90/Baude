@@ -10,7 +10,8 @@ use crate::{
     mesh::clean_sender,
     server::Server,
     sessions,
-    state::{new_id, now, text},
+    meta::Report,
+    state::{new_id, now},
 };
 
 const AGAIN_S: f64 = 5.0;
@@ -21,19 +22,17 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: Value, key
     let Some(s) = server.sessions.get_mut(sid) else {
         return;
     };
-    let mut reports: Vec<Value> = s.meta["reports"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| key.as_deref().is_none_or(|k| r["key"] != k))
-        .cloned()
-        .collect();
-    let mut report = json!({"id": new_id(), "text": text, "sender": clean_sender(&sender)});
-    if let Some(key) = key {
-        report["key"] = json!(key);
+    let reports = &mut s.meta.reports;
+    if let Some(key) = &key {
+        reports.retain(|r| r.key.as_ref() != Some(key));
     }
-    reports.push(report);
-    s.meta["reports"] = json!(reports);
+    reports.push(Report {
+        id: new_id(),
+        text: text.to_owned(),
+        sender: serde_json::from_value(clean_sender(&sender)).ok(),
+        key,
+        retry: None,
+    });
     let _ = s.save(&dir);
     give(server, sid);
 }
@@ -43,7 +42,7 @@ pub(crate) fn deliver(server: &mut Server) {
     let sids: Vec<String> = server
         .sessions
         .iter()
-        .filter(|(_, s)| s.meta["reports"].as_array().is_some_and(|r| !r.is_empty()))
+        .filter(|(_, s)| !s.meta.reports.is_empty())
         .map(|(sid, _)| sid.clone())
         .collect();
     for sid in sids {
@@ -58,53 +57,39 @@ fn give(server: &mut Server, sid: &str) {
     let Some(s) = server.sessions.get(sid) else {
         return;
     };
-    let Some(r) = s.meta["reports"]
-        .as_array()
-        .and_then(|r| r.first())
-        .cloned()
-    else {
+    let Some(r) = s.meta.reports.first().cloned() else {
         return;
     };
     if server.stopped
         || s.deleting.is_some()
-        || s.meta["archived"] == true
+        || s.meta.archived
         || s.busy
         || !s.asks.is_empty()
         || asking
-        || r["retry"].as_f64().unwrap_or(0.0) > now()
+        || r.retry.unwrap_or(0.0) > now()
     {
         return;
     }
     let value =
-        json!({"type": "user", "uuid": r["id"], "message": {"role": "user", "content": r["text"]}});
-    let sent = sessions::take_input(server, sid, value, r["sender"].clone());
+        json!({"type": "user", "uuid": r.id, "message": {"role": "user", "content": r.text}});
+    let sender = r.sender.as_ref().map_or(Value::Null, |s| json!(s));
+    let sent = sessions::take_input(server, sid, value, sender);
     let Some(mut s) = server.sessions.remove(sid) else {
         return;
     };
     match sent {
         Err(e) => {
-            if r["retry"].is_null() {
-                let name = text(&r["sender"]["name"]).unwrap_or("someone");
+            if r.retry.is_none() {
+                let name = r.sender.as_ref().map_or("someone", |s| s.name.as_deref().unwrap_or("someone"));
                 eprintln!("baude-server: {sid}: a message from {name} not taken yet: {e}");
             }
-            if let Some(first) = s.meta["reports"].as_array_mut().and_then(|r| r.first_mut()) {
-                first["retry"] = json!(now() + AGAIN_S);
-                first["id"] = json!(new_id());
+            if let Some(first) = s.meta.reports.first_mut() {
+                first.retry = Some(now() + AGAIN_S);
+                first.id = new_id();
             }
         }
         Ok(()) => {
-            let rest: Vec<Value> = s.meta["reports"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|x| x["id"] != r["id"])
-                .cloned()
-                .collect();
-            s.meta["reports"] = if rest.is_empty() {
-                Value::Null
-            } else {
-                json!(rest)
-            };
+            s.meta.reports.retain(|x| x.id != r.id);
             let _ = s.save(&dir);
         }
     }

@@ -82,7 +82,7 @@ struct Member {
 #[derive(Deserialize)]
 struct Link {
     #[serde(rename = "where")]
-    place: Value,
+    place: baude_wire::types::Where,
     #[serde(default)]
     active: Option<bool>,
     state: String,
@@ -166,13 +166,21 @@ pub(crate) struct Line {
 impl Line {
     pub(crate) async fn open(host: Option<&str>, member: Option<&str>) -> Result<Self> {
         let place = match host {
-            Some(dest) if valid_dest(dest) => json!({"via": "ssh", "dest": dest}),
+            Some(dest) if valid_dest(dest) => baude_wire::types::Where {
+                via: baude_wire::types::WhereVia::Ssh,
+                dest: Some(dest.to_owned()),
+                ..Default::default()
+            },
             Some(dest) => return Err(invalid(format!("not somewhere ssh can go: {dest}"))),
             None => {
                 let socket = std::env::var_os("BAUDE_SOCKET")
                     .filter(|_| std::env::var_os("BAUDE_TASK_RUN").is_some())
                     .map_or_else(|| crate::state::runtime_dir().join("host.sock"), Into::into);
-                json!({"via": "unix", "path": socket})
+                baude_wire::types::Where {
+                    via: baude_wire::types::WhereVia::Unix,
+                    path: Some(std::path::PathBuf::from(socket).to_string_lossy().into_owned()),
+                    ..Default::default()
+                }
             }
         };
         let mut transport = Transport::open(&place).await.map_err(|e| {

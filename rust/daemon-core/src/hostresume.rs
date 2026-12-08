@@ -120,10 +120,10 @@ pub(crate) fn codex_reset(snapshot: &Value) -> Option<f64> {
         .reduce(f64::max)
 }
 
-fn family(key: &str, model: &Value) -> Family {
+fn family(key: &str, model: Option<&str>) -> Family {
     (
         key.to_owned(),
-        store::model_family(&store::key_provider(key), model.as_str()),
+        store::model_family(&store::key_provider(key), model),
     )
 }
 
@@ -141,7 +141,7 @@ fn allowed(key: &str) -> bool {
 }
 
 /// Whether a chat's resume is still to go.
-pub(crate) fn wanted(meta: &Value) -> bool {
+pub(crate) fn wanted(meta: &crate::meta::SessionMeta) -> bool {
     crate::accounts::subscription(meta).is_some_and(|key| auto_resume(&key) && allowed(&key))
 }
 
@@ -150,15 +150,15 @@ pub(crate) fn wanted(meta: &Value) -> bool {
 pub(crate) fn keep(server: &mut Server, s: &mut Session, reset: Option<f64>) -> Option<f64> {
     let reset = reset?;
     let key = crate::accounts::subscription(&s.meta)?;
-    if crate::state::truthy(&s.meta["ephemeral"])
-        || crate::state::truthy(&s.meta["task_run"])
+    if s.meta.ephemeral
+        || s.meta.task_run.is_some()
         || !auto_resume(&key)
         || !allowed(&key)
     {
         return None;
     }
-    let tried = s.meta["resumed"].clone();
-    let n = tried["n"].as_i64().unwrap_or(0);
+    let tried = s.meta.resumed.clone().unwrap_or_default();
+    let n = tried.n as i64;
     if n >= MAX_RUNS {
         log(&format!(
             "{}: its resume not kept: {n} in a row didn't get a turn through",
@@ -169,10 +169,10 @@ pub(crate) fn keep(server: &mut Server, s: &mut Session, reset: Option<f64>) -> 
     let mut at = after(reset);
     if n > 0 {
         at = at.max(round(
-            tried["at"].as_f64().unwrap_or(0.0) + BACKOFF * 2f64.powi(n as i32 - 1),
+            tried.at + BACKOFF * 2f64.powi(n as i32 - 1),
         ));
     }
-    s.meta["resume_at"] = json!(at as i64);
+    s.meta.resume_at = Some(at.trunc());
     let _ = s.save(&server.dir);
     server.dirty = true;
     log(&format!(
@@ -185,17 +185,14 @@ pub(crate) fn keep(server: &mut Server, s: &mut Session, reset: Option<f64>) -> 
 /// A turn's end: one that went through clears the resumes in a row; one a usage limit stopped has its chat's resume
 /// kept for when the limit resets. reset: when its agent said the limit resets.
 pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>, msg: &Value) {
-    let model = s.meta["model"].clone();
+    let model = s.meta.model.clone();
     if !crate::state::truthy(&msg["is_error"]) {
-        if s.meta
-            .as_object_mut()
-            .and_then(|m| m.shift_remove("resumed"))
-            .is_some()
+        if s.meta.resumed.take().is_some()
         {
             let _ = s.save(&server.dir);
         }
         if let Some(key) = crate::accounts::subscription(&s.meta) {
-            let f = family(&key, &model);
+            let f = family(&key, model.as_deref());
             if LIMIT_SAID
                 .lock()
                 .unwrap()
@@ -217,7 +214,7 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
     let (Some(reset), Some(key)) = (reset, crate::accounts::subscription(&s.meta)) else {
         return;
     };
-    let f = family(&key, &model);
+    let f = family(&key, model.as_deref());
     LIMIT_SAID
         .lock()
         .unwrap()
@@ -246,7 +243,7 @@ fn spent(dir: &std::path::Path, key: &str, model: Option<&str>) -> Option<Vec<st
 }
 
 /// Whether a subscription is exhausted for model, and till when: None where it isn't, else Some(resets).
-pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Option<Option<f64>> {
+pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: Option<&str>) -> Option<Option<f64>> {
     let t = now();
     let f = family(key, model);
     if let Some((at, answer)) = EXHAUSTED_SEEN
@@ -260,7 +257,7 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
     }
     let provider = store::key_provider(key);
     let off = auto_off(key);
-    let limits = spent(dir, key, model.as_str());
+    let limits = spent(dir, key, model);
     let mut said = LIMIT_SAID
         .lock()
         .unwrap()
@@ -270,7 +267,7 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
     let read = crate::accounts::last_usage().remove(key);
     if let (Some(s), Some(r)) = (said, &read)
         && r.0 > s.1
-        && !store::limits_exhausted(&r.1, &provider, model.as_str())
+        && !store::limits_exhausted(&r.1, &provider, model)
     {
         said = None; // (read since, and not exhausted: it reset early)
     }
@@ -279,7 +276,7 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
         off.flatten(),
         limits
             .as_ref()
-            .and_then(|l| store::limits_reset(l, &provider, model.as_str())),
+            .and_then(|l| store::limits_reset(l, &provider, model)),
     ]
     .into_iter()
     .flatten()
@@ -301,13 +298,13 @@ pub(crate) fn exhausted(dir: &std::path::Path, key: &str, model: &Value) -> Opti
 }
 
 /// What a session's listing says of its subscription's exhaustion: (account_exhausted, account_resets).
-pub(crate) fn listed(dir: &std::path::Path, meta: &Value) -> (bool, Value) {
-    if crate::state::truthy(&meta["draft"]) && crate::state::truthy(&meta["spawned_by"]) {
-        return (false, Value::Null);
+pub(crate) fn listed(dir: &std::path::Path, meta: &crate::meta::SessionMeta) -> (bool, Option<f64>) {
+    if meta.draft && meta.spawned_by.is_some() {
+        return (false, None);
     }
-    match crate::accounts::subscription(meta).and_then(|key| exhausted(dir, &key, &meta["model"])) {
-        Some(resets) => (true, resets.map_or(Value::Null, serde_json::Value::from)),
-        None => (false, Value::Null),
+    match crate::accounts::subscription(meta).and_then(|key| exhausted(dir, &key, meta.model.as_deref())) {
+        Some(resets) => (true, resets),
+        None => (false, None),
     }
 }
 
@@ -322,10 +319,7 @@ pub(crate) fn forget() {
 
 /// A chat's resume let go of.
 pub(crate) fn drop_resume(server: &mut Server, s: &mut Session) {
-    if s.meta
-        .as_object_mut()
-        .and_then(|m| m.shift_remove("resume_at"))
-        .is_some()
+    if s.meta.resume_at.take().is_some()
     {
         let _ = s.save(&server.dir);
         server.dirty = true;
@@ -338,7 +332,7 @@ pub(crate) fn switched(server: &mut Server) {
     let ids: Vec<String> = server
         .sessions
         .iter()
-        .filter(|(_, s)| !s.meta["resume_at"].is_null() && !wanted(&s.meta))
+        .filter(|(_, s)| !s.meta.resume_at.is_none() && !wanted(&s.meta))
         .map(|(k, _)| k.clone())
         .collect();
     for id in ids {
@@ -387,9 +381,7 @@ fn due(server: &mut Server, enabled: bool) -> Option<f64> {
         .sessions
         .iter()
         .filter_map(|(id, s)| {
-            let at = s.meta["resume_at"]
-                .as_f64()
-                .filter(|_| !s.meta["resume_at"].is_boolean())?;
+            let at = s.meta.resume_at?;
             if at > t {
                 waits.push(at - t);
                 None
@@ -413,15 +405,13 @@ fn send(server: &mut Server, id: &str) {
     drop_resume(server, &mut s);
     let skip = s.busy
         || s.deleting.is_some()
-        || crate::state::truthy(&s.meta["archived"])
+        || s.meta.archived
         || !wanted(&s.meta);
     let busy = s.busy;
-    let queued = s.meta["queue"]["turns"]
-        .as_array()
-        .is_some_and(|t| !t.is_empty());
+    let queued = s.meta.queue.as_ref().is_some_and(|q| !q.turns.is_empty());
     if !skip && queued {
         // (what was queued while it was out carries it on: one turn, not two)
-        s.meta.as_object_mut().unwrap().shift_remove("queue_paused");
+        s.meta.queue_paused = Default::default();
         let _ = crate::sessions::send_queue(server, &mut s);
     }
     server.sessions.insert(id.to_owned(), s);
@@ -439,8 +429,8 @@ fn send(server: &mut Server, id: &str) {
     match crate::sessions::take_input(server, id, value, Value::Null) {
         Ok(()) => {
             if let Some(s) = server.sessions.get_mut(id) {
-                let n = s.meta["resumed"]["n"].as_i64().unwrap_or(0) + 1;
-                s.meta["resumed"] = json!({"n": n, "at": serde_json::Value::from(now())});
+                let n = s.meta.resumed.as_ref().map_or(0, |r| r.n) + 1;
+                s.meta.resumed = Some(crate::meta::Resumed { n, at: now() });
                 let _ = s.save(&server.dir);
             }
             log(&format!("{id}: resumed after its usage limit reset"));

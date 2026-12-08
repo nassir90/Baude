@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A change to one of Record's notebooks, as one Record sends another's host (notes write) and a host hands the Record running beside it.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The notebook's id."
+    },
+    "name": {
+      "type": ["string", "null"],
+      "description": "Its new name (null or left out: as it is)."
+    },
+    "pages": {
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": ["string", "null"]
+      },
+      "description": "Pages written, by name, each to its text; null: deleted."
+    },
+    "was": {
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Each page changed as the sender had it before: one changed here since is merged with it, not overwritten."
+    },
+    "new": {
+      "type": ["boolean", "null"],
+      "description": "Made if it isn't here."
+    },
+    "drop": {
+      "type": ["boolean", "null"],
+      "description": "Deleted."
+    }
+  },
+  "required": ["id"],
+  "additionalProperties": false
+}

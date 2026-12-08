@@ -20,7 +20,10 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
+use baude_wire::types as wire;
+
 use crate::machine::{self, round};
+use crate::state::number;
 
 const SAMPLE_S: f64 = 5.0;
 const DISK_GAP_S: f64 = 180.0;
@@ -50,13 +53,6 @@ const COUNTS_FLUSH_S: f64 = 60.0;
 // (the wire's enums: schema/types, checked against it by the tests)
 const APPS: &[&str] = &["baude", "record", "phone", "emission"];
 const PROCS: &[&str] = &["host", "baude", "record", "emission", "multiplex", "phone"];
-const KINDS: &[&str] = &[
-    "chat_opened",
-    "chat_front",
-    "chat_left",
-    "turn_sent",
-    "turn_ended",
-];
 const PROFILED: &[&str] = &["host", "baude", "record"];
 const WHAT: &[&str] = &[
     "events",
@@ -85,30 +81,7 @@ const ERROR_KINDS: &[&str] = &[
     "stall",
 ];
 const CRUMB_ACTIONS: &[&str] = &["click", "menu", "open"];
-const COUNT_KINDS: &[&str] = &[
-    "part",
-    "menu",
-    "screen",
-    "op",
-    "callback",
-    "function",
-    "subprocess",
-];
-const FAILURES: &[&str] = &["nonzero", "signal", "timeout", "unstarted"];
 const LINK_APPS: &[&str] = &["phone", "baude", "record"];
-const LINK_KINDS: &[&str] = &[
-    "down",
-    "failed",
-    "up",
-    "front",
-    "back",
-    "screen_on",
-    "screen_off",
-    "idle_on",
-    "idle_off",
-    "network",
-    "frozen",
-];
 const LINK_PLACES: &[&str] = &["direct", "lan", "relay", "mesh"];
 const LINK_REASONS: &[&str] = &[
     "let_go",
@@ -132,30 +105,12 @@ const LINK_CAUSES: &[&str] = &[
     "background",
     "screen_off",
 ];
-const LINK_TEXT: &[&str] = &[
-    "host",
-    "name",
-    "error",
-    "said",
-    "network",
-    "network_before",
-    "trace",
-];
-const LINK_SECONDS: &[&str] = &["up_seconds", "down_seconds", "frozen_seconds"];
 const TEXT_MAX: usize = 200;
-const EVENT_TEXT: &[&str] = &["host", "session", "turn", "model", "effort"];
 const TOKENS: &[&str] = &[
     "tokens_input",
     "tokens_cache_write",
     "tokens_cache_read",
     "tokens_out",
-];
-const EVENT_INT: &[&str] = &[
-    "tokens_input",
-    "tokens_cache_write",
-    "tokens_cache_read",
-    "tokens_out",
-    "tokens_in",
 ];
 const USAGE_KINDS: &[(&str, &str)] = &[
     ("tokens_input", "input"),
@@ -269,14 +224,6 @@ fn has(set: &[&str], v: &Value) -> bool {
     v.as_str().is_some_and(|s| set.contains(&s))
 }
 
-/// The value a JSON number is as Python's int(x) of it: an int as it is, a float truncated.
-fn as_int(v: &Value) -> Value {
-    if let Some(n) = int(v) {
-        json!(n)
-    } else {
-        json!(num(v).unwrap_or(0.0).trunc() as i64)
-    }
-}
 
 /// A row's version fields: the commit (its first 12 characters) and wire version of the code that made it.
 pub(crate) fn version(commit: &Value, wire: &Value) -> Map<String, Value> {
@@ -292,14 +239,6 @@ pub(crate) fn version(commit: &Value, wire: &Value) -> Map<String, Value> {
     out
 }
 
-fn with_ver(mut out: Map<String, Value>, ver: Option<&Map<String, Value>>) -> Map<String, Value> {
-    if let Some(ver) = ver {
-        for (k, v) in ver {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
-}
 
 /// A turn's result's tokens, each kind apart (TOKENS).
 pub(crate) fn tokens_of(msg: &Value) -> Map<String, Value> {
@@ -341,294 +280,231 @@ pub(crate) fn tokens_of(msg: &Value) -> Map<String, Value> {
     out
 }
 
-/// A told event as it's kept, or None.
-fn event_of(e: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    if !e.is_object() || !has(KINDS, &e["kind"]) {
-        return None;
-    }
-    let at = num(&e["at"])?;
-    let mut out = Map::new();
-    out.insert("at".into(), json!(round(at, 3)));
-    out.insert("app".into(), json!(app));
-    out.insert("kind".into(), e["kind"].clone());
-    let mut out = with_ver(out, ver);
-    for k in EVENT_TEXT {
-        if let Some(s) = e[*k].as_str().filter(|s| !s.is_empty()) {
-            out.insert((*k).into(), json!(cut(s, TEXT_MAX)));
-        }
-    }
-    if !out.contains_key("host") || !out.contains_key("session") {
-        return None;
-    }
-    if let Some(s) = num(&e["seconds"]).filter(|s| *s >= 0.0) {
-        out.insert("seconds".into(), json!(round(s, 3)));
-    }
-    for k in EVENT_INT {
-        if let Some(n) = int(&e[*k]).filter(|n| *n >= 0) {
-            out.insert((*k).into(), json!(n));
-        }
-    }
-    Some(Value::Object(out))
+/// The commit (its first 12 characters) and wire version of the code that made a row.
+#[derive(Clone, Default)]
+pub(crate) struct Ver {
+    commit: Option<String>,
+    wire: Option<baude_wire::Integer>,
 }
 
-/// A told link row as it's kept, or None.
-fn link_of(x: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    if !x.is_object() || !has(LINK_KINDS, &x["kind"]) {
-        return None;
-    }
-    let at = num(&x["at"])?;
-    let mut out = Map::new();
-    out.insert("at".into(), json!(round(at, 3)));
-    out.insert(
-        "app".into(),
-        json!(if LINK_APPS.contains(&app) {
-            app
-        } else {
-            "phone"
-        }),
-    );
-    out.insert("kind".into(), x["kind"].clone());
-    let mut out = with_ver(out, ver);
-    for k in LINK_TEXT {
-        let v = text(&x[*k], TEXT_MAX);
-        if !v.is_null() {
-            out.insert((*k).into(), v);
+impl Ver {
+    fn of(commit: Option<Option<String>>, wire: Option<Option<baude_wire::Integer>>) -> Self {
+        Ver {
+            commit: commit.flatten().filter(|c| !c.is_empty()).map(|c| cut(&c, 12)),
+            wire: wire.flatten(),
         }
     }
-    for (k, known) in [
-        ("place", LINK_PLACES),
-        ("reason", LINK_REASONS),
-        ("cause", LINK_CAUSES),
-    ] {
-        if has(known, &x[k]) {
-            out.insert(k.into(), x[k].clone());
-        }
-    }
-    for k in LINK_SECONDS {
-        if let Some(s) = num(&x[*k]).filter(|s| *s >= 0.0) {
-            out.insert((*k).into(), json!(round(s, 3)));
-        }
-    }
-    if let Some(n) = int(&x["attempts"]).filter(|n| *n >= 0) {
-        out.insert("attempts".into(), json!(n));
-    }
-    for k in ["screen", "front", "idle"] {
-        if x[k].is_boolean() {
-            out.insert(k.into(), x[k].clone());
-        }
-    }
-    Some(Value::Object(out))
 }
 
-/// aim.pick_of: a told TelemetryPick as it's kept, or None.
-fn pick_of(x: &Value) -> Option<Value> {
-    let function = x["function"].as_str()?;
-    let count = int(&x["count"])?;
-    let seconds = num(&x["seconds"])?;
-    let mut out = json!({"function": cut(function, 400), "count": count, "seconds": seconds});
-    if let (Some(from), Some(to)) = (num(&x["from"]), num(&x["to"])) {
-        out["from"] = json!(from);
-        out["to"] = json!(to);
-    }
-    let w = &x["within"];
-    if has(WITHIN_KINDS, &w["kind"])
-        && let (Some(name), Some(s), Some(each)) =
-            (w["name"].as_str(), num(&w["seconds"]), num(&w["each"]))
-    {
-        out["within"] =
-            json!({"kind": w["kind"], "name": cut(name, 400), "seconds": s, "each": each});
-    }
-    Some(out)
+/// A told text as it's kept: none if it's empty, else its first n characters.
+fn kept_text(v: Option<Option<String>>, n: usize) -> Option<Option<String>> {
+    v.flatten().filter(|s| !s.is_empty()).map(|s| Some(cut(&s, n)))
 }
 
-/// A told profile as it's kept, or None.
-fn profile_of(p: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    let (Some(at), Some(from)) = (num(&p["at"]), num(&p["from"])) else {
+/// A told number of seconds as it's kept: none if it's below 0, else rounded to places.
+fn kept_seconds(v: Option<Option<serde_json::Number>>, places: usize) -> Option<Option<serde_json::Number>> {
+    v.flatten().and_then(|n| n.as_f64()).filter(|s| *s >= 0.0).map(|s| Some(number(round(s, places))))
+}
+
+/// A told count as it's kept: none if it's below 0.
+fn kept_count(v: Option<Option<baude_wire::Integer>>) -> Option<Option<baude_wire::Integer>> {
+    v.flatten().filter(|n| n.as_i64().is_some_and(|n| n >= 0)).map(Some)
+}
+
+fn rounded(n: &serde_json::Number, places: usize) -> serde_json::Number {
+    number(round(n.as_f64().unwrap_or(0.0), places))
+}
+
+/// An app's name as a row's app field has it (its own enum of the apps it can be).
+fn app_as<T: serde::de::DeserializeOwned>(app: &str) -> Option<T> {
+    serde_json::from_value(json!(app)).ok()
+}
+
+/// A told event as it's kept, or None (one with no host or session).
+fn event_of(e: &wire::TelemetryEvent, app: &str, ver: &Ver) -> Option<wire::TelemetryEvent> {
+    if e.host.is_empty() || e.session.is_empty() {
         return None;
-    };
-    let lines: Vec<Value> = p["lines"]
-        .as_array()?
+    }
+    Some(wire::TelemetryEvent {
+        at: rounded(&e.at, 3),
+        app: app_as(app),
+        kind: e.kind,
+        host: cut(&e.host, TEXT_MAX),
+        session: cut(&e.session, TEXT_MAX),
+        seconds: kept_seconds(e.seconds.clone(), 3),
+        turn: kept_text(e.turn.clone(), TEXT_MAX),
+        model: kept_text(e.model.clone(), TEXT_MAX),
+        effort: kept_text(e.effort.clone(), TEXT_MAX),
+        tokens_input: kept_count(e.tokens_input.clone()),
+        tokens_cache_write: kept_count(e.tokens_cache_write.clone()),
+        tokens_cache_read: kept_count(e.tokens_cache_read.clone()),
+        tokens_out: kept_count(e.tokens_out.clone()),
+        tokens_in: kept_count(e.tokens_in.clone()),
+        commit: Some(ver.commit.clone()),
+        wire: Some(ver.wire.clone()),
+    })
+}
+
+/// A told link row as it's kept.
+fn link_of(x: &wire::TelemetryLink, app: &str, ver: &Ver) -> wire::TelemetryLink {
+    let app = if LINK_APPS.contains(&app) { app } else { "phone" };
+    wire::TelemetryLink {
+        at: rounded(&x.at, 3),
+        app: app_as(app),
+        kind: x.kind,
+        host: kept_text(x.host.clone(), TEXT_MAX),
+        name: kept_text(x.name.clone(), TEXT_MAX),
+        error: kept_text(x.error.clone(), TEXT_MAX),
+        said: kept_text(x.said.clone(), TEXT_MAX),
+        network: kept_text(x.network.clone(), TEXT_MAX),
+        network_before: kept_text(x.network_before.clone(), TEXT_MAX),
+        trace: kept_text(x.trace.clone(), TEXT_MAX),
+        place: x.place.clone().flatten().filter(|p| LINK_PLACES.contains(&p.as_str())).map(Some),
+        reason: x.reason.clone().flatten().filter(|r| LINK_REASONS.contains(&r.as_str())).map(Some),
+        cause: x.cause.clone().flatten().filter(|c| LINK_CAUSES.contains(&c.as_str())).map(Some),
+        up_seconds: kept_seconds(x.up_seconds.clone(), 3),
+        down_seconds: kept_seconds(x.down_seconds.clone(), 3),
+        frozen_seconds: kept_seconds(x.frozen_seconds.clone(), 3),
+        attempts: kept_count(x.attempts.clone()),
+        screen: x.screen.flatten().map(Some),
+        front: x.front.flatten().map(Some),
+        idle: x.idle.flatten().map(Some),
+        commit: Some(ver.commit.clone()),
+        wire: Some(ver.wire.clone()),
+    }
+}
+
+/// A told profile as it's kept, or None (one with no lines).
+fn profile_of(p: &wire::TelemetryProfile, app: &str, ver: &Ver) -> Option<wire::TelemetryProfile> {
+    let lines: Vec<wire::TelemetryLine> = p
+        .lines
         .iter()
         .take(LINES_MAX)
-        .filter_map(|x| {
-            let (file, line, function, hits, seconds) = (
-                x["file"].as_str()?,
-                int(&x["line"])?,
-                x["function"].as_str()?,
-                int(&x["hits"])?,
-                num(&x["seconds"])?,
-            );
-            Some(json!({"file": cut(file, TEXT_MAX), "line": line, "function": cut(function, TEXT_MAX),
-                        "code": x["code"].as_str().map(|c| cut(c, TEXT_MAX)), "hits": hits, "seconds": seconds}))
+        .map(|x| wire::TelemetryLine {
+            file: cut(&x.file, TEXT_MAX),
+            function: cut(&x.function, TEXT_MAX),
+            code: Some(x.code.clone().flatten().map(|c| cut(&c, TEXT_MAX))),
+            ..x.clone()
         })
         .collect();
     if lines.is_empty() {
         return None;
     }
-    let picked: Vec<Value> = list(&p["picked"])
+    let picked = p
+        .picked
         .iter()
+        .flatten()
         .take(CANDIDATES)
-        .filter_map(pick_of)
-        .collect();
-    let mut out = Map::new();
-    out.insert("at".into(), json!(at));
-    out.insert("from".into(), json!(from));
-    out.insert("app".into(), json!(app));
-    out.insert("lines".into(), json!(lines));
-    out.insert("picked".into(), json!(picked));
-    Some(Value::Object(with_ver(out, ver)))
-}
-
-/// A told function count's own time and what it ran within, as kept, or nothing.
-fn own_of(c: &Value) -> Map<String, Value> {
-    let mut out = Map::new();
-    let Some(own) = num(&c["own"]).filter(|_| c["kind"] == "function") else {
-        return out;
-    };
-    let within: Vec<Value> = list(&c["within"])
-        .iter()
-        .take(WITHIN_MAX)
-        .filter_map(|w| {
-            let (name, s) = (w["name"].as_str()?, num(&w["seconds"])?);
-            has(WITHIN_KINDS, &w["kind"]).then(
-                || json!({"kind": w["kind"], "name": cut(name, NAME_MAX), "seconds": round(s, 6)}),
-            )
+        .map(|x| wire::TelemetryPick {
+            function: cut(&x.function, 400),
+            from: x.from.clone().filter(|_| x.to.is_some()),
+            to: x.to.clone().filter(|_| x.from.is_some()),
+            within: x.within.clone().map(|w| wire::TelemetryPickWithin { name: cut(&w.name, 400), ..w }),
+            ..x.clone()
         })
         .collect();
-    out.insert("own".into(), json!(round(own.max(0.0), 6)));
-    out.insert("within".into(), json!(within));
-    out
+    Some(wire::TelemetryProfile {
+        at: p.at.clone(),
+        from: p.from.clone(),
+        app: app_as(app)?,
+        lines,
+        picked: Some(picked),
+        commit: Some(ver.commit.clone()),
+        wire: Some(ver.wire.clone()),
+    })
 }
 
-/// A told program count's failures, as kept, or nothing.
-fn failures_of(c: &Value) -> Map<String, Value> {
-    let mut out = Map::new();
-    if c["kind"] != "subprocess" {
-        return out;
-    }
-    let got: Map<String, Value> = c["failures"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(k, n)| FAILURES.contains(&k.as_str()) && int(n).is_some_and(|n| n > 0))
-        .map(|(k, n)| (k.clone(), n.clone()))
+/// A told row of counts as it's kept, or None (one with none).
+fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wire::TelemetryCounters> {
+    let counts: Vec<wire::TelemetryCount> = row
+        .counts
+        .iter()
+        .take(COUNTS_MAX)
+        .filter(|c| !c.name.is_empty() && c.count.as_i64().is_some_and(|n| n >= 0))
+        .map(|c| {
+            let mut name = cut(&c.name, NAME_MAX);
+            let named = matches!(c.kind, wire::TelemetryCountKind::Part | wire::TelemetryCountKind::Menu);
+            if named && let Some((entity, key)) = name.split_once("|copy:") {
+                name = match crate::uiindex::part_by_copy(entity, key) {
+                    Some(part) => format!("{entity}/{part}"),
+                    None => format!("{entity}/({key})"),
+                };
+            }
+            let function = c.kind == wire::TelemetryCountKind::Function;
+            wire::TelemetryCount {
+                app: None,
+                kind: c.kind,
+                name,
+                count: c.count.clone(),
+                seconds: rounded(&c.seconds, 6),
+                max: Some(c.max.clone().flatten().map(|m| rounded(&m, 6))),
+                own: c.own.as_ref().filter(|_| function).map(|o| number(round(o.as_f64().unwrap_or(0.0).max(0.0), 6))),
+                within: c.own.as_ref().filter(|_| function).map(|_| {
+                    c.within
+                        .iter()
+                        .flatten()
+                        .take(WITHIN_MAX)
+                        .map(|w| wire::TelemetryCountWithinItem {
+                            kind: w.kind,
+                            name: cut(&w.name, NAME_MAX),
+                            seconds: rounded(&w.seconds, 6),
+                        })
+                        .collect()
+                }),
+                failures: c.failures.clone().filter(|_| c.kind == wire::TelemetryCountKind::Subprocess),
+            }
+        })
         .collect();
-    if !got.is_empty() {
-        out.insert("failures".into(), Value::Object(got));
-    }
-    out
-}
-
-/// A told row of counts as it's kept, or None.
-fn counters_of(row: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    let (Some(at), Some(from)) = (num(&row["at"]), num(&row["from"])) else {
-        return None;
-    };
-    let mut counts = Vec::new();
-    for c in row["counts"].as_array()?.iter().take(COUNTS_MAX) {
-        let (Some(name), Some(count), Some(seconds)) =
-            (c["name"].as_str(), int(&c["count"]), num(&c["seconds"]))
-        else {
-            continue;
-        };
-        if !has(COUNT_KINDS, &c["kind"]) || name.is_empty() || count < 0 {
-            continue;
-        }
-        let mut name = cut(name, NAME_MAX);
-        if matches!(c["kind"].as_str(), Some("part" | "menu"))
-            && let Some((entity, key)) = name.split_once("|copy:")
-        {
-            name = match crate::uiindex::part_by_copy(entity, key) {
-                Some(part) => format!("{entity}/{part}"),
-                None => format!("{entity}/({key})"),
-            };
-        }
-        let mut one = Map::new();
-        one.insert("kind".into(), c["kind"].clone());
-        one.insert("name".into(), json!(name));
-        one.insert("count".into(), json!(count));
-        one.insert("seconds".into(), json!(round(seconds, 6)));
-        one.insert(
-            "max".into(),
-            num(&c["max"]).map_or(Value::Null, |m| json!(round(m, 6))),
-        );
-        one.extend(own_of(c));
-        one.extend(failures_of(c));
-        counts.push(Value::Object(one));
-    }
     if counts.is_empty() {
         return None;
     }
-    let mut out = Map::new();
-    out.insert("at".into(), json!(round(at, 3)));
-    out.insert("from".into(), json!(round(from, 3)));
-    out.insert("app".into(), json!(app));
-    out.insert("counts".into(), json!(counts));
-    Some(Value::Object(with_ver(out, ver)))
+    Some(wire::TelemetryCounters {
+        at: rounded(&row.at, 3),
+        from: rounded(&row.from, 3),
+        app: app_as(app)?,
+        counts,
+        commit: Some(ver.commit.clone()),
+        wire: Some(ver.wire.clone()),
+        span: row.span.clone(),
+    })
 }
 
-/// memsnap.memory_of: a told snapshot as it's kept, or None.
-fn memory_of(r: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    let at = num(&r["at"]).filter(|_| r.is_object())?;
-    let opt_int = |v: &Value| {
-        if num(v).is_some() {
-            as_int(v)
-        } else {
-            Value::Null
-        }
-    };
-    let mut out = Map::new();
-    out.insert("at".into(), json!(round(at, 3)));
-    out.insert("app".into(), json!(app));
-    if let Some(pid) = int(&r["pid"]) {
-        out.insert("pid".into(), json!(pid));
-    }
-    let mut out = with_ver(out, ver);
-    for k in ["objects", "trim"] {
-        if num(&r[k]).is_some() {
-            out.insert(k.into(), as_int(&r[k]));
-        }
-    }
-    if let Some(took) = num(&r["took"]).filter(|t| *t >= 0.0) {
-        out.insert("took".into(), json!(round(took, 4)));
-    }
-    let totals: Vec<Value> = list(&r["totals"])
-        .iter()
-        .take(40)
-        .filter_map(|t| {
-            let name = t["name"].as_str()?;
-            num(&t["bytes"])?;
-            Some(json!({"name": cut(name, MEM_NAME_MAX), "bytes": as_int(&t["bytes"])}))
-        })
-        .collect();
-    out.insert("totals".into(), json!(totals));
-    let held: Vec<Value> = list(&r["held"])
-        .iter()
-        .take(MEM_TOP * 2 + MEM_GROWERS)
-        .filter_map(|h| {
-            let name = h["name"].as_str()?;
-            num(&h["count"])?;
-            Some(json!({"name": cut(name, MEM_NAME_MAX), "count": as_int(&h["count"]), "bytes": opt_int(&h["bytes"]),
-                        "count_change": opt_int(&h["count_change"]), "bytes_change": opt_int(&h["bytes_change"])}))
-        })
-        .collect();
-    out.insert("held".into(), json!(held));
-    if let Some(sites) = r["sites"].as_array() {
-        let sites: Vec<Value> = sites
-            .iter()
-            .take(MEM_SITES)
-            .filter_map(|s| {
-                let where_ = s["where"].as_str()?;
-                num(&s["bytes"])?;
-                num(&s["count"])?;
-                Some(json!({"where": cut_end(where_, MEM_NAME_MAX), "bytes": as_int(&s["bytes"]),
-                            "count": as_int(&s["count"]), "bytes_change": opt_int(&s["bytes_change"]),
-                            "count_change": opt_int(&s["count_change"])}))
-            })
-            .collect();
-        out.insert("sites".into(), json!(sites));
-    }
-    Some(Value::Object(out))
+/// A told memory snapshot as it's kept.
+fn memory_of(r: &wire::TelemetryMemory, app: &str, ver: &Ver) -> Option<wire::TelemetryMemory> {
+    Some(wire::TelemetryMemory {
+        at: rounded(&r.at, 3),
+        app: app_as(app)?,
+        pid: r.pid.clone(),
+        took: kept_seconds(r.took.clone(), 4),
+        objects: r.objects.clone(),
+        trim: r.trim.clone(),
+        totals: Some(
+            r.totals
+                .iter()
+                .flatten()
+                .take(40)
+                .map(|t| wire::TelemetryTotal { name: cut(&t.name, MEM_NAME_MAX), ..t.clone() })
+                .collect(),
+        ),
+        held: Some(
+            r.held
+                .iter()
+                .flatten()
+                .take(MEM_TOP * 2 + MEM_GROWERS)
+                .map(|h| wire::TelemetryHeld { name: cut(&h.name, MEM_NAME_MAX), ..h.clone() })
+                .collect(),
+        ),
+        sites: r.sites.as_ref().map(|sites| {
+            sites
+                .iter()
+                .take(MEM_SITES)
+                .map(|x| wire::TelemetrySite { r#where: cut_end(&x.r#where, MEM_NAME_MAX), ..x.clone() })
+                .collect()
+        }),
+        commit: Some(ver.commit.clone()),
+        wire: Some(ver.wire.clone()),
+        span: r.span.clone(),
+    })
 }
 
 fn crumb_of(c: &Value) -> Option<Value> {
@@ -1840,9 +1716,9 @@ impl Telemetry {
     }
 
     /// A profile of the host's own (crate::ownwatch's sampling), kept as told ones are.
-    pub(crate) fn keep_profile(&self, row: Value) {
-        if let Some(p) = profile_of(&row, "host", Some(&self.ver)) {
-            if let Err(e) = self.write("profiles", vec![p]) {
+    pub(crate) fn keep_profile(&self, row: wire::TelemetryProfile) {
+        if let Some(p) = profile_of(&row, "host", &self.own_ver()) {
+            if let Err(e) = self.write("profiles", vec![json!(p)]) {
                 eprintln!("baude-server: telemetry: profile not written: {e}");
             }
         }
@@ -1930,18 +1806,28 @@ impl Telemetry {
         Ok(self.state())
     }
 
+    /// The host's own rows' version.
+    fn own_ver(&self) -> Ver {
+        Ver {
+            commit: self.ver.get("commit").and_then(Value::as_str).map(str::to_owned),
+            wire: self.ver.get("wire").and_then(|w| serde_json::from_value(w.clone()).ok()),
+        }
+    }
+
     /// An app's telling kept (while it's on): whether Info's telemetry or front changed.
-    pub(crate) fn keep(&self, msg: &Value) -> std::io::Result<bool> {
-        let Some(app) = msg["app"].as_str().filter(|a| APPS.contains(a)) else {
+    pub(crate) fn keep(&self, told: &wire::Telemetry) -> std::io::Result<bool> {
+        let app = serde_json::to_value(told.app).ok().and_then(|a| a.as_str().map(str::to_owned)).unwrap_or_default();
+        let app = app.as_str();
+        if !APPS.contains(&app) {
             return Ok(false);
-        };
+        }
         let mut changed = false;
         let on = {
             let mut inner = self.inner.lock().unwrap();
             inner.told_at = Instant::now();
             inner.on
         };
-        if let Some(pid) = int(&msg["pid"]).filter(|p| *p > 0).filter(|_| on) {
+        if let Some(pid) = told.pid.as_i64().filter(|p| *p > 0).filter(|_| on) {
             let pid = pid as u32;
             let new = {
                 let mut inner = self.inner.lock().unwrap();
@@ -1966,11 +1852,7 @@ impl Telemetry {
             }
         }
         if PROFILED.contains(&app) {
-            let error = if msg["profile_error"].is_string() {
-                msg["profile_error"].clone()
-            } else {
-                Value::Null
-            };
+            let error = told.profile_error.clone().flatten().map_or(Value::Null, Value::String);
             let mut inner = self.inner.lock().unwrap();
             if inner.errors.get(app).unwrap_or(&Value::Null) != &error {
                 inner.errors.insert(app.to_owned(), error);
@@ -1980,43 +1862,46 @@ impl Telemetry {
         if !on {
             return Ok(changed);
         }
-        let ver = version(&msg["commit"], &msg["wire"]);
-        if msg.get("errors").is_some_and(crate::state::truthy) {
-            self.keep_errors(list(&msg["errors"]), app, Some(&ver));
+        let ver = Ver::of(told.commit.clone(), told.wire.clone());
+        let errors = told.errors.as_deref().unwrap_or_default();
+        if !errors.is_empty() {
+            // (kept with the errors already kept, as JSON till error_of's on the wire's TelemetryError: #618)
+            let errors: Vec<Value> = errors.iter().map(|e| json!(e)).collect();
+            self.keep_errors(&errors, app, Some(&version(&json!(ver.commit), &json!(ver.wire))));
         }
         if !PROFILED.contains(&app) && app != "phone" {
             return Ok(changed);
         }
-        let links: Vec<Value> = list(&msg["links"])
-            .iter()
-            .take(EVENTS_MAX)
-            .filter_map(|x| link_of(x, app, Some(&ver)))
-            .collect();
+        let links: Vec<Value> =
+            told.links.iter().flatten().take(EVENTS_MAX).map(|x| json!(link_of(x, app, &ver))).collect();
         if !links.is_empty() {
             self.write("links", links)?;
         }
-        let events: Vec<Value> = list(&msg["events"])
+        let events: Vec<Value> = told
+            .events
             .iter()
+            .flatten()
             .take(EVENTS_MAX)
-            .filter_map(|x| event_of(x, app, Some(&ver)))
+            .filter_map(|x| event_of(x, app, &ver))
+            .map(|e| json!(e))
             .collect();
         if !events.is_empty() {
             self.write("events", events.clone())?;
-            if let Some(pid) = int(&msg["pid"])
+            if let Some(pid) = told.pid.as_i64()
                 && self.follow_front(pid as u32, &events)
             {
                 changed = true;
             }
         }
-        if let Some(c) = counters_of(&msg["counters"], app, Some(&ver)) {
-            self.write("counters", vec![c])?;
+        if let Some(c) = told.counters.clone().flatten().and_then(|c| counters_of(&c, app, &ver)) {
+            self.write("counters", vec![json!(c)])?;
         }
         if PROFILED.contains(&app) {
-            if let Some(p) = profile_of(&msg["profile"], app, Some(&ver)) {
-                self.write("profiles", vec![p])?;
+            if let Some(p) = told.profile.clone().flatten().and_then(|p| profile_of(&p, app, &ver)) {
+                self.write("profiles", vec![json!(p)])?;
             }
-            if let Some(m) = memory_of(&msg["memory"], app, Some(&ver)) {
-                self.write("memory", vec![m])?;
+            if let Some(m) = told.memory.clone().flatten().and_then(|m| memory_of(&m, app, &ver)) {
+                self.write("memory", vec![json!(m)])?;
             }
         }
         Ok(changed)
@@ -2041,13 +1926,25 @@ impl Telemetry {
             Some(b) if b != 0.0 => json!(now - b),
             _ => num(&msg["duration_ms"]).map_or(Value::Null, |d| json!(d / 1000.0)),
         };
-        let mut e = json!({"at": now, "kind": "turn_ended", "host": host_id, "session": session_id, "seconds": took,
-                           "turn": msg["uuid"], "model": model_of(msg, model), "effort": effort});
-        for (k, v) in tokens_of(msg) {
-            e[k] = v;
-        }
-        if let Some(e) = event_of(&e, "host", Some(&self.ver)) {
-            let _ = self.write("events", vec![e]);
+        let tokens = tokens_of(msg);
+        let token = |k: &str| Some(tokens.get(k).and_then(|t| serde_json::from_value(t.clone()).ok()));
+        let e = wire::TelemetryEvent {
+            at: number(now),
+            kind: wire::TelemetryEventKind::TurnEnded,
+            host: host_id.to_owned(),
+            session: session_id.to_owned(),
+            seconds: Some(took.as_f64().map(number)),
+            turn: Some(msg["uuid"].as_str().map(str::to_owned)),
+            model: Some(model_of(msg, model).as_str().map(str::to_owned)),
+            effort: Some(effort.as_str().map(str::to_owned)),
+            tokens_input: token("tokens_input"),
+            tokens_cache_write: token("tokens_cache_write"),
+            tokens_cache_read: token("tokens_cache_read"),
+            tokens_out: token("tokens_out"),
+            ..Default::default()
+        };
+        if let Some(e) = event_of(&e, "host", &self.own_ver()) {
+            let _ = self.write("events", vec![json!(e)]);
         }
     }
 
@@ -2759,11 +2656,6 @@ mod tests {
         );
         check(PROCS, "TelemetryProc.json", &["properties", "app", "enum"]);
         check(
-            KINDS,
-            "TelemetryEvent.json",
-            &["properties", "kind", "enum"],
-        );
-        check(
             PROFILED,
             "TelemetryProfiling.json",
             &["properties", "app", "enum"],
@@ -2789,19 +2681,9 @@ mod tests {
             &["properties", "action", "enum"],
         );
         check(
-            COUNT_KINDS,
-            "TelemetryCount.json",
-            &["properties", "kind", "enum"],
-        );
-        check(
             LINK_APPS,
             "TelemetryLink.json",
             &["properties", "app", "enum"],
-        );
-        check(
-            LINK_KINDS,
-            "TelemetryLink.json",
-            &["properties", "kind", "enum"],
         );
     }
 
@@ -2822,21 +2704,20 @@ mod tests {
     }
 
     #[test]
-    fn events_kept_as_python_keeps_them() {
-        let ver = version(&json!("abcdef1234567890"), &json!(57));
-        let got = event_of(&json!({"at": 5, "kind": "chat_front", "host": "h", "session": "s", "seconds": 1.23456}), "baude", Some(&ver)).unwrap();
-        assert_eq!(
-            String::from_utf8(compact(&got)).unwrap(),
-            r#"{"at":5.0,"app":"baude","kind":"chat_front","commit":"abcdef123456","wire":57,"host":"h","session":"s","seconds":1.235}"#
-        );
-        assert!(
-            event_of(
-                &json!({"at": 5, "kind": "chat_front", "host": "h"}),
-                "baude",
-                None
-            )
-            .is_none()
-        );
+    fn events_are_kept_rounded_with_their_version() {
+        let ver = Ver::of(Some(Some("abcdef1234567890".into())), Some(Some(57.into())));
+        let told: wire::TelemetryEvent =
+            serde_json::from_value(json!({"at": 5, "kind": "chat_front", "host": "h", "session": "s", "seconds": 1.23456}))
+                .unwrap();
+        let got = json!(event_of(&told, "baude", &ver).unwrap());
+        assert_eq!(got["at"], 5.0);
+        assert_eq!(got["app"], "baude");
+        assert_eq!(got["commit"], "abcdef123456");
+        assert_eq!(got["wire"], 57);
+        assert_eq!(got["seconds"], 1.235);
+        let no_session: wire::TelemetryEvent =
+            serde_json::from_value(json!({"at": 5, "kind": "chat_front", "host": "h", "session": ""})).unwrap();
+        assert!(event_of(&no_session, "baude", &ver).is_none());
     }
 
     #[test]

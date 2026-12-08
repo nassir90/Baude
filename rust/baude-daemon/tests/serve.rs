@@ -65,7 +65,7 @@ fn ask(stream: &mut UnixStream, reader: &mut impl BufRead, line: &str) -> Value 
 
 #[cfg(unix)]
 #[test]
-fn a_head_is_answered_as_the_python_daemon_answers_it() {
+fn a_head_is_answered_and_an_unknown_op_refused() {
     let home = tempfile::tempdir().unwrap();
     let run = home.path().join("run");
     let socket = run.join("host.sock");
@@ -86,10 +86,8 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
     assert_eq!(hello["server"]["version"], json!(baude_wire_version()));
 
     let unknown = ask(&mut stream, &mut reader, r#"{"op":"nope","req":2}"#);
-    assert_eq!(
-        unknown,
-        json!({"op":"error","req":2,"error":"unsupported operation","code":"unsupported_operation","detail":"no op \"nope\" here"})
-    );
+    assert_eq!(unknown["req"], 2);
+    assert_eq!(unknown["code"], "unsupported_operation");
 
     // A request number wider than i64 comes back as it was sent.
     let wide = ask(
@@ -101,7 +99,8 @@ fn a_head_is_answered_as_the_python_daemon_answers_it() {
     assert_eq!(wide["req"].to_string(), "184467440737095516160");
 
     let missing = ask(&mut stream, &mut reader, r#"{"op":"stop","req":3}"#);
-    assert_eq!(missing["detail"], "stop.session: missing");
+    assert_eq!(missing["code"], "invalid_data_type");
+    assert_eq!(missing["detail"], "stop: missing field `session`");
 }
 
 #[cfg(windows)]

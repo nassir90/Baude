@@ -1,10 +1,15 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
+use baude_wire::{Request, types as wire};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    server::{Origin, Server, error, reply},
-    state::{Session, id, read_json, shorten},
+    server::{Origin, Server, error},
+    state::{Session, encode, is_id, shorten},
 };
 
 const BAD_RULE: &str = "Not a rule: everybody, nobody, or chosen with members";
@@ -37,36 +42,134 @@ const RULES: &[&str] = &[
     "access_write",
 ];
 
+/// Who a capability is let to: everybody, nobody, or the members chosen (a member's id, or "group:<name>").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "who", rename_all = "lowercase")]
+pub(crate) enum Rule {
+    Everybody,
+    Nobody,
+    Chosen {
+        #[serde(default)]
+        members: Vec<String>,
+    },
+}
+
+impl Rule {
+    /// A rule as given, its members cleaned (valid ids and groups, each once, 256 at most).
+    fn clean(self) -> Self {
+        match self {
+            Rule::Chosen { members } => Rule::Chosen {
+                members: unique(
+                    members
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|m| is_id(m) || m.strip_prefix("group:").is_some_and(valid_group)),
+                ),
+            },
+            other => other,
+        }
+    }
+
+    fn of(given: &wire::AccessRule) -> Self {
+        match given.who {
+            wire::AccessRuleWho::Everybody => Rule::Everybody,
+            wire::AccessRuleWho::Nobody => Rule::Nobody,
+            wire::AccessRuleWho::Chosen => Rule::Chosen { members: given.members.clone().unwrap_or_default() }.clean(),
+        }
+    }
+
+    fn members(&self) -> &[String] {
+        match self {
+            Rule::Chosen { members } => members,
+            _ => &[],
+        }
+    }
+
+    fn shown(&self) -> wire::AccessRule {
+        crate::state::from_json(self)
+    }
+}
+
+/// A chat's own manage rules, past the host's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ChatRules {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_read: Option<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manage_write: Option<Rule>,
+}
+
+/// A chat's rules as its file keeps them: both sides, or (an older host's) one rule for both.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum KeptChatRules {
+    One(Rule),
+    Sides(ChatRules),
+}
+
+impl KeptChatRules {
+    fn sides(&self) -> ChatRules {
+        match self {
+            KeptChatRules::One(rule) => {
+                let rule = rule.clone().clean();
+                ChatRules { manage_read: Some(rule.clone()), manage_write: Some(rule) }
+            }
+            KeptChatRules::Sides(sides) => ChatRules {
+                manage_read: sides.manage_read.clone().map(Rule::clean),
+                manage_write: sides.manage_write.clone().map(Rule::clean),
+            },
+        }
+    }
+}
+
+type Rules = BTreeMap<String, Rule>;
+
 pub(crate) struct Access {
-    rules: Value,
-    groups: Value,
+    rules: Rules,
+    groups: BTreeMap<String, Vec<String>>,
 }
 
 impl Access {
     pub fn load(dir: &Path) -> Self {
-        let saved = read_json(&dir.join("access.json")).unwrap_or(Value::Null);
-        let mut rules = json!({});
+        #[derive(Default, Deserialize)]
+        struct Saved {
+            #[serde(default)]
+            rules: BTreeMap<String, Value>,
+            #[serde(default)]
+            groups: BTreeMap<String, Value>,
+        }
+        let saved: Saved = std::fs::read(dir.join("access.json"))
+            .ok()
+            .and_then(|text| serde_json::from_slice(&text).ok())
+            .unwrap_or_default();
+        let mut rules = Rules::new();
         for &name in RULES {
             let (cap, _) = split(name);
-            let host = &saved["rules"];
-            let previous = host.get(name).or_else(|| {
-                (cap != "access" || name == "access_write")
-                    .then(|| host.get(cap))
-                    .flatten()
-            });
-            rules[name] = match previous {
-                Some(rule) => clean_rule(rule).unwrap_or_else(|_| nobody()),
-                None if name == "access_write" => nobody(),
-                None => everybody(),
+            // (an older host's rule for a capability's both sides, under the capability's own name)
+            let previous = saved
+                .rules
+                .get(name)
+                .or_else(|| (cap != "access" || name == "access_write").then(|| saved.rules.get(cap)).flatten());
+            let rule = match previous {
+                Some(rule) => serde_json::from_value::<Rule>(rule.clone()).map_or(Rule::Nobody, Rule::clean),
+                None if name == "access_write" => Rule::Nobody,
+                None => Rule::Everybody,
             };
+            rules.insert(name.to_owned(), rule);
         }
         for cap in SIDES {
-            paired(&mut rules, &format!("{cap}_write"), &Value::Null);
+            paired(&mut rules, &format!("{cap}_write"), None);
         }
-        Self {
-            rules,
-            groups: clean_groups(&saved["groups"]).unwrap_or_else(|_| json!({})),
-        }
+        let groups = saved
+            .groups
+            .into_iter()
+            .filter_map(|(name, members)| Some((name, serde_json::from_value::<Vec<String>>(members).ok()?)))
+            .collect();
+        Self { rules, groups: clean_groups(groups).unwrap_or_default() }
+    }
+
+    fn rule(&self, name: &str) -> &Rule {
+        self.rules.get(name).unwrap_or(&Rule::Nobody)
     }
 
     pub fn allows(&self, origin: Option<&Origin>, name: &str, session: Option<&Session>) -> bool {
@@ -76,48 +179,41 @@ impl Access {
             && let Some(session) = session
         {
             let own = own_rules(session);
-            let rule = |name| own.get(name).unwrap_or(&self.rules[name]);
-            let read = rule("manage_read");
+            let read = own.manage_read.clone().unwrap_or_else(|| self.rule("manage_read").clone());
             let rule = if side == Some("write") {
-                narrower(rule("manage_write"), read)
+                let write = own.manage_write.clone().unwrap_or_else(|| self.rule("manage_write").clone());
+                narrower(&write, &read)
             } else {
-                read.clone()
+                read
             };
             return self.lets(&rule, origin);
         }
-        self.lets(&self.rules[name], origin)
-            || side == Some("read") && self.lets(&self.rules[format!("{cap}_write")], origin)
+        self.lets(self.rule(name), origin) || side == Some("read") && self.lets(self.rule(&format!("{cap}_write")), origin)
     }
 
-    fn lets(&self, rule: &Value, origin: &Origin) -> bool {
-        rule["who"] == "everybody"
-            || rule["who"] == "chosen"
-                && origin.verified
-                && rule["members"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .any(|member| {
-                        member == origin.member
+    fn lets(&self, rule: &Rule, origin: &Origin) -> bool {
+        match rule {
+            Rule::Everybody => true,
+            Rule::Nobody => false,
+            Rule::Chosen { members } => {
+                origin.verified
+                    && members.iter().any(|member| {
+                        *member == origin.member
                             || member.strip_prefix("group:").is_some_and(|group| {
-                                self.groups[group].as_array().is_some_and(|members| {
-                                    members.iter().any(|m| m == &origin.member)
-                                })
+                                self.groups.get(group).is_some_and(|ms| ms.iter().any(|m| *m == origin.member))
                             })
                     })
+            }
+        }
     }
 
-    fn replace(&mut self, dir: &Path, rules: Value, groups: Value) -> Result<(), String> {
+    fn replace(&mut self, dir: &Path, rules: Rules, groups: BTreeMap<String, Vec<String>>) -> Result<(), String> {
         // strict: a rule that couldn't be kept wasn't set.
         crate::atomic::write_json(
             &dir.join("access.json"),
-            &json!({"rules":rules,"groups":groups}),
+            &json!({"rules": rules, "groups": groups}),
             Some(1),
-            crate::atomic::Options {
-                mode: None,
-                strict: true,
-            },
+            crate::atomic::Options { mode: None, strict: true },
         )
         .map_err(|issue| format!("access.json: {issue}"))?;
         self.rules = rules;
@@ -126,8 +222,14 @@ impl Access {
     }
 }
 
-pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Value {
-    let sid = msg["session"].as_str();
+pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Value {
+    let req = Some(request.req().cloned());
+    let (sid, set) = match request {
+        Request::AccessSet(set) => (set.session.clone().flatten(), Some(set)),
+        Request::Access(a) => (a.session.clone().flatten(), None),
+        _ => (None, None),
+    };
+    let sid = sid.as_deref();
     if let Some(sid) = sid {
         let Some(session) = server.sessions.get(sid) else {
             return error(msg, format!("no session {sid}"));
@@ -136,9 +238,8 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Value {
             return error(msg, format!("no session {sid}"));
         }
     }
-    let op = msg["op"].as_str().unwrap_or_default();
-    if op == "access_set" {
-        if let Err(issue) = change(server, sid, msg) {
+    if let Some(set) = set {
+        if let Err(issue) = change(server, sid, set) {
             return error(msg, issue);
         }
         server.dirty = true;
@@ -146,95 +247,100 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Value {
     let own = sid
         .and_then(|sid| server.sessions.get(sid))
         .map(own_rules)
-        .filter(|own| own.as_object().is_some_and(|own| !own.is_empty()));
+        .filter(|own| own.manage_read.is_some() || own.manage_write.is_some());
     let view = server.mesh.view(server);
     let mut members = Vec::new();
     let mut listed = BTreeSet::from([server.id().to_owned()]);
-    for member in ["members", "gone"]
-        .iter()
-        .flat_map(|key| view[*key].as_array().into_iter().flatten())
-    {
-        if let Some(id) = id(&member["id"])
-            && listed.insert(id.to_owned())
+    let reached = view.members.iter().flatten().map(|m| (Some(m.id.clone()), m.name.clone()));
+    let gone = view.gone.iter().flatten().map(|g| (g.id.clone(), g.name.clone()));
+    for (id, name) in reached.chain(gone) {
+        if let Some(id) = id.filter(|id| is_id(id))
+            && listed.insert(id.clone())
         {
-            members.push(json!({"id":id,"name":member["name"]}));
+            let name = name.unwrap_or_else(|| shorten(&id, 8));
+            members.push(wire::AccessMember { id, name });
         }
     }
-    let extra = server
-        .access
-        .rules
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(_, r)| r)
-        .chain(
-            own.as_ref()
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-                .map(|(_, r)| r),
-        );
-    for id in extra
-        .flat_map(|r| r["members"].as_array().into_iter().flatten())
-        .filter_map(id)
-    {
-        if listed.insert(id.to_owned()) {
-            members.push(json!({"id":id,"name":shorten(id,8)}));
+    let own_listed = own.iter().flat_map(|o| o.manage_read.iter().chain(&o.manage_write));
+    for id in server.access.rules.values().chain(own_listed).flat_map(|r| r.members()).filter(|m| is_id(m)) {
+        if listed.insert(id.clone()) {
+            members.push(wire::AccessMember { id: id.clone(), name: shorten(id, 8) });
         }
     }
-    reply(
-        msg,
-        op,
-        json!({"state":{
-        "host":server.name(),"rules":server.access.rules,"groups":server.access.groups,
-        "members":members,"editable":server.allowed(conn,"access_write",None),
-    },"session":sid,"chat":own}),
-    )
+    let state = wire::AccessState {
+        host: server.name().to_owned(),
+        rules: crate::state::from_json(&server.access.rules),
+        members,
+        editable: server.allowed(conn, "access_write", None),
+        groups: Some(server.access.groups.clone()),
+    };
+    let chat = Some(own.map(|o| wire::AccessChat {
+        manage_read: o.manage_read.as_ref().map(Rule::shown),
+        manage_write: o.manage_write.as_ref().map(Rule::shown),
+    }));
+    let session = Some(sid.map(str::to_owned));
+    match request {
+        Request::AccessSet(_) => encode(wire::AccessSetReply { req, state, session, chat, ..Default::default() }),
+        _ => encode(wire::AccessReply { req, state, session, chat, ..Default::default() }),
+    }
 }
 
-fn change(server: &mut Server, session: Option<&str>, msg: &Value) -> Result<(), String> {
-    let name = msg["capability"].as_str().unwrap_or_default();
-    let rule = &msg["rule"];
+fn change(server: &mut Server, session: Option<&str>, set: &wire::AccessSet) -> Result<(), String> {
+    let name = set
+        .capability
+        .flatten()
+        .and_then(|c| serde_json::to_value(c).ok())
+        .and_then(|c| c.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let name = name.as_str();
+    let rule = set.rule.clone().flatten().map(|r| Rule::of(&r));
     if let Some(session) = session.and_then(|sid| server.sessions.get_mut(sid)) {
         if !matches!(name, "manage_read" | "manage_write") {
             return Err(BAD_RULE.into());
         }
         let mut own = own_rules(session);
-        if rule.is_null() {
-            own.as_object_mut().unwrap().shift_remove(name);
-            if name == "manage_read" && own.get("manage_write").is_some() {
-                own["manage_write"] =
-                    narrower(&own["manage_write"], &server.access.rules["manage_read"]);
+        let host_rules = &server.access.rules;
+        match rule {
+            None => {
+                if name == "manage_read" {
+                    own.manage_read = None;
+                    if let Some(write) = &own.manage_write {
+                        own.manage_write = Some(narrower(write, &host_rules["manage_read"]));
+                    }
+                } else {
+                    own.manage_write = None;
+                }
             }
-        } else {
-            own[name] = clean_rule(rule)?;
-            paired(&mut own, name, &server.access.rules);
+            Some(rule) => {
+                let mut sides: Rules = Rules::new();
+                sides.extend(own.manage_read.clone().map(|r| ("manage_read".to_owned(), r)));
+                sides.extend(own.manage_write.clone().map(|r| ("manage_write".to_owned(), r)));
+                sides.insert(name.to_owned(), rule);
+                paired(&mut sides, name, Some(host_rules));
+                own.manage_read = sides.remove("manage_read");
+                own.manage_write = sides.remove("manage_write");
+            }
         }
         let before = session.meta.clone();
-        if own.as_object().unwrap().is_empty() {
-            session.meta.as_object_mut().unwrap().shift_remove("access");
-        } else {
-            session.meta["access"] = own;
-        }
+        session.meta.access = (own.manage_read.is_some() || own.manage_write.is_some()).then_some(KeptChatRules::Sides(own));
         if let Err(issue) = session.save(&server.dir) {
             session.meta = before;
             return Err(issue.to_string());
         }
-    } else if !msg["groups"].is_null() {
-        let groups = clean_groups(&msg["groups"])?;
-        server
-            .access
-            .replace(&server.dir, server.access.rules.clone(), groups)?;
+    } else if let Some(groups) = &set.groups {
+        let groups = clean_groups(groups.clone())?;
+        server.access.replace(&server.dir, server.access.rules.clone(), groups)?;
     } else {
         if !RULES.contains(&name) {
             return Err(BAD_RULE.into());
         }
+        let Some(rule) = rule else {
+            return Err(BAD_RULE.into());
+        };
         let mut rules = server.access.rules.clone();
-        rules[name] = clean_rule(rule)?;
-        paired(&mut rules, name, &Value::Null);
-        server
-            .access
-            .replace(&server.dir, rules, server.access.groups.clone())?;
+        rules.insert(name.to_owned(), rule);
+        paired(&mut rules, name, None);
+        server.access.replace(&server.dir, rules, server.access.groups.clone())?;
     }
     Ok(())
 }
@@ -269,138 +375,74 @@ fn split(name: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn nobody() -> Value {
-    json!({"who":"nobody"})
-}
-fn everybody() -> Value {
-    json!({"who":"everybody"})
-}
-
-fn own_rules(session: &Session) -> Value {
-    let rule = &session.meta["access"];
-    if rule.get("who").is_some() {
-        let all = clean_rule(rule).unwrap_or_else(|_| nobody());
-        return json!({"manage_read":all,"manage_write":all});
-    }
-    let mut rules = json!({});
-    for side in ["manage_read", "manage_write"] {
-        if let Some(rule) = rule.get(side) {
-            rules[side] = clean_rule(rule).unwrap_or_else(|_| nobody());
-        }
-    }
-    rules
+fn own_rules(session: &Session) -> ChatRules {
+    session.meta.access.as_ref().map(KeptChatRules::sides).unwrap_or_default()
 }
 
 fn valid_group(name: &str) -> bool {
     let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    chars.next().is_some_and(|c| c.is_alphanumeric() || c == '_')
         && name.chars().count() <= 40
         && chars.all(|c| c.is_alphanumeric() || " _.-".contains(c))
 }
 
-fn clean_groups(groups: &Value) -> Result<Value, String> {
-    let Some(groups) = groups.as_object().filter(|groups| groups.len() <= 32) else {
+fn clean_groups(groups: BTreeMap<String, Vec<String>>) -> Result<BTreeMap<String, Vec<String>>, String> {
+    if groups.len() > 32 {
         return Err(BAD_GROUPS.into());
-    };
-    let mut clean = json!({});
+    }
+    let mut clean = BTreeMap::new();
     for (name, members) in groups {
-        if !valid_group(name.trim()) || !members.is_array() {
+        if !valid_group(name.trim()) {
             return Err(BAD_GROUPS.into());
         }
-        clean[name.trim()] = json!(unique(members.as_array().unwrap().iter().filter_map(id)));
+        clean.insert(name.trim().to_owned(), unique(members.iter().map(String::as_str).filter(|m| is_id(m))));
     }
     Ok(clean)
 }
 
-fn clean_rule(rule: &Value) -> Result<Value, String> {
-    match rule["who"].as_str() {
-        Some("everybody") => Ok(everybody()),
-        Some("nobody") => Ok(nobody()),
-        Some("chosen") => {
-            let members = rule["members"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|member| {
-                    id(member).or_else(|| {
-                        member
-                            .as_str()
-                            .filter(|s| s.strip_prefix("group:").is_some_and(valid_group))
-                    })
-                });
-            Ok(json!({"who":"chosen","members":unique(members)}))
-        }
-        _ => Err(BAD_RULE.into()),
-    }
-}
-
-fn unique<'a>(members: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+fn unique<'a>(members: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    members
-        .filter(|member| seen.insert(*member))
-        .take(256)
-        .collect()
+    members.filter(|member| seen.insert(*member)).take(256).map(str::to_owned).collect()
 }
 
-fn keys(rule: &Value) -> impl Iterator<Item = &str> {
-    rule["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-}
-
-fn wider(a: &Value, b: &Value) -> Value {
-    if a["who"] == "nobody" || b["who"] == "everybody" {
-        b.clone()
-    } else if b["who"] == "nobody" || a["who"] == "everybody" {
-        a.clone()
-    } else {
-        json!({"who":"chosen","members":unique(keys(a).chain(keys(b)))})
+fn wider(a: &Rule, b: &Rule) -> Rule {
+    match (a, b) {
+        (Rule::Nobody, _) | (_, Rule::Everybody) => b.clone(),
+        (_, Rule::Nobody) | (Rule::Everybody, _) => a.clone(),
+        _ => Rule::Chosen { members: unique(a.members().iter().chain(b.members()).map(String::as_str)) },
     }
 }
 
-fn narrower(a: &Value, b: &Value) -> Value {
-    if a["who"] == "everybody" || b["who"] == "nobody" {
-        b.clone()
-    } else if b["who"] == "everybody" || a["who"] == "nobody" {
-        a.clone()
-    } else {
-        let shared: Vec<_> = keys(a)
-            .filter(|id| keys(b).any(|other| other == *id))
-            .collect();
-        if shared.is_empty() {
-            nobody()
-        } else {
-            json!({"who":"chosen","members":shared})
+fn narrower(a: &Rule, b: &Rule) -> Rule {
+    match (a, b) {
+        (Rule::Everybody, _) | (_, Rule::Nobody) => b.clone(),
+        (_, Rule::Everybody) | (Rule::Nobody, _) => a.clone(),
+        _ => {
+            let shared: Vec<String> = a.members().iter().filter(|id| b.members().contains(id)).cloned().collect();
+            if shared.is_empty() { Rule::Nobody } else { Rule::Chosen { members: shared } }
         }
     }
 }
 
-fn paired(rules: &mut Value, name: &str, base: &Value) {
+/// A capability's read and write kept in step as one's set: its write no wider than its read, its read as wide as
+/// its write (base: the rules a side not in rules is taken from).
+fn paired(rules: &mut Rules, name: &str, base: Option<&Rules>) {
     let (cap, Some(side)) = split(name) else {
         return;
     };
-    let read = format!("{cap}_read");
-    let write = format!("{cap}_write");
-    let fallback = everybody();
-    let rule = |name: &str| {
-        rules
-            .get(name)
-            .or_else(|| base.get(name))
-            .unwrap_or(&fallback)
+    let (read, write) = (format!("{cap}_read"), format!("{cap}_write"));
+    let rule = |rules: &Rules, name: &str| {
+        rules.get(name).or_else(|| base.and_then(|b| b.get(name))).cloned().unwrap_or(Rule::Everybody)
     };
     if side == "read" {
-        let narrow = narrower(rule(&write), rule(&read));
-        if narrow != *rule(&write) {
-            rules[write] = narrow;
+        let narrow = narrower(&rule(rules, &write), &rule(rules, &read));
+        if narrow != rule(rules, &write) {
+            rules.insert(write, narrow);
         }
     } else {
-        let wide = wider(rule(&read), rule(&write));
-        if wide != *rule(&read) {
-            rules[read] = wide;
+        let wide = wider(&rule(rules, &read), &rule(rules, &write));
+        if wide != rule(rules, &read) {
+            rules.insert(read, wide);
         }
     }
 }

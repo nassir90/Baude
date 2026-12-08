@@ -130,7 +130,7 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
     if !server
         .sessions
         .get(&bot)
-        .is_some_and(|s| truthy(&s.meta["bot"]))
+        .is_some_and(|s| s.meta.bot.is_some())
     {
         server.send(conn, error(msg, say("host_errors.no_such_bot", &[])));
         return;

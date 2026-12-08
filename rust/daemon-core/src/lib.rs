@@ -47,6 +47,7 @@ mod lookupkube;
 mod machine;
 mod mcprelay;
 mod mesh;
+mod meta;
 mod meshproxy;
 mod mlxserver;
 mod modelfiles;

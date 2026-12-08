@@ -3,22 +3,10 @@
 //! records.json keeps them (changes_ok, apply). Shared by the daemon (no Record running: it writes records.json)
 //! and Record itself (it takes the changes over record.sock).
 
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
-
-fn s(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
 
 fn now() -> f64 {
     std::time::SystemTime::now()
@@ -187,90 +175,125 @@ fn merge(base: &str, mine: &str, theirs: &str, lines: bool) -> Option<String> {
     Some(out)
 }
 
-/// Are changes what apply takes: [{id, name?, pages?: {name: text or null}, was?: {name: text}, new?, drop?}]?
-pub fn changes_ok(changes: &Value) -> bool {
-    changes.as_array().is_some_and(|all| {
-        all.iter().all(|c| {
-            c.is_object()
-                && c["id"].as_str().is_some_and(|i| !i.is_empty())
-                && (c["name"].is_null() || c["name"].is_string())
-                && (c["pages"].is_null()
-                    || c["pages"]
-                        .as_object()
-                        .is_some_and(|p| p.values().all(|v| v.is_null() || v.is_string())))
-                && (!truthy(&c["pages"]) || c["pages"].is_object())
-                && (!truthy(&c["was"])
-                    || c["was"]
-                        .as_object()
-                        .is_some_and(|w| w.values().all(Value::is_string)))
-        })
-    })
+/// A change to one of the notebooks: the wire's.
+pub use baude_wire::types::NotebookChange as Change;
+
+/// One of Record's notebooks as records.json keeps it: its id, name and pages, and what else Record keeps of it (its
+/// conversation, when it was made…), kept as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Book {
+    #[serde(default, deserialize_with = "text_of")]
+    pub id: String,
+    #[serde(default, deserialize_with = "text_of")]
+    pub name: String,
+    /// Its pages, {name: Markdown} (one that isn't text read as empty, as Record reads it); none for one from before
+    /// pages (Record shows its glossary, kept in rest, as its Home).
+    #[serde(default, deserialize_with = "pages_of", skip_serializing_if = "Option::is_none")]
+    pub pages: Option<BTreeMap<String, String>>,
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
-/// changes made to notebooks (in place): the ids changed.
-pub fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
+/// Text, or empty if it isn't (null, a number), as Record reads it.
+fn text_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().unwrap_or_default().to_owned())
+}
+
+fn pages_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    let Value::Object(pages) = Value::deserialize(d)? else {
+        return Ok(None);
+    };
+    Ok(Some(pages.into_iter().map(|(k, v)| (k, v.as_str().unwrap_or_default().to_owned())).collect()))
+}
+
+static NO_PAGES: BTreeMap<String, String> = BTreeMap::new();
+
+impl Book {
+    /// Its pages (none if it has none).
+    pub fn pages(&self) -> &BTreeMap<String, String> {
+        self.pages.as_ref().unwrap_or(&NO_PAGES)
+    }
+}
+
+/// Each change is one apply takes (it names its notebook).
+pub fn ok(changes: &[Change]) -> bool {
+    changes.iter().all(|c| !c.id.is_empty())
+}
+
+/// changes made to notebooks (in place): the ids changed. A page changed both here and in the change (from what
+/// the change says it was) keeps both changes (merge3); one deleted there that's changed here stays.
+pub fn apply_changes(notebooks: &mut Vec<Book>, changes: &[Change]) -> Vec<String> {
     let mut done = Vec::new();
     for c in changes {
-        let at = notebooks.iter().position(|t| t["id"] == c["id"]);
-        if truthy(&c["drop"]) {
+        let at = notebooks.iter().position(|t| t.id == c.id);
+        if c.drop.flatten() == Some(true) {
             if let Some(at) = at {
                 notebooks.remove(at);
-                done.push(c["id"].clone());
+                done.push(c.id.clone());
             }
             continue;
         }
         let at = match at {
             Some(at) => at,
-            None => {
-                if !truthy(&c["new"]) {
-                    continue;
-                }
-                let name = if truthy(&c["name"]) {
-                    c["name"].clone()
-                } else {
-                    json!("")
-                };
+            None if c.new.flatten() == Some(true) => {
+                let mut rest = Map::new();
+                rest.insert("created".into(), json!(now()));
+                rest.insert("folders".into(), json!([]));
+                rest.insert("messages".into(), json!([]));
                 notebooks.insert(
                     0,
-                    json!({"id": c["id"], "name": name, "created": serde_json::Value::from(now()),
-                                           "pages": {}, "folders": [], "messages": []}),
+                    Book { id: c.id.clone(), name: c.name.clone().flatten().unwrap_or_default(), pages: Some(BTreeMap::new()), rest },
                 );
                 0
             }
+            None => continue,
         };
         let t = &mut notebooks[at];
-        if !c["name"].is_null() {
-            t["name"] = c["name"].clone();
+        if let Some(name) = c.name.clone().flatten() {
+            t.name = name;
         }
-        if !t["pages"].is_object() && t.get("pages").is_none() {
-            t["pages"] = json!({});
-        }
-        let empty = Map::new();
-        let was = c["was"].as_object().unwrap_or(&empty);
-        for (name, text) in c["pages"].as_object().into_iter().flatten() {
-            let pages = t["pages"].as_object_mut().unwrap();
-            let here = pages.get(name).filter(|h| !h.is_null()).cloned();
-            match text.as_str() {
+        let was = c.was.clone().flatten().unwrap_or_default();
+        let pages = t.pages.get_or_insert_default();
+        for (name, text) in c.pages.clone().flatten().unwrap_or_default() {
+            let here = pages.get(&name).cloned();
+            match text {
                 None => {
-                    if !(was.contains_key(name) && here.is_some() && here.as_ref() != was.get(name))
-                    {
-                        pages.shift_remove(name);
+                    // (deleted there: kept if it's changed here since)
+                    if !(was.contains_key(&name) && here.is_some() && here.as_ref() != was.get(&name)) {
+                        pages.remove(&name);
                     }
                 }
                 Some(text) => {
-                    let base = was.get(name).map(|w| s(w).to_owned()).unwrap_or_default();
-                    if let Some(here) = here.as_ref().filter(|h| s(h) != base) {
-                        let merged = merge3(&base, s(here), text);
-                        pages.insert(name.clone(), json!(merged));
-                    } else {
-                        pages.insert(name.clone(), json!(text));
-                    }
+                    let base = was.get(&name).cloned().unwrap_or_default();
+                    let merged = match here.filter(|h| *h != base) {
+                        Some(here) => merge3(&base, &here, &text),
+                        None => text,
+                    };
+                    pages.insert(name, merged);
                 }
             }
         }
-        done.push(c["id"].clone());
+        done.push(c.id.clone());
     }
     done
+}
+
+/// Changes as JSON (Record's listener, until it reads them as Changes): whether they're ones apply takes.
+pub fn changes_ok(changes: &Value) -> bool {
+    serde_json::from_value::<Vec<Change>>(changes.clone()).is_ok_and(|c| ok(&c))
+}
+
+/// apply_changes, on notebooks and changes as JSON (Record's store, until it keeps Books).
+pub fn apply(notebooks: &mut Vec<Value>, changes: &[Value]) -> Vec<Value> {
+    let Ok(changes) = changes.iter().cloned().map(serde_json::from_value).collect::<Result<Vec<Change>, _>>() else {
+        return Vec::new();
+    };
+    let Ok(mut books) = notebooks.iter().cloned().map(serde_json::from_value).collect::<Result<Vec<Book>, _>>() else {
+        return Vec::new();
+    };
+    let done = apply_changes(&mut books, &changes);
+    *notebooks = books.into_iter().map(|b| serde_json::to_value(b).expect("a notebook encodes")).collect();
+    done.into_iter().map(Value::String).collect()
 }
 
 #[cfg(test)]

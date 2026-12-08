@@ -74,7 +74,7 @@ pub(crate) fn managed_folder(server: &crate::server::Server, conn: u64, path: &V
     };
     let resolved = real(&path);
     let own = server.sessions.values().any(|s| {
-        text(&s.meta["cwd"]).is_some_and(|cwd| {
+        Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty()).is_some_and(|cwd| {
             let folder = real(Path::new(cwd));
             resolved.starts_with(&folder)
         }) && server.allowed(conn, "manage_read", Some(s))
@@ -117,7 +117,10 @@ pub(crate) fn handle(
         "mcp" | "mcp_close" | "mcp_line" => {
             // (a connection relaying nothing: on to the chats' path, which says "no session None")
             return crate::mcprelay::line(server, conn, msg)
-                .or_else(|| crate::sessions::handle(server, conn, msg));
+                .or_else(|| {
+                    let request = baude_wire::Request::decode(msg).ok()?;
+                    crate::sessions::handle(server, conn, &request, msg)
+                });
         }
         "kube_follow" | "docker_follow" => {
             let (host, msg, kube) = (host.clone(), msg.clone(), op == "kube_follow");

@@ -1,0 +1,385 @@
+//! What a host keeps of each chat: sessions/<id>.json, read at start and written as it changes. Its parts the
+//! apps see are the wire's own types; the rest is the host's.
+
+use std::collections::BTreeMap;
+
+use baude_wire::types::{BotOf, ChatDraft, ChatQueue, ContextUsage, HeldMessage, TaskRunRef, TurnEnd};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// A field's default where a file has null for it (as older hosts wrote "none").
+fn or_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A chat's kept state.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SessionMeta {
+    pub id: String,
+    /// The folder its agent runs in.
+    #[serde(default, deserialize_with = "or_default")]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Its permission mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Its first message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// When it was made, epoch seconds.
+    #[serde(default, deserialize_with = "or_default")]
+    pub created: f64,
+    /// When something was last said in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<f64>,
+    /// The start's own options for its agent.
+    #[serde(default, deserialize_with = "or_default")]
+    pub options: StartOptions,
+    /// The chat (its agent's id) it was forked from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<String>,
+    /// How long an ask waits before ask_default answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_timeout: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_default: Option<String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub ephemeral: bool,
+    /// An ephemeral chat's: how long it's kept once its agent's gone idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace: Option<f64>,
+    /// The chat whose tools started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_key: Option<String>,
+    /// A new chat not written in yet.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub draft: bool,
+    /// Only listed (a Claude Desktop chat not taken up): never written.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub listed_only: bool,
+    /// The subscription account its agent runs under, by program ("": the CLI's own sign-in).
+    #[serde(default, deserialize_with = "or_default")]
+    pub profiles: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub account_picked: bool,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub fast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_run: Option<TaskRunKept>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<BotMeta>,
+    /// A Bot's folder under bots/ (its id's if none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_folder: Option<String>,
+    /// The folder a Bot's docs are being moved from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_moving: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_of: Option<BotOf>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub bot_child_done: bool,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub bot_child_reused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_child_archive_at: Option<f64>,
+    /// The Shared notebook's chat.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub shared: bool,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub archived: bool,
+    /// The id its agent has for it where that's another (a fork's, a rotated Bot's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_id: Option<String>,
+    /// Its transcript, where its agent writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Its transcript's size as its own agent last left it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<u64>,
+    /// When the host stopped its agent mid-turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<f64>,
+    /// A Bot's: when it was last rotated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated: Option<f64>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub rotating: bool,
+    /// A rotated Bot's past thread: the Bot it's of; a Bot's: its last past thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<TurnEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<TurnEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage: Option<ContextUsage>,
+    /// Its agent's own init message (claude's stream-json system/init: any JSON the agent says).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init: Option<Value>,
+    /// Its composer's text, kept across heads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer: Option<ChatDraft>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<ChatQueue>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub queue_paused: bool,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldMessage>,
+    /// Its sender store's revision.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_zero")]
+    pub senders: u64,
+    /// The message uuids taken in from other chats.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub taken: Vec<String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub waits_on: Vec<WaitOn>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<Report>,
+    /// When its host sends it a message to carry on after a usage limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<Resumed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofix: Option<crate::autofix::Kept>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofix_note: Option<String>,
+    /// Who may see and use it, past the host's own rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<crate::access::KeptChatRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_profile: Option<String>,
+    /// Claude Desktop's.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub desktop: bool,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub codex_started: bool,
+    /// A Bot's routines from before tasks: moved to its tasks once read.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<Value>, // (typed as tasks.rs moves onto its own types: BaudeInternal#618)
+}
+
+impl SessionMeta {
+    /// A rotated Bot's conversation's own (what the Bot doesn't keep once it's carried on afresh).
+    pub fn clear_thread(&mut self) {
+        self.path = None;
+        self.cli_id = None;
+        self.title = None;
+        self.prompt = None;
+        self.said = None;
+        self.written = None;
+        self.cut = None;
+        self.context_usage = None;
+        self.codex_started = false;
+        self.fork_from = None;
+        self.desktop = false;
+        self.ended = None;
+        self.seen = None;
+    }
+
+    /// A Bot's own (what its past thread doesn't take).
+    pub fn clear_bot(&mut self) {
+        self.bot = None;
+        self.autofix = None;
+        self.held.clear();
+        self.waits_on.clear();
+        self.reports.clear();
+        self.routines.clear();
+        self.task_run = None;
+        self.spawned_by = None;
+        self.start_key = None;
+        self.rotated = None;
+        self.last_thread = None;
+        self.composer = None;
+        self.bot_folder = None;
+        self.bot_moving = None;
+        self.queue = None;
+    }
+
+    /// The id its agent knows it by.
+    pub fn agent_id(&self) -> &str {
+        self.cli_id.as_deref().filter(|c| !c.is_empty()).unwrap_or(&self.id)
+    }
+
+    /// Its Bot's name, if it's a Bot.
+    pub fn bot_name(&self) -> Option<&str> {
+        self.bot.as_ref().map(|b| b.name.as_str())
+    }
+}
+
+/// The start's options for its agent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StartOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub add_dirs: Vec<String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_tools: Vec<String>,
+}
+
+/// Who started a chat (a mesh member's connection, or a task's run's starter).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StartedBy {
+    pub id: String,
+    #[serde(default, deserialize_with = "or_default")]
+    pub verified: bool,
+}
+
+/// The task's run that started a chat, and what it's still to tell its Bot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TaskRunKept {
+    #[serde(flatten)]
+    pub run: TaskRunRef,
+    /// What it said at its turns' ends, not yet given its Bot, oldest first.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<TaskRunSaid>,
+    /// Its run's over: nothing more's told its Bot.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub ended: bool,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub told: bool,
+}
+
+/// What a task's run's chat said at a turn's end, for its Bot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct TaskRunSaid {
+    pub id: String,
+    pub text: String,
+    /// finished, stopped or failed.
+    pub over: String,
+}
+
+/// A Bot's own: its name and when it became one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BotMeta {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<f64>,
+}
+
+/// Its resumes after usage limits that haven't got a turn through, in a row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Resumed {
+    pub n: u32,
+    pub at: f64,
+}
+
+/// What a chat waits on (its waits_on): another chat's or a subagent's turn.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct WaitOn {
+    pub session: String,
+    /// Its host (None: this one).
+    #[serde(default)]
+    pub host: Option<String>,
+    pub kind: WaitKind,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub offset: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub until: f64,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub notify: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub asked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WaitKind {
+    Chat,
+    #[default]
+    Subagent,
+}
+
+/// A report sent to a chat, kept till it's taken in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Report {
+    pub id: String,
+    pub text: String,
+    /// Who sent it (a stored sender).
+    #[serde(default)]
+    pub sender: Option<baude_wire::types::StoredSender>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// When it's tried again, after its chat couldn't take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a JSON value says, nulls, falses, zeros and empties left out (what reads as none either way).
+    fn said(value: &Value) -> Value {
+        match value {
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .map(|(k, v)| (k.clone(), said(v)))
+                    .filter(|(_, v)| !matches!(v, Value::Null | Value::Bool(false)) && *v != 0 && !empty(v))
+                    .collect(),
+            ),
+            Value::Array(a) => Value::Array(a.iter().map(said).collect()),
+            other => other.clone(),
+        }
+    }
+
+    fn empty(v: &Value) -> bool {
+        v.as_object().is_some_and(|o| o.is_empty()) || v.as_array().is_some_and(|a| a.is_empty())
+    }
+
+    /// Every chat file this machine's host has kept loads, and saved again says all it said (but fields no host
+    /// reads: Python's "adopted", "follow_ups").
+    #[test]
+    fn kept_chats_load_and_save_all_they_say() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let dir = std::env::var_os("BAUDE_TEST_SESSIONS").map_or_else(
+            || std::path::Path::new(&home).join(".local/share/baude/server/sessions"),
+            std::path::PathBuf::from,
+        );
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut was: Value = serde_json::from_str(&text).unwrap();
+            for gone in ["adopted", "follow_ups"] {
+                was.as_object_mut().unwrap().shift_remove(gone);
+            }
+            let meta: SessionMeta = serde_json::from_value(was.clone())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(said(&serde_json::to_value(&meta).unwrap()), said(&was), "{}", path.display());
+        }
+    }
+}

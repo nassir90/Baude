@@ -121,7 +121,7 @@ fn inside(host: &Host, path: &Value, checkout: bool) -> Result<String, Failure> 
     let real_path = real_of(path)?;
     let server = host.lock().unwrap();
     let within = server.sessions.values().any(|s| {
-        text(&s.meta["cwd"])
+        Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty())
             .is_some_and(|cwd| Path::new(&real_path).starts_with(real(Path::new(cwd))))
     });
     if within || checkout && real_path == real(&server.checkout).to_string_lossy() {
@@ -486,7 +486,7 @@ pub(crate) fn git(host: &Host, msg: &Value) -> Answer {
         if what == "page" {
             out["folder"] = json!(cwd);
         }
-        out["missing"] = missing;
+        out["missing"] = json!(missing);
         return Ok(out);
     }
     if what == "page" {

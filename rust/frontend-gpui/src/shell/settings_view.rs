@@ -73,6 +73,11 @@ impl Shell {
 
     /// settings.json changed (here or in another app): the accent (cross-faded over 200 ms) and theme taken.
     pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
+        if self.view.sidebar_grouping != grouping {
+            self.view.sidebar_grouping = grouping;
+            self.refresh(cx);
+        }
         let accent = self.area.settings.accent().map(str::to_owned);
         if accent != self.applied_accent {
             let from = cx.theme().primary;

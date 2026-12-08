@@ -9,6 +9,7 @@ use client_core::{
     copy::say,
     desktop::{self, Dot},
     history::{self, ChatBlock},
+    state::SidebarGrouping,
     wire::types::SessionState,
 };
 use gpui::{
@@ -974,22 +975,130 @@ impl Shell {
             if folded {
                 continue;
             }
-            for chat_row in &group.rows {
+            let look_ui = super::prefs_kit::Look::of(cx);
+            let line_color = theme.foreground.opacity(0.3);
+            let n_rows = group.rows.len();
+            for (row_idx, chat_row) in group.rows.iter().enumerate() {
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat);
                 let title = desktop::chat_title(&chat_row.chat);
+                let is_bot = group.bots && chat_row.depth == 0;
                 let dot = match chat_row.dot {
                     Dot::Working => Some(dim),
                     Dot::Waiting => Some(theme.warning),
                     Dot::Done | Dot::Inactive => None,
                 };
-                let indent = px(14. * chat_row.depth as f32);
+                let depth = chat_row.depth;
+                let indent_px = 18. * depth as f32;
+                // Determine whether each ancestor level continues to a later sibling in this group.
+                let mut continuing = vec![false; depth + 1];
+                for level in 1..=depth {
+                    for next in &group.rows[row_idx + 1..] {
+                        if next.depth < level {
+                            break;
+                        }
+                        if next.depth == level {
+                            continuing[level] = true;
+                            break;
+                        }
+                    }
+                }
+                let _ = n_rows;
+                let bot_pic = is_bot.then(|| {
+                    let stamp = chat_row
+                        .chat
+                        .bot
+                        .as_ref()?
+                        .as_ref()?
+                        .picture
+                        .as_ref()?
+                        .as_ref()?
+                        .to_string();
+                    self.bot_pictures
+                        .get(&(chat.host.clone(), chat.id.clone(), stamp))
+                        .cloned()
+                });
                 let item = chat.clone();
-                let content = row()
+                let mut content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
+                    .relative()
+                    .h_full()
                     .gap(px(8.))
-                    .pl(indent)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .pl(px(indent_px));
+                // Draw hierarchy connector lines for nested rows (matching GTK's TreeList).
+                if depth > 0 {
+                    for level in 1..=depth {
+                        let x = 18. * (level - 1) as f32 + 5.;
+                        if level < depth {
+                            if continuing[level] {
+                                content = content.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(x))
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(1.))
+                                        .bg(line_color),
+                                );
+                            }
+                        } else if continuing[level] {
+                            // Vertical trunk continuing to a later sibling.
+                            content = content.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x))
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(1.))
+                                    .bg(line_color),
+                            );
+                        } else {
+                            // Last direct child: vertical down to mid-row + horizontal corner across.
+                            let corner_w = (indent_px - 4. - (x + 1.)).max(2.);
+                            content = content
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(x))
+                                        .top_0()
+                                        .h(relative(0.5))
+                                        .w(px(1.))
+                                        .bg(line_color),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(x + 1.))
+                                        .top(relative(0.5))
+                                        .w(px(corner_w))
+                                        .h(px(1.))
+                                        .bg(line_color),
+                                );
+                        }
+                    }
+                }
+                if is_bot {
+                    let avatar_el: AnyElement = match bot_pic.flatten() {
+                        Some(picture) => img(picture)
+                            .size(px(28.))
+                            .rounded_full()
+                            .object_fit(gpui::ObjectFit::Cover)
+                            .flex_shrink_0()
+                            .into_any_element(),
+                        None => super::prefs_kit::avatar(&title, 28., look_ui).into_any_element(),
+                    };
+                    content = content.child(avatar_el);
+                }
+                let content = content
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
+                            .when(depth > 0, |el| el.opacity(0.85))
+                            .child(title),
+                    )
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1017,7 +1126,7 @@ impl Shell {
                     let row = div()
                         .mx(px(10.))
                         .px(px(4.))
-                        .h(px(29.))
+                        .h(px(if is_bot { 40. } else { 29. }))
                         .flex()
                         .items_center()
                         .rounded(px(6.));
@@ -1122,6 +1231,45 @@ impl Shell {
                             }),
                         ),
                     );
+                }
+                if menu == Menu::Groups {
+                    entries = entries
+                        .child(div().my(px(4.)).h(px(1.)).bg(theme.border))
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(say("sidebar.group_by", &[])),
+                        );
+                    for (mode, label_key) in [
+                        (SidebarGrouping::Folder, "common.folder"),
+                        (SidebarGrouping::Created, "sidebar.created"),
+                        (SidebarGrouping::Updated, "sidebar.updated"),
+                    ] {
+                        let picked = self.view.sidebar_grouping == mode;
+                        entries = entries.child(
+                            menu_button(
+                                SharedString::from(format!("group-by:{}", mode.as_str())),
+                                say(label_key, &[]),
+                                picked,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.view.sidebar_grouping = mode;
+                                    // settings.json stores free-form user preferences (`sidebar_group`).
+                                    this.save_setting(
+                                        "sidebar_group",
+                                        serde_json::Value::String(mode.as_str().to_owned()),
+                                    );
+                                    this.menu = None;
+                                    this.refresh(cx);
+                                },
+                            )),
+                        );
+                    }
                 }
             }
             Menu::Model | Menu::Mode | Menu::Effort => {

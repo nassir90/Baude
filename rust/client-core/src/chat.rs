@@ -213,6 +213,16 @@ impl Client {
     /// The chat attached (its live messages come) and its transcript read. answers: this window answers what the
     /// chat asks (permissions, questions); false, the host leaves those to a window that does.
     pub async fn attach_chat(&self, session: &str, answers: bool) -> Result<(), Error> {
+        self.attach_chat_from(session, answers, 0).await
+    }
+
+    /// Like `attach_chat`, resuming transcript fetch from `start_offset` so already-cached bytes aren't re-transferred.
+    pub async fn attach_chat_from(
+        &self,
+        session: &str,
+        answers: bool,
+        start_offset: u64,
+    ) -> Result<(), Error> {
         let _: Attached = self
             .call(&Attach {
                 op: AttachOp::Value,
@@ -226,7 +236,7 @@ impl Client {
                 env: None,
             })
             .await?;
-        self.read_chat(session).await
+        self.read_chat_from(session, start_offset).await
     }
 
     pub async fn detach_chat(&self, session: &str) -> Result<(), Error> {
@@ -241,7 +251,12 @@ impl Client {
 
     /// The chat's transcript read page by page into the host's state (Transcript.chunks).
     pub async fn read_chat(&self, session: &str) -> Result<(), Error> {
-        let mut offset = 0;
+        self.read_chat_from(session, 0).await
+    }
+
+    /// Read a chat's transcript starting at `start_offset` (resuming past already-cached contiguous bytes).
+    pub async fn read_chat_from(&self, session: &str, start_offset: u64) -> Result<(), Error> {
+        let mut offset = start_offset as i64;
         loop {
             let frame: TranscriptReply = self
                 .call(&TranscriptRequest {

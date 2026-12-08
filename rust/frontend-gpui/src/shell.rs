@@ -256,6 +256,10 @@ struct Shell {
     expanded: BTreeSet<String>,
     /// The dialog on top's: Tab and Shift+Tab stay among what's inside it.
     overlay_focus: gpui::FocusHandle,
+    /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
+    bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
+    /// In-flight `bot_picture` requests.
+    bot_fetching: BTreeSet<(String, String, String)>,
 }
 
 impl Shell {
@@ -387,6 +391,8 @@ impl Shell {
             scene_path: None,
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
+            bot_pictures: BTreeMap::new(),
+            bot_fetching: BTreeSet::new(),
             view: ViewState::default(),
         };
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
@@ -582,6 +588,7 @@ impl Shell {
             }
         }
         self.keep_attached(cx);
+        self.fetch_bot_pictures(cx);
         if self.start_draft
             && let Some(local) = self.frame.local.clone()
             && self
@@ -600,6 +607,55 @@ impl Shell {
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
         cx.notify();
+    }
+
+    /// Fetch profile pictures for any listed Bot across the mesh whose picture stamp isn't cached yet.
+    fn fetch_bot_pictures(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<(String, String, String)> = self
+            .frame
+            .groups
+            .iter()
+            .filter(|g| g.bots)
+            .flat_map(|g| g.rows.iter())
+            .filter(|r| r.depth == 0)
+            .filter_map(|r| {
+                let stamp = r
+                    .chat
+                    .bot
+                    .as_ref()?
+                    .as_ref()?
+                    .picture
+                    .as_ref()?
+                    .as_ref()?
+                    .to_string();
+                let key = (r.host.clone(), r.chat.id.clone(), stamp);
+                (!self.bot_pictures.contains_key(&key) && !self.bot_fetching.contains(&key))
+                    .then_some(key)
+            })
+            .collect();
+        for key in wanted {
+            let Some(client) = self.network.client(&key.0) else {
+                continue;
+            };
+            self.bot_fetching.insert(key.clone());
+            let sid = key.1.clone();
+            let task = self.runtime.spawn(async move {
+                let png = client.bot_picture(&sid).await.ok().flatten()?;
+                let rgba = image::load_from_memory(&png).ok()?.to_rgba8();
+                Some(frontend_gpui::scene::render_image(rgba))
+            });
+            cx.spawn(async move |weak, cx| {
+                let image = task.await.ok().flatten();
+                let _ = weak.update(cx, |this, cx| {
+                    this.bot_fetching.remove(&key);
+                    if let Some(image) = image {
+                        this.bot_pictures.insert(key, image);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// The open chat's history read from its transcript on disk, for a chat its host doesn't list: (fresh, grew), or

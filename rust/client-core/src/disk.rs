@@ -284,7 +284,7 @@ pub fn transcript(path: &Path) -> Option<Transcript> {
             offset: 0,
             next: size,
             size,
-            bytes,
+            bytes: std::sync::Arc::from(bytes),
         },
     );
     Some(transcript)

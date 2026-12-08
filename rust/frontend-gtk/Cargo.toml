@@ -33,3 +33,8 @@ baude-scene = { workspace = true, optional = true }
 pango = { version = "0.22", features = ["v1_56"], optional = true }
 image = { version = "0.25", default-features = false, optional = true }
 etcetera = { version = "0.11", optional = true }
+
+[[test]]
+name = "transcript_bench"
+harness = false
+required-features = ["gtk"]

@@ -975,7 +975,7 @@ impl Subagents {
                 offset: 0,
                 next: size,
                 size,
-                bytes: out,
+                bytes: std::sync::Arc::from(out),
             },
         );
         transcript

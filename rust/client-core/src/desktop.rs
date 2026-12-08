@@ -8,7 +8,8 @@ use std::{
 
 use crate::{
     copy::say,
-    state::{AppState, HostItem, ViewState},
+    state::{AppState, HostItem, SidebarGrouping, ViewState},
+    when,
     wire::types::{HealthItem, HealthItemKind, Session},
 };
 
@@ -97,6 +98,27 @@ pub fn last_used(chat: &Session) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// When a chat was made: its `created` timestamp, falling back to `last_used` (sessionlist.made_at).
+pub fn made_at(chat: &Session) -> f64 {
+    chat.created
+        .as_ref()
+        .and_then(Option::as_ref)
+        .and_then(|n| n.as_f64())
+        .unwrap_or_else(|| last_used(chat))
+}
+
+fn date_group_rank(key: &str) -> u32 {
+    if let Some(rest) = key.strip_prefix("date:") {
+        if rest == "older" {
+            u32::MAX
+        } else {
+            rest.parse::<u32>().unwrap_or(u32::MAX - 1)
+        }
+    } else {
+        u32::MAX
+    }
+}
+
 /// A folder as people say it: under home, with ~ (sessionlist.pretty_path).
 pub fn pretty_path(path: &str, home: Option<&str>) -> String {
     match home.filter(|home| !home.is_empty()) {
@@ -183,15 +205,34 @@ pub fn sidebar_groups(
     here: Option<&HostItem>,
     disk: &[Session],
 ) -> Vec<SidebarGroup> {
+    sidebar_groups_at(app, view, here, disk, when::now())
+}
+
+pub fn sidebar_groups_at(
+    app: &AppState,
+    view: &ViewState,
+    here: Option<&HostItem>,
+    disk: &[Session],
+    now: f64,
+) -> Vec<SidebarGroup> {
+    struct Entry<'a> {
+        host: &'a str,
+        label: String,
+        home: Option<&'a str>,
+        host_group: Option<&'a str>,
+        own: bool,
+        alive: bool,
+        dead: bool,
+        chat: &'a Session,
+    }
+
     let words: Vec<String> = view
         .sidebar_query
         .split_whitespace()
         .map(str::to_lowercase)
         .collect();
-    let mut groups: Vec<SidebarGroup> = Vec::new();
-    let mut archived: Vec<SidebarRow> = Vec::new();
-    let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
-    let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    let grouping = view.sidebar_grouping;
+    let mut entries: Vec<Entry<'_>> = Vec::new();
     for (key, remote) in &app.hosts.remotes {
         if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
@@ -207,125 +248,190 @@ pub fn sidebar_groups(
             .unwrap_or_default()
             .iter()
             .filter(|chat| !remote.chats.iter().any(|listed| listed.id == chat.id));
-        let mut chats: Vec<&Session> = remote
+        for chat in remote
             .chats
             .iter()
             .chain(on_disk)
             .filter(|chat| chat.draft != Some(true))
-            .collect();
-        chats.sort_by(|a, b| last_used(b).total_cmp(&last_used(a)));
-        let listed: BTreeSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
-        let archived_ids: BTreeSet<&str> = chats
-            .iter()
-            .filter(|chat| chat.archived == Some(true))
-            .map(|chat| chat.id.as_str())
-            .collect();
-        // (an archived chat under a live one stands on its own, under Archived: not among the live one's children)
-        let parent = |chat: &Session| -> Option<String> {
-            chat.spawned_by
-                .as_ref()
-                .and_then(Option::as_deref)
-                .filter(|id| listed.contains(id))
-                .filter(|id| chat.archived != Some(true) || archived_ids.contains(id))
-                .map(str::to_owned)
-        };
-        // (each chat's children, in the chats' order, found once: looked for among all the chats under each chat, it was
-        // the square of the chats on every change heard, with the hosts' state locked)
-        let mut children: BTreeMap<String, Vec<&Session>> = BTreeMap::new();
-        for chat in chats.iter().copied() {
-            if let Some(id) = parent(chat) {
-                children.entry(id).or_default().push(chat);
+        {
+            entries.push(Entry {
+                host: key.as_str(),
+                label: label.clone(),
+                home,
+                host_group,
+                own,
+                alive: remote.alive(),
+                dead,
+                chat,
+            });
+        }
+    }
+    let sort_key = |chat: &Session| match grouping {
+        SidebarGrouping::Created => made_at(chat),
+        SidebarGrouping::Folder | SidebarGrouping::Updated => last_used(chat),
+    };
+    entries.sort_by(|a, b| sort_key(b.chat).total_cmp(&sort_key(a.chat)));
+
+    let listed: BTreeSet<&str> = entries.iter().map(|e| e.chat.id.as_str()).collect();
+    let archived_ids: BTreeSet<&str> = entries
+        .iter()
+        .filter(|e| e.chat.archived == Some(true))
+        .map(|e| e.chat.id.as_str())
+        .collect();
+    // (an archived chat under a live one stands on its own, under Archived; forks and spawned children nest under their parent across hosts)
+    fn parent_of<'a>(
+        chat: &'a Session,
+        listed: &BTreeSet<&str>,
+        archived_ids: &BTreeSet<&str>,
+    ) -> Option<&'a str> {
+        let candidate = chat
+            .spawned_by
+            .as_ref()
+            .and_then(Option::as_deref)
+            .filter(|id| *id != chat.id.as_str() && listed.contains(id))
+            .or_else(|| {
+                chat.fork_from
+                    .as_ref()
+                    .and_then(Option::as_deref)
+                    .filter(|id| *id != chat.id.as_str() && listed.contains(id))
+            })?;
+        (chat.archived != Some(true) || archived_ids.contains(candidate)).then_some(candidate)
+    }
+    let mut children: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        if let Some(pid) = parent_of(entry.chat, &listed, &archived_ids) {
+            children.entry(pid).or_default().push(idx);
+        }
+    }
+    let row_of = |entry: &Entry<'_>, depth: usize| SidebarRow {
+        host: entry.host.to_owned(),
+        chat: entry.chat.clone(),
+        depth,
+        dot: Dot::of(entry.chat, entry.dead),
+        dead: entry.dead,
+    };
+
+    let mut groups: Vec<SidebarGroup> = Vec::new();
+    let mut archived: Vec<SidebarRow> = Vec::new();
+    let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
+    let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+
+    for entry in &entries {
+        if parent_of(entry.chat, &listed, &archived_ids).is_some() {
+            continue;
+        }
+        let chat = entry.chat;
+        let group = chat
+            .group
+            .as_ref()
+            .and_then(Option::as_deref)
+            .or(entry.host_group)
+            .unwrap_or("");
+        if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
+            continue;
+        }
+        let folder = chat.cwd.as_ref().and_then(Option::as_deref);
+        let is_bot = chat.bot.as_ref().is_some_and(Option::is_some);
+        let (folder_key, mut title, tooltip) = folder_group(folder, entry.home);
+        if !entry.own && !is_bot && folder_key != "scratch" {
+            title = say(
+                "sidebar.folder_on_host",
+                &[
+                    ("folder", title.into()),
+                    ("host", entry.label.as_str().into()),
+                ],
+            );
+        }
+        let mut tree = vec![row_of(entry, 0)];
+        let mut seen = BTreeSet::from([chat.id.as_str()]);
+        let mut stack = vec![(chat.id.as_str(), 1usize)];
+        while let Some((id, depth)) = stack.pop() {
+            for &child_idx in children.get(id).into_iter().flatten().rev() {
+                let child = &entries[child_idx];
+                if !seen.insert(child.chat.id.as_str()) {
+                    continue;
+                }
+                let at = tree
+                    .iter()
+                    .position(|row| row.chat.id == id)
+                    .map_or(tree.len(), |index| index + 1);
+                tree.insert(at, row_of(child, depth));
+                stack.push((child.chat.id.as_str(), depth + 1));
             }
         }
-        let row = |chat: &Session, depth| SidebarRow {
-            host: key.clone(),
-            chat: chat.clone(),
-            depth,
-            dot: Dot::of(chat, dead),
-            dead,
-        };
-        for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
-            let group = chat
-                .group
-                .as_ref()
-                .and_then(Option::as_deref)
-                .or(host_group)
-                .unwrap_or("");
-            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
-                continue;
-            }
-            let folder = chat.cwd.as_ref().and_then(Option::as_deref);
-            let is_bot = chat.bot.as_ref().is_some_and(Option::is_some);
-            let (folder_key, mut title, tooltip) = folder_group(folder, home);
-            if !own && !is_bot && folder_key != "scratch" {
-                title = say(
-                    "sidebar.folder_on_host",
-                    &[("folder", title.into()), ("host", label.as_str().into())],
-                );
-            }
-            let haystack = format!(
-                "{} {} {title} {label}",
-                chat_title(chat),
-                folder.unwrap_or_default()
-            )
-            .to_lowercase();
-            if !words.iter().all(|word| haystack.contains(word)) {
-                continue;
-            }
-            let mut tree = vec![row(chat, 0)];
-            let mut stack = vec![(chat.id.clone(), 1)];
-            while let Some((id, depth)) = stack.pop() {
-                for child in children.get(&id).into_iter().flatten().copied().rev() {
-                    let at = tree
-                        .iter()
-                        .position(|row| row.chat.id == id)
-                        .map_or(tree.len(), |index| index + 1);
-                    tree.insert(at, row(child, depth));
-                    stack.push((child.id.clone(), depth + 1));
-                }
-            }
-            if chat.archived == Some(true) {
-                archived.extend(tree);
-                continue;
-            }
-            if is_bot {
-                bots.push(tree);
-                continue;
-            }
-            let (group_key, title, tooltip) = if chat.desktop == Some(true) {
-                let name = say("sidebar.desktop_group", &[]);
-                ("desktop".to_owned(), name.clone(), name)
-            } else if own {
-                (folder_key.clone(), title, tooltip)
-            } else {
-                (format!("remote:{key}:{folder_key}"), title, tooltip)
-            };
-            let start_in = (chat.desktop != Some(true)
-                && folder_key != "scratch"
-                && folder_key != "?"
-                && (own || remote.alive()))
-            .then(|| (key.clone(), folder_key.clone()));
-            let current = here.is_some_and(|here| {
-                here.host == *key && here.id == folder_key && chat.desktop != Some(true)
+        if !words.is_empty() {
+            let matches_any = tree.iter().any(|r| {
+                let r_folder = r.chat.cwd.as_ref().and_then(Option::as_deref);
+                let haystack = format!(
+                    "{} {} {title} {}",
+                    chat_title(&r.chat),
+                    r_folder.unwrap_or_default(),
+                    entry.label
+                )
+                .to_lowercase();
+                words.iter().all(|word| haystack.contains(word))
             });
-            let used = last_used(chat);
-            let seen = latest.entry(group_key.clone()).or_insert(used);
-            *seen = seen.max(used);
-            match groups.iter_mut().find(|group| group.key == group_key) {
-                Some(group) => {
-                    group.current |= current;
-                    group.rows.extend(tree);
-                }
-                None => groups.push(SidebarGroup {
-                    current,
-                    key: group_key,
-                    title,
-                    tooltip,
-                    rows: tree,
-                    bots: false,
-                    start_in,
-                }),
+            if !matches_any {
+                continue;
             }
+        }
+        if chat.archived == Some(true) {
+            archived.extend(tree);
+            continue;
+        }
+        if is_bot {
+            bots.push(tree);
+            continue;
+        }
+        let tree_time = match grouping {
+            SidebarGrouping::Created => made_at(chat),
+            SidebarGrouping::Folder | SidebarGrouping::Updated => tree
+                .iter()
+                .map(|r| last_used(&r.chat))
+                .fold(0.0f64, f64::max),
+        };
+        let (group_key, group_title, group_tooltip, start_in, current) =
+            if chat.desktop == Some(true) {
+                let name = say("sidebar.desktop_group", &[]);
+                ("desktop".to_owned(), name.clone(), name, None, false)
+            } else {
+                match grouping {
+                    SidebarGrouping::Folder => {
+                        let gkey = if entry.own {
+                            folder_key.clone()
+                        } else {
+                            format!("remote:{}:{folder_key}", entry.host)
+                        };
+                        let start_in = (folder_key != "scratch"
+                            && folder_key != "?"
+                            && (entry.own || entry.alive))
+                            .then(|| (entry.host.to_owned(), folder_key.clone()));
+                        let current = here
+                            .is_some_and(|here| here.host == entry.host && here.id == folder_key);
+                        (gkey, title, tooltip, start_in, current)
+                    }
+                    SidebarGrouping::Created | SidebarGrouping::Updated => {
+                        let (dkey, dlabel) = when::date_group(tree_time, now);
+                        (dkey, dlabel.clone(), dlabel, None, false)
+                    }
+                }
+            };
+        let seen_time = latest.entry(group_key.clone()).or_insert(tree_time);
+        *seen_time = seen_time.max(tree_time);
+        match groups.iter_mut().find(|group| group.key == group_key) {
+            Some(group) => {
+                group.current |= current;
+                group.rows.extend(tree);
+            }
+            None => groups.push(SidebarGroup {
+                current,
+                key: group_key,
+                title: group_title,
+                tooltip: group_tooltip,
+                rows: tree,
+                bots: false,
+                start_in,
+            }),
         }
     }
     for group in &mut groups {
@@ -337,14 +443,25 @@ pub fn sidebar_groups(
             }
             trees.last_mut().unwrap().push(row);
         }
-        trees.sort_by(|a, b| last_used(&b[0].chat).total_cmp(&last_used(&a[0].chat)));
+        let tree_rank = |tree: &[SidebarRow]| match grouping {
+            SidebarGrouping::Created => made_at(&tree[0].chat),
+            SidebarGrouping::Folder | SidebarGrouping::Updated => tree
+                .iter()
+                .map(|r| last_used(&r.chat))
+                .fold(0.0f64, f64::max),
+        };
+        trees.sort_by(|a, b| tree_rank(b).total_cmp(&tree_rank(a)));
         group.rows = trees.into_iter().flatten().collect();
     }
-    groups.sort_by(|a, b| {
-        (a.key != "desktop")
+    groups.sort_by(|a, b| match grouping {
+        SidebarGrouping::Folder => (a.key != "desktop")
             .cmp(&(b.key != "desktop"))
             .then((!a.current).cmp(&!b.current))
-            .then(latest[&b.key].total_cmp(&latest[&a.key]))
+            .then(latest[&b.key].total_cmp(&latest[&a.key])),
+        SidebarGrouping::Created | SidebarGrouping::Updated => (a.key != "desktop")
+            .cmp(&(b.key != "desktop"))
+            .then(date_group_rank(&a.key).cmp(&date_group_rank(&b.key)))
+            .then(latest[&b.key].total_cmp(&latest[&a.key])),
     });
     if !bots.is_empty() {
         bots.sort_by(|a, b| last_used(&b[0].chat).total_cmp(&last_used(&a[0].chat)));
@@ -433,6 +550,70 @@ mod tests {
         assert_eq!(picks.iter().collect::<Vec<_>>(), ["b"]);
         pick_filter(&mut picks, "b", false);
         assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn groups_by_created_and_updated_and_nests_forks() {
+        let mut app = AppState::default();
+        let now = 1_700_000_000.0;
+        let day = 86_400.0;
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let parent = Session {
+            id: "parent".into(),
+            title: Some(Some("Parent".into())),
+            cwd: Some(Some("/proj/a".into())),
+            created: num(now - 3.0 * day),
+            said: num(now - 3.0 * day),
+            ..Default::default()
+        };
+        let child = Session {
+            id: "child".into(),
+            title: Some(Some("Fork".into())),
+            cwd: Some(Some("/proj/a".into())),
+            fork_from: Some(Some("parent".into())),
+            created: num(now - 100.0),
+            said: num(now - 100.0),
+            ..Default::default()
+        };
+        let older = Session {
+            id: "older".into(),
+            title: Some(Some("Older".into())),
+            cwd: Some(Some("/proj/b".into())),
+            created: num(now - 2.0 * day),
+            said: num(now - 2.0 * day),
+            ..Default::default()
+        };
+        let mut remote = crate::hosts::Remote::new(
+            0,
+            "local".into(),
+            crate::wire::types::Where::default(),
+            crate::hosts::FoundBy::Local,
+        );
+        remote.chats = vec![parent, child, older];
+        app.hosts.remotes.insert("local".into(), remote);
+
+        // Updated: child used today pulls parent+child tree into Today (date:0), ahead of older.
+        let mut view = ViewState {
+            sidebar_grouping: SidebarGrouping::Updated,
+            ..Default::default()
+        };
+        let updated = sidebar_groups_at(&app, &view, None, &[], now);
+        assert_eq!(updated.len(), 2);
+        assert_eq!(updated[0].key, "date:0");
+        assert_eq!(updated[0].rows.len(), 2);
+        assert_eq!(updated[0].rows[0].chat.id, "parent");
+        assert_eq!(updated[0].rows[0].depth, 0);
+        assert_eq!(updated[0].rows[1].chat.id, "child");
+        assert_eq!(updated[0].rows[1].depth, 1);
+        assert_eq!(updated[1].rows[0].chat.id, "older");
+
+        // Created: parent was created 3 days ago, so older (2 days ago) comes before parent+child.
+        view.sidebar_grouping = SidebarGrouping::Created;
+        let created = sidebar_groups_at(&app, &view, None, &[], now);
+        assert_eq!(created.len(), 2);
+        assert_eq!(created[0].rows[0].chat.id, "older");
+        assert_eq!(created[1].rows[0].chat.id, "parent");
+        assert_eq!(created[1].rows[1].chat.id, "child");
     }
 }
 

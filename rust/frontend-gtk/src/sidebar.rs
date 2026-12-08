@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -11,9 +11,9 @@ use std::{
 use client_core::{
     copy::say,
     desktop::{self, Dot, pick_filter},
-    state::HostItem,
+    state::{HostItem, SidebarGrouping},
 };
-use gtk::gdk;
+use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 
@@ -21,6 +21,11 @@ use crate::{
     app::{Shell, clicked},
     widgets::px,
 };
+
+/// One row shown in the sidebar list: its model key, its ListBoxRow, and its tree-line anchor widget.
+type ShownRow = (Built, gtk::ListBoxRow, Option<gtk::Widget>);
+/// Cache key for a Bot's picture across the mesh: (host key, session id, picture mtime stamp).
+type BotPictureKey = (String, String, String);
 
 pub struct Sidebar {
     pub root: gtk::Box,
@@ -37,11 +42,19 @@ pub struct Sidebar {
     hosts_menu: gtk::MenuButton,
     groups_menu: gtk::MenuButton,
     list: gtk::ListBox,
+    /// Hierarchy connector lines overlaid on `list` (pickers.TreeList).
+    lines: gtk::DrawingArea,
     /// Folded groups' keys (settings' collapsed_folders: Archived folded at first).
     folded: RefCell<BTreeSet<String>>,
     syncing: std::cell::Cell<bool>,
-    /// The rows listed, each with what it was drawn from: a change redraws only the rows that changed.
-    shown: RefCell<Vec<(Built, gtk::ListBoxRow)>>,
+    /// The rows listed, each with what it was drawn from and its tree-line anchor: a change redraws only what changed.
+    shown: Rc<RefCell<Vec<ShownRow>>>,
+    /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
+    bot_pictures: Rc<RefCell<HashMap<BotPictureKey, gdk::Texture>>>,
+    /// In-flight `bot_picture` requests so a picture is asked of its host once while coming.
+    bot_fetching: Rc<RefCell<HashSet<BotPictureKey>>>,
+    /// Live Bot avatars waiting for a picture fetch to complete.
+    bot_avatars: Rc<RefCell<HashMap<BotPictureKey, Vec<glib::WeakRef<adw::Avatar>>>>>,
 }
 
 /// A list's New … button: an icon and a word, flat (pickers.sidebar_action).
@@ -156,8 +169,19 @@ impl Sidebar {
             .selection_mode(gtk::SelectionMode::Single)
             .css_classes(["navigation-sidebar"])
             .build();
+        let shown: Rc<RefCell<Vec<ShownRow>>> = Rc::default();
+        let lines = gtk::DrawingArea::builder().can_target(false).build();
+        {
+            let list_ref = list.clone();
+            let shown_ref = Rc::clone(&shown);
+            lines.set_draw_func(move |area, cr, _, _| {
+                draw_tree_lines(&list_ref, &shown_ref.borrow(), area, cr);
+            });
+        }
+        let list_overlay = gtk::Overlay::builder().child(&list).build();
+        list_overlay.add_overlay(&lines);
         let scroller = gtk::ScrolledWindow::builder()
-            .child(&list)
+            .child(&list_overlay)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
@@ -176,9 +200,13 @@ impl Sidebar {
             hosts_menu,
             groups_menu,
             list,
+            lines,
             folded: RefCell::new(BTreeSet::from(["archived".to_owned()])),
             syncing: std::cell::Cell::new(false),
-            shown: RefCell::default(),
+            shown,
+            bot_pictures: Rc::default(),
+            bot_fetching: Rc::default(),
+            bot_avatars: Rc::default(),
         }
     }
 
@@ -351,6 +379,7 @@ impl Sidebar {
             groups.clone(),
             view.sidebar_hosts.clone(),
             view.sidebar_groups.clone(),
+            view.sidebar_grouping,
         );
         drop(view);
         if !shell_changed(shell, "sidebar-filters", &key) {
@@ -412,10 +441,22 @@ impl Sidebar {
                     continue;
                 }
                 for row in group.rows {
+                    let is_bot = group.bots && row.depth == 0;
+                    let picture = is_bot
+                        .then(|| {
+                            row.chat
+                                .bot
+                                .as_ref()
+                                .and_then(Option::as_ref)
+                                .and_then(|b| b.picture.as_ref()?.as_ref())
+                                .map(|p| p.to_string())
+                        })
+                        .flatten();
                     built.push(Built::Chat {
                         item: row.item(),
                         title: desktop::chat_title(&row.chat),
-                        bot: group.bots && row.depth == 0,
+                        bot: is_bot,
+                        picture,
                         depth: row.depth,
                         dot: row.dot,
                         dead: row.dead,
@@ -433,7 +474,7 @@ impl Sidebar {
         // (only the rows that changed drawn again, where they are: the list drawn from scratch took a third of a
         // second with a few hundred chats, on every dot that changed, and put the scroll back where it was before)
         let mut shown = self.shown.borrow_mut();
-        let same = |(was, now): (&(Built, gtk::ListBoxRow), &Built)| was.0 == *now;
+        let same = |(was, now): (&ShownRow, &Built)| was.0 == *now;
         let head = shown
             .iter()
             .zip(&rows)
@@ -446,18 +487,21 @@ impl Sidebar {
             .take_while(|pair| same(*pair))
             .count();
         let gone = head..shown.len() - tail;
-        for (_, row) in shown.drain(gone) {
+        for (_, row, _) in shown.drain(gone) {
             self.list.remove(&row);
         }
-        let new: Vec<(Built, gtk::ListBoxRow)> = rows[head..rows.len() - tail]
+        let new: Vec<ShownRow> = rows[head..rows.len() - tail]
             .iter()
-            .map(|built| (built.clone(), self.row(shell, built.clone())))
+            .map(|built| {
+                let (row, anchor) = self.row(shell, built.clone());
+                (built.clone(), row, anchor)
+            })
             .collect();
-        for (at, (_, row)) in new.iter().enumerate() {
+        for (at, (_, row, _)) in new.iter().enumerate() {
             self.list.insert(row, (head + at) as i32);
         }
         shown.splice(head..head, new);
-        let current = shown.iter().find_map(|(built, row)| {
+        let current = shown.iter().find_map(|(built, row, _)| {
             matches!(built, Built::Chat { item, .. } if selected.as_ref() == Some(item))
                 .then(|| row.clone())
         });
@@ -465,6 +509,9 @@ impl Sidebar {
         if self.list.selected_row() != current {
             self.list.select_row(current.as_ref());
         }
+        self.lines.queue_draw();
+        let lines = self.lines.clone();
+        glib::idle_add_local_once(move || lines.queue_draw());
         let asks = shell.network.read(|app| {
             app.hosts
                 .remotes
@@ -477,8 +524,56 @@ impl Sidebar {
         self.inbox_count.set_text(&asks.to_string());
     }
 
-    /// A row of the list: a folder's heading or a chat.
-    fn row(&self, shell: &Rc<Shell>, built: Built) -> gtk::ListBoxRow {
+    /// Fetch a Bot's profile picture from its host over the mesh and apply it to `avatar` (cached by host, session, mtime).
+    pub fn load_bot_picture(
+        &self,
+        shell: &Rc<Shell>,
+        host: &str,
+        session: &str,
+        stamp: &str,
+        avatar: &adw::Avatar,
+    ) {
+        let key: BotPictureKey = (host.to_owned(), session.to_owned(), stamp.to_owned());
+        if let Some(tex) = self.bot_pictures.borrow().get(&key) {
+            avatar.set_custom_image(Some(tex));
+            return;
+        }
+        self.bot_avatars
+            .borrow_mut()
+            .entry(key.clone())
+            .or_default()
+            .push(avatar.downgrade());
+        if !self.bot_fetching.borrow_mut().insert(key.clone()) {
+            return;
+        }
+        let Some(client) = shell.network.client(host) else {
+            self.bot_fetching.borrow_mut().remove(&key);
+            return;
+        };
+        let pictures = Rc::clone(&self.bot_pictures);
+        let fetching = Rc::clone(&self.bot_fetching);
+        let avatars = Rc::clone(&self.bot_avatars);
+        let sid = session.to_owned();
+        let task = tokio::spawn(async move { client.bot_picture(&sid).await });
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            fetching.borrow_mut().remove(&key);
+            let waiting = avatars.borrow_mut().remove(&key).unwrap_or_default();
+            if let Ok(Ok(Some(png))) = result
+                && let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from(&png))
+            {
+                pictures.borrow_mut().insert(key, tex.clone());
+                for weak in waiting {
+                    if let Some(avatar) = weak.upgrade() {
+                        avatar.set_custom_image(Some(&tex));
+                    }
+                }
+            }
+        });
+    }
+
+    /// A row of the list: a folder's heading or a chat, paired with its tree-line anchor widget.
+    fn row(&self, shell: &Rc<Shell>, built: Built) -> (gtk::ListBoxRow, Option<gtk::Widget>) {
         match built {
             Built::Header {
                 key,
@@ -540,19 +635,24 @@ impl Sidebar {
                         shell.sidebar.fill(&shell);
                     }
                 });
-                row
+                (row, None)
             }
             Built::Chat {
                 item,
                 title,
                 bot,
+                picture,
                 depth,
                 dot,
                 dead,
                 tooltip,
             } => {
-                let row = if bot {
-                    bot_row(&title, dot)
+                let (row, anchor) = if bot {
+                    let (row, avatar, frame) = bot_row(&title, dot);
+                    if let Some(stamp) = picture.as_deref() {
+                        self.load_bot_picture(shell, &item.host, &item.id, stamp, &avatar);
+                    }
+                    (row, frame.upcast::<gtk::Widget>())
                 } else {
                     chat_row(&title, depth, dot, dead)
                 };
@@ -560,7 +660,7 @@ impl Sidebar {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                 }
                 unsafe { row.set_data("item", item) };
-                row
+                (row, Some(anchor))
             }
         }
     }
@@ -580,6 +680,7 @@ enum Built {
         item: HostItem,
         title: String,
         bot: bool,
+        picture: Option<String>,
         depth: usize,
         dot: Dot,
         dead: bool,
@@ -674,11 +775,71 @@ fn status_dot(dot: Dot) -> gtk::Image {
     image
 }
 
+/// Hierarchy connector lines for nested sidebar rows (pickers.TreeList): one joined L-shaped line per parent,
+/// down from under the parent's anchor to its last visible child's middle, then a corner across to it.
+fn draw_tree_lines(
+    list: &gtk::ListBox,
+    shown: &[ShownRow],
+    area: &gtk::DrawingArea,
+    cr: &gtk::cairo::Context,
+) {
+    const LINE_X: f32 = 5.0;
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut last_child: BTreeMap<usize, usize> = BTreeMap::new();
+    for (idx, (built, row, _)) in shown.iter().enumerate() {
+        match built {
+            Built::Header { .. } => stack.clear(),
+            Built::Chat { depth, .. } => {
+                while stack.last().is_some_and(|(d, _)| *d >= *depth) {
+                    stack.pop();
+                }
+                if *depth > 0
+                    && let Some(&(_, parent_idx)) = stack.last()
+                    && row.is_drawable()
+                    && shown[parent_idx].1.is_drawable()
+                {
+                    last_child.insert(parent_idx, idx);
+                }
+                stack.push((*depth, idx));
+            }
+        }
+    }
+    if last_child.is_empty() {
+        return;
+    }
+    let color = area.color();
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        f64::from(color.alpha()) * 0.3,
+    );
+    for (parent_idx, child_idx) in last_child {
+        let (Some(p_anchor), Some(c_anchor)) = (&shown[parent_idx].2, &shown[child_idx].2) else {
+            continue;
+        };
+        let (Some(pb), Some(cb)) = (p_anchor.compute_bounds(list), c_anchor.compute_bounds(list))
+        else {
+            continue;
+        };
+        let x = (pb.x() + LINE_X).round() as f64;
+        let top = (pb.y() + pb.height() + 1.0).round() as f64;
+        let mid = (cb.y() + cb.height() / 2.0).round() as f64;
+        let end = (cb.x() - 4.0).round() as f64;
+        if mid <= top || end <= x {
+            continue;
+        }
+        cr.rectangle(x, top, 1.0, mid - top + 1.0);
+        cr.rectangle(x + 1.0, mid, end - x - 1.0, 1.0);
+        let _ = cr.fill();
+    }
+}
+
 /// Title ··· [dot], one line; a chat another started, nested under it (SessionSidebar.session_row).
-fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow {
+fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> (gtk::ListBoxRow, gtk::Widget) {
     let line = gtk::Box::builder()
         .spacing(px("rows.gap"))
-        .margin_start(px("rows.start") + depth as i32 * 18)
+        .margin_start(px("rows.start") + depth as i32 * px("rows.indent"))
         .margin_end(px("rows.end"))
         .build();
     let label = gtk::Label::builder()
@@ -705,11 +866,11 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> gtk::ListBoxRow 
     if depth > 0 {
         row.add_css_class("sub-row");
     }
-    row
+    (row, label.upcast())
 }
 
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
+fn bot_row(name: &str, dot: Dot) -> (gtk::ListBoxRow, adw::Avatar, gtk::Overlay) {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -745,10 +906,11 @@ fn bot_row(name: &str, dot: Dot) -> gtk::ListBoxRow {
             .build(),
     );
     line.append(&status_dot(dot));
-    gtk::ListBoxRow::builder()
+    let row = gtk::ListBoxRow::builder()
         .child(&line)
         .css_classes(["chat-row", "bot-row"])
-        .build()
+        .build();
+    (row, avatar, frame)
 }
 
 /// A filter's list: a search over it, each item its icon and name, lit while it's picked. A click picks it alone;
@@ -856,6 +1018,55 @@ fn filter_popover(
         }
     });
     content.append(&list);
+    if !hosts {
+        content.append(&gtk::Separator::builder().margin_top(4).build());
+        content.append(
+            &gtk::Label::builder()
+                .label(say("sidebar.group_by", &[]))
+                .xalign(0.0)
+                .margin_top(4)
+                .margin_start(4)
+                .css_classes(["heading", "dim-label"])
+                .build(),
+        );
+        let active_grouping = shell.view.borrow().sidebar_grouping;
+        let mut first_radio: Option<gtk::CheckButton> = None;
+        for (mode, label_key) in [
+            (SidebarGrouping::Folder, "common.folder"),
+            (SidebarGrouping::Created, "sidebar.created"),
+            (SidebarGrouping::Updated, "sidebar.updated"),
+        ] {
+            let choice = gtk::CheckButton::builder()
+                .label(say(label_key, &[]))
+                .active(active_grouping == mode)
+                .build();
+            if let Some(group) = &first_radio {
+                choice.set_group(Some(group));
+            } else {
+                first_radio = Some(choice.clone());
+            }
+            let weak = Rc::downgrade(shell);
+            choice.connect_toggled(move |btn| {
+                if !btn.is_active() {
+                    return;
+                }
+                let Some(shell) = weak.upgrade() else { return };
+                if shell.view.borrow().sidebar_grouping == mode {
+                    return;
+                }
+                shell.view.borrow_mut().sidebar_grouping = mode;
+                // settings.json stores free-form user preferences (`sidebar_group`).
+                crate::settings::save(
+                    &shell,
+                    "sidebar_group",
+                    serde_json::Value::String(mode.as_str().to_owned()),
+                );
+                shell.sidebar.groups_menu.popdown();
+                shell.sidebar.refresh(&shell);
+            });
+            content.append(&choice);
+        }
+    }
     gtk::Popover::builder()
         .child(&content)
         .css_classes(["model-palette"])

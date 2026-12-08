@@ -1,7 +1,9 @@
 # Baude
 
-Baude is a GTK4 / libadwaita desktop app for [Claude Code](https://claude.com/claude-code). It runs the `claude` CLI
-and shows the chat, its tool calls and every session on the machine.
+Baude is a desktop app for [Claude Code](https://claude.com/claude-code) and other agents, written in Rust
+([rust/](rust/BUILDING.md)): a GTK4 / libadwaita desktop and a GPUI one, the host process every machine runs (the
+daemon), and three companion apps, Record, Emission and Multiplex. It runs the `claude` CLI and shows the chat, its tool
+calls and every session on the machine.
 
 ![Baude after a finished turn](docs/screenshots/02-turn-complete-dark.png)
 
@@ -52,8 +54,7 @@ models and removes those that don't load (asking you first), adds an MLX model y
 OpenAI-compatible server, and builds `apple-claude` (asking first). It installs or downloads nothing you didn't ask
 for. When a conversation is more than the model's context window holds (another model picked, or the conversation
 grown), "Context Exhausted" shows over its box, the box off, and the context bar shows it full, the tokens used over
-the window's, till a model with a bigger window is picked or the chat's cleared; Baude's chats do the same. Code mode
-has it act by writing up to 10 lines of Python against the app's tools (`meta.py`). Ctrl+M (Control on macOS too),
+the window's, till a model with a bigger window is picked or the chat's cleared; Baude's chats do the same. Ctrl+M (Control on macOS too),
 from anywhere in the window, shows it and puts the focus in its box; pressed again while it's open, it closes it.
 
 ## Bots
@@ -157,21 +158,14 @@ unless its context length is raised), which is too small for pi's instructions a
 
 ## Running it
 
-You need Python 3.11+, GTK 4 and libadwaita 1.5+ with PyGObject (on Debian/Ubuntu:
-`python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`), and the `claude` CLI, signed in.
+Download a release (GitHub's `rust-v0.1.N` pre-releases: the desktop for your system, and the daemon for a host with no
+desktop), or build it from `rust/` ([rust/BUILDING.md](rust/BUILDING.md)): Rust 1.99+, GTK 4 and libadwaita 1.7+ for
+the gtk-rs desktop, and the `claude` CLI, signed in.
 
-Install it once on each machine, from its checkout:
-
-```bash
-python3 baude.py --install            # Baude in your application menu, and Baude's commands in ~/.local/bin
-python3 baude_headless.py install     # only the commands (a host with no GTK)
-```
-
-Either writes `~/.local/bin/baude`, `record`, `emission`, `multiplex`, `baude-headless` (the host process) and `baude-oneshot`:
-small scripts that run the checkout's entry points with the Python that installed them. The launchers in your
-application menu start them, and another machine (Baude, the phone, the mesh) runs `~/.local/bin/baude-headless
-connect` over ssh, so every machine you add as a host needs it installed. Baude, Record and the host process write
-them again as they start when the checkout has moved or updated. Add `~/.local/bin` to your `PATH` to type them:
+Installed, the desktop writes `~/.local/bin/baude`, `record`, `emission`, `multiplex`, `baude-oneshot` and `baude-mcp`,
+and `baude-daemon install` writes `~/.local/bin/baude-headless`, the host process. Another machine (Baude, the phone,
+the mesh) runs `~/.local/bin/baude-headless connect` over ssh, so every machine you add as a host needs the daemon
+installed. Add `~/.local/bin` to your `PATH` to type them:
 
 ```bash
 baude             # in the current folder
@@ -195,7 +189,7 @@ Code chat beside your notes.
 
 ## Emission
 
-`emission.py` is Baude's browser, a window of its own for now: tabs, back and forward, an address bar that searches
+Emission is Baude's browser, a window of its own for now: tabs, back and forward, an address bar that searches
 too, and profiles (made, renamed and removed from the profile menu). Each profile keeps its own cookies and logins, so
 a site signed in to once stays signed in there. A profile is open in one Emission at a time: start another on it,
 and its page opens as a tab in the one already there. Downloads go to your
@@ -234,13 +228,11 @@ the browser is Safari (as its engine is); `EMISSION_USER_AGENT` sets another.
 
 ## Multiplex
 
-`multiplex.py` is Baude's terminal, a window of tabs, each a terminal (VTE's GTK 4 widget: on macOS `brew install
-vte3`, on Debian and Ubuntu `gir1.2-vte-3.91`). The Kubernetes view's shell button opens one
+Multiplex is Baude's terminal, a window of tabs, each a terminal (VTE's GTK 4 widget, or GPUI's own). The Kubernetes view's shell button opens one
 in a pod (`kubectl exec -it`), docked under the table where the pod's logs go.
 
 ```bash
 multiplex [--cwd DIR] [--title TITLE] [COMMAND ...]
-python3 multiplex.py --install      # Multiplex in your application menu
 ```
 
 A Bot's terminal tools (`mcp__multiplex__…`) reach every terminal on any host of the mesh, yours and its own:
@@ -259,7 +251,7 @@ to a window of their own; closing that window puts them back.
 
 `baude-headless` is a machine's host process for Claude Code sessions: one for each user, which owns that user's
 sessions there and their claude processes, for Baude to start, watch and steer from that machine or another. It needs
-only Python, not GTK, and runs any model Baude can that its machine has: Claude's with `claude`, Apple's with
+no GTK, and runs any model Baude can that its machine has: Claude's with `claude`, Apple's with
 `apple-claude` once built, and MLX's, Ollama's and an OpenAI-compatible server's with `pi-claude` (`baude-headless
 models` lists them). It listens only on a Unix
 socket in a folder of its user's own, with no port on the network. Baude on the same machine uses the socket, and reads
@@ -308,31 +300,6 @@ claude's per-session options too: `--system`, `--add-dir`, `--allow`, `--deny`, 
 turn ended in an error or claude ended before it did, 2 if the host or the session couldn't be had, and 3 if the host
 process went mid-turn.
 
-Moving to them, from `baude_server.py`:
-
-- `baude_server.py serve` is `baude-headless` (or nothing: a head starts it). It no longer takes `--port` or
-  `--bind`, and wants no token.
-- `baude_server.py start --prompt TEXT …` is `baude-oneshot … TEXT`, with the same options (`--ask-timeout` and
-  `--ask-default` for a new session only). It waits for the turn and prints it, rather than printing the session's id
-  and leaving: `baude-oneshot … TEXT | head -1` gives the id, and the turn's still seen to its end.
-- `baude_server.py servers` has no successor, as nothing's looked for on the network; `list`, `models` and `stop` are
-  `baude-headless`'s, with
-  `--host DEST` (an ssh destination) instead of `--server HOST:PORT`.
-- A client of `baudelib/wire.py` connects with `wire.connect_local()` on the same machine, or `wire.connect_ssh(DEST)`
-  from another, instead of `wire.connect(host, port)`: the protocol's the same. `baudelib.hosts.reach(DEST)` starts
-  this machine's host process first if it isn't running. Or it runs `baude-oneshot` and reads its stdout.
-- A client that isn't Python asks `baude-headless socket` where the socket is, rather than copying its rules
-  (`$BAUDE_RUNTIME_DIR`, `$XDG_RUNTIME_DIR`, `$XDG_STATE_HOME` or `~/.local/state`, or `/tmp/baude-<uid>` for a path
-  too long for a socket; `XDG_RUNTIME_DIR`, which comes first, can differ between a session at the screen and one over
-  ssh: ask from where the client runs), or talks to `baude-headless connect`'s stdin and stdout.
-- A client that attaches to a session but won't answer what it asks says so (`answers: false` on `attach` or
-  `start`): the host's `ask_timeout` then runs out and `ask_default` answers, as if nobody were attached.
-- `archive`, `unarchive` and `delete` clean up a client's sessions: archived ones are listed only to a subscriber
-  that asks for them (`subscribe {archived: true}`); a deleted one's transcript goes to the trash once its claude has
-  ended, as Baude's Move to Trash does with its own, and heads attached to it hear `deleted`.
-- On another machine, run `python3 baude_headless.py install` in its checkout: ssh runs
-  `~/.local/bin/baude-headless connect` there.
-
 The sidebar lists one host's sessions: the host picked beside New session, where a new session is made (`local`: this
 machine's own chats, Claude Code's and Claude Desktop's, and its host process's), kept across restarts. A host that's
 gone or deactivated stays picked, its chats as they were last seen, and says so over them. Right-click the host (or
@@ -353,6 +320,6 @@ state, which isn't supported.
 
 ## License
 
-[MIT](LICENSE). The Kubernetes sidebar icons in `widgets.py` are Freelens' (MIT) and Material Icons (Apache-2.0).
+[MIT](LICENSE). The Kubernetes sidebar icons are Freelens' (MIT) and Material Icons (Apache-2.0).
 [Pygments](https://pygments.org), which colours code, is in `vendor/` under its own BSD-2-Clause licence (see
 [vendor/README.md](vendor/README.md)).

@@ -189,24 +189,6 @@ mod tests {
         assert!(FRAME_PAGE.contains("__PATH__"));
         assert!(RIGHT_CLICK_JS.contains("contextmenu"));
         assert!(REPL_RUN.contains("\\u2063threw") && REPL_RUN.contains("BODY"));
-        let core = include_str!("../../../../emissioncore.py");
-        assert!(
-            core.contains(CONSOLE_JS.trim_start_matches('\n')),
-            "emissioncore.py's CONSOLE_JS has changed"
-        );
-        let python = include_str!("../../../../emissioncontrol.py");
-        for line in [
-            "EM_REF = \"id = 'ref_' + (++n)\"",
-            "FRAME_REF = \"id = __fr + '.' + (++n)\"",
-            "FRAME_CROSS, FRAME_AT, FRAME_IN = \"\\u2063cross\", \"\\u2063at\", \"\\u2063in\"",
-            "REPL_SPLITS = 6",
-            "FRAME_LISTED = \"- iframe \"",
-        ] {
-            assert!(
-                python.contains(line),
-                "emissioncontrol.py has changed: {line}"
-            );
-        }
     }
 
     #[test]

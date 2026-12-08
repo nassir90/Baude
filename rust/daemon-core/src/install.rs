@@ -121,13 +121,10 @@ fn kept_replaced() -> PathBuf {
 fn launcher(exe: &Path, checkout: Option<&Path>, python: &str) -> String {
     let python = shlex::try_quote(python).map_or_else(|_| "python3".into(), |q| q.into_owned());
     format!(
-        "{MARK} this machine's host process is the Rust daemon; `baude-daemon uninstall` puts Python's back.\n\
+        "{MARK} this machine's host process, the Rust daemon.\n\
          exe={exe}\ncheckout={checkout}\nkept={kept}\n\
          if [ ! -x \"$exe\" ]; then\n  \
-           echo \"baude-headless: $exe is missing: running Python's baude-headless instead\" >&2\n  \
-           if [ -x \"$kept\" ]; then exec \"$kept\" \"$@\"; fi\n  \
-           if [ -n \"$checkout\" ] && [ -f \"$checkout/baude_headless.py\" ]; then exec {python} \"$checkout/baude_headless.py\" \"$@\"; fi\n  \
-           echo \"baude-headless: no Python baude-headless here either: build the Rust daemon again, or run baude_headless.py install\" >&2\n  \
+           echo \"baude-headless: $exe is missing: install the daemon again (rust/BUILDING.md)\" >&2\n  \
            exit 127\n\
          fi\n\
          exec \"$exe\" \"$@\"\n",

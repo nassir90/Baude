@@ -1,6 +1,6 @@
 //! ☰ → Open in Record (widgets.open_record, notes.hand_over): the Record running here handed the chat (it shows it on
-//! its Read tab and comes to the front), else Record started as its app is (its command in ~/.local/bin where it's
-//! this checkout's, else record.py on python3), what it says kept in record.log beside the host's log; one that's
+//! its Read tab and comes to the front), else Record started (its binary beside this app's, else its command in
+//! ~/.local/bin), what it says kept in record.log beside the host's log; one that's
 //! gone within RECORD_DIED_S is said, with where to read why.
 
 use std::{
@@ -90,7 +90,7 @@ pub fn log_path() -> PathBuf {
 }
 
 /// Record opened on what: the one running here handed it (None), else one started on it (its app's command where
-/// that's this checkout's, else this checkout's record.py, found as it runs), or what's said if it couldn't be.
+/// that's this checkout's), or what's said if it couldn't be.
 pub fn open(what: Open) -> Result<Option<Child>, String> {
     if hand_over(what).is_some() {
         return Ok(None);
@@ -98,7 +98,7 @@ pub fn open(what: Open) -> Result<Option<Child>, String> {
     start(what).map(Some)
 }
 
-/// Record started on what (its app's command where that's this checkout's, else record.py).
+/// Record started on what (its binary beside this app's, else its command in ~/.local/bin).
 pub fn start(what: Open) -> Result<Child, String> {
     let root = prefs::checkout();
     let bins = std::env::var_os("BAUDE_BINS")
@@ -109,24 +109,20 @@ pub fn start(what: Open) -> Result<Child, String> {
         t.contains(&format!("root={}", root.display()))
             || t.contains(&format!("root='{}'", root.display()))
     });
-    // (the Rust Record beside this app (a release's, a build's), else ~/.local/bin's if it's this checkout's, else
-    // record.py while the checkout has it)
+    // (Record beside this app (a release's, a build's), else BAUDE_RECORD_BIN, else ~/.local/bin's)
     let beside = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("record")))
         .filter(|p| p.is_file());
-    let mut cmd = if let Some(exe) = std::env::var_os("BAUDE_RECORD_BIN")
-        .map(PathBuf::from)
-        .or(beside)
-    {
-        Command::new(exe)
-    } else if ours {
-        Command::new(command)
-    } else {
-        let mut c = Command::new("python3");
-        c.arg(root.join("record.py"));
-        c
-    };
+    let _ = ours;
+    let exe = beside
+        .or_else(|| std::env::var_os("BAUDE_RECORD_BIN").map(PathBuf::from))
+        .or_else(|| command.is_file().then(|| command.clone()))
+        .ok_or_else(|| {
+            "Record isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)"
+                .to_owned()
+        })?;
+    let mut cmd = Command::new(exe);
     cmd.args(what.args());
     let log = log_path();
     if let Some(dir) = log.parent() {

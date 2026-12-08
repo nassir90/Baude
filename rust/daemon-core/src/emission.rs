@@ -1,7 +1,7 @@
 //! Emission from the host (baudelib/emissionlink.py and serverrun's emission ops): Emission's profiles and their
 //! sockets, a Bot's browser tools' requests carried to the Emission that has its profile (started for it, as Python
-//! starts emission.py, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
-//! (emission_watch). Emission itself stays Python: this only talks to its sockets and starts it.
+//! starts it, if none has), ☰ → Browser's window (browser_open), and a Browser pane elsewhere watching one
+//! (emission_watch). Emission is an app of its own (rust/emission): this only talks to its sockets and starts it.
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -391,7 +391,7 @@ fn usable_display() -> bool {
 /// When browser_open last started an Emission: another not started while that one opens.
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// What Emission is started with: emission.py in this checkout, by the Python tasks run on.
+/// What Emission is started with: its binary (state::companion), in this checkout's folder.
 pub(crate) struct Launch {
     pub python: String,
     pub checkout: PathBuf,
@@ -401,15 +401,13 @@ impl Launch {
     fn start(&self, args: &[&str], log: &Path) -> io::Result<Child> {
         fs::create_dir_all(log.parent().unwrap())?;
         let log = fs::OpenOptions::new().append(true).create(true).open(log)?;
-        // (the Rust Emission; while the Python one's in the checkout, that one if there's no Rust one here)
-        let mut command = match crate::state::companion("emission") {
-            Some(exe) => Command::new(exe),
-            None => {
-                let mut c = Command::new(&self.python);
-                c.arg(self.checkout.join("emission.py"));
-                c
-            }
-        };
+        let exe = crate::state::companion("emission").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Emission isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)",
+            )
+        })?;
+        let mut command = Command::new(exe);
         command
             .args(args)
             .current_dir(&self.checkout)

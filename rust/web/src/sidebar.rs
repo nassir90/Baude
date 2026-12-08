@@ -31,6 +31,7 @@ pub fn Sidebar() -> impl IntoView {
         <nav class="session-sidebar baude-sidebar baude-frame" aria-label=say("sidebar.sessions", &[])>
             <div class="sidebar-top">
                 <InboxRow/>
+                <MetaRow/>
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
                     <input
@@ -134,6 +135,34 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
     };
     let title = desktop::chat_title(&row.chat);
     let title_for_face = title.clone();
+    // (what Meta changed and isn't kept, or points at: marked behind the name, said in its tooltip)
+    let marks = crate::meta::meta().marks;
+    let id = row.chat.id.clone();
+    let mark = Memo::new(move |_| marks.with(|m| m.get(&id).cloned()));
+    let mark_class = move || {
+        mark.with(|m| {
+            m.as_ref()
+                .map(|(m, _)| format!("meta-mark meta-{}", m.how))
+                .unwrap_or_default()
+        })
+    };
+    let mark_tip = move || {
+        mark.with(|m| {
+            m.as_ref().map(|(m, said)| {
+                if m.note.is_empty() {
+                    say("meta_actions.by_meta", &[("action", said.clone().into())])
+                } else {
+                    say(
+                        "meta_actions.by_meta_note",
+                        &[
+                            ("action", said.clone().into()),
+                            ("note", m.note.clone().into()),
+                        ],
+                    )
+                }
+            })
+        })
+    };
     // (a Bot: its picture beside its name, the row twice a chat's height)
     let bot = row.chat.bot.clone().flatten().map(|b| {
         let stamp = b.picture.clone().flatten().map(|p| p.to_string());
@@ -153,8 +182,12 @@ fn ChatRow(row: SidebarRow) -> impl IntoView {
                     None => view! { <Avatar name=title_for_face.clone() size=32/> }.into_any(),
                 })}
                 <span class="row-title" class:fork-title={row.depth > 0}>
-                    <Shaded text=title query=Signal::derive(move || view.with(|v| v.sidebar_query.clone()))/>
+                    <span class=mark_class title=mark_tip>
+                        <Shaded text=title query=Signal::derive(move || view.with(|v| v.sidebar_query.clone()))/>
+                    </span>
                 </span>
+                {move || mark.with(|m| m.as_ref().filter(|(m, _)| !m.note.is_empty()).map(|(m, _)| m.note.clone()))
+                    .map(|note| view! { <span class="dim-label caption meta-note">{note}</span> })}
                 {row.dead.then(|| view! {
                     <span class="dim-label" title=say("sidebar.no_connection", &[])>
                         <Icon name="baude-no-connection-symbolic"/>
@@ -208,12 +241,32 @@ fn InboxRow() -> impl IntoView {
             class:selected=open
             title=say("inbox.tip", &[])
             aria-current=move || open().then_some("page")
-            on:click=move |_| view.update(|v| v.inbox_open = true)
+            on:click=move |_| view.update(|v| v.show_inbox())
         >
             <Icon name="mail-unread-symbolic"/>
             <span class="row-title">{say("inbox.title", &[])}</span>
             <span class="dim-label" hidden=move || count.get() == 0>{move || count.get().to_string()}</span>
             <span class="inbox-waiting" aria-hidden="true" hidden=move || count.get() == 0></span>
+        </button>
+    }
+}
+
+/// Meta's row under the Inbox (sessionsidebar's meta_row): its icon and name; Meta's page shown in the main area.
+#[component]
+fn MetaRow() -> impl IntoView {
+    let view = shell().view;
+    let open = move || view.with(|v| v.meta_open);
+    view! {
+        <button
+            type="button"
+            class="flat sidebar-action"
+            class:selected=open
+            title=say("meta.row_tip", &[])
+            aria-current=move || open().then_some("page")
+            on:click=move |_| view.update(|v| v.show_meta())
+        >
+            <Icon name="baude-meta-symbolic"/>
+            <span class="row-title">{say("meta_settings.title", &[])}</span>
         </button>
     }
 }

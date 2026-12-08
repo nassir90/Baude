@@ -164,6 +164,48 @@ pub fn chat_title(chat: &Session) -> String {
         .map_or_else(|| say("sidebar.new_session", &[]), str::to_owned)
 }
 
+/// A chat's group, "" for none (sessionlist.chat_group): Baude's own, whatever host the chat is on. The one it's been
+/// put in (assigned: Settings::chat_groups); else, for a Claude Desktop chat, Desktop; else the one it was started in,
+/// unless that's only its host's own (host_group).
+pub fn chat_group(
+    chat: &Session,
+    host_group: Option<&str>,
+    assigned: &BTreeMap<String, String>,
+) -> String {
+    if let Some(put) = assigned.get(&chat.id) {
+        return put.clone();
+    }
+    if chat.desktop == Some(true) {
+        return say("sidebar.desktop_group", &[]);
+    }
+    match chat.group.as_ref().and_then(Option::as_deref) {
+        Some(group) if !group.is_empty() && Some(group) != host_group => group.to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Every group there is, by name (A–Z, Desktop first while a chat's in it): those made (Settings::made_groups), those
+/// chats have been put in, and those chats were started in.
+pub fn group_names(app: &AppState) -> Vec<String> {
+    let assigned = app.settings.chat_groups();
+    let mut names: BTreeSet<String> = app.settings.made_groups().into_iter().collect();
+    names.extend(assigned.values().cloned());
+    for remote in app.hosts.remotes.values() {
+        let host_group = remote.info.as_ref().and_then(|info| info.group.as_deref());
+        names.extend(
+            remote
+                .chats
+                .iter()
+                .map(|chat| chat_group(chat, host_group, &assigned)),
+        );
+    }
+    names.remove("");
+    let desktop = say("sidebar.desktop_group", &[]);
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_key(|name| (*name != desktop, name.to_lowercase()));
+    names
+}
+
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
 /// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
 /// local host where it doesn't list them itself.
@@ -182,6 +224,7 @@ pub fn sidebar_groups(
     let mut archived: Vec<SidebarRow> = Vec::new();
     let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
     let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    let assigned = app.settings.chat_groups();
     for (key, remote) in &app.hosts.remotes {
         if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
@@ -220,13 +263,8 @@ pub fn sidebar_groups(
             dead,
         };
         for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
-            let group = chat
-                .group
-                .as_ref()
-                .and_then(Option::as_deref)
-                .or(host_group)
-                .unwrap_or("");
-            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
+            let group = chat_group(chat, host_group, &assigned);
+            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(&group) {
                 continue;
             }
             let folder = chat.cwd.as_ref().and_then(Option::as_deref);

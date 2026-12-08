@@ -750,6 +750,22 @@ def mcp_tool(which, name, args):
     return got["result"]["content"][0]["text"]
 
 
+def meta_tool_turn(n, text):
+    """"META TOOL <name> <json>": one of a head's own Meta tools (start's app_tools, relayed to the head) called with
+    those arguments (mcp__meta__<name>), what it gave said back."""
+    name, _, args = text.split("META TOOL ", 1)[1].partition(" ")
+    args = json.loads(args.split("\n", 1)[0] or "{}")
+    tid = f"toolu_meta{n}"
+    out({"type": "assistant", "parent_tool_use_id": None, "session_id": SESSION, "message": {
+        "id": f"msg{n}t", "model": "fake", "role": "assistant", "content": [
+            {"type": "tool_use", "id": tid, "name": f"mcp__meta__{name}", "input": args}]}})
+    said = mcp_tool("meta", name, args)
+    out({"type": "user", "parent_tool_use_id": None, "session_id": SESSION, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": said}]}})
+    say(f"{name}: {said}", f"msg{n}b")
+    result(said)
+
+
 def chat_tool_interruptible(name, args, how=None):
     """A call to the chat's own tools that an interrupt cuts short: its tools told the call's cancelled (as claude
     tells an MCP server), or, how "kill", their process killed; None then. Else what it gave."""
@@ -1182,7 +1198,7 @@ def main():
                     "Signal reader" in system_prompt():
                 reader(text)
                 continue
-            if "--no-session-persistence" in sys.argv:  # a /btw side question: a short answer, no tools
+            if "--no-session-persistence" in sys.argv and "META TOOL " not in text:  # a /btw side question
                 question = text.split("\n\n")[-1]
                 say(f"Side answer ({'forked from ' + arg('--resume') if '--fork-session' in sys.argv else 'no context'})"
                     f" to: {question}", f"btw{turns}")
@@ -1196,6 +1212,8 @@ def main():
                 result(answer)
             elif re.search(r"An instance of the '.*' task (failed|finished|asks:)|You haven't answered run", text):
                 task_answer(turns, text)
+            elif "META TOOL " in text:
+                meta_tool_turn(turns, text)
             elif "CHAT TOOL " in text:
                 chat_tool_turn(turns, text)
             elif '<baude-sender name="Inbox"' in text:  # (an ask's answer, from the Inbox: taken up, no tools)

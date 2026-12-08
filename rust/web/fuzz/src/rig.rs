@@ -455,6 +455,9 @@ async fn host_says(socket: &Path, chat: &str, messages: &[Value]) -> Result<Vec<
     Ok(out)
 }
 
+/// How many times the Inbox's fixtures have been raised.
+static SEEDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The Inbox's fixtures: two asks a chat raised (one with a form, one long), one dismissed, and a chat left waiting
 /// on a permission.
 pub async fn seed_inbox(socket: &Path, claude: &Path, home: &Path) -> Result<(), String> {
@@ -482,23 +485,26 @@ pub async fn seed_inbox(socket: &Path, claude: &Path, home: &Path) -> Result<(),
         .join("projects")
         .join(cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-"))
         .join(format!("{chat}.jsonl"));
+    // (each seeding's its own records, call and message: a chat reads a record it's read once, by its id, only once)
+    let seed = SEEDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let call = format!("ask-call-{seed}");
     let lines = [
         record(
             "assistant",
-            2,
+            100 + seed * 2,
             chat,
             &cwd,
-            json!({"id": "m-ask", "role": "assistant", "model": "claude-opus-5-5", "content": [
+            json!({"id": format!("m-ask-{seed}"), "role": "assistant", "model": "claude-opus-5-5", "content": [
             {"type": "text", "text": "I'll ask before changing the totals."},
-            {"type": "tool_use", "id": "ask-call", "name": "mcp__chat__ask_user", "input": {"title": "Fix the delivery fee over €50?"}}]}),
+            {"type": "tool_use", "id": call, "name": "mcp__chat__ask_user", "input": {"title": "Fix the delivery fee over €50?"}}]}),
         ),
         record(
             "user",
-            3,
+            101 + seed * 2,
             chat,
             &cwd,
             json!({"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "ask-call", "content": json!({"ask": fee, "status": "waiting"}).to_string()}]}),
+            {"type": "tool_result", "tool_use_id": call, "content": json!({"ask": fee, "status": "waiting"}).to_string()}]}),
         ),
     ];
     use std::io::Write;

@@ -52,6 +52,9 @@ pub struct HostState {
     pub stopping: Option<Stopping>,
     pub update: Option<AppsUpdate>,
     pub turn_ended: BTreeMap<String, TurnEnded>,
+    /// What the host relayed of an MCP server the head runs for one of its sessions (start's app_tools):
+    /// mcp_open, mcp, mcp_late and mcp_close frames, in order, till the head takes them (Network::relayed).
+    pub relayed: Vec<Value>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -175,7 +178,7 @@ impl HostState {
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
                     self.queues.insert(id.clone(), frame.queue.take().flatten());
-                    self.transcripts.entry(id.clone()).or_default().live.clear();
+                    self.transcripts.entry(id.clone()).or_default().clear_live();
                     self.attached.insert(id, frame);
                 }
             }
@@ -203,6 +206,7 @@ impl HostState {
                 self.task_runs
                     .insert((frame.session.clone(), frame.run.id.clone()), frame);
             }
+            Some("mcp_open" | "mcp" | "mcp_late" | "mcp_close") => self.relayed.push(packet),
             Some("stopping") => self.stopping = Some(serde_json::from_value(packet)?),
             Some("apps_update") => self.update = Some(serde_json::from_value(packet)?),
             Some("turn_ended") => {
@@ -229,6 +233,17 @@ pub struct Transcript {
     pub size: u64,
     /// Live agent frames received since attaching. History offsets refer only to persisted bytes.
     pub live: Vec<Value>,
+    /// How many times live has been emptied (attached again, the connection lost): a reader that counts what it's
+    /// read of live starts again from its start when this changes.
+    pub cleared: u64,
+}
+
+impl Transcript {
+    /// The live frames emptied: attached again, or the connection gone.
+    pub fn clear_live(&mut self) {
+        self.live.clear();
+        self.cleared += 1;
+    }
 }
 
 impl Transcript {
@@ -332,6 +347,36 @@ impl Settings {
             .get("full_width")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+    }
+
+    /// {session id: the group a chat's been put in, "" for none} (sessionlist.chat_groups).
+    pub fn chat_groups(&self) -> BTreeMap<String, String> {
+        self.0
+            .get("chat_groups")
+            .and_then(Value::as_object)
+            .map(|found| {
+                found
+                    .iter()
+                    .filter_map(|(id, group)| Some((id.clone(), group.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The groups made (New Group…), empty or not (sessionlist.made_groups).
+    pub fn made_groups(&self) -> Vec<String> {
+        self.0
+            .get("group_names")
+            .and_then(Value::as_array)
+            .map(|found| {
+                found
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Where the Python desktop keeps settings.json, which Baude and Record share.
@@ -478,6 +523,8 @@ pub struct ViewState {
     pub chats: Vec<ChatPane>,
     pub selected_chat: Option<HostItem>,
     pub inbox_open: bool,
+    /// Meta's page shown in the main area (opened from its row under the Inbox).
+    pub meta_open: bool,
     pub inbox_tabs: Vec<HostItem>,
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
@@ -521,13 +568,26 @@ impl ViewState {
         self.selected_chat = Some(chat);
         // (a chat picked shows the chat again; the Inbox's tabs are kept for next time)
         self.inbox_open = false;
+        self.meta_open = false;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {
         if !self.inbox_tabs.contains(&ask) {
             self.inbox_tabs.push(ask.clone());
         }
-        self.inbox_open = true;
+        self.show_inbox();
         self.selected_ask = Some(ask);
+    }
+
+    /// The Inbox shown in the main area, in Meta's place if it was there.
+    pub fn show_inbox(&mut self) {
+        self.inbox_open = true;
+        self.meta_open = false;
+    }
+
+    /// Meta shown in the main area, in the Inbox's place if it was there.
+    pub fn show_meta(&mut self) {
+        self.meta_open = true;
+        self.inbox_open = false;
     }
 }

@@ -14,6 +14,8 @@ mod inboxask;
 mod inboxview;
 mod mainmenu;
 mod markdownview;
+mod meta;
+mod metaview;
 mod server;
 mod sidebar;
 mod signin;

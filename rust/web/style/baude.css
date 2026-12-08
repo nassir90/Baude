@@ -386,3 +386,40 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .md-table td + td { border-left: none; }
 .inbox-waiting { width: var(--gap-dot); height: var(--gap-dot); border-radius: 50%; background: var(--accent-yellow); }
 .ask-title .link-button { font-weight: 700; }
+
+/* Meta (metachat.py, metacards.py): its page in the main area, its changes, and the marks they leave in the left bar */
+.meta-mark { border-radius: 4px; padding: 0 3px; margin: 0 -3px; }
+.meta-added { background: color-mix(in srgb, var(--diff-added) calc(var(--diff-mark-alpha) * 100%), transparent); }
+.meta-removed { background: color-mix(in srgb, var(--diff-removed) calc(var(--diff-mark-alpha) * 100%), transparent);
+    text-decoration: line-through; }
+.meta-moved { background: color-mix(in srgb, var(--diff-moved) calc(var(--diff-mark-alpha) * 100%), transparent); }
+.meta-archived { background: color-mix(in srgb, var(--diff-archived) calc(var(--diff-mark-alpha) * 100%), transparent); }
+.meta-edited { background: color-mix(in srgb, var(--diff-edited) calc(var(--diff-mark-alpha) * 100%), transparent); }
+.meta-highlighted { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) calc(var(--diff-mark-alpha) * 100%), transparent); }
+.meta-note { flex: none; opacity: 0.9; }
+.message.error { color: var(--libadwaita-error_color); }
+.change-box .tool-header { opacity: 1; white-space: normal; }
+.change-box.undone .change-said { opacity: 0.6; }
+.change-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.change-row { display: flex; align-items: baseline; gap: 6px; padding: 2px 6px; }
+.shown-chats { list-style: none; margin: 6px 0 0; padding: 0; }
+.shown-row { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; font-weight: normal;
+    padding: 8px 12px; border-radius: 0; }
+.shown-chats li + li { border-top: 1px solid var(--baude-rule); }
+.shown-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.changes-bar { display: flex; align-items: center; gap: 6px; margin: 0 12px 6px; padding: 4px 4px 4px 12px;
+    border-radius: var(--diff-changes-bar-radius);
+    background: color-mix(in srgb, var(--libadwaita-accent_bg_color) calc(var(--diff-changes-bar-alpha) * 100%), transparent); }
+.changes-bar[hidden] { display: none; }
+.meta-foot { display: flex; align-items: center; gap: 8px; margin: -6px 12px 8px; font-size: var(--font-caption); }
+.meta-foot > button { font-weight: normal; min-height: 24px; padding: 2px 6px; }
+.meta-foot .spacer { flex: 1; }
+.working-dots[hidden] { display: none; }
+.working-dots span[aria-hidden] { animation: pulse 1.2s ease-in-out infinite; letter-spacing: 2px; }
+@media (prefers-reduced-motion: reduce) { .working-dots span[aria-hidden] { animation: none; } }
+.context-meter { position: relative; min-width: 110px; height: 16px; border-radius: 8px; overflow: hidden;
+    background: var(--baude-raised); font-size: var(--font-caption); display: grid; place-items: center; }
+.context-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, currentColor 18%, transparent); }
+.context-meter.filling .context-fill { background: color-mix(in srgb, var(--accent-yellow) 45%, transparent); }
+.context-meter.full .context-fill { background: color-mix(in srgb, var(--libadwaita-error_color) 45%, transparent); }
+.context-text { position: relative; }

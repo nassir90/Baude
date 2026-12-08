@@ -65,6 +65,8 @@ pub struct ChatHistory {
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
     pages: BTreeMap<u64, u64>,
     live: usize,
+    /// The transcript's live frames' clear count when they were read (Transcript::cleared).
+    cleared: u64,
     /// A persisted page's last line, cut where the page ended: read with the next page.
     partial: Vec<u8>,
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
@@ -92,7 +94,8 @@ impl ChatHistory {
                 .chunks
                 .get(offset)
                 .is_none_or(|chunk| chunk.next != *next)
-        }) || transcript.live.len() < self.live;
+        }) || transcript.live.len() < self.live
+            || transcript.cleared != self.cleared;
         let last = self.pages.keys().next_back().copied();
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
@@ -103,6 +106,7 @@ impl ChatHistory {
                 ..Self::default()
             };
         }
+        self.cleared = transcript.cleared;
         let pages: Vec<_> = transcript
             .chunks
             .values()
@@ -422,6 +426,27 @@ mod tests {
         history.update(&transcript);
         assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so done"));
         assert_eq!(history.blocks.len(), 3);
+    }
+
+    /// Live frames emptied (attached again) and grown back past where they'd been read are read again whole, and
+    /// emptied with nothing else to read, it's rebuilt once, not on every update after.
+    #[test]
+    fn live_frames_emptied_are_read_again() {
+        let said = |id: &str, text: &str| json!({"type": "assistant", "uuid": id, "message": {"content": text}});
+        let mut transcript = Transcript::default();
+        let mut history = ChatHistory::read(&transcript);
+        transcript.clear_live();
+        assert!(history.update(&transcript));
+        assert!(!history.update(&transcript));
+        transcript.live.extend([said("a", "one"), said("b", "two")]);
+        history.update(&transcript);
+        transcript.clear_live();
+        transcript
+            .live
+            .extend([said("c", "three"), said("d", "four"), said("e", "five")]);
+        history.update(&transcript);
+        assert_eq!(history.blocks, ChatHistory::read(&transcript).blocks);
+        assert!(matches!(history.blocks.first(), Some(ChatBlock::Reply(text)) if text == "three"));
     }
 
     #[test]

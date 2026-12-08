@@ -1,7 +1,10 @@
 use std::{fs, io, path::Path};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::constants;
+use baude_wire::{
+    constants,
+    types::{self as wire, BotOf},
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -12,7 +15,7 @@ use crate::{
 pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result<Value, String> {
     let bot = &msg["bot"];
     if bot.is_null() {
-        session.meta.as_object_mut().unwrap().shift_remove("bot");
+        session.meta.bot = Default::default();
     } else {
         let name = tidy(bot["name"].as_str().unwrap_or_default(), 80);
         if name.is_empty() {
@@ -35,12 +38,11 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
             })
             .transpose()?;
         let folder = name_folder(server, session, &name, true)?;
-        let was_bot = session.meta["bot"].is_object();
-        let since = session.meta["bot"]["since"].as_f64().unwrap_or_else(now);
-        session.meta["bot"] = json!({"name":name,"since":since});
-        for key in ["bot_child_done", "bot_child_archive_at"] {
-            session.meta.as_object_mut().unwrap().shift_remove(key);
-        }
+        let was_bot = session.meta.bot.is_some();
+        let since = session.meta.bot.as_ref().and_then(|b| b.since).unwrap_or_else(now);
+        session.meta.bot = Some(crate::meta::BotMeta { name: name.clone(), since: Some(since) });
+        session.meta.bot_child_done = false;
+        session.meta.bot_child_archive_at = None;
         let docs = crate::docs::docs_folder(&folder)?;
         if !was_bot {
             // (a new Bot: its docs as they are now are what its changes are reviewed against, docs.seen.json)
@@ -77,7 +79,7 @@ fn name_folder(
     let root = server.dir.join("bots");
     let before = bot_dir(&server.dir, &session.meta);
     let mut folder = before.clone();
-    let previous_name = session.meta["bot"]["name"].as_str();
+    let previous_name = session.meta.bot_name();
     if (!if_renamed || previous_name != Some(name)) && !session.busy {
         let base: String = name
             .chars()
@@ -97,8 +99,8 @@ fn name_folder(
         };
         let taken = |name: &str| {
             server.sessions.values().any(|session| {
-                session.meta["bot_folder"]
-                    .as_str()
+                session.meta.bot_folder
+                    .as_deref()
                     .is_some_and(|f| f.to_lowercase() == name.to_lowercase())
             })
         };
@@ -115,17 +117,13 @@ fn name_folder(
         }) && to != before
         {
             if before.is_dir() {
-                let old = session.meta["bot_folder"].clone();
-                session.meta["bot_folder"] = json!(name);
-                session.meta["bot_moving"] = json!(before.file_name());
+                let old = session.meta.bot_folder.clone();
+                session.meta.bot_folder = Some(name.clone());
+                session.meta.bot_moving = before.file_name().map(|f| f.to_string_lossy().into_owned());
                 session.save(&server.dir).map_err(|e| e.to_string())?;
                 if let Err(issue) = fs::rename(&before, &to) {
-                    session.meta["bot_folder"] = old;
-                    session
-                        .meta
-                        .as_object_mut()
-                        .unwrap()
-                        .shift_remove("bot_moving");
+                    session.meta.bot_folder = old;
+                    session.meta.bot_moving = Default::default();
                     let _ = session.save(&server.dir);
                     return Err(issue.to_string());
                 }
@@ -133,12 +131,8 @@ fn name_folder(
                 mkdir(&to).map_err(|e| e.to_string())?;
             }
             folder = to;
-            session.meta["bot_folder"] = json!(name);
-            session
-                .meta
-                .as_object_mut()
-                .unwrap()
-                .shift_remove("bot_moving");
+            session.meta.bot_folder = Some(name);
+            session.meta.bot_moving = Default::default();
         }
     }
     Ok(folder)
@@ -151,7 +145,7 @@ pub(crate) fn settle(server: &mut Server) {
     let ids: Vec<String> = server
         .sessions
         .iter()
-        .filter(|(_, s)| s.meta["bot"].is_object())
+        .filter(|(_, s)| s.meta.bot.is_some())
         .map(|(id, _)| id.clone())
         .collect();
     for id in ids {
@@ -160,12 +154,10 @@ pub(crate) fn settle(server: &mut Server) {
         };
         let settled = (|| -> Result<(), String> {
             recover(&server.dir, &mut session).map_err(|e| e.to_string())?;
-            if session.meta["bot_folder"]
-                .as_str()
-                .is_none_or(str::is_empty)
-            {
-                let name = session.meta["bot"]["name"]
-                    .as_str()
+            if session.meta.bot_folder.as_deref().is_none_or(str::is_empty) {
+                let name = session
+                    .meta
+                    .bot_name()
                     .filter(|n| !n.is_empty())
                     .unwrap_or("Bot")
                     .to_owned();
@@ -200,7 +192,7 @@ pub(crate) fn picture(server: &Server, session: &Session, msg: &Value) -> io::Re
 }
 
 pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {
-    let Some(old) = session.meta["bot_moving"].as_str().filter(|name| {
+    let Some(old) = session.meta.bot_moving.as_deref().filter(|name| {
         let mut parts = Path::new(name).components();
         matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
     }) else {
@@ -211,11 +203,7 @@ pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {
     if before.is_dir() && !after.exists() {
         fs::rename(before, after)?;
     }
-    session
-        .meta
-        .as_object_mut()
-        .unwrap()
-        .shift_remove("bot_moving");
+    session.meta.bot_moving = Default::default();
     session.save(dir)
 }
 
@@ -230,7 +218,7 @@ pub(crate) fn docs_dirs(
 ) -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<_> = sessions
         .values()
-        .filter(|s| s.meta["bot"].is_object())
+        .filter(|s| s.meta.bot.is_some())
         .map(|s| bot_dir(dir, &s.meta).join("docs"))
         .collect();
     dirs.sort();
@@ -308,78 +296,71 @@ pub(crate) fn look_memories(dirs: &[std::path::PathBuf]) {
 /// the file): serverstate.BOT_MEMORY_TOLD.
 const MEMORY_TOLD: usize = 32 << 10;
 
-/// A BotOf ({id, name, host?}) validated and normalised, default_host filling host when it's absent; else None
-/// (serverstate.clean_bot_of).
-pub(crate) fn clean_bot_of(bot: &Value, default_host: &str) -> Option<Value> {
-    let bot_id = crate::state::id(&bot["id"])?;
-    let host = bot["host"]
-        .as_str()
-        .filter(|h| !h.is_empty())
-        .unwrap_or(default_host);
-    let given = &bot["name"];
-    let falsy = given.is_null()
-        || given == ""
-        || given == false
-        || given == 0
-        || given.as_array().is_some_and(Vec::is_empty)
-        || given.as_object().is_some_and(serde_json::Map::is_empty);
-    let name: String = (if falsy {
-        "Bot".to_owned()
-    } else {
-        crate::text::str_of(given)
-    })
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
-    .chars()
-    .take(60)
-    .collect();
-    let mut out = json!({"id": bot_id, "name": name});
-    if !host.is_empty() {
-        out["host"] = json!(host);
-    }
-    Some(out)
-}
-
-fn named(meta: &Value) -> String {
-    meta["bot"]["name"]
-        .as_str()
-        .filter(|n| !n.is_empty())
-        .unwrap_or("Bot")
-        .to_owned()
-}
-
-/// The Bot a chat is of ({id, name, host}): its own, a Bot's; else the one it was started under (its bot_of, or the
-/// Bot here up its spawned_by chain); None for a chat of no Bot's or a side question (Session.bot_of).
-pub(crate) fn bot_of(server: &Server, session: &Session) -> Option<Value> {
-    let me = server.id();
-    if session.meta["ephemeral"] == true {
+/// A Bot as a chat of it names it: its id, its name in single spaces (60 at most, "Bot" if it has none), and its
+/// host, default_host where it says none (none if that's empty too); None if its id isn't one.
+pub(crate) fn clean_bot_of(bot: &BotOf, default_host: &str) -> Option<BotOf> {
+    if !crate::state::is_id(&bot.id) {
         return None;
     }
-    if session.meta["bot"].is_object() {
-        return clean_bot_of(
-            &json!({"id": session.session_id(), "name": named(&session.meta)}),
-            me,
-        );
+    let name = bot.name.clone().flatten().filter(|n| !n.trim().is_empty());
+    let name: String = name
+        .as_deref()
+        .unwrap_or("Bot")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(60)
+        .collect();
+    let host = bot.host.clone().flatten().filter(|h| !h.is_empty());
+    let host = host.or_else(|| (!default_host.is_empty()).then(|| default_host.to_owned()));
+    Some(BotOf { id: bot.id.clone(), name: Some(Some(name)), host: Some(host) })
+}
+
+/// The BotOf a JSON value a head sent says, cleaned (clean_bot_of); None if it isn't one.
+pub(crate) fn bot_of_sent(bot: &Value, default_host: &str) -> Option<BotOf> {
+    let mut bot = bot.clone();
+    // (a name of another type, as an older head may send, read as none: "Bot")
+    if !bot["name"].is_string() && bot.is_object() {
+        bot["name"] = Value::Null;
     }
-    if let Some(got) = clean_bot_of(&session.meta["bot_of"], me) {
+    clean_bot_of(&serde_json::from_value(bot).ok()?, default_host)
+}
+
+/// A Bot chat itself, as a chat of it names it.
+pub(crate) fn bot_itself(session: &Session, host: &str) -> Option<BotOf> {
+    let name = session.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot");
+    clean_bot_of(
+        &BotOf { id: session.session_id().to_owned(), name: Some(Some(name.to_owned())), host: None },
+        host,
+    )
+}
+
+/// The Bot a chat is of: its own, a Bot's; else the one it was started under (its bot_of, or the Bot here up its
+/// spawned_by chain); None for a chat of no Bot's or a side question.
+pub(crate) fn bot_of(server: &Server, session: &Session) -> Option<BotOf> {
+    let me = server.id();
+    if session.meta.ephemeral {
+        return None;
+    }
+    if session.meta.bot.is_some() {
+        return bot_itself(session, me);
+    }
+    if let Some(got) = session.meta.bot_of.as_ref().and_then(|b| clean_bot_of(b, me)) {
         return Some(got);
     }
     let mut seen = std::collections::BTreeSet::from([session.session_id().to_owned()]);
     let mut cur = session;
-    while let Some(pid) = cur.meta["spawned_by"]
-        .as_str()
-        .filter(|p| !p.is_empty() && !seen.contains(*p))
-    {
+    while let Some(pid) = cur.meta.spawned_by.as_deref().filter(|p| !p.is_empty() && !seen.contains(*p)) {
         seen.insert(pid.to_owned());
         cur = server.sessions.get(pid)?;
-        if cur.meta["ephemeral"] == true {
+        if cur.meta.ephemeral {
             return None;
         }
-        if cur.meta["bot"].is_object() {
+        if cur.meta.bot.is_some() {
             return bot_of(server, cur);
         }
-        if let Some(got) = clean_bot_of(&cur.meta["bot_of"], me) {
+        if let Some(got) = cur.meta.bot_of.as_ref().and_then(|b| clean_bot_of(b, me)) {
             return Some(got);
         }
     }
@@ -387,44 +368,37 @@ pub(crate) fn bot_of(server: &Server, session: &Session) -> Option<Value> {
 }
 
 /// A sub-Bot's parent Bot: the Bot up its spawned_by chain, or its bot_of as the chat that started it said it; None
-/// for a Bot of no Bot's, or a chat that isn't a Bot (Session.parent_bot, BaudeInternal#451).
-pub(crate) fn parent_bot(server: &Server, session: &Session) -> Option<Value> {
-    if !session.meta["bot"].is_object() {
-        return None;
-    }
+/// for a Bot of no Bot's, or a chat that isn't a Bot (BaudeInternal#451).
+pub(crate) fn parent_bot(server: &Server, session: &Session) -> Option<BotOf> {
+    session.meta.bot.as_ref()?;
     let me = server.id();
     let mut seen = std::collections::BTreeSet::from([session.session_id().to_owned()]);
     let mut cur = session;
-    while let Some(pid) = cur.meta["spawned_by"]
-        .as_str()
-        .filter(|p| !p.is_empty() && !seen.contains(*p))
-    {
+    while let Some(pid) = cur.meta.spawned_by.as_deref().filter(|p| !p.is_empty() && !seen.contains(*p)) {
         seen.insert(pid.to_owned());
         let Some(next) = server.sessions.get(pid) else {
             break;
         };
         cur = next;
-        if cur.meta["bot"].is_object() {
-            return clean_bot_of(
-                &json!({"id": cur.session_id(), "name": named(&cur.meta)}),
-                me,
-            );
+        if cur.meta.bot.is_some() {
+            return bot_itself(cur, me);
         }
     }
-    clean_bot_of(&session.meta["bot_of"], me)
+    session.meta.bot_of.as_ref().and_then(|b| clean_bot_of(b, me))
 }
 
 /// A session's listing, with its Bot as every head's told it (a Bot's subchat: its Bot; a sub-Bot: its parent).
-pub(crate) fn listing(server: &Server, session: &Session) -> Value {
-    let mut out = session.listing(&server.dir);
-    out["bot_of"] = if session.meta["bot"].is_object() {
+pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {
+    let bot_of = if session.meta.bot.is_some() {
         parent_bot(server, session)
     } else {
         bot_of(server, session)
+    };
+    wire::Session {
+        bot_of: Some(bot_of),
+        browser: Some(Some(crate::agenttools::browser_as(server, session))),
+        ..session.listing(&server.dir)
     }
-    .unwrap_or(Value::Null);
-    out["browser"] = browser_as(server, session);
-    out
 }
 
 /// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory (its first
@@ -472,7 +446,7 @@ pub(crate) fn bot_system(name: &str, memory_path: &Path, memory: &str) -> String
 /// A Bot's memory as its agent's told it: its Home's path and text (bot_memory's, read: "" if there's none). Its docs
 /// folder's made once (docs_folder) and its Home's text taken from what look_memories read off the lock while it's
 /// unchanged since: read here only if it's changed since the last look.
-fn memory_of(server: &Server, meta: &Value) -> Result<(std::path::PathBuf, String), String> {
+fn memory_of(server: &Server, meta: &crate::meta::SessionMeta) -> Result<(std::path::PathBuf, String), String> {
     let folder = bot_dir(&server.dir, meta);
     let mut docs = folder.join("docs");
     let settled = SETTLED
@@ -519,23 +493,23 @@ fn memory_of(server: &Server, meta: &Value) -> Result<(std::path::PathBuf, Strin
 
 /// What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs, tasks
 /// and the Inbox; and the Bot's memory, where the Bot's here (serversessions.child_told).
-pub(crate) fn child_told(server: &Server, bot: &Value, memory: Option<&str>) -> String {
+pub(crate) fn child_told(server: &Server, bot: &BotOf, memory: Option<&str>) -> String {
     let mut told = format!(
         "You are working as a child of the Bot {}. Its memory is its docs' Home.md (below, if it's given you here). \
          Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read Home.md if it isn't below, and the \
          ones relevant to your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, \
          run_task), and a script runs once with inline_task (task_sdk: what a script can call). If the owner must \
          decide something, raise it with mcp__chat__ask_user.",
-        crate::text::str_of(&bot["name"])
+        bot.name.clone().flatten().unwrap_or_default()
     );
     let fetched;
     let memory = match memory {
         Some(m) => m,
         None => {
-            fetched = bot["id"]
-                .as_str()
-                .and_then(|bid| server.sessions.get(bid))
-                .filter(|home| home.meta["bot"].is_object())
+            fetched = server
+                .sessions
+                .get(&bot.id)
+                .filter(|home| home.meta.bot.is_some())
                 .and_then(|home| memory_of(server, &home.meta).ok())
                 .map(|(_, text)| text)
                 .unwrap_or_default();
@@ -559,11 +533,11 @@ pub(crate) fn told(
     server: &Server,
     session: &Session,
 ) -> (Option<String>, Option<std::path::PathBuf>) {
-    let program = crate::sessions::program(&session.meta["model"]);
+    let program = crate::sessions::program(session.meta.model.as_deref());
     let mut told = None;
     let mut folder = None;
     if matches!(program, "claude" | "pi" | "codex" | "apple" | "antigravity") {
-        if session.meta["bot"].is_object() {
+        if session.meta.bot.is_some() {
             let (path, text) = memory_of(server, &session.meta).unwrap_or_else(|_| {
                 (
                     bot_dir(&server.dir, &session.meta)
@@ -573,7 +547,7 @@ pub(crate) fn told(
                 )
             });
             folder = path.parent().map(Path::to_path_buf);
-            let mut said = bot_system(&named(&session.meta), &path, &text);
+            let mut said = bot_system(session.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot"), &path, &text);
             if let Some(parent) = parent_bot(server, session) {
                 said += "\n\n";
                 said += &child_told(server, &parent, session.remote_bot_memory.as_deref());
@@ -588,7 +562,7 @@ pub(crate) fn told(
         }
     }
     if matches!(program, "claude" | "pi" | "codex" | "antigravity")
-        && session.meta["ephemeral"] != true
+        && !session.meta.ephemeral
         && let Some(said) = crate::shared::told(server)
     {
         told = Some(match told {
@@ -597,28 +571,6 @@ pub(crate) fn told(
         });
     }
     (told, folder)
-}
-
-/// The browser profile a chat's browser tools drive, as {id, name}: one it was started with (browser_profile); its
-/// Bot's, a Bot's or a Bot's chat's; else the chats' shared one (Session.browser_as).
-pub(crate) fn browser_as(server: &Server, session: &Session) -> Value {
-    if let Some(named) = session.meta["browser_profile"]
-        .as_str()
-        .filter(|n| !n.trim().is_empty())
-    {
-        let named: String = named
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(60)
-            .collect();
-        return json!({"id": format!("profile:{named}"), "name": named});
-    }
-    match bot_of(server, session) {
-        Some(bot) => json!({"id": bot["id"], "name": bot["name"]}),
-        None => json!({"id": "chats", "name": "Chats"}),
-    }
 }
 
 /// A finished Bot child's time to be talked to again before it's archived (Python's BOT_CHILD_ARCHIVE_S).
@@ -637,8 +589,8 @@ pub(crate) fn at_work(server: &Server, session: &Session, depth: usize) -> bool 
     }
     depth < 4
         && server.sessions.values().any(|c| {
-            c.meta["spawned_by"].as_str() == Some(session.session_id())
-                && !truthy(&c.meta["archived"])
+            c.meta.spawned_by.as_deref() == Some(session.session_id())
+                && !c.meta.archived
                 && at_work(server, c, depth + 1)
         })
 }
@@ -647,19 +599,19 @@ pub(crate) fn at_work(server: &Server, session: &Session, depth: usize) -> bool 
 /// work (at_work) is held off the clock till it isn't (archive_children).
 pub(crate) fn child_finished(server: &mut Server, session: &mut Session, followed: bool) {
     let m = &session.meta;
-    if !truthy(&m["spawned_by"])
-        || !truthy(&m["bot_of"])
-        || truthy(&m["bot"])
+    if m.spawned_by.is_none()
+        || m.bot_of.is_none()
+        || m.bot.is_some()
         || followed
-        || truthy(&m["bot_child_reused"])
-        || truthy(&m["archived"])
-        || truthy(&m["resume_at"])
+        || m.bot_child_reused
+        || m.archived
+        || m.resume_at.is_some()
     {
         return;
     }
-    session.meta["bot_child_done"] = json!(true);
+    session.meta.bot_child_done = true;
     if !at_work(server, session, 0) {
-        session.meta["bot_child_archive_at"] = json!(now() + CHILD_ARCHIVE_S);
+        session.meta.bot_child_archive_at = Some(now() + CHILD_ARCHIVE_S);
     }
     let _ = session.save(&server.dir);
     server.dirty = true;
@@ -675,10 +627,10 @@ pub(crate) fn archive_children(server: &mut Server) {
         .values()
         .filter(|s| {
             let m = &s.meta;
-            !(truthy(&m["archived"])
-                || truthy(&m["bot_child_reused"])
-                || truthy(&m["bot"])
-                || m["bot_child_archive_at"].is_null() && !truthy(&m["bot_child_done"]))
+            !(m.archived
+                || m.bot_child_reused
+                || m.bot.is_some()
+                || m.bot_child_archive_at.is_none() && !m.bot_child_done)
         })
         .map(|s| (s.session_id().to_owned(), at_work(server, s, 0)))
         .collect();
@@ -687,28 +639,22 @@ pub(crate) fn archive_children(server: &mut Server) {
         let Some(s) = server.sessions.get_mut(&sid) else {
             continue;
         };
-        let due = s.meta["bot_child_archive_at"].as_f64();
-        let has_due = !s.meta["bot_child_archive_at"].is_null();
+        let due = s.meta.bot_child_archive_at;
+        let has_due = s.meta.bot_child_archive_at.is_some();
         if working {
             if has_due {
-                s.meta
-                    .as_object_mut()
-                    .unwrap()
-                    .shift_remove("bot_child_archive_at");
-                s.meta["bot_child_done"] = json!(true);
+                s.meta.bot_child_archive_at = Default::default();
+                s.meta.bot_child_done = true;
                 let _ = s.save(&dir);
                 server.dirty = true;
             }
         } else if !has_due {
-            s.meta["bot_child_archive_at"] = json!(now + CHILD_ARCHIVE_S);
+            s.meta.bot_child_archive_at = Some(now + CHILD_ARCHIVE_S);
             let _ = s.save(&dir);
             server.dirty = true;
         } else if due.is_some_and(|due| due <= now) {
-            s.meta["archived"] = json!(true);
-            s.meta
-                .as_object_mut()
-                .unwrap()
-                .shift_remove("bot_child_archive_at");
+            s.meta.archived = true;
+            s.meta.bot_child_archive_at = Default::default();
             if let Some(proc) = &mut s.process {
                 proc.stop(false, false);
             }
@@ -720,12 +666,12 @@ pub(crate) fn archive_children(server: &mut Server) {
 
 /// (not under the lock) A Bot's Home.md fetched over the mesh from the host the Bot lives on (bot: {id, host}), or ""
 /// (Python's remote_bot_memory).
-async fn remote_memory(socket: &Path, bot: &Value) -> String {
-    let (Some(member), bot_id) = (bot["host"].as_str(), bot["id"].clone()) else {
+async fn remote_memory(socket: &Path, bot: &BotOf) -> String {
+    let (Some(member), bot_id) = (bot.host.clone().flatten(), bot.id.clone()) else {
         return String::new();
     };
     let fetch = async {
-        let (mut r, mut w, _) = crate::proxied::reach(socket, member).await.ok()?;
+        let (mut r, mut w, _) = crate::proxied::reach(socket, &member).await.ok()?;
         baude_wire::write_line(
             &mut w,
             &json!({"op": "bot_docs", "session": bot_id, "action": "read", "path": "Home.md", "req": 1}),
@@ -764,12 +710,12 @@ pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, msg: &Value)
                 crate::state::id(&msg["fork_from"]).and_then(|sid| server.sessions.get(sid));
             let spawned_by = crate::state::id(&msg["spawned_by"]);
             let parent = origin.or_else(|| spawned_by.and_then(|sid| server.sessions.get(sid)));
-            let bot = clean_bot_of(&msg["bot_of"], "").or_else(|| {
+            let bot = bot_of_sent(&msg["bot_of"], "").or_else(|| {
                 parent
                     .filter(|_| spawned_by.is_some() || origin.is_some())
                     .and_then(|p| bot_of(&server, p))
             });
-            let Some(bot) = bot.filter(|b| b["host"].as_str().is_some_and(|h| h != server.id()))
+            let Some(bot) = bot.filter(|b| b.host.clone().flatten().is_some_and(|h| h != server.id()))
             else {
                 return;
             };
@@ -795,18 +741,14 @@ pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, msg: &Value)
         if s.process.as_ref().is_some_and(|p| !p.stopping) {
             return;
         }
-        let bot = if s.meta["bot"].is_object() {
+        let bot = if s.meta.bot.is_some() {
             parent_bot(&server, s)
         } else {
             bot_of(&server, s)
         };
         let Some(bot) = bot.filter(|b| {
-            b["id"]
-                .as_str()
-                .is_some_and(|id| !server.sessions.contains_key(id))
-                && b["host"]
-                    .as_str()
-                    .is_some_and(|h| !h.is_empty() && h != server.id())
+            !server.sessions.contains_key(&b.id)
+                && b.host.clone().flatten().is_some_and(|h| !h.is_empty() && h != server.id())
         }) else {
             return;
         };

@@ -12,6 +12,13 @@ fn main() {
     let source = Path::new("../../schema");
     let types = documents(source, "types");
     let mut generated = String::new();
+    // (every request's op and type, for the one Request enum a host decodes what it's sent into)
+    let mut requests: Vec<(String, proc_macro2::Ident)> = Vec::new();
+    // (each request's req and session fields, as Request's accessors read them)
+    let mut req_reads = Vec::new();
+    let mut session_reads = Vec::new();
+    // (every type's Default, if all it holds has one: a reply is built with ..Default::default())
+    let mut defaults: Vec<Defaultable> = Vec::new();
     let type_documents: Vec<_> = types
         .iter()
         .map(|(file, _)| {
@@ -32,6 +39,22 @@ fn main() {
         let op = schema["properties"]["op"]["const"].as_str();
         match (parts.as_slice(), op) {
             ([_, kind], Some(op)) => {
+                if *kind == "request" {
+                    requests.push((op.to_owned(), name.clone()));
+                    let props = &schema["properties"];
+                    let required = |f: &str| schema["required"].as_array().is_some_and(|r| r.iter().any(|x| x == f));
+                    req_reads.push(if props.get("req").is_some() {
+                        quote!(Request::#name(r) => r.req.as_ref().and_then(Option::as_ref))
+                    } else {
+                        quote!(Request::#name(_) => None)
+                    });
+                    session_reads.push(match (&props["session"]["type"], required("session")) {
+                        (Value::String(t), true) if t == "string" => quote!(Request::#name(r) => Some(r.session.as_str())),
+                        (Value::String(t), false) if t == "string" => quote!(Request::#name(r) => r.session.as_deref()),
+                        (Value::Array(_), _) => quote!(Request::#name(r) => r.session.as_ref().and_then(|s| s.as_deref())),
+                        _ => quote!(Request::#name(_) => None),
+                    });
+                }
                 let kind = match *kind {
                     "request" => quote!(Request),
                     "reply" => quote!(Reply),
@@ -59,7 +82,9 @@ fn main() {
         }
         generated.push_str(&generator.items.to_string());
         generated.push('\n');
+        defaults.append(&mut generator.defaults);
     }
+    generated.push_str(&default_impls(&defaults).to_string());
 
     let constants = documents(source, "variables")
         .into_iter()
@@ -79,7 +104,73 @@ fn main() {
             quote!(#doc pub const #name: #ty = #literal;)
         });
 
+    let variants = requests.iter().map(|(_, name)| quote!(#name(types::#name)));
+    let decodes = requests.iter().map(|(op, name)| {
+        quote!(#op => <types::#name as serde::Deserialize>::deserialize(value).map(Request::#name))
+    });
+    let ops = requests.iter().map(|(op, name)| quote!(Request::#name(_) => #op));
+    let request_enum = quote! {
+        /// Every request a host is sent, decoded once by its op into its own generated type.
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum Request {
+            #(#variants,)*
+        }
+
+        /// Why a line isn't a request this version knows.
+        #[derive(Debug)]
+        pub enum NotARequest {
+            /// It has no op, or its op is no request's.
+            UnknownOp(String),
+            /// Its op is known, but its fields aren't that request's.
+            Invalid { op: String, error: serde_json::Error },
+        }
+
+        impl std::fmt::Display for NotARequest {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    NotARequest::UnknownOp(op) => write!(f, "no request {op:?}"),
+                    NotARequest::Invalid { op, error } => write!(f, "{op}: {error}"),
+                }
+            }
+        }
+
+        impl Request {
+            /// The request value is, by its op.
+            pub fn decode(value: &serde_json::Value) -> Result<Self, NotARequest> {
+                let op = value.get("op").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+                let decoded: Result<Self, serde_json::Error> = match op.as_str() {
+                    #(#decodes,)*
+                    _ => return Err(NotARequest::UnknownOp(op)),
+                };
+                decoded.map_err(|error| NotARequest::Invalid { op, error })
+            }
+
+            /// Its request number, if it has one: its answers carry it back.
+            pub fn req(&self) -> Option<&crate::Integer> {
+                match self {
+                    #(#req_reads,)*
+                }
+            }
+
+            /// The chat it's for, if it's a chat's.
+            pub fn session(&self) -> Option<&str> {
+                match self {
+                    #(#session_reads,)*
+                }
+            }
+
+            /// Its op.
+            pub fn op(&self) -> &'static str {
+                match self {
+                    #(#ops,)*
+                }
+            }
+        }
+    };
+
     let shared_data = quote! {
+        #request_enum
+
         pub mod constants {
             //! Protocol constants from the shared schema.
             #(#constants)*
@@ -126,6 +217,93 @@ fn description(schema: &Value) -> TokenStream {
 #[derive(Default)]
 struct Generator {
     items: TokenStream,
+    defaults: Vec<Defaultable>,
+}
+
+/// A generated type that may have a Default: a struct if every required field's type has one, a union by its
+/// first alternative that has one. (A string enum's is its first variant, derived where it's made.)
+enum Defaultable {
+    Struct { name: Ident, fields: Vec<(Ident, String)>, required: Vec<String> },
+    Union { name: Ident, variants: Vec<(Ident, String)> },
+    /// A string enum or constant, which derives its own.
+    Derived(Ident),
+}
+
+/// Whether ty (a type's tokens, as a string) has a Default, given the generated types known to.
+fn has_default(ty: &str, known: &std::collections::HashSet<String>) -> bool {
+    if ["Option <", "Vec <", "std :: collections"].iter().any(|p| ty.starts_with(p)) {
+        return true;
+    }
+    match ty {
+        "String" | "bool" | "crate :: Integer" | "()" | "serde_json :: Value" => true,
+        // (a number's is 0, made where it's needed: serde_json's Number has none of its own)
+        "serde_json :: Number" => true,
+        tuple if tuple.starts_with('(') => tuple
+            .trim_matches(|c| c == '(' || c == ')')
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .all(|part| has_default(part, known)),
+        name => known.contains(name),
+    }
+}
+
+fn default_value(ty: &str) -> TokenStream {
+    if ty == "serde_json :: Number" {
+        quote!(serde_json::Number::from(0))
+    } else {
+        quote!(Default::default())
+    }
+}
+
+/// The Default impls the types can have, found to a fixed point (a struct's fields may be types made later).
+fn default_impls(all: &[Defaultable]) -> TokenStream {
+    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = TokenStream::new();
+    loop {
+        let mut grew = false;
+        for item in all {
+            match item {
+                Defaultable::Derived(name) => {
+                    grew |= known.insert(name.to_string());
+                }
+                Defaultable::Struct { name, fields, required } => {
+                    if known.contains(&name.to_string()) || !required.iter().all(|ty| has_default(ty, &known)) {
+                        continue;
+                    }
+                    let fields = fields.iter().map(|(field, ty)| {
+                        let value = default_value(ty);
+                        quote!(#field: #value)
+                    });
+                    out.extend(quote! {
+                        impl Default for #name {
+                            fn default() -> Self { #name { #(#fields,)* } }
+                        }
+                    });
+                    known.insert(name.to_string());
+                    grew = true;
+                }
+                Defaultable::Union { name, variants } => {
+                    if known.contains(&name.to_string()) {
+                        continue;
+                    }
+                    if let Some((variant, ty)) = variants.iter().find(|(_, ty)| has_default(ty, &known)) {
+                        let value = default_value(ty);
+                        out.extend(quote! {
+                            impl Default for #name {
+                                fn default() -> Self { #name::#variant(#value) }
+                            }
+                        });
+                        known.insert(name.to_string());
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            return out;
+        }
+    }
 }
 
 impl Generator {
@@ -139,6 +317,7 @@ impl Generator {
         }
         if let Some(constant) = schema["const"].as_str() {
             let doc = description(schema);
+            self.defaults.push(Defaultable::Derived(name.clone()));
             self.items.extend(quote! {
                 #doc
                 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -151,15 +330,17 @@ impl Generator {
             return quote!(#name);
         }
         if let Some(values) = schema["enum"].as_array() {
-            let variants = values.iter().filter(|value| !value.is_null()).map(|value| {
+            let variants = values.iter().filter(|value| !value.is_null()).enumerate().map(|(n, value)| {
                 let value = value.as_str().expect("string enum variant");
                 let variant = format_ident!("{}", value.to_upper_camel_case());
-                quote!(#[serde(rename = #value)] #variant)
+                let default = (n == 0).then(|| quote!(#[default]));
+                quote!(#default #[serde(rename = #value)] #variant)
             });
             let doc = description(schema);
+            self.defaults.push(Defaultable::Derived(name.clone()));
             self.items.extend(quote! {
                 #doc
-                #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+                #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
                 pub enum #name { #(#variants),* }
             });
             let ty = quote!(#name);
@@ -212,6 +393,7 @@ impl Generator {
         let ty = if branches.len() == 1 {
             self.shape(name, &branches[0])
         } else {
+            let mut union_defaults = Vec::new();
             let variants: Vec<_> = branches
                 .iter()
                 .map(|branch| {
@@ -225,9 +407,11 @@ impl Generator {
                         .expect("union alternative type");
                     let variant = format_ident!("{}", tag.to_upper_camel_case());
                     let variant_ty = self.shape(&format_ident!("{name}{variant}"), branch);
+                    union_defaults.push((variant.clone(), variant_ty.to_string()));
                     quote!(#variant(#variant_ty))
                 })
                 .collect();
+            self.defaults.push(Defaultable::Union { name: name.clone(), variants: union_defaults });
             assert!(!variants.is_empty(), "{name}: empty union");
             self.items.extend(quote! {
                 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -276,6 +460,8 @@ impl Generator {
             return extra;
         }
 
+        let mut field_names = Vec::new();
+        let mut required_types = Vec::new();
         let fields: Vec<_> = schema["properties"].as_object().into_iter().flatten().map(|(key, field)| {
             // Wire names are kept verbatim, including reserved words and mixed-case keys.
             let snake_case = key.to_snake_case();
@@ -285,6 +471,10 @@ impl Generator {
             };
             let ty = self.shape(&format_ident!("{name}{}", key.to_upper_camel_case()), field);
             let required = schema["required"].as_array().is_some_and(|fields| fields.iter().any(|field| field == key));
+            field_names.push((ident.clone(), if required { ty.to_string() } else { String::new() }));
+            if required {
+                required_types.push(ty.to_string());
+            }
             let (attrs, ty) = if required {
                 (quote!(#[serde(deserialize_with = "crate::deserialize_value")]), ty)
             } else {
@@ -301,6 +491,10 @@ impl Generator {
         } else {
             (quote!(), quote!(#[serde(flatten)] pub additional: #extra,))
         };
+        if !closed {
+            field_names.push((format_ident!("additional"), String::new()));
+        }
+        self.defaults.push(Defaultable::Struct { name: name.clone(), fields: field_names, required: required_types });
         let doc = description(schema);
         self.items.extend(quote! {
             #doc

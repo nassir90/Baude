@@ -147,8 +147,8 @@ impl Chat {
             .sessions(&self.mesh.local)
             .ok()?
             .into_iter()
-            .find(|s| s["id"] == me)
-            .and_then(|s| s["cwd"].as_str().map(str::to_owned))
+            .find(|s| s.id == me)
+            .and_then(|s| s.cwd.flatten())
     }
 
     fn ask_fields(&self, a: &Value) -> R<Map<String, Value>> {

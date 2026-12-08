@@ -62,9 +62,9 @@ pub(crate) fn start(
     told: Option<String>,
     tools: Option<crate::agenttools::Tools>,
 ) -> Option<Start> {
-    let (member, inner) = crate::models::proxied(&session.meta["model"])?;
-    let program = crate::models::model_program(&json!(inner));
-    let cwd = text(&session.meta["cwd"])
+    let (member, inner) = crate::models::proxied(session.meta.model.as_deref())?;
+    let program = crate::models::model_program(Some(inner.as_str()));
+    let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty())
         .map(PathBuf::from)
         .filter(|c| c.is_dir())
         .unwrap_or_else(home);
@@ -87,31 +87,27 @@ pub(crate) fn start(
         crate::tools::host::NAME.into(),
         json!({"command": exe, "args": ["tools", "--cwd", cwd, "--only", host_tools.join(",")]}),
     );
-    let sid = text(&session.meta["cli_id"])
+    let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty())
         .unwrap_or(session.session_id())
         .to_owned();
-    let effort = if program == "pi" {
-        session.meta["effort"].clone()
-    } else {
-        Value::Null
-    };
-    let told = told.filter(|_| crate::sessions::program(&session.meta["model"]) == "pi");
+    let effort = session.meta.effort.clone().filter(|e| program == "pi" && !e.is_empty());
+    let told = told.filter(|_| crate::sessions::program(session.meta.model.as_deref()) == "pi");
     let ask_for = json!({"op": "agent", "req": 1, "model": inner, "mode": "default",
-        "effort": if crate::state::truthy(&effort) { effort } else { Value::Null }, "resume": sid,
+        "effort": effort, "resume": sid,
         "system_prompt": null, "persist": true, "append_system_prompt": told,
         "servers": servers.keys().collect::<Vec<_>>(), "cwd": cwd});
     // (does its model call tools, as its host says: one that doesn't only talks, its program starting no servers)
     let view = server.mesh.view(server);
-    let calls_tools = view["members"]
-        .as_array()
-        .into_iter()
+    let calls_tools = view
+        .members
+        .iter()
         .flatten()
-        .filter(|m| m["id"] == member.as_str())
-        .flat_map(|m| m["providers"].as_array().into_iter().flatten())
-        .filter(|p| !crate::state::truthy(&p["http"]))
-        .flat_map(|p| p["models"].as_array().into_iter().flatten())
-        .find(|m| m["value"] == inner.as_str())
-        .is_none_or(|m| m["tools"] != false);
+        .filter(|m| m.id == member)
+        .flat_map(|m| m.providers.iter().flatten())
+        .filter(|p| p.http != Some(true))
+        .flat_map(|p| p.models.iter().flatten())
+        .find(|m| m.value == inner)
+        .is_none_or(|m| m.tools != Some(false));
     let mut env: HashMap<String, String> = std::env::vars().collect();
     env.extend(session.environment.clone());
     Some(Start {

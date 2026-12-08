@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+baude-wire.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 jiff.workspace = true

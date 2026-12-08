@@ -429,7 +429,7 @@ pub(crate) fn stop_profiling() {}
 /// The samples since from as a profile row: each line of this code's (once a sample, with what it called), by how
 /// many samples it was in (hits) and their CPU time (seconds); the most time first.
 #[cfg(unix)]
-fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<Value> {
+fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<baude_wire::types::TelemetryProfile> {
     let report = guard.report().build().ok()?;
     let per_sample = 1.0 / f64::from(PROFILE_HZ);
     let mut lines: HashMap<(String, u32, String), i64> = HashMap::new();
@@ -452,16 +452,26 @@ fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<Value> {
     let mut lines: Vec<_> = lines.into_iter().collect();
     lines.sort_by_key(|l| std::cmp::Reverse(l.1));
     lines.truncate(LINES_MAX);
-    Some(json!({
-        "at": crate::state::now(),
-        "from": from,
-        "app": "host",
-        "lines": lines.into_iter().map(|((file, line, function), hits)| json!({
-            "file": file, "line": line, "function": function, "code": null,
-            "hits": hits, "seconds": (hits as f64 * per_sample * 1e6).round() / 1e6,
-        })).collect::<Vec<_>>(),
-        "picked": [],
-    }))
+    use baude_wire::types as wire;
+    let number = crate::state::number;
+    Some(wire::TelemetryProfile {
+        at: number(crate::state::now()),
+        from: number(from),
+        app: wire::TelemetryProfileApp::Host,
+        lines: lines
+            .into_iter()
+            .map(|((file, line, function), hits)| wire::TelemetryLine {
+                file,
+                line: i64::from(line).into(),
+                function,
+                code: Some(None),
+                hits: hits.into(),
+                seconds: number((hits as f64 * per_sample * 1e6).round() / 1e6),
+            })
+            .collect(),
+        picked: Some(vec![]),
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]

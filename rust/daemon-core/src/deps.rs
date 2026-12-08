@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use baude_wire::types as wire;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{state::expand, wording};
@@ -29,19 +31,65 @@ const SYSTEM: &str = if cfg!(target_os = "macos") {
     "linux"
 };
 
-fn table() -> &'static HashMap<String, Value> {
-    static TABLE: OnceLock<HashMap<String, Value>> = OnceLock::new();
+/// One of schema/deps: a program or library a feature needs (its fields read here).
+#[derive(Deserialize)]
+struct Entry {
+    name: String,
+    #[serde(rename = "where")]
+    place: Option<wire::DepWhere>,
+    group: Option<String>,
+    link: Option<String>,
+    /// A check's: the program it checks.
+    of: Option<String>,
+    /// What's said of it while it's there (a copy key; deps.installed if none).
+    ready: Option<String>,
+    /// Not needed where there's a display.
+    #[serde(default)]
+    no_display: bool,
+    /// How it's found, by system.
+    #[serde(default)]
+    detect: HashMap<String, Vec<Way>>,
+    /// How it's found installed but not running (one with start), by system.
+    #[serde(default)]
+    installed: HashMap<String, Vec<Way>>,
+    /// The command that installs it, by platform.
+    #[serde(default)]
+    install: HashMap<String, String>,
+    /// The command that starts it, by platform.
+    start: Option<HashMap<String, String>>,
+}
+
+/// A way it's found: an env var, on PATH, a glob, a probe, a GObject typelib, a Python module, or a command that runs.
+#[derive(Default, Deserialize)]
+struct Way {
+    env: Option<String>,
+    /// Set (even empty), env's the only answer.
+    #[serde(default)]
+    decides: bool,
+    which: Option<String>,
+    /// which's, but not this one.
+    not: Option<String>,
+    glob: Option<String>,
+    probe: Option<String>,
+    gi: Option<String>,
+    version: Option<String>,
+    python: Option<String>,
+    run: Option<Vec<String>>,
+}
+
+fn table() -> &'static HashMap<String, Entry> {
+    static TABLE: OnceLock<HashMap<String, Entry>> = OnceLock::new();
     TABLE.get_or_init(|| {
         wording::DEPS
             .iter()
-            .map(|(name, text)| {
-                (
-                    (*name).to_owned(),
-                    serde_json::from_str(text).expect("schema/deps JSON"),
-                )
-            })
+            .map(|(name, text)| ((*name).to_owned(), serde_json::from_str(text).expect("schema/deps JSON")))
             .collect()
     })
+}
+
+/// Its ways on this system.
+fn detect(d: &Entry) -> &[Way] {
+    d.detect.get(SYSTEM).map(Vec::as_slice).unwrap_or_default()
 }
 
 /// Python's shutil.which: a runnable file of that name on PATH (a path with a slash: itself, if runnable).
@@ -80,16 +128,16 @@ fn glob_first(pattern: &str) -> Option<PathBuf> {
     })
 }
 
-fn path_of(way: &Value) -> Option<PathBuf> {
-    if let Some(var) = way["env"].as_str() {
+fn path_of(way: &Way) -> Option<PathBuf> {
+    if let Some(var) = &way.env {
         let exe = env::var(var).ok().filter(|e| !e.is_empty())?;
         return which(&expand(&exe).to_string_lossy());
     }
-    if let Some(name) = way["which"].as_str() {
+    if let Some(name) = &way.which {
         let exe = which(name)?;
-        return (way["not"].as_str() != Some(&*exe.to_string_lossy())).then_some(exe);
+        return (way.not.as_deref() != Some(&*exe.to_string_lossy())).then_some(exe);
     }
-    if let Some(pattern) = way["glob"].as_str() {
+    if let Some(pattern) = &way.glob {
         return glob_first(pattern);
     }
     None
@@ -162,17 +210,17 @@ fn typelib(namespace: &str, version: &str) -> bool {
 }
 
 /// What a way gives: Some(None) found, Some(Some(n)) a probe's count, None not found.
-fn found(way: &Value) -> Option<Option<i64>> {
-    if way.get("env").is_some() || way.get("which").is_some() || way.get("glob").is_some() {
+fn found(way: &Way) -> Option<Option<i64>> {
+    if way.env.is_some() || way.which.is_some() || way.glob.is_some() {
         return path_of(way).map(|_| None);
     }
-    if let Some(name) = way["probe"].as_str() {
+    if let Some(name) = &way.probe {
         return probe(name).map(Some);
     }
-    if let (Some(namespace), Some(version)) = (way["gi"].as_str(), way["version"].as_str()) {
+    if let (Some(namespace), Some(version)) = (&way.gi, &way.version) {
         return typelib(namespace, version).then_some(None);
     }
-    if let Some(module) = way["python"].as_str() {
+    if let Some(module) = &way.python {
         // (a module the apps' Python can import, asked of python3 on PATH)
         let argv = [
             "python3",
@@ -182,22 +230,20 @@ fn found(way: &Value) -> Option<Option<i64>> {
         ];
         return ran(&argv.map(str::to_owned)).then_some(None);
     }
-    if let Some(argv) = way["run"].as_array() {
-        let argv: Vec<String> = argv
-            .iter()
-            .filter_map(|a| a.as_str().map(str::to_owned))
-            .collect();
-        return ran(&argv).then_some(None);
+    if let Some(argv) = &way.run {
+        return ran(argv).then_some(None);
     }
     None
 }
 
-fn finds(ways: &Value) -> Option<Option<i64>> {
-    for way in ways.as_array().into_iter().flatten() {
-        if way["decides"] == true
-            && let Some(var) = way["env"].as_str()
-            && env::var_os(var).is_some()
-        {
+/// Whether one decides: its env var's set.
+fn decides(way: &Way) -> bool {
+    way.decides && way.env.as_ref().is_some_and(|var| env::var_os(var).is_some())
+}
+
+fn finds(ways: &[Way]) -> Option<Option<i64>> {
+    for way in ways {
+        if decides(way) {
             return found(way);
         }
         if let Some(got) = found(way) {
@@ -209,12 +255,8 @@ fn finds(ways: &Value) -> Option<Option<i64>> {
 
 /// Where a program's found (its first env, which or glob way that finds it), or None.
 pub(crate) fn program(key: &str) -> Option<PathBuf> {
-    let ways = table().get(key)?["detect"][SYSTEM].as_array()?.clone();
-    for way in &ways {
-        if way["decides"] == true
-            && let Some(var) = way["env"].as_str()
-            && env::var_os(var).is_some()
-        {
+    for way in detect(table().get(key)?) {
+        if decides(way) {
             return path_of(way);
         }
         if let Some(path) = path_of(way) {
@@ -230,8 +272,8 @@ fn has_display() -> bool {
         || env::var("WAYLAND_DISPLAY").is_ok_and(|d| !d.is_empty())
 }
 
-fn needed(d: &Value) -> bool {
-    d["detect"].get(SYSTEM).is_some() && !(d["no_display"] == true && has_display())
+fn needed(d: &Entry) -> bool {
+    d.detect.contains_key(SYSTEM) && !(d.no_display && has_display())
 }
 
 /// Which install command is this machine's (by /etc/os-release on Linux), as deps.platform.
@@ -258,44 +300,51 @@ fn platform() -> Option<&'static str> {
     None
 }
 
-/// What's said of it (the wire's Dep): {dep, name, where, present, fix, link, group, check, ready}.
-pub(crate) fn info(key: &str) -> Value {
+/// What's said of it (the wire's Dep).
+pub(crate) fn info(key: &str) -> wire::Dep {
     let d = &table()[key];
-    let mut out = json!({"dep": key, "name": d["name"], "where": d["where"], "present": false, "fix": null,
-        "link": d.get("link").cloned().unwrap_or(Value::Null), "group": d.get("group").cloned().unwrap_or(Value::Null),
-        "check": d.get("of").is_some(), "ready": null});
     let (there, n) = if hidden().iter().any(|h| h == key) {
         (false, None)
     } else if !needed(d) {
         (true, None)
     } else {
-        match finds(&d["detect"][SYSTEM]) {
+        match finds(detect(d)) {
             Some(n) => (true, n),
             None => (false, None),
         }
     };
-    let mut fix = platform().map_or(Value::Null, |p| d["install"][p].clone());
-    if !there && d.get("start").is_some() && finds(&d["installed"][SYSTEM]).is_some() {
-        fix = platform().map_or(Value::Null, |p| d["start"][p].clone());
+    let mut fix = platform().and_then(|p| d.install.get(p));
+    if !there
+        && let Some(start) = &d.start
+        && finds(d.installed.get(SYSTEM).map(Vec::as_slice).unwrap_or_default()).is_some()
+    {
+        fix = platform().and_then(|p| start.get(p));
     }
-    out["present"] = json!(there);
-    out["fix"] = fix.as_str().map_or(fix.clone(), |f| json!(filled(f)));
-    if there {
-        // (Ollama answered, wanting a key: its probe says so, deps.running_key)
+    // (Ollama answered, wanting a key: its probe says so, deps.running_key)
+    let ready = there.then(|| {
         let ready = if n == Some(crate::providers::WANTS_KEY) {
             "deps.running_key"
         } else {
-            d["ready"].as_str().unwrap_or("deps.installed")
+            d.ready.as_deref().unwrap_or("deps.installed")
         };
-        out["ready"] = json!(wording::say(ready, &[("n", json!(n.unwrap_or(0)))]));
+        wording::say(ready, &[("n", json!(n.unwrap_or(0)))])
+    });
+    wire::Dep {
+        dep: key.to_owned(),
+        name: d.name.clone(),
+        r#where: d.place,
+        present: there,
+        fix: Some(fix.map(|f| filled(f))),
+        link: Some(d.link.clone()),
+        group: Some(d.group.clone()),
+        check: Some(d.of.is_some()),
+        ready: Some(ready),
     }
-    out
 }
 
 /// None if it's here; else what's said of it (info).
-pub(crate) fn missing(key: &str) -> Option<Value> {
-    let got = info(key);
-    (got["present"] != true).then_some(got)
+pub(crate) fn missing(key: &str) -> Option<wire::Dep> {
+    Some(info(key)).filter(|got| !got.present)
 }
 
 /// How long a program found stays found for missing_seen without a look again.
@@ -304,9 +353,9 @@ const SEEN_FRESH: Duration = Duration::from_secs(30);
 const MISSING_FRESH: Duration = Duration::from_secs(5);
 
 /// When each program was last looked for by missing_seen (and whether a look's under way), and what it found.
-static SEEN: Mutex<Option<HashMap<String, (Instant, bool, Option<Value>)>>> = Mutex::new(None);
+static SEEN: Mutex<Option<HashMap<String, (Instant, bool, Option<wire::Dep>)>>> = Mutex::new(None);
 
-fn look_seen(key: &str) -> Option<Value> {
+fn look_seen(key: &str) -> Option<wire::Dep> {
     let got = missing(key);
     SEEN.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -318,7 +367,7 @@ fn look_seen(key: &str) -> Option<Value> {
 /// missing, for callers under the server's lock (a chat's start): a program found before is taken as still there
 /// (its search, a walk of the places it's installed, done again on a thread once it's SEEN_FRESH old); one not found
 /// (or never looked for) is looked for now, unless it was MISSING_FRESH ago, so one just installed is found at once.
-pub(crate) fn missing_seen(key: &str) -> Option<Value> {
+pub(crate) fn missing_seen(key: &str) -> Option<wire::Dep> {
     let mut seen = SEEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -363,32 +412,21 @@ pub(crate) fn look_for_programs() {
 }
 
 /// What a feature can't do without it, in a line (deps.say): what's missing and how it's installed.
-pub(crate) fn say(dep: &Value, feature: &str) -> String {
+pub(crate) fn say(dep: &wire::Dep, feature: &str) -> String {
     let name = wording::say(feature, &[]);
-    let (depname, fix, link) = (
-        dep["name"].as_str().unwrap_or_default(),
-        &dep["fix"],
-        &dep["link"],
-    );
-    let args = |extra: (&'static str, Value)| {
-        vec![("feature", json!(name)), ("dep", json!(depname)), extra]
-    };
-    if let Some(fix) = fix.as_str().filter(|f| !f.is_empty()) {
+    let depname = dep.name.as_str();
+    let given = |v: &Option<Option<String>>| v.clone().flatten().filter(|t| !t.is_empty());
+    let args = |extra: (&'static str, Value)| vec![("feature", json!(name)), ("dep", json!(depname)), extra];
+    if let Some(fix) = given(&dep.fix) {
         if depname.to_lowercase().contains(&name.to_lowercase()) {
-            return wording::say(
-                "deps.not_installed_fix",
-                &[("dep", json!(depname)), ("fix", json!(fix))],
-            );
+            return wording::say("deps.not_installed_fix", &[("dep", json!(depname)), ("fix", json!(fix))]);
         }
         return wording::say("deps.needs_fix", &args(("fix", json!(fix))));
     }
-    if let Some(link) = link.as_str().filter(|l| !l.is_empty()) {
+    if let Some(link) = given(&dep.link) {
         return wording::say("deps.needs_link", &args(("link", json!(link))));
     }
-    wording::say(
-        "deps.needs",
-        &[("feature", json!(name)), ("dep", json!(depname))],
-    )
+    wording::say("deps.needs", &[("feature", json!(name)), ("dep", json!(depname))])
 }
 
 /// Settings → Dependencies' groups, in its order.
@@ -406,31 +444,25 @@ const GROUPS: [&str; 9] = [
 
 /// Every dependency of this platform's (the deps op's answer), in Settings → Dependencies' order: by GROUPS, then by
 /// name, each check after its program (a check of a program that isn't here left out), as deps.report.
-pub(crate) fn report() -> Vec<Value> {
+pub(crate) fn report() -> Vec<wire::Dep> {
     let t = table();
     let group = |k: &str| {
-        let g = t[k]["group"].as_str().unwrap_or_default();
+        let g = t[k].group.as_deref().unwrap_or_default();
         GROUPS.iter().position(|x| *x == g).unwrap_or(GROUPS.len())
     };
-    let name = |k: &str| t[k]["name"].as_str().unwrap_or_default().to_lowercase();
-    let mut keys: Vec<&String> = t
-        .keys()
-        .filter(|k| needed(&t[*k]) && t[*k].get("of").is_none())
-        .collect();
+    let name = |k: &str| t[k].name.to_lowercase();
+    let mut keys: Vec<&String> = t.keys().filter(|k| needed(&t[*k]) && t[*k].of.is_none()).collect();
     keys.sort_by_key(|k| (group(k), name(k)));
     let mut checks: Vec<&String> = t.keys().collect();
     checks.sort_by_key(|k| name(k));
     let mut out = vec![];
     for k in keys {
         let got = info(k);
-        let present = got["present"] == true;
+        let present = got.present;
         out.push(got);
         if present {
             out.extend(
-                checks
-                    .iter()
-                    .filter(|c| t[**c]["of"] == json!(k) && needed(&t[**c]))
-                    .map(|c| info(c)),
+                checks.iter().filter(|c| t[**c].of.as_deref() == Some(k.as_str()) && needed(&t[**c])).map(|c| info(c)),
             );
         }
     }

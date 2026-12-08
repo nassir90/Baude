@@ -196,17 +196,20 @@ fn models(server: &Server) -> Value {
 /// [{value (id), label (name), detail, gone}]: this host, the mesh's members, and those reached lately but not now.
 fn hosts(server: &Server) -> Value {
     let view = server.mesh.view(server);
-    let inactive: Vec<&Value> = view["inactive"].as_array().into_iter().flatten().collect();
+    let inactive = view.inactive.unwrap_or_default();
     let mut out = vec![
         json!({"value": server.id(), "label": server.name(), "detail": say("tasks.this_host", &[])}),
     ];
-    for m in view["members"].as_array().into_iter().flatten() {
-        if text(&m["id"]).is_some() && !inactive.contains(&&m["id"]) {
-            out.push(json!({"value": m["id"], "label": text(&m["name"]).map_or(&m["id"], |_| &m["name"])}));
+    for m in view.members.iter().flatten() {
+        if !m.id.is_empty() && !inactive.contains(&m.id) {
+            let label = m.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&m.id);
+            out.push(json!({"value": m.id, "label": label}));
         }
     }
-    for m in view["gone"].as_array().into_iter().flatten() {
-        out.push(json!({"value": m["id"], "label": text(&m["name"]).map_or(&m["id"], |_| &m["name"]), "gone": true}));
+    for m in view.gone.iter().flatten() {
+        let id = m.id.as_deref().unwrap_or_default();
+        let label = m.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(id);
+        out.push(json!({"value": id, "label": label, "gone": true}));
     }
     json!({"items": out})
 }
@@ -298,7 +301,7 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
             .any(|m| m["value"] == *value)
             || value
                 .as_str()
-                .is_some_and(|v| !v.contains('/') && crate::sessions::program(value) == "claude");
+                .is_some_and(|v| !v.contains('/') && crate::sessions::program(value.as_str()) == "claude");
         return (!ok).then_some("tasks.model_missing");
     }
     let got = lists.get(server, list_of(kind)?);
@@ -347,29 +350,30 @@ fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<
 pub(crate) fn warnings(
     server: &Server,
     lists: &mut Lists,
-    task: &Value,
+    task: &crate::tasks::KeptTask,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for v in task["variables"].as_array().into_iter().flatten() {
-        let name = v["name"].as_str().unwrap_or_default();
-        let b = &task["bindings"][name];
-        if let Some(w) = warning(server, lists, v["type"].as_str().unwrap_or("text"), b) {
-            out.insert(name.to_owned(), say(w, &[]));
+    for v in &task.variables {
+        // (a binding as warning reads it, till this module's on the wire's TaskBinding: BaudeInternal#618)
+        let b = task.bindings.get(&v.name).map_or(Value::Null, |b| serde_json::json!(b));
+        let kind = serde_json::to_value(v.r#type).ok().and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
+        if let Some(w) = warning(server, lists, &kind, &b) {
+            out.insert(v.name.clone(), say(w, &[]));
         }
     }
     out
 }
 
 /// What a run's script reads its variables from (BAUDE_TASK_VARS): {name: {type, binding, warning}}.
-pub(crate) fn for_script(task: &Value, said: &BTreeMap<String, String>) -> Value {
+pub(crate) fn for_script(task: &crate::tasks::KeptTask, said: &BTreeMap<String, String>) -> Value {
+    // (what a script's baudetask.vars reads: a JSON object of its variables, by name)
     let mut out = Map::new();
-    for v in task["variables"].as_array().into_iter().flatten() {
-        let name = v["name"].as_str().unwrap_or_default();
-        let mut entry = json!({"type": v["type"], "binding": task["bindings"].get(name).cloned().unwrap_or(Value::Null)});
-        if let Some(w) = said.get(name) {
+    for v in &task.variables {
+        let mut entry = json!({"type": v.r#type, "binding": task.bindings.get(&v.name)});
+        if let Some(w) = said.get(&v.name) {
             entry["warning"] = json!(w);
         }
-        out.insert(name.to_owned(), entry);
+        out.insert(v.name.clone(), entry);
     }
     Value::Object(out)
 }

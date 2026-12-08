@@ -11,6 +11,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -282,8 +283,9 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
 }
 
 /// value written as Python's json.dumps(value, indent=1) writes it (sessions, server.json, senders).
-pub(crate) fn write_json_indented(path: &Path, value: &Value) -> io::Result<()> {
-    atomic::write_json(path, value, Some(1), atomic::Options::default()).map(drop)
+pub(crate) fn write_json_indented(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
+    let value = serde_json::to_value(value).map_err(io::Error::other)?;
+    atomic::write_json(path, &value, Some(1), atomic::Options::default()).map(drop)
 }
 
 /// bytes written whole; a full disk keeps the file before (said once) and isn't an error.
@@ -311,12 +313,14 @@ pub(crate) fn timestamp() -> u128 {
 }
 
 pub(crate) fn id(value: &Value) -> Option<&str> {
-    value.as_str().filter(|s| {
-        (1..=64).contains(&s.len())
-            && s.as_bytes()[0].is_ascii_alphanumeric()
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-    })
+    value.as_str().filter(|s| is_id(s))
+}
+
+/// Whether s is an id the host takes: 1 to 64 letters, digits, _ and -, starting with a letter or digit.
+pub(crate) fn is_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
 
 pub(crate) fn new_id() -> String {
@@ -371,7 +375,7 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 
 #[derive(Default)]
 pub(crate) struct Session {
-    pub meta: Value,
+    pub meta: crate::meta::SessionMeta,
     pub viewers: BTreeMap<u64, bool>,
     pub allowed: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
@@ -423,14 +427,11 @@ impl Session {
     }
 
     pub fn session_id(&self) -> &str {
-        self.meta["id"].as_str().expect("validated session ID")
+        &self.meta.id
     }
 
     pub fn save(&self, dir: &Path) -> io::Result<()> {
-        if ["ephemeral", "draft", "listed_only"]
-            .iter()
-            .any(|k| self.meta[k] == true)
-        {
+        if self.meta.ephemeral || self.meta.draft || self.meta.listed_only {
             return Ok(());
         }
         write_json_indented(&session_file(dir, self.session_id()), &self.meta)
@@ -449,37 +450,60 @@ impl Session {
             return TranscriptFinder::Kept(path);
         }
         TranscriptFinder::Agent {
-            path: self.meta["path"].as_str().map(PathBuf::from),
-            cli_id: id(&self.meta["cli_id"])
-                .unwrap_or(self.session_id())
-                .to_owned(),
+            path: self.meta.path.as_ref().map(PathBuf::from),
+            cli_id: self.meta.agent_id().to_owned(),
         }
     }
 
     /// Its title as the listing gives it: its own, its transcript's, else its prompt cut at 90.
-    pub(crate) fn title(&self) -> Value {
-        let prompt = tidy(self.meta["prompt"].as_str().unwrap_or_default(), 90);
-        let info_title = self.scan.title();
-        json!(
-            text(&self.meta["title"])
-                .or(info_title.as_deref())
-                .or_else(|| (!prompt.is_empty()).then_some(prompt.as_str()))
-        )
+    pub(crate) fn title(&self) -> Option<String> {
+        let prompt = tidy(self.meta.prompt.as_deref().unwrap_or_default(), 90);
+        self.meta
+            .title
+            .clone()
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.scan.title())
+            .or_else(|| (!prompt.is_empty()).then_some(prompt))
+    }
+
+    /// What it's called wherever it's named: a Bot's name alone ("Bot" if it has none), else its title.
+    pub(crate) fn name(&self) -> Option<String> {
+        match &self.meta.bot {
+            Some(bot) if !bot.name.is_empty() => Some(bot.name.clone()),
+            Some(_) => Some("Bot".into()),
+            None => self.title(),
+        }
     }
 
     pub fn keeps_transcript(&self) -> bool {
-        self.meta["model"]
-            .as_str()
-            .is_some_and(|model| model.contains('/'))
+        self.meta.model.as_deref().is_some_and(|model| model.contains('/'))
+    }
+
+    /// What a scan of its transcript off the host's lock starts from (scanned): where to look, and what's read of it.
+    pub(crate) fn to_scan(&self, dir: &Path) -> ToScan {
+        ToScan { finder: self.transcript_finder(dir), info: self.scan.clone() }
+    }
+
+    /// A scan done off the lock kept: its transcript's path (an agent's, as found) and what's read of it.
+    pub(crate) fn scanned(&mut self, dir: &Path, scanned: Scanned) -> io::Result<()> {
+        if !self.keeps_transcript()
+            && let Some(path) = scanned.path.as_ref()
+            && self.meta.path.as_deref() != path.to_str()
+        {
+            self.meta.path = Some(path.to_string_lossy().into_owned());
+            self.save(dir)?;
+        }
+        self.scan = scanned.info;
+        Ok(())
     }
 
     pub fn rescan(&mut self, dir: &Path) -> io::Result<()> {
         let path = self.transcript(dir);
         if !self.keeps_transcript()
             && let Some(path) = path.as_ref()
-            && self.meta["path"] != json!(path)
+            && self.meta.path.as_deref() != path.to_str()
         {
-            self.meta["path"] = json!(path);
+            self.meta.path = Some(path.to_string_lossy().into_owned());
             self.save(dir)?;
         }
         let stat = path.as_ref().and_then(|path| fs::metadata(path).ok());
@@ -497,99 +521,152 @@ impl Session {
         self.track.commands(&asked)
     }
 
-    pub fn listing(&self, dir: &Path) -> Value {
+    /// The chat as the wire lists it.
+    pub fn listing(&self, dir: &Path) -> wire::Session {
+        let meta = &self.meta;
         let path = if self.keeps_transcript() {
             self.transcript(dir)
         } else {
-            self.meta["path"]
-                .as_str()
-                .map(PathBuf::from)
-                .filter(|path| path.is_file())
+            meta.path.as_ref().map(PathBuf::from).filter(|path| path.is_file())
         };
         let info = &self.scan;
-        let bot = &self.meta["bot"];
-        let bot_of = &self.meta["bot_of"];
-        let bot_name = text(&bot["name"]);
-        let browser = if let Some(profile) = text(&self.meta["browser_profile"]) {
-            json!({"id": format!("profile:{profile}"), "name": profile})
+        let bot_name = meta.bot_name();
+        let browser = if let Some(profile) = meta.browser_profile.as_deref().filter(|p| !p.is_empty()) {
+            wire::BotRef { id: format!("profile:{profile}"), name: Some(Some(profile.to_owned())) }
         } else if let Some(name) = bot_name {
-            json!({"id": self.session_id(), "name": name})
-        } else if bot_of.is_object() {
-            json!({"id": bot_of["id"], "name": bot_of["name"]})
+            wire::BotRef { id: meta.id.clone(), name: Some(Some(name.to_owned())) }
+        } else if let Some(of) = &meta.bot_of {
+            wire::BotRef { id: of.id.clone(), name: of.name.clone() }
         } else {
-            json!({"id": "chats", "name": "Chats"})
+            wire::BotRef { id: "chats".into(), name: Some(Some("Chats".into())) }
         };
-        let title = self.title();
-        let mut context = self.meta["context_usage"].clone();
-        if let Some(context) = context.as_object_mut() {
-            context.shift_remove("categories");
-        }
-        if context["maxTokens"].as_i64().unwrap_or(0) <= 0 && context["showWithoutLimit"] != true {
-            context = Value::Null;
-        }
-        let account = crate::accounts::listed(&self.meta);
-        let listed = crate::tasks::listed(self.session_id(), truthy(&self.meta["bot"]));
-        let mut listing = json!({
-            "title": title, "created": info.born.zip(self.meta["created"].as_f64()).map(|(born, created)| json!(born.min(created))).unwrap_or_else(|| self.meta["created"].clone()),
-            "said": info.said.or(self.meta["said"].as_f64()).map(|said| json!(said.max(self.meta["said"].as_f64().unwrap_or(0.0)))).unwrap_or_else(|| self.meta["created"].clone()),
-            "updated": info.signature.map(|(_, _, _, time)| json!(time as f64 / 1e9)).unwrap_or_else(|| self.meta["created"].clone()),
-            "size": info.signature.map_or(0, |(_, _, size, _)| size),
-            "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
-            "prompts": info.prompts, "transcript": path,
-            "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": listed.0, "task_runs": listed.1, "autofix": crate::autofix::listing(&self.meta["autofix"]),
-            "acting": self.acting && self.busy && self.asks.is_empty(),
-            "doing": if self.busy && self.asks.is_empty() {
-                self.doing.iter().filter(|d| d["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0)).cloned().collect()
-            } else { vec![] },
-            "peeks": if self.busy && self.asks.is_empty() {
-                self.this_turns_peeks().into_keys().collect()
-            } else { vec![] }, "on_phone": crate::phones::on_phone(self.session_id()), "elsewhere": false, "account": account.0,
-            "account_gone": account.1, "account_disabled": account.2, "account_exhausted": crate::hostresume::listed(dir, &self.meta).0, "account_resets": crate::hostresume::listed(dir, &self.meta).1,
-            "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
-            "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
-            "browser": browser, "held": self.meta["held"].as_array().cloned().unwrap_or_default(),
-            "senders": self.meta["senders"].as_u64().unwrap_or(0), "always_allow": self.allowed,
-            "asks": self.asks.values().map(|msg| json!({"request_id":msg["request_id"],"tool":msg["request"]["tool_name"],"input":msg["request"]["input"]})).collect::<Vec<_>>(),
+        let context = meta.context_usage.clone().filter(|c| {
+            c.max_tokens.clone().flatten().and_then(|m| m.as_i64()).unwrap_or(0) > 0 || c.show_without_limit == Some(true)
         });
-        for field in [
-            "id",
-            "cwd",
-            "model",
-            "effort",
-            "mode",
-            "group",
-            "cli_id",
-            "written",
-            "cut",
-            "fork_from",
-            "spawned_by",
-            "bot_of",
-            "bot_child_archive_at",
-            "task_run",
-            "start_key",
-            "resume_at",
-            "ended",
-            "seen",
-        ] {
-            listing[field] = self.meta[field].clone();
+        let context = context.map(|c| wire::ContextUsage { categories: None, ..c });
+        let (account, account_gone, account_disabled) = crate::accounts::listed(meta);
+        let (task_asks, task_runs) = crate::tasks::listed(&meta.id, meta.bot.is_some());
+        let (exhausted, resets) = crate::hostresume::listed(dir, meta);
+        let working = self.busy && self.asks.is_empty();
+        let born = info.born.map_or(meta.created, |born| born.min(meta.created));
+        wire::Session {
+            id: meta.id.clone(),
+            title: Some(self.title()),
+            cwd: Some(Some(meta.cwd.clone())),
+            model: Some(meta.model.clone()),
+            fast: Some(meta.fast),
+            effort: Some(meta.effort.clone()),
+            mode: Some(meta.mode.clone()),
+            group: Some(meta.group.clone()),
+            created: Some(Some(number(born))),
+            said: Some(Some(number(match info.said.or(meta.said) {
+                Some(said) => said.max(meta.said.unwrap_or(0.0)),
+                None => meta.created,
+            }))),
+            updated: Some(Some(number(
+                info.signature.map_or(meta.created, |(_, _, _, time)| time as f64 / 1e9),
+            ))),
+            size: Some(info.signature.map_or(0, |(_, _, size, _)| size as i64).into()),
+            state: Some(if self.process.is_none() {
+                wire::SessionState::Stopped
+            } else if !self.asks.is_empty() {
+                wire::SessionState::Waiting
+            } else if self.busy {
+                wire::SessionState::Working
+            } else {
+                wire::SessionState::Idle
+            }),
+            prompts: Some((info.prompts as i64).into()),
+            cli_id: Some(meta.cli_id.clone()),
+            transcript: Some(path.as_ref().map(|p| p.to_string_lossy().into_owned())),
+            archived: Some(meta.archived),
+            draft: Some(meta.draft),
+            written: Some(meta.written.map(|w| (w as i64).into())),
+            subagents: Some(number(
+                subagents(path.as_deref().filter(|_| !self.keeps_transcript()))
+                    .values()
+                    .map(mtime_ns)
+                    .max()
+                    .unwrap_or(0) as f64,
+            )),
+            commands: Some(from_json(self.running_commands())),
+            running_tasks: Some(self.track.running_tasks()),
+            cut: Some(meta.cut.map(number)),
+            bot: Some(bot_name.map(|name| wire::BotListing {
+                name: name.to_owned(),
+                since: Some(meta.bot.as_ref().and_then(|b| b.since).map(number)),
+                picture: Some(
+                    fs::metadata(bot_dir(dir, meta).join("picture")).ok().map(|st| number(mtime(&st))),
+                ),
+            })),
+            rotated: Some(bot_name.and(meta.rotated).map(number)),
+            autofix: Some(meta.autofix.as_ref().map(crate::autofix::listing)),
+            peeks: Some(if working { from_json(self.this_turns_peeks().into_keys().collect::<Vec<_>>()) } else { vec![] }),
+            doing: Some(if working {
+                from_json(
+                    self.doing
+                        .iter()
+                        .filter(|d| d["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                vec![]
+            }),
+            acting: Some(self.acting && working),
+            context: Some(context),
+            on_phone: Some(crate::phones::on_phone(&meta.id)),
+            fork_from: Some(meta.fork_from.clone()),
+            browser: Some(Some(browser)),
+            bot_of: Some(meta.bot_of.clone()),
+            spawned_by: Some(meta.spawned_by.clone()),
+            bot_child_archive_at: Some(meta.bot_child_archive_at.map(number)),
+            task_runs: Some(from_json(task_runs)),
+            task_asks: Some(from_json(task_asks)),
+            task_run: Some(meta.task_run.as_ref().map(|t| t.run.clone())),
+            desktop: Some(meta.desktop),
+            taken_up: None,
+            elsewhere: Some(false),
+            start_key: Some(meta.start_key.clone()),
+            account: Some(account.as_ref().and_then(baude_accounts::Account::shown)),
+            account_gone: Some(account_gone),
+            account_disabled: Some(account_disabled),
+            account_exhausted: Some(exhausted),
+            account_resets: Some(resets.map(number)),
+            resume_at: Some(meta.resume_at.map(number)),
+            held: Some(meta.held.clone()),
+            senders: Some((meta.senders as i64).into()),
+            always_allow: Some(self.allowed.iter().cloned().collect()),
+            asks: Some(
+                self.asks
+                    .iter()
+                    .map(|(rid, msg)| wire::Ask {
+                        request_id: rid.clone(),
+                        tool: Some(msg["request"]["tool_name"].as_str().map(str::to_owned)),
+                        input: Some(from_json(shown(&msg["request"]["input"], 0))),
+                    })
+                    .collect(),
+            ),
+            ended: Some(meta.ended.clone()),
+            seen: Some(meta.seen.clone()),
         }
-        for field in ["archived", "draft", "fast", "desktop"] {
-            listing[field] = json!(truthy(&self.meta[field]));
-        }
-        listing["held"] = self.meta["held"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|h| json!({"id":h["id"],"text":h["text"],"shown":h["shown"],"sender":h["sender"],"at":h["at"]}))
-            .collect();
-        listing["asks"] = self
-            .asks
-            .iter()
-            .map(|(rid, msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":shown(&msg["request"]["input"], 0)}))
-            .collect();
-        listing
     }
+}
+
+/// A wire message as it's sent.
+pub(crate) fn encode(message: impl baude_wire::Message) -> Value {
+    serde_json::to_value(message).expect("a wire type encodes")
+}
+
+/// A number as the wire has it (a NaN or infinity, which JSON hasn't, as 0).
+pub(crate) fn number(x: f64) -> serde_json::Number {
+    serde_json::Number::from_f64(x).unwrap_or_else(|| 0.into())
+}
+
+/// A wire type made from what a module not yet on the wire's types builds as JSON (its Default if it isn't one).
+pub(crate) fn from_json<T: serde::de::DeserializeOwned + Default>(value: impl serde::Serialize) -> T {
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .unwrap_or_default()
 }
 
 /// An ask's input as a listing shows it: long strings cut short, deep or long things summed up.
@@ -668,8 +745,11 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
     entries
         .into_iter()
         .filter_map(|entry| {
-            let meta = read_json(&entry.path())?;
-            let sid = id(&meta["id"])?.to_owned();
+            let text = fs::read(entry.path()).ok()?;
+            let meta: crate::meta::SessionMeta = serde_json::from_slice(&text)
+                .map_err(|e| eprintln!("baude-server: {}: {e}", entry.path().display()))
+                .ok()?;
+            let sid = meta.id.clone();
             Some((
                 sid,
                 Session {
@@ -685,19 +765,19 @@ pub(crate) fn session_file(dir: &Path, sid: &str) -> PathBuf {
     dir.join("sessions").join(format!("{sid}.json"))
 }
 
-pub(crate) fn bot_dir(dir: &Path, meta: &Value) -> PathBuf {
-    if meta["shared"] == true {
+pub(crate) fn bot_dir(dir: &Path, meta: &crate::meta::SessionMeta) -> PathBuf {
+    if meta.shared {
         // (the host's Shared notebook, laid out as a Bot's docs are: shared.rs)
         return dir.join("shared");
     }
-    if let Some(folder) = meta["bot_folder"].as_str().filter(|f| {
+    if let Some(folder) = meta.bot_folder.as_deref().filter(|f| {
         let mut parts = Path::new(f).components();
         matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
     }) {
         return dir.join("bots").join(folder);
     }
     dir.join("bots")
-        .join(meta["id"].as_str().unwrap_or_default())
+        .join(&meta.id)
 }
 
 /// A session's transcript to look for (Session.transcript_finder).
@@ -741,7 +821,30 @@ fn mtime_ns(st: &fs::Metadata) -> i128 {
     crate::platform::mtime_ns(st)
 }
 
-#[derive(Default)]
+/// A chat's transcript to scan off the host's lock (Session::to_scan).
+pub(crate) struct ToScan {
+    finder: TranscriptFinder,
+    info: TranscriptInfo,
+}
+
+/// What a scan off the lock found (Session::scanned).
+pub(crate) struct Scanned {
+    path: Option<PathBuf>,
+    info: TranscriptInfo,
+}
+
+impl ToScan {
+    /// Its transcript found, and what's new in it read: file I/O, done off the host's lock.
+    pub(crate) fn scan(self) -> Scanned {
+        let path = self.finder.find();
+        let stat = path.as_ref().and_then(|p| fs::metadata(p).ok());
+        let mut info = self.info;
+        info.read(path.as_deref(), stat.as_ref());
+        Scanned { path, info }
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct TranscriptInfo {
     signature: Option<(u64, u64, u64, i128)>,
     offset: u64,

@@ -18,11 +18,13 @@ use std::{
 
 use baude_accounts::{self as store, Error as StoreError, Limit};
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use baude_wire::types::{self as wire, AccountsProvider, AccountsWhat, ChatLoginMethod as Method, ChatLoginState as LoginState};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{
     server::{Host, Sender, Server},
-    state::{now, os_text, read_json, write_json},
+    state::{encode, now, number, os_text},
     wording,
 };
 
@@ -88,8 +90,8 @@ pub(crate) fn said(e: &StoreError) -> String {
 /// A chat's sign-in as the host keeps it (Python's Session.login, login_before, signing, login_turns, login_heard).
 #[derive(Default)]
 pub(crate) struct ChatLogin {
-    pub login: Value,
-    before: Value,
+    pub login: Option<wire::ChatLogin>,
+    before: Option<wire::ChatLogin>,
     signing: BTreeSet<(&'static str, u64)>,
     turns: u64,
     heard: bool,
@@ -115,57 +117,56 @@ impl Running {
     }
 }
 
-fn shown(server: &Server, conn: u64, login: &Value) -> Value {
-    if login.is_null() || login["who"].is_null() || server.allowed(conn, "subscriptions_read", None)
-    {
-        return login.clone();
+/// A chat's sign-in as a connection's shown it: whose it is only to those that may read subscriptions.
+fn shown(server: &Server, conn: u64, login: Option<&wire::ChatLogin>) -> Option<wire::ChatLogin> {
+    let mut login = login?.clone();
+    if login.who.clone().flatten().is_some() && !server.allowed(conn, "subscriptions_read", None) {
+        login.who = Some(None);
     }
-    let mut out = login.clone();
-    out["who"] = Value::Null;
-    out
+    Some(login)
 }
 
 /// A chat's sign-in now: kept, and told every head attached to it, if it changed.
-fn tell(server: &mut Server, sid: &str, login: Value) {
+fn tell(server: &mut Server, sid: &str, login: Option<wire::ChatLogin>) {
     let entry = server.setup.chat_logins.entry(sid.to_owned()).or_default();
     if entry.login == login {
         return;
     }
     entry.login = login.clone();
-    let viewers: Vec<u64> = server
-        .sessions
-        .get(sid)
-        .map(|s| s.viewers.keys().copied().collect())
-        .unwrap_or_default();
+    let viewers: Vec<u64> = server.sessions.get(sid).map(|s| s.viewers.keys().copied().collect()).unwrap_or_default();
     for conn in viewers {
-        let shown = shown(server, conn, &login);
-        server.send(
-            conn,
-            json!({"op": "login_state", "session": sid, "login": shown}),
-        );
+        let told = wire::LoginState {
+            session: sid.to_owned(),
+            login: Some(shown(server, conn, login.as_ref())),
+            ..Default::default()
+        };
+        server.send(conn, encode(told));
     }
 }
 
 /// A chat's sign-in as attach's answer tells a head attaching (one that finished isn't news).
-pub(crate) fn attached(server: &Server, conn: u64, sid: &str) -> Value {
-    let login = server
-        .setup
-        .chat_logins
-        .get(sid)
-        .map(|c| &c.login)
-        .unwrap_or(&Value::Null);
-    if login["state"] == "signed_in" {
-        return Value::Null;
+pub(crate) fn attached(server: &Server, conn: u64, sid: &str) -> Option<wire::ChatLogin> {
+    let login = server.setup.chat_logins.get(sid).and_then(|c| c.login.as_ref());
+    if login.is_some_and(|l| l.state == LoginState::SignedIn) {
+        return None;
     }
     shown(server, conn, login)
 }
 
-fn chat_of(server: &Server, conn: u64, msg: &Value) -> Option<String> {
-    let sid = msg["session"].as_str().filter(|s| !s.is_empty())?;
+fn chat_of(server: &Server, conn: u64, session: Option<&str>) -> Option<String> {
+    let sid = session.filter(|s| !s.is_empty())?;
     let s = server.sessions.get(sid)?;
-    server
-        .allowed(conn, "manage_read", Some(s))
-        .then(|| sid.to_owned())
+    server.allowed(conn, "manage_read", Some(s)).then(|| sid.to_owned())
+}
+
+/// A sign-in that hasn't said anything yet.
+fn unsaid() -> wire::ChatLogin {
+    wire::ChatLogin { expired: Some(false), reason: Some(None), ..Default::default() }
+}
+
+/// What it was before, signing in again now.
+fn signing_in(before: Option<&wire::ChatLogin>) -> wire::ChatLogin {
+    wire::ChatLogin { state: LoginState::SigningIn, who: Some(None), ..before.cloned().unwrap_or_else(unsaid) }
 }
 
 fn began(server: &mut Server, sid: Option<&str>, key: (&'static str, u64)) {
@@ -174,28 +175,18 @@ fn began(server: &mut Server, sid: Option<&str>, key: (&'static str, u64)) {
     };
     let c = server.setup.chat_logins.entry(sid.to_owned()).or_default();
     if c.signing.is_empty() {
-        c.before = if c.login["state"] != "signing_in" {
-            c.login.clone()
-        } else {
-            Value::Null
-        };
+        c.before = c.login.clone().filter(|l| l.state != LoginState::SigningIn);
     }
     c.signing.insert(key);
-    let mut login = if c.before.is_object() {
-        c.before.clone()
-    } else {
-        json!({"expired": false, "reason": null})
-    };
-    login["state"] = json!("signing_in");
-    login["who"] = Value::Null;
-    tell(server, sid, login);
+    let login = signing_in(c.before.as_ref());
+    tell(server, sid, Some(login));
 }
 
 fn ended(
     server: &mut Server,
     sid: Option<&str>,
     key: (&'static str, u64),
-    who: Value,
+    who: Option<String>,
     why: Option<String>,
     signed_in: bool,
 ) {
@@ -204,32 +195,30 @@ fn ended(
     };
     let c = server.setup.chat_logins.entry(sid.to_owned()).or_default();
     if c.signing.contains(&key) && c.signing.len() > 1 {
-        c.login = Value::Null;
+        c.login = None;
     }
     c.signing.remove(&key);
     if signed_in {
-        c.before = json!({"state": "signed_in", "expired": false, "reason": null, "who": who});
+        c.before = Some(wire::ChatLogin { state: LoginState::SignedIn, who: Some(who), ..unsaid() });
         let before = c.before.clone();
         return tell(server, sid, before);
     }
     if !c.signing.is_empty() {
-        let login = if c.before["state"] == "signed_in" {
-            c.before.clone()
-        } else {
-            let mut l = if c.before.is_object() {
-                c.before.clone()
-            } else {
-                json!({"expired": false, "reason": null})
-            };
-            l["state"] = json!("signing_in");
-            l["who"] = Value::Null;
-            l
+        let login = match &c.before {
+            Some(b) if b.state == LoginState::SignedIn => b.clone(),
+            before => signing_in(before.as_ref()),
         };
-        return tell(server, sid, login);
+        return tell(server, sid, Some(login));
     }
-    let before = std::mem::take(&mut c.before);
+    let before = c.before.take();
     let login = match why {
-        Some(why) => json!({"state": "failed", "expired": false, "reason": why, "who": null}),
+        Some(why) => Some(wire::ChatLogin {
+            state: LoginState::Failed,
+            expired: Some(false),
+            reason: Some(Some(why)),
+            who: Some(None),
+            ..Default::default()
+        }),
         None => before,
     };
     tell(server, sid, login);
@@ -303,10 +292,16 @@ fn reason(text: &str) -> String {
     text[..end].chars().take(200).collect()
 }
 
-fn asked(error: &str, turn: u64) -> Value {
+fn asked(error: &str, turn: u64) -> wire::ChatLogin {
     let reason = reason(error);
-    json!({"state": "needed", "expired": EXPIRED.is_match(error),
-           "reason": if reason.is_empty() { Value::Null } else { json!(reason) }, "who": null, "turn": turn})
+    wire::ChatLogin {
+        state: LoginState::Needed,
+        expired: Some(EXPIRED.is_match(error)),
+        reason: Some((!reason.is_empty()).then_some(reason)),
+        who: Some(None),
+        turn: Some((turn as i64).into()),
+        ..Default::default()
+    }
 }
 
 /// What a chat's claude said, as it moves the chat's sign-in (hostlogin.heard): a reply or result saying it failed
@@ -326,13 +321,13 @@ pub(crate) fn heard(server: &mut Server, sid: &str, msg: &Value) {
         }
         let login = asked(&error, c.turns);
         if !c.signing.is_empty() {
-            c.before = login;
+            c.before = Some(login);
         } else {
-            tell(server, sid, login);
+            tell(server, sid, Some(login));
         }
     } else if msg["type"] == "result" && msg["is_error"] != true && c.signing.is_empty() {
-        c.before = Value::Null;
-        tell(server, sid, Value::Null);
+        c.before = None;
+        tell(server, sid, None);
     }
     if msg["type"] == "result"
         && let Some(c) = server.setup.chat_logins.get_mut(sid)
@@ -402,8 +397,20 @@ fn running(child: &mut Child, done: &Arc<AtomicBool>) -> Running {
     }
 }
 
-/// claude auth status --json, or {} (it failed).
-fn auth_status(exe: &Path, env: &BTreeMap<String, String>) -> Value {
+/// What claude auth status --json says (its fields read here).
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthStatus {
+    #[serde(default)]
+    logged_in: bool,
+    email: Option<String>,
+    auth_method: Option<String>,
+    org_name: Option<String>,
+    subscription_type: Option<String>,
+}
+
+/// claude auth status --json, or as signed out (it failed).
+fn auth_status(exe: &Path, env: &BTreeMap<String, String>) -> AuthStatus {
     let out = Command::new(exe)
         .args(["auth", "status", "--json"])
         .env_clear()
@@ -411,28 +418,18 @@ fn auth_status(exe: &Path, env: &BTreeMap<String, String>) -> Value {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
-    out.ok()
-        .and_then(|o| serde_json::from_slice(&o.stdout).ok())
-        .unwrap_or_else(|| json!({}))
+    out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
 }
 
-fn signed_in_as(status: &Value) -> Value {
-    if !crate::state::truthy(&status["loggedIn"]) {
-        return Value::Null;
+/// Whose a signed-in claude is, as its card says it (None: it isn't signed in).
+fn signed_in_as(status: &AuthStatus) -> Option<String> {
+    if !status.logged_in {
+        return None;
     }
-    let who = [&status["email"], &status["authMethod"]]
-        .into_iter()
-        .find_map(|v| crate::state::text(v))
-        .unwrap_or("your account");
-    let extra: Vec<&str> = [&status["orgName"], &status["subscriptionType"]]
-        .into_iter()
-        .filter_map(crate::state::text)
-        .collect();
-    if extra.is_empty() {
-        json!(who)
-    } else {
-        json!(format!("{who} ({})", extra.join(" · ")))
-    }
+    let given = |v: &Option<String>| v.as_deref().filter(|t| !t.is_empty()).map(str::to_owned);
+    let who = given(&status.email).or_else(|| given(&status.auth_method)).unwrap_or_else(|| "your account".into());
+    let extra: Vec<String> = [&status.org_name, &status.subscription_type].into_iter().filter_map(given).collect();
+    Some(if extra.is_empty() { who } else { format!("{who} ({})", extra.join(" · ")) })
 }
 
 fn no_browser(env: &mut BTreeMap<String, String>) {
@@ -441,84 +438,56 @@ fn no_browser(env: &mut BTreeMap<String, String>) {
 
 // ---- the login and login_code ops (hostlogin)
 
-pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    use crate::server::{error, reply};
+pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::Login, msg: &Value) -> Option<Value> {
     let key = ("login", conn);
     if server.setup.running.get(&key).is_some_and(Running::live) {
-        return Some(error(msg, "this connection runs a sign-in already"));
+        return Some(crate::server::error(msg, "this connection runs a sign-in already"));
     }
-    let sid = chat_of(server, conn, msg);
+    let req = asked.req.clone();
+    let failed = |why: String| encode(wire::LoginEnd { req: req.clone(), code: Some(None), why: Some(why), ..Default::default() });
+    let sid = chat_of(server, conn, asked.session.as_ref().and_then(|s| s.as_deref()));
     if let Some(dep) = crate::deps::missing("claude") {
         let why = crate::deps::say(&dep, "report.claude");
-        ended(
-            server,
-            sid.as_deref(),
-            key,
-            Value::Null,
-            Some(why.clone()),
-            false,
-        );
-        return Some(reply(msg, "login_end", json!({"code": null, "why": why})));
+        ended(server, sid.as_deref(), key, None, Some(why.clone()), false);
+        return Some(failed(why));
     }
     let exe = claude_cli().unwrap_or_else(|| PathBuf::from("claude"));
     let mut env = claude_env();
     no_browser(&mut env);
-    let args: Vec<String> = msg["args"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| a.as_str().map(str::to_owned))
-        .collect();
     let mut cmd = Command::new(&exe);
-    cmd.args(["auth", "login"])
-        .args(&args)
-        .env_clear()
-        .envs(&env);
+    cmd.args(["auth", "login"]).args(asked.args.iter().flatten()).env_clear().envs(&env);
     let (mut child, out) = match spawn_merged(&mut cmd, true) {
         Ok(x) => x,
         Err(e) => {
             let why = format!("couldn't start claude: {}", os_text(&e, Some(&exe)));
-            ended(
-                server,
-                sid.as_deref(),
-                key,
-                Value::Null,
-                Some(why.clone()),
-                false,
-            );
-            return Some(reply(msg, "login_end", json!({"code": null, "why": why})));
+            ended(server, sid.as_deref(), key, None, Some(why.clone()), false);
+            return Some(failed(why));
         }
     };
     let done = Arc::new(AtomicBool::new(false));
     server.setup.running.insert(key, running(&mut child, &done));
     eprintln!("baude-server: claude auth login started for a head elsewhere");
     began(server, sid.as_deref(), key);
-    let (host, msg, tx) = (
-        host.clone(),
-        msg.clone(),
-        server.connections[&conn].tx.clone(),
-    );
+    let (host, tx) = (host.clone(), server.connections[&conn].tx.clone());
     std::thread::spawn(move || {
         let mut said_lines: Vec<String> = vec![];
         lines(out, |line| {
-            let _ = tx.send(reply(&msg, "login_said", json!({"line": line})));
             let text = ESCAPES.replace_all(&line, "").replace(PROMPT, "");
-            let text = text.trim();
-            if !text.is_empty()
-                && !text.starts_with("Opening browser")
-                && !text.contains("https://")
-            {
-                said_lines.push(text.to_owned());
+            let text = text.trim().to_owned();
+            let _ = tx.send(encode(wire::LoginSaid { req: req.clone(), line, ..Default::default() }));
+            if !text.is_empty() && !text.starts_with("Opening browser") && !text.contains("https://") {
+                said_lines.push(text);
             }
         });
         let code = child.wait().map(returncode).unwrap_or(-1);
         done.store(true, Ordering::SeqCst);
-        let who = if code == 0 {
-            signed_in_as(&auth_status(&exe, &env))
-        } else {
-            Value::Null
-        };
-        let _ = tx.send(reply(&msg, "login_end", json!({"code": code, "who": who})));
+        let who = if code == 0 { signed_in_as(&auth_status(&exe, &env)) } else { None };
+        let _ = tx.send(encode(wire::LoginEnd {
+            req: req.clone(),
+            code: Some(Some(code.into())),
+            who: Some(who.clone()),
+            ..Default::default()
+        }));
         let mut server = host.lock().unwrap();
         let gone = !server.connections.contains_key(&conn);
         if code == 0 {
@@ -537,20 +506,16 @@ pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, msg: &Value) ->
                 .cloned()
                 .unwrap_or_else(|| format!("claude auth login ended ({code})"))
         });
-        ended(&mut server, sid.as_deref(), key, Value::Null, why, false);
+        ended(&mut server, sid.as_deref(), key, None, why, false);
     });
     None
 }
 
-pub(crate) fn login_code(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    if let Some(r) = server
-        .setup
-        .running
-        .get(&("login", conn))
-        .filter(|r| r.live())
-        && let (Some(stdin), Some(code)) = (&r.stdin, msg["code"].as_str())
+pub(crate) fn login_code(server: &mut Server, conn: u64, asked: &wire::LoginCode) -> Option<Value> {
+    if let Some(r) = server.setup.running.get(&("login", conn)).filter(|r| r.live())
+        && let Some(stdin) = &r.stdin
     {
-        let _ = stdin.send(format!("{}\n", code.trim()));
+        let _ = stdin.send(format!("{}\n", asked.code.trim()));
     }
     None
 }
@@ -605,9 +570,7 @@ fn plan_usage(profile: &str, provider: &str) -> Result<Option<Vec<Limit>>, Store
     let provider = if profile.is_empty() {
         provider.to_owned()
     } else {
-        store::account(profile)
-            .and_then(|a| a["provider"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| provider.to_owned())
+        store::account(profile).map_or_else(|| provider.to_owned(), |a| a.provider)
     };
     let key = store::usage_key(&provider, profile);
     {
@@ -648,16 +611,68 @@ fn plan_usage(profile: &str, provider: &str) -> Result<Option<Vec<Limit>>, Store
     Ok(limits.filter(|l| !l.is_empty()))
 }
 
+/// One window of a subscription's limits as claude says it: how much is used, and when it resets (an ISO time, or
+/// seconds or milliseconds since 1970: store::reset_time reads either).
+#[derive(Deserialize)]
+struct Window {
+    utilization: f64,
+    #[serde(default, alias = "resetsAt")]
+    resets_at: Value,
+}
+
+/// The limits of a subscription that's used windows, by name, as claude says them: each that reads as one.
+fn windows(said: &Map<String, Value>) -> Vec<Limit> {
+    said.iter()
+        .filter_map(|(name, w)| {
+            let w: Window = serde_json::from_value(w.clone()).ok()?;
+            Some((name.clone(), w.utilization, store::reset_time(&w.resets_at)))
+        })
+        .collect()
+}
+
 /// The subscription's limits as Claude Code's get_usage says them without a turn; None where it can't say.
 fn claude_plan_usage(profile: &str) -> Result<Option<Vec<Limit>>, StoreError> {
-    if !profile.is_empty() && store::account(profile).is_none_or(|a| a["kind"] != "folder") {
+    /// What claude's asked (its control protocol's get_usage).
+    #[derive(Serialize)]
+    struct Asked {
+        r#type: &'static str,
+        request_id: &'static str,
+        request: GetUsage,
+    }
+    #[derive(Serialize)]
+    struct GetUsage {
+        subtype: &'static str,
+        skip_behaviors: bool,
+    }
+    /// A line it answers with: its control response, if it is one.
+    #[derive(Deserialize)]
+    struct Line {
+        response: Option<Answered>,
+    }
+    #[derive(Deserialize)]
+    struct Answered {
+        request_id: Option<String>,
+        #[serde(default)]
+        response: Usage,
+    }
+    #[derive(Default, Deserialize)]
+    struct Usage {
+        #[serde(default)]
+        rate_limits: Map<String, Value>,
+    }
+    if !profile.is_empty() && store::account(profile).is_none_or(|a| a.kind != "folder") {
         return Ok(None);
     }
     let launch = store::claude_launch(&claude_env(), profile)?;
     let exe = claude_cli().unwrap_or_else(|| PathBuf::from("claude"));
     let cwd = tempfile_dir()?;
-    let request = json!({"type": "control_request", "request_id": "usage",
-                         "request": {"subtype": "get_usage", "skip_behaviors": true}});
+    let mut request = serde_json::to_vec(&Asked {
+        r#type: "control_request",
+        request_id: "usage",
+        request: GetUsage { subtype: "get_usage", skip_behaviors: true },
+    })
+    .expect("a usage request encodes");
+    request.push(b'\n');
     let mut child = Command::new(&exe)
         .args([
             "-p",
@@ -682,24 +697,15 @@ fn claude_plan_usage(profile: &str) -> Result<Option<Vec<Limit>>, StoreError> {
     let result = (|| -> Result<Option<Vec<Limit>>, StoreError> {
         let mut child = std::mem::replace(&mut child, Err(StoreError::Say("")))?;
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(format!("{request}\n").as_bytes());
+            let _ = stdin.write_all(&request);
         }
         let out = wait_output(child, Duration::from_secs(25))?;
         for line in String::from_utf8_lossy(&out).lines() {
-            let Ok(record) = serde_json::from_str::<Value>(line) else {
+            let Ok(Line { response: Some(answered) }) = serde_json::from_str::<Line>(line) else {
                 continue;
             };
-            let reply = &record["response"];
-            if reply.is_object() && reply["request_id"] == "usage" {
-                let found: Vec<Limit> = reply["response"]["rate_limits"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(name, w)| {
-                        let used = w.get("utilization").filter(|u| u.is_number())?.as_f64()?;
-                        Some((name.clone(), used, store::reset_time(&w["resets_at"])))
-                    })
-                    .collect();
+            if answered.request_id.as_deref() == Some("usage") {
+                let found = windows(&answered.response.rate_limits);
                 return Ok((!found.is_empty()).then_some(found));
             }
         }
@@ -743,24 +749,22 @@ pub(crate) fn wait_output(mut child: Child, timeout: Duration) -> Result<Vec<u8>
     Ok(reader.join().unwrap_or_default())
 }
 
-fn limits_json(limits: &[Limit]) -> Value {
-    Value::Array(
-        limits
-            .iter()
-            .map(|(name, percent, resets)| {
-                let words = name.replace('_', " ");
-                let mut cap = words.to_lowercase();
-                if let Some(first) = cap.get(..1) {
-                    cap = first.to_uppercase() + &cap[1..];
-                }
-                let mut out = json!({"name": cap, "key": name, "percent": round1(*percent)});
-                if let Some(r) = resets {
-                    out["resets"] = json!(r);
-                }
-                out
-            })
-            .collect(),
-    )
+/// Limits as a usage answer says them.
+fn limits_json(limits: &[Limit]) -> Vec<wire::UsageLimit> {
+    limits
+        .iter()
+        .map(|(name, percent, resets)| {
+            let words = name.replace('_', " ").to_lowercase();
+            let mut chars = words.chars();
+            let cap = chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
+            wire::UsageLimit {
+                name: cap,
+                key: Some(name.clone()),
+                percent: number(round1(*percent)),
+                resets: resets.map(number),
+            }
+        })
+        .collect()
 }
 
 fn round1(x: f64) -> f64 {
@@ -769,10 +773,21 @@ fn round1(x: f64) -> f64 {
 
 // ---- usage_seen.json: each subscription's limits as its chats' turns said them
 
-fn seen_file(dir: &Path) -> Map<String, Value> {
-    read_json(&dir.join(SEEN_FILE))
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+/// A limit's window as a turn last said it (usage_seen.json's).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Seen {
+    percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resets: Option<f64>,
+    #[serde(default)]
+    seen: f64,
+}
+
+/// usage_seen.json: each subscription's windows, by name.
+type SeenFile = BTreeMap<String, BTreeMap<String, Seen>>;
+
+fn seen_file(dir: &Path) -> SeenFile {
+    fs::read(dir.join(SEEN_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
 static SEEN_GUARD: Mutex<()> = Mutex::new(());
@@ -780,73 +795,66 @@ static SEEN_GUARD: Mutex<()> = Mutex::new(());
 fn update_seen(
     dir: &Path,
     key: &str,
-    change: impl FnOnce(Map<String, Value>) -> Option<Map<String, Value>>,
+    change: impl FnOnce(BTreeMap<String, Seen>) -> Option<BTreeMap<String, Seen>>,
 ) {
     let _guard = SEEN_GUARD.lock().unwrap();
     let mut kept = seen_file(dir);
-    let mine = kept
-        .get(key)
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let mine = kept.get(key).cloned().unwrap_or_default();
     match change(mine) {
         None if !kept.contains_key(key) => return,
         None => {
-            kept.shift_remove(key);
+            kept.remove(key);
         }
         Some(m) => {
-            kept.insert(key.to_owned(), Value::Object(m));
+            kept.insert(key.to_owned(), m);
         }
     }
-    let _ = write_json(&dir.join(SEEN_FILE), &Value::Object(kept));
+    let _ = crate::state::write_json_indented(&dir.join(SEEN_FILE), &kept);
+}
+
+/// What a claude chat's rate_limit_event says of its subscription's limits (its fields read here).
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateLimits {
+    rate_limit_type: Option<String>,
+    status: Option<String>,
+    is_using_overage: Option<bool>,
+    overage_in_use: Option<bool>,
+    #[serde(default)]
+    unified_windows: Map<String, Value>,
+    /// The window rate_limit_type names: these are its.
+    utilization: Option<f64>,
+    #[serde(default)]
+    resets_at: Value,
 }
 
 /// A claude chat's rate_limit_event kept for usage key key; whether it says the subscription's exhausted.
 pub(crate) fn note_limits(dir: &Path, key: &str, info: &Value) -> bool {
-    if !info.is_object() {
+    let Ok(info) = serde_json::from_value::<RateLimits>(info.clone()) else {
         return false;
+    };
+    let kind = info.rate_limit_type.as_deref();
+    let spent = info.status.as_deref() == Some("rejected") && !kind.is_some_and(|k| k.starts_with("seven_day_"))
+        || info.is_using_overage == Some(true)
+        || info.overage_in_use == Some(true);
+    let mut found: BTreeMap<String, (f64, Option<f64>)> = BTreeMap::new();
+    let mut said: Vec<(String, f64, Option<f64>)> = windows(&info.unified_windows);
+    if let (Some(k), Some(used)) = (kind, info.utilization) {
+        said.push((k.to_owned(), used, store::reset_time(&info.resets_at)));
     }
-    let kind = info["rateLimitType"].as_str();
-    let spent = info["status"] == "rejected" && !kind.is_some_and(|k| k.starts_with("seven_day_"))
-        || info["isUsingOverage"] == true
-        || info["overageInUse"] == true;
-    let mut found = Map::new();
-    let mut windows: Vec<(String, &Value)> = info["unifiedWindows"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| (k.clone(), v))
-        .collect();
-    if let Some(k) = kind {
-        windows.push((k.to_owned(), info));
-    }
-    for (name, window) in windows {
-        if name.contains("overage") || !window.is_object() {
+    for (name, used, resets) in said {
+        if name.contains("overage") || found.contains_key(&name) {
             continue;
         }
-        let Some(used) = window
-            .get("utilization")
-            .filter(|u| u.is_number())
-            .and_then(Value::as_f64)
-        else {
-            continue;
-        };
-        if found.contains_key(&name) {
-            continue;
-        }
-        let mut w = json!({"percent": round1(used * 100.0)});
-        if let Some(r) = store::reset_time(&window["resetsAt"]) {
-            w["resets"] = json!(r);
-        }
-        found.insert(name, w);
+        found.insert(name, (round1(used * 100.0), resets));
     }
     if found.is_empty() {
         return spent;
     }
     let at = now();
     update_seen(dir, key, |mut mine| {
-        for (name, mut w) in found {
-            w["seen"] = json!(at);
-            mine.insert(name, w);
+        for (name, (percent, resets)) in found {
+            mine.insert(name, Seen { percent, resets, seen: at });
         }
         Some(mine)
     });
@@ -858,16 +866,9 @@ fn note_quota(dir: &Path, key: &str, limits: &[Limit]) {
         return;
     }
     let at = now();
-    let found: Map<String, Value> = limits
+    let found = limits
         .iter()
-        .map(|(name, percent, resets)| {
-            let mut w = json!({"percent": round1(*percent)});
-            if let Some(r) = resets {
-                w["resets"] = json!(r);
-            }
-            w["seen"] = json!(at);
-            (name.clone(), w)
-        })
+        .map(|(name, percent, resets)| (name.clone(), Seen { percent: round1(*percent), resets: *resets, seen: at }))
         .collect();
     update_seen(dir, key, |_| Some(found));
 }
@@ -878,217 +879,160 @@ fn forget_seen_limits(dir: &Path, key: &str) {
 
 /// A subscription's limits as its chats' turns last said them, and when the latest was seen.
 pub(crate) fn seen_limits(dir: &Path, key: &str) -> Option<(Vec<Limit>, f64)> {
-    let mine = seen_file(dir).get(key)?.as_object()?.clone();
+    let mine = seen_file(dir).remove(key)?;
     if mine.is_empty() {
         return None;
     }
-    const ORDER: [&str; 6] = [
-        "five_hour",
-        "seven_day",
-        "gemini_5_hour",
-        "gemini_7_day",
-        "claude_gpt_5_hour",
-        "claude_gpt_7_day",
-    ];
+    const ORDER: [&str; 6] = ["five_hour", "seven_day", "gemini_5_hour", "gemini_7_day", "claude_gpt_5_hour", "claude_gpt_7_day"];
     let mut names: Vec<&String> = mine.keys().collect();
-    names.sort_by_key(|n| {
-        (
-            ORDER.iter().position(|o| o == n).unwrap_or(ORDER.len()),
-            n.to_string(),
-        )
-    });
+    names.sort_by_key(|n| (ORDER.iter().position(|o| o == n).unwrap_or(ORDER.len()), n.to_string()));
     let at = now();
     let limits = names
         .iter()
         .map(|name| {
             let w = &mine[*name];
-            let resets = w["resets"].as_f64();
-            let gone = resets.is_some_and(|r| r <= at);
-            (
-                (*name).clone(),
-                if gone {
-                    0.0
-                } else {
-                    w["percent"].as_f64().unwrap_or(0.0)
-                },
-                if gone { None } else { resets },
-            )
+            let gone = w.resets.is_some_and(|r| r <= at);
+            ((*name).clone(), if gone { 0.0 } else { w.percent }, if gone { None } else { w.resets })
         })
         .collect();
-    let latest = mine
-        .values()
-        .filter_map(|w| w["seen"].as_f64())
-        .reduce(f64::max)
-        .unwrap_or(0.0);
+    let latest = mine.values().map(|w| w.seen).reduce(f64::max).unwrap_or(0.0);
     Some((limits, latest))
 }
 
 // ---- the accounts op (hostaccounts)
 
+/// An accounts answer: what it says (an error, a sign-in's line or end, usage…), and with most the accounts as they
+/// are (with_state).
+type Said = wire::AccountsReply;
+
+fn failed(why: impl Into<String>) -> Said {
+    Said { error: Some(why.into()), ..Default::default() }
+}
+
 /// What every answer but a sign-in's lines carries: the accounts and defaults as they are, and the rest.
-fn state(host: &Host) -> Value {
-    let mut missing = Map::new();
-    if let Some(dep) = crate::deps::missing("codex") {
-        missing.insert("codex".into(), dep);
-    }
-    if let Some(dep) = crate::deps::missing("antigravity") {
-        missing.insert("antigravity".into(), dep);
-    }
-    let ag_cli =
-        !missing.contains_key("antigravity") && crate::providers::antigravity_cli_signed_in(host);
-    let ag_pending =
-        !missing.contains_key("antigravity") && crate::providers::antigravity_cli_pending(host);
-    let last: Map<String, Value> = last_usage()
+fn with_state(host: &Host, out: Said) -> Said {
+    let missing: BTreeMap<String, wire::Dep> = ["codex", "antigravity"]
+        .into_iter()
+        .filter_map(|p| crate::deps::missing(p).map(|dep| (p.to_owned(), dep)))
+        .collect();
+    let ag_cli = !missing.contains_key("antigravity") && crate::providers::antigravity_cli_signed_in(host);
+    let ag_pending = !missing.contains_key("antigravity") && crate::providers::antigravity_cli_pending(host);
+    let last = last_usage()
         .into_iter()
         .map(|(k, (read, limits))| {
-            (
-                k,
-                json!({"read": read.round_ties_even() as i64, "usage": limits_json(&limits)}),
-            )
+            (k, wire::UsageReading { read: (read.round_ties_even() as i64).into(), usage: limits_json(&limits) })
         })
         .collect();
     let switches = store::switches();
     let listing = store::listing();
-    let mut ag_keys: Vec<String> = vec![];
-    if ag_cli {
-        ag_keys.push(store::ANTIGRAVITY_CLI.into());
-    }
-    ag_keys.extend(
-        listing
-            .iter()
-            .filter(|a| a["provider"] == "antigravity")
-            .filter_map(|a| a["id"].as_str().map(str::to_owned)),
-    );
-    let ag_usage: Map<String, Value> = ag_keys
+    let ag_keys = ag_cli
+        .then(|| store::ANTIGRAVITY_CLI.to_owned())
         .into_iter()
+        .chain(listing.iter().filter(|a| a.provider == "antigravity").map(|a| a.id.clone()));
+    let ag_usage = ag_keys
         .filter_map(|key| {
-            let profile = if key == store::ANTIGRAVITY_CLI {
-                ""
-            } else {
-                key.as_str()
-            };
-            store::antigravity_usage(profile).map(|found| (key.clone(), found))
+            let profile = if key == store::ANTIGRAVITY_CLI { "" } else { key.as_str() };
+            store::antigravity_usage(profile).map(|found| (key.clone(), found.listed()))
         })
         .collect();
-    let auto_resume: Vec<String> = store::auto_resume().into_iter().collect();
-    json!({"accounts": listing, "defaults": store::defaults(), "claude_cli": claude_cli().is_some(),
-           "antigravity_cli": ag_cli, "antigravity_cli_pending": ag_pending, "missing": missing,
-           "last_usage": last, "codex_usage": true, "antigravity_usage": ag_usage,
-           "disabled": switches.iter().filter(|(_, s)| s.0).map(|(k, _)| k).collect::<Vec<_>>(),
-           "auto_disable": switches.iter().filter(|(_, s)| s.1).map(|(k, _)| k).collect::<Vec<_>>(),
-           "auto_resume": auto_resume})
+    let switched = |which: fn(&(bool, bool)) -> bool| -> Vec<String> {
+        switches.iter().filter(|(_, s)| which(s)).map(|(k, _)| k.clone()).collect()
+    };
+    Said {
+        accounts: Some(listing.iter().filter_map(store::Account::shown).collect()),
+        defaults: Some(store::defaults()),
+        claude_cli: Some(claude_cli().is_some()),
+        antigravity_cli: Some(ag_cli),
+        antigravity_cli_pending: Some(ag_pending),
+        missing: Some(missing),
+        last_usage: Some(last),
+        codex_usage: Some(true),
+        antigravity_usage: Some(ag_usage),
+        disabled: Some(switched(|s| s.0)),
+        auto_disable: Some(switched(|s| s.1)),
+        auto_resume: Some(store::auto_resume().into_iter().collect()),
+        ..out
+    }
 }
 
-type Done = Box<dyn FnOnce(Value) + Send>;
+/// An answer to a, as sent.
+fn sent(a: &wire::Accounts, said: Said) -> Value {
+    let what = serde_json::to_value(a.what).ok().and_then(|w| w.as_str().map(str::to_owned));
+    encode(Said { req: a.req.clone(), what, ..said })
+}
 
 /// An accounts request, answered on a blocking task of its own (Python answers it on its connection's thread).
-pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let what = msg["what"].as_str().unwrap_or_default().to_owned();
+pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, a: &wire::Accounts) -> Option<Value> {
     let tx: Sender = server.connections[&conn].tx.clone();
-    match what.as_str() {
-        "code" => {
-            if let Some(r) = server
-                .setup
-                .running
-                .get(&("accounts", conn))
-                .filter(|r| r.live())
-                && let (Some(stdin), Some(code)) = (
-                    &r.stdin,
-                    msg["code"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|c| !c.is_empty()),
-                )
+    match a.what {
+        AccountsWhat::Code => {
+            if let Some(r) = server.setup.running.get(&("accounts", conn)).filter(|r| r.live())
+                && let (Some(stdin), Some(code)) = (&r.stdin, a.code.as_deref().map(str::trim).filter(|c| !c.is_empty()))
             {
                 let _ = stdin.send(format!("{code}\n"));
             }
             return None;
         }
-        "callback" => {
-            callback(server, conn, msg, tx);
+        AccountsWhat::Callback => {
+            callback(server, conn, a, tx);
             return None;
         }
         _ => {}
     }
-    let (host, msg) = (host.clone(), msg.clone());
-    tokio::task::spawn_blocking(move || {
-        let done_host = host.clone();
-        let done_msg = msg.clone();
-        let done_tx = tx.clone();
-        let done: Done = Box::new(move |extra: Value| {
-            let mut out = state(&done_host);
-            out["what"] = done_msg["what"].clone();
-            let mut fields = json!({"what": done_msg["what"]});
-            for (k, v) in out.as_object().unwrap() {
-                fields[k] = v.clone();
-            }
-            for (k, v) in extra.as_object().into_iter().flatten() {
-                fields[k] = v.clone();
-            }
-            let _ = done_tx.send(crate::server::reply(&done_msg, "accounts", fields));
-        });
-        answer(&host, conn, &msg, &tx, done);
-    });
+    let (host, a) = (host.clone(), a.clone());
+    tokio::task::spawn_blocking(move || answer(&host, conn, &a, &tx));
     None
 }
 
-fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
-    let what = msg["what"].as_str().unwrap_or_default();
-    let provider = msg["provider"].as_str();
-    let profile = msg["id"].as_str().unwrap_or_default().to_owned();
+fn answer(host: &Host, conn: u64, a: &wire::Accounts, tx: &Sender) {
+    let what = a.what;
+    let provider = a.provider.map(|p| match p {
+        AccountsProvider::Claude => "claude",
+        AccountsProvider::Codex => "codex",
+        AccountsProvider::Antigravity => "antigravity",
+    });
+    let profile = a.id.clone().unwrap_or_default();
+    let name = a.name.as_deref();
+    fn given(v: &Option<String>) -> Option<&str> {
+        v.as_deref().filter(|v| !v.is_empty())
+    }
     let dir = host.lock().unwrap().dir.clone();
     let key_of = |profile: &str| {
-        let p = store::account(profile)
-            .and_then(|a| a["provider"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| provider.unwrap_or("claude").to_owned());
+        let p = store::account(profile).map_or_else(|| provider.unwrap_or("claude").to_owned(), |a| a.provider);
         store::usage_key(&p, profile)
     };
     // (Ok(true): answered already, by a task of its own or a sign-in's end)
     let result: Result<bool, StoreError> = (|| {
         match what {
-            "list" => {}
-            "add" => {
-                if provider == Some("claude") && crate::state::truthy(&msg["folder"]) {
-                    let folder = signed_in_folder(msg["folder"].as_str().unwrap_or_default())?;
-                    store::add(
-                        "claude",
-                        msg["name"].as_str(),
-                        &folder,
-                        Some("folder"),
-                        None,
-                    )?;
+            AccountsWhat::List => {}
+            AccountsWhat::Add => {
+                if provider == Some("claude") && let Some(folder) = given(&a.folder) {
+                    let folder = signed_in_folder(folder)?;
+                    store::add("claude", name, &folder, Some("folder"), None)?;
                 } else if provider == Some("claude") {
-                    let token = store::check_token(msg["token"].as_str())?;
-                    store::add("claude", msg["name"].as_str(), &token, None, None)?;
-                } else if provider == Some("antigravity") && crate::state::truthy(&msg["home"]) {
-                    let home =
-                        signed_in_antigravity_home(msg["home"].as_str().unwrap_or_default())?;
-                    let id = store::add("antigravity", msg["name"].as_str(), &home, None, None)?;
+                    let token = store::check_token(a.token.as_deref())?;
+                    store::add("claude", name, &token, None, None)?;
+                } else if provider == Some("antigravity") && let Some(home) = given(&a.home) {
+                    let home = signed_in_antigravity_home(home)?;
+                    let id = store::add("antigravity", name, &home, None, None)?;
                     crate::providers::antigravity_signed_in(host, &id);
-                } else if crate::state::truthy(&msg["home"]) {
-                    let home = signed_in_home(msg["home"].as_str().unwrap_or_default())?;
-                    store::add("codex", msg["name"].as_str(), &home, None, None)?;
-                } else if msg.get("token").is_some() {
-                    store::add_codex_key(msg["name"].as_str(), msg["token"].as_str())?;
+                } else if let Some(home) = given(&a.home) {
+                    let home = signed_in_home(home)?;
+                    store::add("codex", name, &home, None, None)?;
+                } else if a.token.is_some() {
+                    store::add_codex_key(name, a.token.as_deref())?;
                 } else {
                     return Err(StoreError::Say("subscriptions.not_chatgpt"));
                 }
             }
-            "rename" => store::rename(&profile, msg["name"].as_str())?,
-            "token" => {
-                store::replace_token(&profile, msg["token"].as_str())?;
+            AccountsWhat::Rename => store::rename(&profile, name)?,
+            AccountsWhat::Token => {
+                store::replace_token(&profile, a.token.as_deref())?;
                 let mut server = host.lock().unwrap();
-                let sid = chat_of(&server, conn, msg);
-                ended(
-                    &mut server,
-                    sid.as_deref(),
-                    ("token", conn),
-                    Value::Null,
-                    None,
-                    true,
-                );
+                let sid = chat_of(&server, conn, a.session.as_deref());
+                ended(&mut server, sid.as_deref(), ("token", conn), None, None, true);
             }
-            "remove" => {
+            AccountsWhat::Remove => {
                 let removed = store::account(&profile);
                 let (provider, folder, kind) = store::remove(&profile)?;
                 forget_usage(&profile);
@@ -1099,29 +1043,25 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                     let _ = fs::remove_dir_all(&folder);
                 }
                 forget_seen_limits(&dir, &profile);
-                if removed.is_some_and(|r| r["provider"] == "antigravity")
+                if removed.is_some_and(|r| r.provider == "antigravity")
                     && store::selected("antigravity").is_empty()
                     && !crate::providers::antigravity_cli_signed_in(host)
                     && let Some(first) = store::listing()
                         .into_iter()
-                        .find(|a| a["provider"] == "antigravity")
+                        .find(|a| a.provider == "antigravity")
                 {
-                    account_kept(
-                        &mut host.lock().unwrap(),
-                        "antigravity",
-                        first["id"].as_str().unwrap_or_default(),
-                    );
+                    account_kept(&mut host.lock().unwrap(), "antigravity", &first.id);
                 }
             }
-            "disable" | "auto_disable" => {
+            AccountsWhat::Disable | AccountsWhat::AutoDisable => {
                 let key = key_of(&profile);
-                let on = crate::state::truthy(&msg["on"]);
-                if what == "disable" {
+                let on = a.on == Some(true);
+                if what == AccountsWhat::Disable {
                     store::set_switch(&key, Some(on), None)?;
                 } else {
                     store::set_switch(&key, None, Some(on))?;
                 }
-                let off = what == "disable" && on;
+                let off = what == AccountsWhat::Disable && on;
                 let mut server = host.lock().unwrap();
                 if off {
                     subscription_disabled(&mut server, &key);
@@ -1129,20 +1069,19 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                     crate::hostresume::switched(&mut server);
                 }
             }
-            "auto_resume" => {
-                store::set_auto_resume(&key_of(&profile), crate::state::truthy(&msg["on"]))?;
+            AccountsWhat::AutoResume => {
+                store::set_auto_resume(&key_of(&profile), a.on == Some(true))?;
                 crate::hostresume::switched(&mut host.lock().unwrap());
             }
-            "use" => use_account(host, &msg["session"], &profile)?,
-            "usage" => {
-                usage_answer(host, msg, tx);
+            AccountsWhat::Use => use_account(host, a.session.as_deref().unwrap_or_default(), &profile)?,
+            AccountsWhat::Usage => {
+                usage_answer(host, a, tx);
                 return Ok(true);
             }
-            "sign_in" => {
-                let of = store::account(&profile)
-                    .and_then(|a| a["provider"].as_str().map(str::to_owned));
+            AccountsWhat::SignIn => {
+                let of = store::account(&profile).map(|a| a.provider);
                 if provider == Some("claude") || of.as_deref() == Some("claude") {
-                    return claude_sign_in(host, conn, msg, tx).map(|_| true);
+                    return claude_sign_in(host, conn, a, tx).map(|_| true);
                 }
                 if provider == Some("antigravity") || of.as_deref() == Some("antigravity") {
                     crate::deps::missing("antigravity")
@@ -1153,36 +1092,25 @@ fn answer(host: &Host, conn: u64, msg: &Value, tx: &Sender, done: Done) {
                             ))))
                         })
                         .unwrap_or(Ok(()))?;
-                    return crate::providers::antigravity_sign_in(host, conn, msg, tx)
+                    return antigravity_sign_in(host, conn, a, tx)
                         .map(|_| true);
                 }
-                return codex_sign_in(host, conn, msg, tx).map(|_| true);
+                return codex_sign_in(host, conn, a, tx).map(|_| true);
             }
-            _ => {
-                return Err(StoreError::Os(std::io::Error::other(
-                    "accounts takes list, add, rename, token, remove, disable, auto_disable, auto_resume, use, usage, sign_in, code or callback",
-                )));
-            }
+            AccountsWhat::Code | AccountsWhat::Callback => {}
         }
         Ok(false)
     })();
     match result {
         Ok(true) => {}
-        Ok(false) => done(json!({})),
-        Err(e) => done(json!({"error": said(&e)})),
+        Ok(false) => finish(host, tx, a, Said::default()),
+        Err(e) => finish(host, tx, a, failed(said(&e))),
     }
 }
 
 /// The accounts reply with the state, for a request answered later (usage, a sign-in's end).
-fn finish(host: &Host, tx: &Sender, msg: &Value, extra: Value) {
-    let mut fields = json!({"what": msg["what"]});
-    for (k, v) in state(host).as_object().unwrap() {
-        fields[k] = v.clone();
-    }
-    for (k, v) in extra.as_object().into_iter().flatten() {
-        fields[k] = v.clone();
-    }
-    let _ = tx.send(crate::server::reply(msg, "accounts", fields));
+fn finish(host: &Host, tx: &Sender, a: &wire::Accounts, said: Said) {
+    let _ = tx.send(sent(a, with_state(host, said)));
 }
 
 fn exhausted_now(host: &Host, key: &str, limits: &[Limit], provider: &str) {
@@ -1195,79 +1123,89 @@ fn exhausted_now(host: &Host, key: &str, limits: &[Limit], provider: &str) {
 }
 
 /// A subscription's usage (profile; "": the CLI's own sign-in of provider).
-pub(crate) fn usage_answer(host: &Host, msg: &Value, tx: &Sender) {
+fn usage_answer(host: &Host, a: &wire::Accounts, tx: &Sender) {
     let dir = host.lock().unwrap().dir.clone();
-    let profile = msg["id"].as_str().unwrap_or_default();
-    let mut provider = msg["provider"].as_str().unwrap_or("claude").to_owned();
-    if !profile.is_empty()
-        && let Some(p) =
-            store::account(profile).and_then(|a| a["provider"].as_str().map(str::to_owned))
-    {
-        provider = p;
+    let profile = a.id.as_deref().unwrap_or_default();
+    let mut provider = match a.provider {
+        Some(AccountsProvider::Codex) => "codex",
+        Some(AccountsProvider::Antigravity) => "antigravity",
+        _ => "claude",
     }
-    let done = |extra: Value| finish(host, tx, msg, extra);
+    .to_owned();
+    if let Some(account) = store::account(profile) {
+        provider = account.provider;
+    }
+    let done = |said: Said| finish(host, tx, a, said);
+    let at = |at: f64| Some(serde_json::Number::from(at.round_ties_even() as i64));
     if provider == "antigravity" {
         let key = store::usage_key("antigravity", profile);
         let limits = plan_usage(profile, &provider).ok().flatten();
-        let tracked = store::antigravity_usage(profile).unwrap_or(Value::Null);
+        let tracked = Some(store::antigravity_usage(profile).map(|u| u.tracked()));
         if let Some(limits) = limits {
             note_quota(&dir, &key, &limits);
             exhausted_now(host, &key, &limits, "antigravity");
-            return done(json!({"usage": limits_json(&limits), "tracked": tracked}));
+            return done(Said { usage: Some(Some(limits_json(&limits))), tracked, ..Default::default() });
         }
-        if let Some((limits, at)) = seen_limits(&dir, &key) {
-            return done(
-                json!({"usage": limits_json(&limits), "as_of": at.round_ties_even() as i64, "tracked": tracked}),
-            );
+        if let Some((limits, seen)) = seen_limits(&dir, &key) {
+            return done(Said { usage: Some(Some(limits_json(&limits))), as_of: at(seen), tracked, ..Default::default() });
         }
-        return done(json!({"usage": null, "tracked": tracked}));
+        return done(Said { usage: Some(None), tracked, ..Default::default() });
     }
     if !profile.is_empty() && store::api_key(profile) {
-        return done(json!({"usage": null, "api_key": true}));
+        return done(Said { usage: Some(None), api_key: Some(true), ..Default::default() });
     }
     let limits = match plan_usage(profile, &provider) {
         Ok(l) => l,
         Err(StoreError::Say(key)) if key == "subscriptions.codex_signed_out" => {
-            return done(json!({"error": wording::say(key, &[])}));
+            return done(failed(wording::say(key, &[])));
         }
         Err(_) => {
-            let key = if provider == "codex" {
-                "subscriptions.codex_usage_failed"
-            } else {
-                "subscriptions.usage_failed"
-            };
-            return done(json!({"error": wording::say(key, &[])}));
+            let key = if provider == "codex" { "subscriptions.codex_usage_failed" } else { "subscriptions.usage_failed" };
+            return done(failed(wording::say(key, &[])));
         }
     };
     let key = store::usage_key(&provider, profile);
     match limits {
-        None if provider == "claude"
-            && store::account(profile).is_some_and(|a| a["kind"] == "token") =>
-        {
+        None if provider == "claude" && store::account(profile).is_some_and(|a| a.kind == "token") => {
             match seen_limits(&dir, &key) {
-                None => done(json!({"usage": null, "after_turn": true})),
-                Some((limits, at)) => done(
-                    json!({"usage": limits_json(&limits), "as_of": at.round_ties_even() as i64}),
-                ),
+                None => done(Said { usage: Some(None), after_turn: Some(true), ..Default::default() }),
+                Some((limits, seen)) => {
+                    done(Said { usage: Some(Some(limits_json(&limits))), as_of: at(seen), ..Default::default() })
+                }
             }
         }
-        None => done(json!({"usage": null})),
+        None => done(Said { usage: Some(None), ..Default::default() }),
         Some(limits) => {
             exhausted_now(host, &key, &limits, &provider);
-            done(json!({"usage": limits_json(&limits)}))
+            done(Said { usage: Some(Some(limits_json(&limits))), ..Default::default() })
         }
     }
 }
 
+/// A CODEX_HOME's auth.json (its fields read here).
+#[derive(Default, Deserialize)]
+struct CodexAuth {
+    auth_mode: Option<String>,
+    tokens: Option<CodexTokens>,
+}
+
+#[derive(Default, Deserialize)]
+struct CodexTokens {
+    access_token: Option<String>,
+    id_token: Option<String>,
+}
+
+fn codex_auth(dir: &Path) -> Option<CodexAuth> {
+    serde_json::from_slice(&fs::read(dir.join("auth.json")).ok()?).ok()
+}
+
 fn signed_in_home(location: &str) -> Result<String, StoreError> {
     let dir = crate::state::real(&store::expand(location.trim()));
-    let auth = read_json(&dir.join("auth.json")).unwrap_or(Value::Null);
-    let mode_ok = auth["auth_mode"].is_null() || auth["auth_mode"] == "chatgpt";
-    if !auth.is_object()
-        || !mode_ok
-        || !auth["tokens"].is_object()
-        || !crate::state::truthy(&auth["tokens"]["access_token"])
-    {
+    let signed_in = codex_auth(&dir).is_some_and(|auth| {
+        auth.auth_mode.as_deref().is_none_or(|m| m == "chatgpt")
+            && auth.tokens.and_then(|t| t.access_token).is_some_and(|t| !t.is_empty())
+    });
+    if !signed_in {
         return Err(StoreError::Say("subscriptions.not_chatgpt"));
     }
     Ok(dir.to_string_lossy().into_owned())
@@ -1277,7 +1215,7 @@ fn signed_in_folder(location: &str) -> Result<String, StoreError> {
     let folder = crate::state::real(&store::expand(location.trim()));
     let exe = claude_cli().ok_or(StoreError::Say("subscriptions.no_claude"))?;
     let env = store::folder_env(&claude_env(), &folder.to_string_lossy());
-    if !folder.is_dir() || !crate::state::truthy(&auth_status(&exe, &env)["loggedIn"]) {
+    if !folder.is_dir() || !auth_status(&exe, &env).logged_in {
         return Err(StoreError::Say("subscriptions.not_signed_in_folder"));
     }
     store::share(&folder);
@@ -1319,7 +1257,7 @@ fn sign_out(folder: &str) {
 }
 
 /// claude auth login run here with a Claude account's own folder (a new one's, or an account's to sign in again).
-fn claude_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(), StoreError> {
+fn claude_sign_in(host: &Host, conn: u64, a: &wire::Accounts, tx: &Sender) -> Result<(), StoreError> {
     let key = ("accounts", conn);
     if host
         .lock()
@@ -1329,19 +1267,14 @@ fn claude_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<()
         .get(&key)
         .is_some_and(Running::live)
     {
-        finish(
-            host,
-            tx,
-            msg,
-            json!({"error": "this connection runs a sign-in already"}),
-        );
+        finish(host, tx, a, failed("this connection runs a sign-in already"));
         return Ok(());
     }
     let exe = claude_cli().ok_or(StoreError::Say("subscriptions.no_claude"))?;
-    let given = msg["id"].as_str().unwrap_or_default();
+    let given = a.id.as_deref().unwrap_or_default();
     let fresh = given.is_empty();
     let name = if fresh {
-        store::check_name("claude", msg["name"].as_str())?
+        store::check_name("claude", a.name.as_deref())?
     } else {
         String::new()
     };
@@ -1375,11 +1308,11 @@ fn claude_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<()
             .setup
             .running
             .insert(key, running(&mut child, &done_flag));
-        let sid = chat_of(&server, conn, msg);
+        let sid = chat_of(&server, conn, a.session.as_deref());
         began(&mut server, sid.as_deref(), key);
         sid
     };
-    let (host, msg, tx) = (host.clone(), msg.clone(), tx.clone());
+    let (host, a, tx) = (host.clone(), a.clone(), tx.clone());
     std::thread::spawn(move || {
         let mut got: Vec<String> = vec![];
         lines(out, |line| {
@@ -1390,76 +1323,53 @@ fn claude_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<()
                 .to_owned();
             if !line.is_empty() {
                 got.push(line.clone());
-                let _ = tx.send(crate::server::reply(
-                    &msg,
-                    "accounts",
-                    json!({"what": "sign_in", "line": line}),
-                ));
+                let _ = tx.send(sent(&a, Said { line: Some(line), ..Default::default() }));
             }
         });
         let code = child.wait().map(returncode).unwrap_or(-1);
         done_flag.store(true, Ordering::SeqCst);
-        let who = if code == 0 {
-            signed_in_as(&auth_status(&exe, &env))
-        } else {
-            Value::Null
-        };
+        let who = if code == 0 { signed_in_as(&auth_status(&exe, &env)) } else { None };
         let discard = || {
             if code == 0 {
                 sign_out(&folder);
             }
             let _ = fs::remove_dir_all(&folder);
         };
-        let extra = if who.is_null() {
-            if fresh {
-                discard();
+        let said = match &who {
+            None => {
+                if fresh {
+                    discard();
+                }
+                let failed_line = got.iter().rev().find(|x| {
+                    let l = x.to_lowercase();
+                    l.starts_with("login failed") || l.starts_with("error")
+                });
+                failed(failed_line.cloned().unwrap_or_else(|| match got.last() {
+                    Some(last) if code != -15 && code != 130 => last.clone(),
+                    _ => wording::say("subscriptions.claude_failed", &[]),
+                }))
             }
-            let failed = got.iter().rev().find(|x| {
-                let l = x.to_lowercase();
-                l.starts_with("login failed") || l.starts_with("error")
-            });
-            let why = failed.cloned().unwrap_or_else(|| match got.last() {
-                Some(last) if code != -15 && code != 130 => last.clone(),
-                _ => wording::say("subscriptions.claude_failed", &[]),
-            });
-            json!({"error": why})
-        } else if fresh {
-            match store::add(
-                "claude",
-                Some(&name),
-                &folder,
-                Some("folder"),
-                Some(&profile),
-            ) {
-                Ok(_) => json!({"signed_in": true, "who": who}),
+            Some(_) if fresh => match store::add("claude", Some(&name), &folder, Some("folder"), Some(&profile)) {
+                Ok(_) => Said { signed_in: Some(true), who: Some(who.clone()), ..Default::default() },
                 Err(e) => {
                     discard();
-                    json!({"error": said(&e)})
+                    failed(said(&e))
                 }
+            },
+            Some(_) => {
+                forget_usage(&profile);
+                Said { signed_in: Some(true), who: Some(who.clone()), ..Default::default() }
             }
-        } else {
-            forget_usage(&profile);
-            json!({"signed_in": true, "who": who})
         };
         if let Some(sid) = sid.as_deref() {
             let mut server = host.lock().unwrap();
             let cancelled = !server.connections.contains_key(&conn) || code == -15 || code == 130;
-            let why = (!cancelled && extra.get("signed_in").is_none()).then(|| {
-                extra["error"].as_str().map_or_else(
-                    || wording::say("subscriptions.claude_failed", &[]),
-                    str::to_owned,
-                )
-            });
-            ended(
-                &mut server,
-                Some(sid),
-                key,
-                extra["who"].clone(),
-                why,
-                extra.get("signed_in").is_some(),
-            );
+            let signed_in = said.signed_in == Some(true);
+            let why = (!cancelled && !signed_in)
+                .then(|| said.error.clone().unwrap_or_else(|| wording::say("subscriptions.claude_failed", &[])));
+            ended(&mut server, Some(sid), key, said.who.clone().flatten(), why, signed_in);
         }
-        finish(&host, &tx, &msg, extra);
+        finish(&host, &tx, &a, said);
     });
     Ok(())
 }
@@ -1469,7 +1379,7 @@ fn uuid_hex() -> String {
 }
 
 /// codex login into a new profile folder or an account's own: the browser's way, or the device code's.
-fn codex_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(), StoreError> {
+fn codex_sign_in(host: &Host, conn: u64, a: &wire::Accounts, tx: &Sender) -> Result<(), StoreError> {
     let key = ("accounts", conn);
     if host
         .lock()
@@ -1479,17 +1389,12 @@ fn codex_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(),
         .get(&key)
         .is_some_and(Running::live)
     {
-        finish(
-            host,
-            tx,
-            msg,
-            json!({"error": "this connection runs a sign-in already"}),
-        );
+        finish(host, tx, a, failed("this connection runs a sign-in already"));
         return Ok(());
     }
-    let given = msg["id"].as_str().unwrap_or_default().to_owned();
+    let given = a.id.clone().unwrap_or_default();
     let fresh = given.is_empty();
-    if fresh && msg["name"].as_str().unwrap_or_default().trim().is_empty() {
+    if fresh && a.name.as_deref().unwrap_or_default().trim().is_empty() {
         return Err(StoreError::Say("subscriptions.enter_name"));
     }
     if let Some(dep) = crate::deps::missing("codex") {
@@ -1513,15 +1418,11 @@ fn codex_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(),
     } else {
         store::codex_home(&given)?
     };
-    let method = if msg["method"] == "device" {
-        "device"
-    } else {
-        "browser"
-    };
+    let method = if a.method == Some(wire::AccountsMethod::Device) { Method::Device } else { Method::Browser };
     let started = run_codex_login(
         host.clone(),
         conn,
-        msg.clone(),
+        a.clone(),
         tx.clone(),
         directory.clone(),
         fresh,
@@ -1539,16 +1440,16 @@ fn codex_sign_in(host: &Host, conn: u64, msg: &Value, tx: &Sender) -> Result<(),
 fn run_codex_login(
     host: Host,
     conn: u64,
-    msg: Value,
+    a: wire::Accounts,
     tx: Sender,
     directory: String,
     fresh: bool,
-    method: &'static str,
+    method: Method,
 ) -> std::io::Result<()> {
     let exe = crate::codex::exe().unwrap_or_else(|| PathBuf::from("codex"));
     let mut cmd = Command::new(&exe);
     cmd.args(["-c", "cli_auth_credentials_store=\"file\"", "login"]);
-    if method == "device" {
+    if method == Method::Device {
         cmd.arg("--device-auth");
     }
     cmd.env("BROWSER", "true").env("CODEX_HOME", &directory);
@@ -1562,11 +1463,8 @@ fn run_codex_login(
             .running
             .insert(key, running(&mut child, &done_flag));
     }
-    let _ = tx.send(crate::server::reply(
-        &msg,
-        "accounts",
-        json!({"what": "sign_in", "login": {"state": "signing_in", "method": method}}),
-    ));
+    let login = move |state: LoginState| wire::ChatLogin { state, method: Some(method), ..Default::default() };
+    let _ = tx.send(sent(&a, Said { login: Some(login(LoginState::SigningIn)), ..Default::default() }));
     std::thread::spawn(move || {
         let (mut got, mut page, mut code, mut port): (
             Vec<String>,
@@ -1586,13 +1484,13 @@ fn run_codex_login(
                 && let Some(m) = URL.find(&line)
             {
                 let p = m.as_str().trim_end_matches(['.', ',', ')']).to_owned();
-                port = if method == "browser" {
+                port = if method == Method::Browser {
                     callback_port(&p)
                 } else {
                     None
                 };
                 page = Some(p);
-            } else if method == "device"
+            } else if method == Method::Device
                 && code.is_none()
                 && (DEVICE_CODE.is_match(&line) || after_code && !line.contains(' '))
             {
@@ -1606,19 +1504,14 @@ fn run_codex_login(
                 if let Some(r) = host.lock().unwrap().setup.running.get_mut(&key) {
                     r.port = port;
                 }
-                let mut login = json!({"state": "signing_in", "method": method, "url": p});
-                if let Some(c) = &code {
-                    login["code"] = json!(c);
-                }
-                if let Some(port) = port {
-                    login["port"] = json!(port);
-                    login["opened"] = json!(cfg!(target_os = "macos"));
-                }
-                let _ = tx.send(crate::server::reply(
-                    &msg,
-                    "accounts",
-                    json!({"what": "sign_in", "login": login}),
-                ));
+                let login = wire::ChatLogin {
+                    url: Some(p.clone()),
+                    code: code.clone(),
+                    port: port.map(|port| i64::from(port).into()),
+                    opened: port.map(|_| cfg!(target_os = "macos")),
+                    ..login(LoginState::SigningIn)
+                };
+                let _ = tx.send(sent(&a, Said { login: Some(login), ..Default::default() }));
             }
         });
         let rc = child.wait().map(returncode).unwrap_or(-1);
@@ -1632,7 +1525,7 @@ fn run_codex_login(
             !server.connections.contains_key(&conn)
         };
         if !ok
-            && method == "browser"
+            && method == Method::Browser
             && got.iter().any(|x| x.contains("already in use"))
             && !gone
             && rc != -15
@@ -1641,27 +1534,25 @@ fn run_codex_login(
             match run_codex_login(
                 host.clone(),
                 conn,
-                msg.clone(),
+                a.clone(),
                 tx.clone(),
                 directory.clone(),
                 fresh,
-                "device",
+                Method::Device,
             ) {
                 Ok(()) => return,
                 Err(e) => got.push(os_text(&e, None)),
             }
         }
-        let profile = msg["id"].as_str().unwrap_or_default();
+        let profile = a.id.as_deref().unwrap_or_default();
+        let failed_as = |why: String| Said {
+            login: Some(wire::ChatLogin { reason: Some(Some(why.clone())), ..login(LoginState::Failed) }),
+            ..failed(why)
+        };
         if ok && fresh {
-            if let Err(e) = store::add("codex", msg["name"].as_str(), &directory, None, None) {
+            if let Err(e) = store::add("codex", a.name.as_deref(), &directory, None, None) {
                 let _ = fs::remove_dir_all(&directory);
-                let why = said(&e);
-                return finish(
-                    &host,
-                    &tx,
-                    &msg,
-                    json!({"error": why, "login": {"state": "failed", "method": method, "reason": why}}),
-                );
+                return finish(&host, &tx, &a, failed_as(said(&e)));
             }
         } else if !ok && fresh {
             let _ = fs::remove_dir_all(&directory);
@@ -1680,20 +1571,11 @@ fn run_codex_login(
                         .cloned()
                 })
                 .unwrap_or_else(|| wording::say("subscriptions.codex_failed", &[]));
-            return finish(
-                &host,
-                &tx,
-                &msg,
-                json!({"error": why, "login": {"state": "failed", "method": method, "reason": why}}),
-            );
+            return finish(&host, &tx, &a, failed_as(why));
         }
         let who = codex_who(Path::new(&directory));
-        finish(
-            &host,
-            &tx,
-            &msg,
-            json!({"signed_in": true, "who": who, "login": {"state": "signed_in", "method": method, "who": who}}),
-        );
+        let login = wire::ChatLogin { who: Some(who.clone()), ..login(LoginState::SignedIn) };
+        finish(&host, &tx, &a, Said { signed_in: Some(true), who: Some(who), login: Some(login), ..Default::default() });
     });
     Ok(())
 }
@@ -1713,37 +1595,21 @@ fn callback_port(page: &str) -> Option<u16> {
 }
 
 /// Whose a CODEX_HOME's ChatGPT sign-in is: the email its id token names.
-fn codex_who(directory: &Path) -> Value {
+fn codex_who(directory: &Path) -> Option<String> {
     use base64::Engine as _;
-    let email = (|| {
-        let auth = read_json(&directory.join("auth.json"))?;
-        let token = auth["tokens"]["id_token"].as_str()?;
-        let body = token.split('.').nth(1)?;
-        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(body.trim_end_matches('='))
-            .ok()?;
-        let claims: Value = serde_json::from_slice(&bytes).ok()?;
-        claims["email"]
-            .as_str()
-            .filter(|e| !e.is_empty())
-            .map(str::to_owned)
-    })();
-    email.map_or(Value::Null, |e| json!(e))
+    #[derive(Deserialize)]
+    struct Claims {
+        email: Option<String>,
+    }
+    let token = codex_auth(directory)?.tokens?.id_token?;
+    let body = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body.trim_end_matches('=')).ok()?;
+    serde_json::from_slice::<Claims>(&bytes).ok()?.email.filter(|e| !e.is_empty())
 }
 
 /// The address a browser ended on, sent on to the browser sign-in this connection runs (codex's own server here).
-fn callback(server: &Server, conn: u64, msg: &Value, tx: Sender) {
-    let mut tag = json!({"what": "callback"});
-    if !msg["cb"].is_null() {
-        tag["cb"] = msg["cb"].clone();
-    }
-    let say = |extra: Value| {
-        let mut out = tag.clone();
-        for (k, v) in extra.as_object().unwrap() {
-            out[k] = v.clone();
-        }
-        crate::server::reply(msg, "accounts", out)
-    };
+fn callback(server: &Server, conn: u64, a: &wire::Accounts, tx: Sender) {
+    let say = |said: Said| sent(a, Said { cb: a.cb.clone(), ..said });
     let running = server
         .setup
         .running
@@ -1751,30 +1617,20 @@ fn callback(server: &Server, conn: u64, msg: &Value, tx: Sender) {
         .filter(|r| r.live());
     let port = running.and_then(|r| r.port);
     let Some(port) = port else {
-        let _ = tx.send(say(
-            json!({"error": wording::say("subscriptions.no_sign_in", &[])}),
-        ));
+        let _ = tx.send(say(failed(wording::say("subscriptions.no_sign_in", &[]))));
         return;
     };
-    let sent = url::Url::parse(msg["url"].as_str().unwrap_or_default().trim()).ok();
-    let Some(query) = sent
+    let given = url::Url::parse(a.url.as_deref().unwrap_or_default().trim()).ok();
+    let Some(query) = given
         .filter(|s| s.path().ends_with("/auth/callback"))
         .and_then(|s| s.query().filter(|q| !q.is_empty()).map(str::to_owned))
     else {
-        let _ = tx.send(say(
-            json!({"error": wording::say("subscriptions.not_callback", &[])}),
-        ));
+        let _ = tx.send(say(failed(wording::say("subscriptions.not_callback", &[]))));
         return;
     };
-    let msg = msg.clone();
+    let a = a.clone();
     std::thread::spawn(move || {
-        let say = |extra: Value| {
-            let mut out = tag.clone();
-            for (k, v) in extra.as_object().unwrap() {
-                out[k] = v.clone();
-            }
-            crate::server::reply(&msg, "accounts", out)
-        };
+        let say = |said: Said| sent(&a, Said { cb: a.cb.clone(), ..said });
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(120)))
             .max_redirects(0)
@@ -1787,7 +1643,7 @@ fn callback(server: &Server, conn: u64, msg: &Value, tx: Sender) {
             let mut r = match got {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(say(json!({"error": e.to_string()})));
+                    let _ = tx.send(say(failed(e.to_string())));
                     return;
                 }
             };
@@ -1826,17 +1682,16 @@ fn callback(server: &Server, conn: u64, msg: &Value, tx: Sender) {
                     }
                 }
             }
-            let mut page =
-                json!({"status": status, "type": kind, "body": String::from_utf8_lossy(&body)});
-            if let Some(loc) = location {
-                page["location"] = json!(loc);
-            }
-            let _ = tx.send(say(json!({"page": page})));
+            let page = wire::CallbackPage {
+                status: i64::from(status).into(),
+                r#type: Some(kind),
+                body: String::from_utf8_lossy(&body).into_owned(),
+                location,
+            };
+            let _ = tx.send(say(Said { page: Some(page), ..Default::default() }));
             return;
         }
-        let _ = tx.send(say(
-            json!({"error": wording::say("host_status.no_answer", &[])}),
-        ));
+        let _ = tx.send(say(failed(wording::say("host_status.no_answer", &[]))));
     });
 }
 
@@ -1846,42 +1701,33 @@ fn callback(server: &Server, conn: u64, msg: &Value, tx: Sender) {
 static ACCOUNT_TO: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// The id of the account a chat's agent runs under ("": the CLI's own sign-in, or a model on no subscription).
-pub(crate) fn profile(meta: &Value) -> String {
-    let program = crate::sessions::program(&meta["model"]);
+pub(crate) fn profile(meta: &crate::meta::SessionMeta) -> String {
+    let program = crate::sessions::program(meta.model.as_deref());
     if !store::PROVIDERS.contains(&program) {
         return String::new();
     }
-    if let Some(to) = meta["id"]
-        .as_str()
-        .and_then(|id| ACCOUNT_TO.lock().unwrap().get(id).cloned())
-    {
+    if let Some(to) = ACCOUNT_TO.lock().unwrap().get(&meta.id).cloned() {
         return to;
     }
-    meta["profiles"][program]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
+    meta.profiles.get(program).cloned().unwrap_or_default()
 }
 
 /// A chat's subscription's usage key, or None for a model on none.
-pub(crate) fn subscription(meta: &Value) -> Option<String> {
-    let program = crate::sessions::program(&meta["model"]);
+pub(crate) fn subscription(meta: &crate::meta::SessionMeta) -> Option<String> {
+    let program = crate::sessions::program(meta.model.as_deref());
     store::PROVIDERS
         .contains(&program)
         .then(|| store::usage_key(program, &profile(meta)))
 }
 
 /// What a session's listing says of its account: (account, account_gone, account_disabled).
-pub(crate) fn listed(meta: &Value) -> (Value, bool, bool) {
+pub(crate) fn listed(meta: &crate::meta::SessionMeta) -> (Option<store::Account>, bool, bool) {
     let profile = profile(meta);
-    let account = store::account(&profile).unwrap_or(Value::Null);
-    let child_draft = meta["draft"] == true && crate::state::truthy(&meta["spawned_by"]);
+    let account = store::account(&profile);
+    let child_draft = meta.draft && meta.spawned_by.is_some();
     let disabled = !child_draft && subscription(meta).is_some_and(|k| store::disabled(&k));
-    (
-        account.clone(),
-        !profile.is_empty() && account.is_null(),
-        disabled,
-    )
+    let gone = !profile.is_empty() && account.is_none();
+    (account, gone, disabled)
 }
 
 /// A provider's account a new chat takes, picked: kept, and the new chats not written in yet take it.
@@ -1891,16 +1737,13 @@ pub(crate) fn account_kept(server: &mut Server, program: &str, profile: &str) {
     }
     let dir = server.dir.clone();
     for s in server.sessions.values_mut() {
-        if s.meta["draft"] == true
+        if s.meta.draft
             && s.process.is_none()
-            && !crate::state::truthy(&s.meta["fork_from"])
-            && !crate::state::truthy(&s.meta["spawned_by"])
-            && !crate::state::truthy(&s.meta["account_picked"])
+            && !s.meta.fork_from.as_deref().is_some_and(|s| !s.is_empty())
+            && !s.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty())
+            && !s.meta.account_picked
         {
-            if !s.meta["profiles"].is_object() {
-                s.meta["profiles"] = json!({});
-            }
-            s.meta["profiles"][program] = json!(profile);
+            s.meta.profiles.insert(program.to_string(), profile.to_string());
             let _ = s.save(&dir);
         }
     }
@@ -1917,10 +1760,7 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
         }
         // (not resumed onto it: disabled by hand)
         if !crate::hostresume::wanted(&s.meta)
-            && s.meta
-                .as_object_mut()
-                .and_then(|m| m.shift_remove("resume_at"))
-                .is_some()
+            && s.meta.resume_at.take().is_some()
         {
             let _ = s.save(&dir);
         }
@@ -1936,30 +1776,27 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
 }
 
 /// A chat moved onto another of its host's accounts for its model's provider (serversessions.use_account).
-fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError> {
+fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> {
     let (program, was, transcript, thread) = {
         let mut server = host.lock().unwrap();
         let dir = server.dir.clone();
-        let s = sid.as_str().and_then(|sid| server.sessions.get(sid));
-        let program = s.map(|s| crate::sessions::program(&s.meta["model"]));
+        let s = server.sessions.get(sid);
+        let program = s.map(|s| crate::sessions::program(s.meta.model.as_deref()));
         let Some(program) = program.filter(|p| store::PROVIDERS.contains(p)) else {
             return Err(StoreError::Say("subscriptions.no_account_here"));
         };
         let s = s.unwrap();
-        if !profile.is_empty() && store::account(profile).is_none_or(|a| a["provider"] != program) {
+        if !profile.is_empty() && store::account(profile).is_none_or(|a| a.provider != program) {
             return Err(StoreError::Say("subscriptions.gone"));
         }
         let sid = s.session_id().to_owned();
-        let was = s.meta["profiles"][program]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let was = s.meta.profiles.get(program).cloned().unwrap_or_default();
         if profile == was {
             ACCOUNT_TO.lock().unwrap().remove(&sid);
             account_kept(&mut server, program, profile);
             return Ok(());
         }
-        if program == "antigravity" && s.meta["draft"] != true {
+        if program == "antigravity" && !s.meta.draft {
             return Err(StoreError::Say("subscriptions.antigravity_switch_existing"));
         }
         if s.busy {
@@ -1977,10 +1814,10 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
             program,
             was,
             transcript,
-            s.meta["cli_id"].as_str().map(str::to_owned),
+            s.meta.cli_id.as_deref().map(str::to_owned),
         )
     };
-    let sid = sid.as_str().unwrap_or_default().to_owned();
+    let sid = sid.to_owned();
     let path = carry_chat(
         program,
         thread.as_deref(),
@@ -1997,19 +1834,16 @@ fn use_account(host: &Host, sid: &Value, profile: &str) -> Result<(), StoreError
     let Some(s) = server.sessions.get_mut(&sid) else {
         return Ok(());
     };
-    if !s.meta["profiles"].is_object() {
-        s.meta["profiles"] = json!({});
-    }
-    s.meta["profiles"][program] = json!(profile);
+    s.meta.profiles.insert(program.to_string(), profile.to_string());
     if program == "antigravity" {
-        s.meta.as_object_mut().unwrap().shift_remove("cli_id");
+        s.meta.cli_id = Default::default();
     }
-    s.meta["account_picked"] = json!(true);
+    s.meta.account_picked = true;
     ACCOUNT_TO.lock().unwrap().remove(&sid);
     if program == "claude" {
         let _ = store::use_claude_session(&sid, profile);
         if let Some(path) = path {
-            s.meta["path"] = json!(path);
+            s.meta.path = Some(path);
         }
     }
     if let Some(proc) = s.process.as_mut().filter(|p| !p.stopping) {
@@ -2096,7 +1930,7 @@ fn carry_chat(
         .parent()
         .and_then(|p| p.file_name())
         .unwrap_or_default();
-    let projects = if !now.is_empty() && store::account(now).is_some_and(|a| a["kind"] == "folder")
+    let projects = if !now.is_empty() && store::account(now).is_some_and(|a| a.kind == "folder")
     {
         let mine = store::credential("claude", now).map_err(|e| said(&e))?;
         let mine = Path::new(&mine).join("projects");
@@ -2188,14 +2022,15 @@ pub(crate) fn claude_message(
             return true;
         }
         (Some("system"), Some("codex_discard_empty_thread")) => {
-            session.meta.as_object_mut().unwrap().shift_remove("cli_id");
+            session.meta.cli_id = Default::default();
             let _ = session.save(&server.dir);
             return true;
         }
         (Some("system"), Some("codex_turn_started")) => {
-            if session.meta["ephemeral"] != true && session.meta["cli_id"] != msg["session_id"] {
-                session.meta["cli_id"] = msg["session_id"].clone();
-                session.meta["codex_started"] = json!(true);
+            let thread = msg["session_id"].as_str().map(str::to_owned);
+            if !session.meta.ephemeral && session.meta.cli_id != thread {
+                session.meta.cli_id = thread;
+                session.meta.codex_started = true;
                 let _ = session.save(&server.dir);
             }
             return false;
@@ -2206,7 +2041,7 @@ pub(crate) fn claude_message(
         }
         _ => {}
     }
-    if crate::sessions::program(&session.meta["model"]) != "claude" {
+    if crate::sessions::program(session.meta.model.as_deref()) != "claude" {
         return false;
     }
     let profile = profile(&session.meta);
@@ -2303,10 +2138,10 @@ fn claude_limit(msg: &Value) -> Option<f64> {
 /// account's token goes on a pipe whose reading end only the child gets, nothing in its environment that would sign it
 /// in otherwise. The reading end returned is the caller's to drop once the child's started.
 pub(crate) fn claude_account(
-    meta: &Value,
+    meta: &crate::meta::SessionMeta,
     command: &mut tokio::process::Command,
 ) -> std::io::Result<Option<crate::platform::TokenGuard>> {
-    let profile = meta["profiles"]["claude"].as_str().unwrap_or_default();
+    let profile = meta.profiles.get("claude").map_or("", String::as_str);
     if profile.is_empty() {
         return Ok(None);
     }
@@ -2369,7 +2204,7 @@ pub(crate) fn claude_account(
 pub(crate) fn antigravity_sign_in(
     host: &Host,
     conn: u64,
-    msg: &Value,
+    a: &wire::Accounts,
     tx: &Sender,
 ) -> Result<(), StoreError> {
     let key = ("accounts", conn);
@@ -2381,18 +2216,13 @@ pub(crate) fn antigravity_sign_in(
         .get(&key)
         .is_some_and(Running::live)
     {
-        finish(
-            host,
-            tx,
-            msg,
-            json!({"error": "this connection runs a sign-in already"}),
-        );
+        finish(host, tx, a, failed("this connection runs a sign-in already"));
         return Ok(());
     }
-    let profile = msg["id"].as_str().unwrap_or_default().to_owned();
+    let profile = a.id.clone().unwrap_or_default();
     let fresh = profile.is_empty();
     let name = if fresh {
-        store::check_name("antigravity", msg["name"].as_str())?
+        store::check_name("antigravity", a.name.as_deref())?
     } else {
         String::new()
     };
@@ -2434,18 +2264,14 @@ pub(crate) fn antigravity_sign_in(
         .setup
         .running
         .insert(key, running(&mut child, &done_flag));
-    let (host, msg, tx) = (host.clone(), msg.clone(), tx.clone());
+    let (host, a, tx) = (host.clone(), a.clone(), tx.clone());
     std::thread::spawn(move || {
         let mut got = vec![];
         lines(out, |line| {
             let line = ESCAPES.replace_all(&line, "").trim().to_owned();
             if !line.is_empty() {
                 got.push(line.clone());
-                let _ = tx.send(crate::server::reply(
-                    &msg,
-                    "accounts",
-                    json!({"what": "sign_in", "line": line}),
-                ));
+                let _ = tx.send(sent(&a, Said { line: Some(line), ..Default::default() }));
             }
         });
         let rc = child.wait().map(returncode).unwrap_or(-1);
@@ -2457,7 +2283,7 @@ pub(crate) fn antigravity_sign_in(
                 Ok(id) => who = id,
                 Err(e) => {
                     let _ = fs::remove_dir_all(&directory);
-                    return finish(&host, &tx, &msg, json!({"error": said(&e)}));
+                    return finish(&host, &tx, &a, failed(said(&e)));
                 }
             }
         } else if !ok && fresh {
@@ -2474,15 +2300,11 @@ pub(crate) fn antigravity_sign_in(
                 .find(|l| l.to_lowercase().starts_with("error"))
                 .cloned()
                 .unwrap_or_else(|| wording::say("subscriptions.antigravity_failed", &[]));
-            return finish(&host, &tx, &msg, json!({"error": why}));
+            return finish(&host, &tx, &a, failed(why));
         }
         crate::providers::antigravity_signed_in(&host, &who);
-        let shown = if name.is_empty() {
-            store::account(&who).map_or(Value::Null, |a| a["name"].clone())
-        } else {
-            json!(name)
-        };
-        finish(&host, &tx, &msg, json!({"signed_in": true, "who": shown}));
+        let shown = if name.is_empty() { store::account(&who).map(|a| a.name) } else { Some(name) };
+        finish(&host, &tx, &a, Said { signed_in: Some(true), who: Some(shown), ..Default::default() });
     });
     Ok(())
 }

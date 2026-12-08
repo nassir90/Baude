@@ -36,8 +36,13 @@ const PAGES_MAX: usize = 400;
 const TOLD_MAX: usize = 60;
 
 /// Its owner's meta, as a Bot's session's is: its folder state_dir/shared (bot_dir).
-pub(crate) fn owner() -> Value {
-    json!({"id": SESSION, "shared": true, "bot": {"name": NOTEBOOK}})
+pub(crate) fn owner() -> crate::meta::SessionMeta {
+    crate::meta::SessionMeta {
+        id: SESSION.into(),
+        shared: true,
+        bot: Some(crate::meta::BotMeta { name: NOTEBOOK.into(), since: None }),
+        ..Default::default()
+    }
 }
 
 #[derive(Default)]
@@ -342,19 +347,23 @@ pub(crate) fn told(server: &Server) -> Option<String> {
 }
 
 /// The Shared notebook as one of Record's notebooks, read from the docs folder off the lock: {id: bot:shared, name, pages}.
-pub(crate) fn notebook_read(dir: &Path) -> Value {
+pub(crate) fn notebook_read(dir: &Path) -> baude_wire::types::Notebook {
     let mut local = BTreeMap::new();
     local.insert("Home.md".to_owned(), local_read(dir, "Home.md"));
     for path in local_list(dir) {
         let text = local_read(dir, &path);
         local.insert(path, text);
     }
-    let pages: Map<String, Value> = local
+    let pages = local
         .into_iter()
         .filter(|(p, _)| p.ends_with(".md"))
-        .map(|(p, t)| (p[..p.len() - 3].replace('/', ":"), json!(t)))
+        .map(|(p, t)| (p[..p.len() - 3].replace('/', ":"), t))
         .collect();
-    json!({"id": format!("bot:{SESSION}"), "name": NOTEBOOK, "pages": pages})
+    baude_wire::types::Notebook {
+        id: Some(Some(format!("bot:{SESSION}"))),
+        name: Some(NOTEBOOK.to_owned()),
+        pages: Some(pages),
+    }
 }
 
 /// (the host that keeps it, whether that's sure).

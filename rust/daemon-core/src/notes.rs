@@ -15,13 +15,21 @@ use std::{
     time::Duration,
 };
 
+use std::collections::BTreeMap;
+
+use baude_notesync::{Book, Change, apply_changes, ok};
+use baude_wire::{
+    Request,
+    types::{self as wire, Edit, EditStatus},
+};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::{
     edits::{Edits, imported},
-    server::{Host, Server, error, reply},
-    state::{now, truthy},
+    server::{Host, Server, error},
+    state::{encode, now},
     wording::say,
 };
 
@@ -30,16 +38,6 @@ const BACKUP_EVERY: f64 = 600.0;
 const BACKUPS: usize = 50;
 /// A Bot's docs as one of this host's notebooks: its id, then the Bot's session's.
 const BOT_BOOK: &str = "bot:";
-/// The ops run here.
-pub(crate) const OPS: &[&str] = &[
-    "notes",
-    "edit_propose",
-    "edit_revise",
-    "edit_withdraw",
-    "edit_decide",
-    "edit_adopt",
-    "edits",
-];
 
 /// What info says of them, and the queue their ops wait in.
 pub(crate) struct Notes {
@@ -49,7 +47,7 @@ pub(crate) struct Notes {
     pub seen: String,
     /// info's edits: edits.json as last written (edits_stamp).
     pub edits_seen: String,
-    queue: Option<mpsc::UnboundedSender<(u64, Value)>>,
+    queue: Option<mpsc::UnboundedSender<(u64, Request, Value)>>,
 }
 
 impl Notes {
@@ -91,53 +89,62 @@ fn edits_path() -> PathBuf {
     data_dir().join("edits.json")
 }
 
-/// What another machine's Record is given of a notebook: its id, name and pages.
-fn shared(notebook: &Value) -> Value {
-    let pages: Map<String, Value> = notebook["pages"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, v)| (k.clone(), json!(crate::text::str_of(v))))
-        .collect();
-    let name = if truthy(&notebook["name"]) {
-        notebook["name"].clone()
-    } else {
-        json!("")
+/// records.json as Record keeps it: its notebooks, and the rest of what Record keeps there (its settings, Meta's
+/// conversation…), kept as it is.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(default, deserialize_with = "books_of")]
+    records: Vec<Book>,
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+/// records.json's notebooks: each that is one (an object), the rest left out.
+fn books_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Book>, D::Error> {
+    let Value::Array(all) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
     };
-    json!({"id": notebook["id"], "name": name, "pages": pages})
+    Ok(all.into_iter().filter(Value::is_object).filter_map(|b| serde_json::from_value(b).ok()).collect())
+}
+
+impl Saved {
+    /// Its notebooks that have an id.
+    fn books(&self) -> impl Iterator<Item = &Book> {
+        self.records.iter().filter(|b| !b.id.is_empty())
+    }
+}
+
+/// What another machine's Record is given of a notebook: its id, name and pages.
+fn shared(notebook: &Book) -> wire::Notebook {
+    wire::Notebook {
+        id: Some(Some(notebook.id.clone())),
+        name: Some(notebook.name.clone()),
+        pages: Some(notebook.pages().clone()),
+    }
 }
 
 /// A notebook as shared, in a few characters.
-pub(crate) fn digest(book: &Value) -> String {
-    let text = crate::text::json_spaced_sorted(book); // (as Python Record hashes it: digests are compared)
+fn digest(book: &wire::Notebook) -> String {
+    digest_of(book)
+}
+
+fn digest_of(shown: &impl Serialize) -> String {
+    let shown = serde_json::to_value(shown).expect("a notebook encodes");
+    let text = crate::text::json_spaced_sorted(&shown); // (as Record hashes it: digests are compared)
     let mut sha = sha1_smol::Sha1::new();
     sha.update(text.as_bytes());
     sha.digest().to_string()[..16].to_owned()
 }
 
-fn read() -> Result<Value, String> {
+fn read() -> Result<Saved, String> {
     match fs::read(records_path()) {
-        Ok(bytes) => {
-            let saved: Value =
-                serde_json::from_slice(&bytes).map_err(|e| format!("records.json: {e}"))?;
-            Ok(if saved.is_object() { saved } else { json!({}) })
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(format!(
-            "records.json: {}",
-            crate::state::os_text(&e, Some(&records_path()))
-        )),
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("records.json: {e}"))? {
+            saved @ Value::Object(_) => serde_json::from_value(saved).map_err(|e| format!("records.json: {e}")),
+            _ => Ok(Saved::default()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
+        Err(e) => Err(format!("records.json: {}", crate::state::os_text(&e, Some(&records_path())))),
     }
-}
-
-fn books(saved: &Value) -> Vec<Value> {
-    saved["records"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t.is_object() && truthy(&t["id"]))
-        .cloned()
-        .collect()
 }
 
 /// records.json as written last (when, how big); "" with none.
@@ -149,13 +156,19 @@ fn file_key() -> String {
 
 /// The notebooks here as they are, in a word.
 fn stamp() -> String {
-    let Some(kept) =
-        crate::state::read_json(&records_dir().join("records.json")).filter(Value::is_object)
+    #[derive(Serialize)]
+    struct Stamped {
+        books: Vec<wire::Notebook>,
+    }
+    let Some(kept) = fs::read(records_dir().join("records.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object)
+        .and_then(|kept| serde_json::from_value::<Saved>(kept).ok())
     else {
         return String::new();
     };
-    let books: Vec<Value> = books(&kept).iter().map(shared).collect();
-    digest(&json!({"books": books}))
+    digest_of(&Stamped { books: kept.books().map(shared).collect() })
 }
 
 /// edits.json as written last, in a word.
@@ -204,63 +217,49 @@ pub(crate) fn seen(server: &mut Server, looked: Option<((String, String), String
     }
 }
 
-fn listing(have: &Value) -> Value {
-    let saved = match read() {
-        Ok(saved) => saved,
-        Err(e) => return json!({"notebooks": [], "error": e}),
-    };
-    let books: Vec<Value> = books(&saved).iter().map(shared).collect();
-    let sent: Vec<Value> = books
-        .iter()
-        .filter(|b| have.get(s(&b["id"])) != Some(&json!(digest(b))))
-        .cloned()
-        .collect();
+/// The notebooks here the asker hasn't as they are (have: theirs, by id, as digests), and every one's id.
+fn listing(have: &BTreeMap<String, String>) -> Result<(Vec<wire::Notebook>, Vec<String>), String> {
+    let saved = read()?;
+    let books: Vec<wire::Notebook> = saved.books().map(shared).collect();
+    let ids = saved.books().map(|b| b.id.clone()).collect();
+    let sent: Vec<wire::Notebook> = books.into_iter().filter(|b| !had(have, b)).collect();
     if serde_json::to_string(&sent).unwrap_or_default().len() > LIMIT {
-        return json!({"notebooks": [], "error": say("host_errors.notebooks_too_big", &[])});
+        return Err(say("host_errors.notebooks_too_big", &[]));
     }
-    let ids: Vec<Value> = books.iter().map(|b| b["id"].clone()).collect();
-    json!({"notebooks": sent, "ids": ids})
+    Ok((sent, ids))
 }
 
-fn s(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
+/// The asker has it as it is.
+fn had(have: &BTreeMap<String, String>, book: &wire::Notebook) -> bool {
+    let id = book.id.clone().flatten().unwrap_or_default();
+    have.get(&id).is_some_and(|d| *d == digest(book))
 }
 
-// ---- writes (merge3, changes_ok and apply: baude-notesync's, shared with Record)
+// ---- writes (apply: baude-notesync's, shared with Record)
 
-use baude_notesync::{apply, changes_ok};
-
-fn moved_ok(moved: &Value) -> bool {
-    moved.is_null()
-        || moved.as_object().is_some_and(|m| {
-            m.values().all(|v| {
-                v.as_object()
-                    .is_some_and(|names| names.values().all(Value::is_string))
-            })
-        })
-}
+/// Pages moved or renamed: {notebook id: {old name: new name}}.
+type Moved = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The changes handed to the Record running here: Some(whether it took them), None if none's running.
 #[cfg(unix)]
-fn hand_over(changes: &Value) -> Option<bool> {
+fn hand_over(changes: &[Change]) -> Option<bool> {
+    #[derive(Serialize)]
+    struct Handed<'a> {
+        notes: &'a [Change],
+    }
     let mut c = UnixStream::connect(data_dir().join("record.sock")).ok()?;
     let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
-    c.write_all(
-        format!(
-            "{}\n",
-            serde_json::to_string(&json!({"notes": changes})).unwrap_or_default()
-        )
-        .as_bytes(),
-    )
-    .ok()?;
+    let mut line = serde_json::to_vec(&Handed { notes: changes }).ok()?;
+    line.push(b'\n');
+    c.write_all(&line).ok()?;
     let mut said = [0u8; 64];
     let n = c.read(&mut said).ok()?;
     Some(str::trim(&String::from_utf8_lossy(&said[..n])) == "notes")
 }
 
 #[cfg(not(unix))]
-fn hand_over(_changes: &Value) -> Option<bool> {
+fn hand_over(_changes: &[Change]) -> Option<bool> {
     // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
     None
 }
@@ -313,67 +312,59 @@ fn local_time() -> String {
     )
 }
 
-fn save(saved: &mut Value, path: &Path) -> Option<String> {
+fn save(saved: &mut Saved, path: &Path) -> Result<(), String> {
     backup(path);
-    if saved.get("notes").is_none() {
-        saved["notes"] = json!("markdown");
-    }
-    match crate::atomic::write_json(path, saved, Some(1), crate::atomic::Options::default()) {
-        Ok(true) => None,
-        Ok(false) => Some("the disk is full".into()),
-        Err(e) => Some(format!(
-            "records.json: {}",
-            crate::state::os_text(&e, Some(path))
-        )),
+    saved.rest.entry("notes").or_insert_with(|| json!("markdown"));
+    let saved = serde_json::to_value(&*saved).map_err(|e| format!("records.json: {e}"))?;
+    match crate::atomic::write_json(path, &saved, Some(1), crate::atomic::Options::default()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the disk is full".into()),
+        Err(e) => Err(format!("records.json: {}", crate::state::os_text(&e, Some(path)))),
     }
 }
 
-fn write_changes(changes: &[Value]) -> Value {
+/// The changes made: handed to the Record running here, else written to records.json. (the ids done, by whom)
+fn write_changes(changes: &[Change]) -> Result<(Vec<String>, Option<&'static str>), String> {
     if changes.is_empty() {
-        return json!({"done": []});
+        return Ok((Vec::new(), None));
     }
-    if let Some(took) = hand_over(&json!(changes)) {
+    if let Some(took) = hand_over(changes) {
         return if took {
-            json!({"done": changes.iter().map(|c| c["id"].clone()).collect::<Vec<_>>(), "by": "record"})
+            Ok((changes.iter().map(|c| c.id.clone()).collect(), Some("record")))
         } else {
-            json!({"error": say("host_errors.changes_not_taken", &[])})
+            Err(say("host_errors.changes_not_taken", &[]))
         };
     }
     let path = records_path();
-    let mut saved = match read() {
-        Ok(saved) => saved,
-        Err(e) => return json!({"error": e}),
-    };
-    if !saved["records"].is_array() {
-        saved["records"] = json!([]);
+    let mut saved = read()?;
+    let before = saved.records.clone();
+    let done = apply_changes(&mut saved.records, changes);
+    if saved.records == before {
+        return Ok((done, None));
     }
-    let before = saved["records"].clone();
-    let mut books = saved["records"].as_array().cloned().unwrap_or_default();
-    let done = apply(&mut books, changes);
-    saved["records"] = json!(books);
-    if saved["records"] == before {
-        return json!({"done": done});
-    }
-    if let Some(e) = save(&mut saved, &path) {
-        return json!({"error": e});
-    }
-    json!({"done": done, "by": "file"})
+    save(&mut saved, &path)?;
+    Ok((done, Some("file")))
 }
 
-fn edits_read(saved: &Value) -> Result<Vec<Value>, String> {
+#[derive(Default, Serialize, Deserialize)]
+struct EditsFile {
+    #[serde(default, deserialize_with = "edits_of")]
+    edits: Vec<Edit>,
+}
+
+/// edits.json's edits: each that reads as one.
+fn edits_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Edit>, D::Error> {
+    let Value::Array(all) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    Ok(all.into_iter().filter_map(|e| serde_json::from_value(e).ok()).collect())
+}
+
+fn edits_read(saved: &Saved) -> Result<Vec<Edit>, String> {
     match fs::read(edits_path()) {
-        Ok(bytes) => {
-            let got: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            Ok(got["edits"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|e| e.is_object())
-                .cloned()
-                .collect())
-        }
+        Ok(bytes) => Ok(serde_json::from_slice::<EditsFile>(&bytes).map_err(|e| e.to_string())?.edits),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let edits = imported(saved);
+            let edits = imported(&saved.records, &saved.rest);
             edits_write(&edits).map_err(|e| e.to_string())?;
             Ok(edits)
         }
@@ -381,91 +372,68 @@ fn edits_read(saved: &Value) -> Result<Vec<Value>, String> {
     }
 }
 
-fn edits_write(edits: &[Value]) -> std::io::Result<()> {
-    let text = serde_json::to_string_pretty(&json!({"edits": edits})).unwrap_or_default();
-    crate::atomic::write(
-        &edits_path(),
-        text.as_bytes(),
-        crate::atomic::Options {
-            mode: None,
-            strict: true,
-        },
-    )
-    .map(|_| ())
+fn edits_write(edits: &[Edit]) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(&EditsFile { edits: edits.to_vec() }).unwrap_or_default();
+    crate::atomic::write(&edits_path(), text.as_bytes(), crate::atomic::Options { mode: None, strict: true }).map(|_| ())
 }
 
-fn edits_moved(moved: &Value) -> Option<String> {
-    let saved = match read() {
-        Ok(saved) => saved,
-        Err(e) => return Some(format!("Record's store here: {e}")),
-    };
-    let mut edits = match edits_read(&saved) {
-        Ok(edits) => edits,
-        Err(e) => return Some(format!("Record's store here: {e}")),
-    };
+/// The edits waiting on pages moved, moved with them.
+fn edits_moved(moved: &Moved) -> Result<(), String> {
+    let saved = read().map_err(|e| format!("Record's store here: {e}"))?;
+    let mut edits = edits_read(&saved).map_err(|e| format!("Record's store here: {e}"))?;
     let mut changed = false;
     for e in &mut edits {
-        let to = &moved[s(&e["notebook"])][s(&e["page"])];
-        if e["status"] == "pending" && to.is_string() && *to != e["page"] {
-            e["page"] = to.clone();
+        if let Some(to) = moved.get(&e.notebook).and_then(|pages| pages.get(&e.page))
+            && e.status == EditStatus::Pending
+            && *to != e.page
+        {
+            e.page = to.clone();
             changed = true;
         }
     }
-    if changed && let Err(err) = edits_write(&edits) {
-        return Some(format!("edits.json: {err}"));
+    if changed {
+        edits_write(&edits).map_err(|e| format!("edits.json: {e}"))?;
     }
-    None
+    Ok(())
 }
 
-fn write(changes: &Value, moved: &Value) -> Value {
-    if !changes_ok(changes) || !moved_ok(moved) {
-        return json!({"error": "not changes to notebooks"});
+/// notes write, for Record's own notebooks: (the ids done, by whom).
+fn write(changes: &[Change], moved: Option<&Moved>) -> Result<(Vec<String>, Option<&'static str>), String> {
+    if !ok(changes) {
+        return Err("not changes to notebooks".into());
     }
-    let out = write_changes(changes.as_array().unwrap());
-    if truthy(moved)
-        && out.get("error").is_none()
-        && let Some(e) = edits_moved(moved)
-    {
-        return json!({"error": e});
+    let out = write_changes(changes)?;
+    if let Some(moved) = moved.filter(|m| !m.is_empty()) {
+        edits_moved(moved)?;
     }
-    out
+    Ok(out)
 }
 
-fn edit_op(msg: &Value) -> (&'static str, Value) {
-    let (saved, mut edits) = match read().and_then(|saved| edits_read(&saved).map(|e| (saved, e))) {
-        Ok(got) => got,
-        Err(e) => {
-            return (
-                "error",
-                json!({"error": format!("Record's store here: {e}")}),
-            );
-        }
-    };
-    let books = books(&saved);
-    let op = s(&msg["op"]);
-    let mut tools = Edits::new(&mut edits, &books);
-    let out = match op {
-        "edit_propose" => tools.propose(msg),
-        "edit_revise" => tools.revise(msg),
-        "edit_withdraw" => tools.withdraw(msg),
-        "edit_decide" => tools.decide(msg),
-        "edit_adopt" => tools.adopt(msg),
-        _ => tools.listed(msg),
-    };
-    let changed = tools.changed;
-    let mut out = match out {
-        Ok(out) => out,
-        Err(e) => return ("error", json!({"error": e})),
-    };
-    if changed && let Err(e) = edits_write(&edits) {
-        return ("error", json!({"error": format!("edits.json: {e}")}));
+/// An edit op, its answer encoded (with no req yet).
+fn edit_op(request: &Request) -> Result<Value, String> {
+    let saved = read().map_err(|e| format!("Record's store here: {e}"))?;
+    let mut edits = edits_read(&saved).map_err(|e| format!("Record's store here: {e}"))?;
+    let mut tools = Edits::new(&mut edits, &saved.records);
+    enum Answer {
+        Edit(wire::EditReply),
+        Edits(wire::EditsReply),
     }
-    if matches!(op, "edits" | "edit_adopt") {
-        out["stamp"] = json!(edits_stamp());
-        ("edits", out)
-    } else {
-        ("edit", out)
+    let answer = match request {
+        Request::EditPropose(m) => Answer::Edit(tools.propose(m)?),
+        Request::EditRevise(m) => Answer::Edit(tools.revise(m)?),
+        Request::EditWithdraw(m) => Answer::Edit(tools.withdraw(m)?),
+        Request::EditDecide(m) => Answer::Edit(tools.decide(m)?),
+        Request::EditAdopt(m) => Answer::Edits(tools.adopt(m)),
+        Request::Edits(m) => Answer::Edits(tools.listed(m)?),
+        _ => return Err("not an edit op".into()),
+    };
+    if tools.changed {
+        edits_write(&edits).map_err(|e| format!("edits.json: {e}"))?;
     }
+    Ok(match answer {
+        Answer::Edit(reply) => encode(wire::EditReply { req: request.req().cloned().map(Some), ..reply }),
+        Answer::Edits(reply) => encode(wire::EditsReply { req: request.req().cloned().map(Some), stamp: Some(edits_stamp()), ..reply }),
+    })
 }
 
 // ---- Bots' docs as notebooks
@@ -482,19 +450,14 @@ fn bot_books(server: &Server) -> BotBooks {
     let mut bots: Vec<&crate::state::Session> = server
         .sessions
         .values()
-        .filter(|s| s.meta["bot"].is_object() && !truthy(&s.meta["archived"]))
+        .filter(|s| s.meta.bot.is_some() && !s.meta.archived)
         .collect();
-    bots.sort_by(|a, b| {
-        a.meta["created"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .total_cmp(&b.meta["created"].as_f64().unwrap_or(0.0))
-    });
+    bots.sort_by(|a, b| a.meta.created.total_cmp(&b.meta.created));
     BotBooks {
         bots: bots
             .into_iter()
             .map(|session| {
-                let name = crate::state::text(&session.meta["bot"]["name"]).unwrap_or("Bot");
+                let name = session.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot");
                 (
                     format!("{BOT_BOOK}{}", session.session_id()),
                     format!("{name} (Bot)"),
@@ -506,22 +469,22 @@ fn bot_books(server: &Server) -> BotBooks {
     }
 }
 
-fn read_bot_notebooks(books: BotBooks) -> Vec<Value> {
+fn read_bot_notebooks(books: BotBooks) -> Vec<wire::Notebook> {
     let mut out = Vec::new();
     for (id, name, folder) in books.bots {
         let docs = folder.join("docs");
         if docs.is_dir() {
             let _ = crate::docs::docs_folder(&folder);
         }
-        let mut pages = Map::new();
+        let mut pages = BTreeMap::new();
         for path in crate::docs::local_list(&docs) {
             if let Some(page) = path.strip_suffix(".md")
                 && let Ok(text) = fs::read_to_string(docs.join(&path))
             {
-                pages.insert(page.replace('/', ":"), json!(text));
+                pages.insert(page.replace('/', ":"), text);
             }
         }
-        out.push(json!({"id": id, "name": name, "pages": pages}));
+        out.push(wire::Notebook { id: Some(Some(id)), name: Some(name), pages: Some(pages) });
     }
     out.extend(books.shared.map(|dir| crate::shared::notebook_read(&dir)));
     out
@@ -531,92 +494,70 @@ fn read_bot_notebooks(books: BotBooks) -> Vec<Value> {
 /// Shared notebook's changed. Given each Bot's meta (taken under the host's lock); run off it, one at a time.
 fn write_bot_notebooks(
     dir: &std::path::Path,
-    changes: &[(Value, Value)],
-) -> Result<(Vec<Value>, bool), String> {
+    changes: &[(Change, crate::meta::SessionMeta)],
+) -> Result<(Vec<String>, bool), String> {
     let mut done = Vec::new();
     let mut shared = false;
     for (c, meta) in changes {
-        let sid = &s(&c["id"])[BOT_BOOK.len()..];
-        if !meta["bot"].is_object() {
+        let sid = &c.id[BOT_BOOK.len()..];
+        if meta.bot.is_none() {
             continue;
         }
-        for (page, text) in c["pages"].as_object().into_iter().flatten() {
+        for (page, text) in c.pages.clone().flatten().unwrap_or_default() {
             let path = format!("{}.md", page.replace(':', "/"));
-            if text.is_null() {
-                let folder = crate::state::bot_dir(dir, meta);
-                let docs = crate::docs::docs_folder(&folder)?;
-                let target = docs.join(&path);
-                if target.symlink_metadata().is_ok_and(|m| m.is_file()) && page != "Home" {
-                    fs::remove_file(&target)
-                        .map_err(|e| crate::state::os_text(&e, Some(&target)))?;
-                    crate::docs::version(&folder)?;
+            match text {
+                None => {
+                    let folder = crate::state::bot_dir(dir, meta);
+                    let docs = crate::docs::docs_folder(&folder)?;
+                    let target = docs.join(&path);
+                    if target.symlink_metadata().is_ok_and(|m| m.is_file()) && page != "Home" {
+                        fs::remove_file(&target).map_err(|e| crate::state::os_text(&e, Some(&target)))?;
+                        crate::docs::version(&folder)?;
+                    }
                 }
-            } else {
-                crate::docs::bot_docs(
-                    dir,
-                    meta,
-                    &json!({"action": "write", "path": path, "text": text}),
-                )?;
+                Some(text) => {
+                    crate::docs::bot_docs(dir, meta, &json!({"action": "write", "path": path, "text": text}))?;
+                }
             }
         }
         shared |= sid == crate::shared::SESSION;
-        done.push(c["id"].clone());
+        done.push(c.id.clone());
     }
     Ok((done, shared))
 }
 
-/// One notes op, off the lock but for what's the host's (its Bots' docs): (its answer's op, its fields).
-async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
-    let op = s(&msg["op"]).to_owned();
-    if op != "notes" {
-        return tokio::task::spawn_blocking(move || edit_op(&msg))
-            .await
-            .unwrap_or(("error", json!({"error": "notes"})));
-    }
-    if msg["action"] == "write" {
-        let changes = msg["changes"].clone();
-        let bots: Vec<Value> = if changes_ok(&changes) {
-            changes
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|c| s(&c["id"]).starts_with(BOT_BOOK))
-                .cloned()
-                .collect()
+/// notes: written (Record's notebooks here, and Bots' docs), or listed.
+async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, String> {
+    let mut reply = wire::NotesReply { req: asked.req.clone(), ..Default::default() };
+    if asked.action.as_deref() == Some("write") {
+        let changes = asked.changes.clone().unwrap_or_default();
+        let (bots, rest): (Vec<Change>, Vec<Change>) = if ok(&changes) {
+            changes.into_iter().partition(|c| c.id.starts_with(BOT_BOOK))
         } else {
-            Vec::new()
+            (Vec::new(), changes)
         };
-        let rest = if bots.is_empty() {
-            changes
-        } else {
-            json!(
-                changes
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|c| !bots.contains(c))
-                    .cloned()
-                    .collect::<Vec<_>>()
-            )
-        };
-        let moved = msg["moved"].clone();
-        let mut out = tokio::task::spawn_blocking(move || write(&rest, &moved))
+        let moved = asked.moved.clone();
+        let wrote = tokio::task::spawn_blocking(move || write(&rest, moved.as_ref()))
             .await
-            .unwrap_or(Value::Null);
-        if !bots.is_empty() && out.get("error").is_none() {
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let (mut done, by) = match wrote {
+            Ok(wrote) => wrote,
+            Err(e) => return Ok(wire::NotesReply { error: Some(e), ..reply }),
+        };
+        if !bots.is_empty() {
             // (each Bot's meta taken under the host's lock; its docs written, and kept in git, off it)
             let (dir, metas) = {
                 let server = host.lock().unwrap();
-                let metas: Vec<(Value, Value)> = bots
-                    .iter()
+                let metas: Vec<(Change, crate::meta::SessionMeta)> = bots
+                    .into_iter()
                     .filter_map(|c| {
-                        let sid = &s(&c["id"])[BOT_BOOK.len()..];
+                        let sid = &c.id[BOT_BOOK.len()..];
                         let meta = if sid == crate::shared::SESSION {
                             Some(crate::shared::owner())
                         } else {
                             server.sessions.get(sid).map(|session| session.meta.clone())
                         };
-                        meta.map(|m| (c.clone(), m))
+                        meta.map(|m| (c, m))
                     })
                     .collect();
                 (server.dir.clone(), metas)
@@ -626,79 +567,74 @@ async fn run(host: &Host, msg: Value) -> (&'static str, Value) {
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-            match wrote {
-                Ok((more, shared)) => {
-                    if shared {
-                        host.lock().unwrap().shared.poke();
-                    }
-                    let mut done = out["done"].as_array().cloned().unwrap_or_default();
-                    done.extend(more);
-                    out["done"] = json!(done);
-                }
-                Err(e) => return ("error", json!({"error": e})),
+            let (more, shared) = wrote?;
+            if shared {
+                host.lock().unwrap().shared.poke();
             }
+            done.extend(more);
         }
-        return ("notes", out);
+        reply.done = Some(done);
+        reply.by = by.map(str::to_owned);
+        return Ok(reply);
     }
-    let have = if msg["have"].is_object() {
-        msg["have"].clone()
-    } else {
-        json!({})
-    };
+    let have = asked.have.clone().unwrap_or_default();
     let looked = have.clone();
-    let mut out = tokio::task::spawn_blocking(move || listing(&looked))
-        .await
-        .unwrap_or(Value::Null);
-    if out.get("error").is_none() {
-        let wanted = bot_books(&host.lock().unwrap());
-        let books = tokio::task::spawn_blocking(move || {
-            crate::docs::one_at_a_time(|| read_bot_notebooks(wanted))
-        })
+    let listed = tokio::task::spawn_blocking(move || listing(&looked)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let (mut sent, mut ids) = match listed {
+        Ok(listed) => listed,
+        Err(e) => return Ok(wire::NotesReply { notebooks: Some(Vec::new()), error: Some(e), ..reply }),
+    };
+    let wanted = bot_books(&host.lock().unwrap());
+    let books = tokio::task::spawn_blocking(move || crate::docs::one_at_a_time(|| read_bot_notebooks(wanted)))
         .await
         .unwrap_or_default();
-        let mut sent = out["notebooks"].as_array().cloned().unwrap_or_default();
-        sent.extend(
-            books
-                .iter()
-                .filter(|b| have.get(s(&b["id"])) != Some(&json!(digest(b))))
-                .cloned(),
-        );
-        let mut ids = out["ids"].as_array().cloned().unwrap_or_default();
-        ids.extend(books.iter().map(|b| b["id"].clone()));
-        out["notebooks"] = json!(sent);
-        out["ids"] = json!(ids);
+    ids.extend(books.iter().map(|b| b.id.clone().flatten().unwrap_or_default()));
+    sent.extend(books.into_iter().filter(|b| !had(&have, b)));
+    reply.notebooks = Some(sent);
+    reply.ids = Some(ids);
+    Ok(reply)
+}
+
+/// One notes or edit op, off the lock but for what's the host's (its Bots' docs): its answer, or why it couldn't be.
+async fn run(host: &Host, request: Request) -> Result<Value, String> {
+    match request {
+        Request::Notes(asked) => notes(host, asked).await.map(encode),
+        request => tokio::task::spawn_blocking(move || edit_op(&request)).await.unwrap_or_else(|e| Err(e.to_string())),
     }
-    ("notes", out)
+}
+
+/// Whether a request is one run here (notes and the edit ops).
+pub(crate) fn takes(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Notes(_)
+            | Request::EditPropose(_)
+            | Request::EditRevise(_)
+            | Request::EditWithdraw(_)
+            | Request::EditDecide(_)
+            | Request::EditAdopt(_)
+            | Request::Edits(_)
+    )
 }
 
 /// A notes or edit op: queued, answered once those before it are.
-pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, msg: &Value) {
+pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request, msg: &Value) {
     if server.notes.queue.is_none() {
-        let (tx, mut rx) = mpsc::unbounded_channel::<(u64, Value)>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<(u64, Request, Value)>();
         server.notes.queue = Some(tx);
         let host = host.clone();
         tokio::spawn(async move {
-            while let Some((conn, msg)) = rx.recv().await {
-                let (kind, fields) = run(&host, msg.clone()).await;
+            while let Some((conn, request, msg)) = rx.recv().await {
+                let answer = run(&host, request).await.unwrap_or_else(|e| error(&msg, e));
                 let mut server = host.lock().unwrap();
                 let seen = edits_stamp();
                 if seen != server.notes.edits_seen {
                     server.notes.edits_seen = seen;
                     server.info_dirty = true;
                 }
-                let answer = if kind == "error" {
-                    error(&msg, fields["error"].as_str().unwrap_or_default())
-                } else {
-                    reply(&msg, kind, fields)
-                };
                 server.send(conn, answer);
             }
         });
     }
-    let _ = server
-        .notes
-        .queue
-        .as_ref()
-        .unwrap()
-        .send((conn, msg.clone()));
+    let _ = server.notes.queue.as_ref().unwrap().send((conn, request.clone(), msg.clone()));
 }

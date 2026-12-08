@@ -573,8 +573,8 @@ impl Review {
 }
 
 /// bot_docs on a Bot's (or the Shared notebook's) docs: its tree listed, or a page read, written or reviewed.
-pub(crate) fn bot_docs(dir: &Path, meta: &Value, msg: &Value) -> Result<Value, Said> {
-    if !meta["bot"].is_object() {
+pub(crate) fn bot_docs(dir: &Path, meta: &crate::meta::SessionMeta, msg: &Value) -> Result<Value, Said> {
+    if meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]));
     }
     let folder = bot_dir(dir, meta);
@@ -645,8 +645,8 @@ fn memory_now(path: &Path, seen_path: &Path) -> Result<Value, Said> {
 
 /// A Bot's memory (bot_memory): read, or text written (and seen with it); with base_mtime, only if Home's still that.
 /// (its fields, and why it was refused, if it was: the memory as the Bot left it).
-pub(crate) fn memory(dir: &Path, meta: &Value, msg: &Value) -> Result<(Value, Option<Said>), Said> {
-    if !meta["bot"].is_object() {
+pub(crate) fn memory(dir: &Path, meta: &crate::meta::SessionMeta, msg: &Value) -> Result<(Value, Option<Said>), Said> {
+    if meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]));
     }
     let folder = bot_dir(dir, meta);

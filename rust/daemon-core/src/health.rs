@@ -4,6 +4,7 @@
 
 use std::{fs, path::Path, time::Duration};
 
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::state::{now, output, read_json, write_atomic};
@@ -18,66 +19,54 @@ const BEAT: &str = "heartbeat.json";
 
 #[derive(Default)]
 pub(crate) struct Health {
-    items: Vec<Value>,
-    memory: Value,
-    /// {"at": when it was killed} if the run before this one was.
-    oom: Option<Value>,
+    now: wire::Health,
+    /// When it was killed, if the run before this one was.
+    oom: Option<f64>,
 }
 
 /// What one look found.
-pub(crate) struct Look {
-    items: Vec<Value>,
-    memory: Value,
-}
+pub(crate) struct Look(wire::Health);
 
 impl Health {
     /// The run before's heartbeat read, this run's written, and a first look taken.
     pub fn start(dir: &Path, agents: &[u32]) -> Self {
-        let was = read_json(&dir.join(BEAT))
-            .and_then(|beat| Some((beat["pid"].as_u64()?, beat["at"].as_f64()?)));
+        let was = read_json(&dir.join(BEAT)).and_then(|beat| Some((beat["pid"].as_u64()?, beat["at"].as_f64()?)));
         beat(dir);
         let oom = was
             .filter(|(pid, _)| *pid != u64::from(std::process::id()))
             .filter(|(pid, at)| oom_killed(*pid, *at))
-            .map(|(_, at)| json!({"at": at}));
-        let mut health = Self {
-            oom,
-            ..Self::default()
-        };
-        let look = look(dir, agents, health.oom.as_ref());
+            .map(|(_, at)| at);
+        let mut health = Self { oom, ..Self::default() };
+        let look = look(dir, agents, health.oom);
         health.apply(look);
         health
     }
 
     /// A look's findings kept; whether what's wrong changed.
     pub fn apply(&mut self, look: Look) -> bool {
-        let key = |items: &[Value]| -> Vec<(Value, Value, Value)> {
-            items
-                .iter()
-                .map(|i| (i["kind"].clone(), i["level"].clone(), i["at"].clone()))
-                .collect()
+        let key = |items: &[wire::HealthItem]| -> Vec<_> {
+            items.iter().map(|i| (i.kind, i.level.clone(), i.at.clone())).collect()
         };
-        let changed = key(&look.items) != key(&self.items);
-        self.items = look.items;
-        self.memory = look.memory;
+        let changed = key(&look.0.items) != key(&self.now.items);
+        self.now = look.0;
         changed
     }
 
-    pub fn oom(&self) -> Option<&Value> {
-        self.oom.as_ref()
+    pub fn oom(&self) -> Option<f64> {
+        self.oom
     }
 
     /// A head's said it's been seen: an OOM kill's report goes (the others go as they stop being true).
-    pub fn seen(&mut self, kind: &str) -> bool {
-        if kind == "oom" && self.oom.take().is_some() {
-            self.items.retain(|i| i["kind"] != "oom");
+    pub fn seen(&mut self, kind: wire::HealthSeenKind) -> bool {
+        if kind == wire::HealthSeenKind::Oom && self.oom.take().is_some() {
+            self.now.items.retain(|i| i.kind != wire::HealthItemKind::Oom);
             return true;
         }
         false
     }
 
-    pub fn state(&self) -> Value {
-        json!({"items": self.items, "memory": self.memory})
+    pub fn state(&self) -> wire::Health {
+        self.now.clone()
     }
 }
 
@@ -95,47 +84,49 @@ pub(crate) fn stop(dir: &Path) {
 }
 
 /// This machine's state now: memory and disk pressure, an OOM kill before, the memory it and its agents take.
-pub(crate) fn look(dir: &Path, agents: &[u32], oom: Option<&Value>) -> Look {
+pub(crate) fn look(dir: &Path, agents: &[u32], oom: Option<f64>) -> Look {
     let mut items = Vec::new();
     let (total, pressure, stall) = machine_memory();
     if matches!(pressure, Some("warning" | "critical")) || stall.unwrap_or(0.0) >= STALL_PRESSURE {
-        items.push(json!({"kind": "memory", "level": pressure.unwrap_or("warning")}));
+        items.push(wire::HealthItem {
+            kind: wire::HealthItemKind::Memory,
+            level: Some(Some(pressure.unwrap_or("warning").to_owned())),
+            ..Default::default()
+        });
     }
     if let Some(free) = disk_free(dir)
         && free < DISK_LOW
     {
-        items.push(json!({"kind": "disk", "free": free}));
+        items.push(wire::HealthItem {
+            kind: wire::HealthItemKind::Disk,
+            free: Some(Some((free as i64).into())),
+            ..Default::default()
+        });
     }
-    if let Some(Value::Object(oom)) = oom {
-        let mut item = json!({"kind": "oom"});
-        for (k, v) in oom {
-            item[k] = v.clone();
-        }
-        items.push(item);
+    if let Some(at) = oom {
+        items.push(wire::HealthItem {
+            kind: wire::HealthItemKind::Oom,
+            at: Some(Some(crate::state::number(at))),
+            ..Default::default()
+        });
     }
-    let memory = json!({"total": total, "host": rss(&[std::process::id()]), "agents": rss(agents)});
-    Look { items, memory }
+    let bytes = |b: Option<u64>| Some(b.map(|b| (b as i64).into()));
+    let memory = wire::HealthMemory {
+        total: bytes(total),
+        host: bytes(rss(&[std::process::id()])),
+        agents: bytes(rss(agents)),
+    };
+    Look(wire::Health { items, memory })
 }
 
 /// The memory pids take now, in bytes (resident), all told; None if it can't be told.
-fn rss(pids: &[u32]) -> Value {
-    let pids: Vec<String> = pids
-        .iter()
-        .filter(|p| **p > 0)
-        .map(u32::to_string)
-        .collect();
+fn rss(pids: &[u32]) -> Option<u64> {
+    let pids: Vec<String> = pids.iter().filter(|p| **p > 0).map(u32::to_string).collect();
     if pids.is_empty() {
-        return json!(0);
+        return Some(0);
     }
-    match output("ps", &["-o", "rss=", "-p", &pids.join(",")]) {
-        Some(out) => json!(
-            out.split_whitespace()
-                .filter_map(|x| x.parse::<u64>().ok())
-                .sum::<u64>()
-                * 1024
-        ),
-        None => json!(0),
-    }
+    let out = output("ps", &["-o", "rss=", "-p", &pids.join(",")])?;
+    Some(out.split_whitespace().filter_map(|x| x.parse::<u64>().ok()).sum::<u64>() * 1024)
 }
 
 #[cfg(unix)]

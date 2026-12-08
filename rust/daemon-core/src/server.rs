@@ -169,7 +169,7 @@ pub(crate) struct Server {
     last_connection: Instant,
     last_ping: Instant,
     last_sessions: Vec<wire::Session>,
-    last_info: Value,
+    last_info: Option<wire::Info>,
 }
 
 impl Server {
@@ -272,37 +272,59 @@ impl Server {
             .collect()
     }
 
-    pub fn info(&self) -> Value {
+    /// What every head's told of this host (the wire's Info).
+    pub fn info(&self) -> wire::Info {
         let groups: BTreeSet<&str> = text(&self.identity["group"])
             .into_iter()
             .chain(self.sessions.values().filter_map(|s| s.meta.group.as_deref()))
             .filter(|g| !g.is_empty())
             .collect();
         let mesh = self.mesh.view(self);
-        let mut info = json!({
-            "id": self.id(), "name": self.name(), "group": self.identity["group"], "groups": groups,
-            "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
-            "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
-            "commit": self.commit, "made": self.made, "heads": self.heads(),
-            "update": crate::selfupdate::update_state(self), "restart": self.restart_state(), "providers": crate::hostsetup::providers_here(self), "mesh": mesh,
-            "notes": self.notes.seen, "edits": self.notes.edits_seen, "front": crate::hostsetup::info(self).1, "health": self.health.state(),
-            "usage_alerts": self.usage_alerts.items,
-            "telemetry": crate::hostsetup::info(self).0,
-            "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
-        });
-        info["behind"] = json!(behind(
-            &self.checkout,
-            self.commit.as_deref(),
-            mesh.newest.clone().flatten().as_deref()
-        ));
-        for head in info["heads"].as_array_mut().into_iter().flatten() {
-            head["behind"] = json!(behind(
-                &self.checkout,
-                head["commit"].as_str(),
-                mesh.newest.clone().flatten().as_deref()
-            ));
+        let newest = mesh.newest.clone().flatten();
+        let behind_by = |commit: Option<&str>| {
+            Some(behind(&self.checkout, commit, newest.as_deref()).map(|n| (n as i64).into()))
+        };
+        let heads: Vec<wire::Head> = retype("heads", self.heads()).unwrap_or_default();
+        let heads = heads
+            .into_iter()
+            .map(|h| {
+                let commit = h.commit.clone().flatten();
+                wire::Head { behind: behind_by(commit.as_deref()), ..h }
+            })
+            .collect();
+        let (telemetry, front) = crate::hostsetup::info(self);
+        wire::Info {
+            id: self.id().to_owned(),
+            name: Some(self.name().to_owned()),
+            group: self.identity["group"].as_str().map(str::to_owned),
+            groups: Some(groups.into_iter().map(str::to_owned).collect()),
+            version: Some(i64::from(constants::VERSION).into()),
+            traces: Some(true),
+            // (each model as its program lists it: any JSON it says of the model)
+            models: retype("models", self.listed_models()),
+            host: Some(self.host.clone()),
+            home: Some(home().to_string_lossy().into_owned()),
+            pid: Some(i64::from(std::process::id()).into()),
+            checkout: Some(Some(self.checkout.to_string_lossy().into_owned())),
+            init: Some(retype("init", &self.identity["init"])),
+            commit: Some(self.commit.clone()),
+            made: Some(self.made.map(Into::into)),
+            behind: behind_by(self.commit.as_deref()),
+            heads: Some(heads),
+            update: Some(retype("update", crate::selfupdate::update_state(self))),
+            restart: Some(retype("restart", self.restart_state())),
+            providers: retype("providers", crate::hostsetup::providers_here(self)),
+            mesh: Some(mesh),
+            notes: Some(self.notes.seen.clone()),
+            edits: Some(self.notes.edits_seen.clone()),
+            phone: None,
+            ops: None,
+            telemetry: retype("telemetry", telemetry),
+            front: retype("front", front),
+            health: retype("health", self.health.state()),
+            usage_alerts: retype("usage_alerts", &self.usage_alerts.items),
+            tool_names: retype("tool_names", crate::toolnames::table(&self.identity["mcp_servers"])),
         }
-        info
     }
 
     /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
@@ -449,11 +471,11 @@ impl Server {
                             id,
                             json!({"op":"sessions","server":info,"sessions":visible}),
                         );
-                    } else if info != self.last_info {
+                    } else if Some(&info) != self.last_info.as_ref() {
                         self.send(id, json!({"op":"sessions","server":info}));
                     }
                 }
-                self.last_info = info;
+                self.last_info = Some(info);
             }
             self.last_sessions = listing;
         }
@@ -577,6 +599,16 @@ pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
         out.extend(fields);
     }
     Value::Object(out)
+}
+
+/// A part of Info a module still builds as JSON, as the wire's type: None, and said in the log, if it isn't one
+/// (BaudeInternal#618: each typed where it's made).
+fn retype<T: serde::de::DeserializeOwned>(what: &str, value: impl serde::Serialize) -> Option<T> {
+    let value = serde_json::to_value(value).ok()?;
+    if value.is_null() {
+        return None;
+    }
+    serde_json::from_value(value).map_err(|e| eprintln!("baude-server: Info's {what} isn't the wire's: {e}")).ok()
 }
 
 /// The capability a connection needs for a request, before it's taken (those of a chat's are its own module's: the
@@ -1382,7 +1414,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_connection: Instant::now(),
         last_ping: Instant::now(),
         last_sessions: Vec::new(),
-        last_info: Value::Null,
+        last_info: None,
     }));
     let mut listener = crate::platform::LocalListener::bind(&options.socket)?;
     crate::agenttools::set_socket(&options.socket);

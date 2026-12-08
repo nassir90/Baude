@@ -221,6 +221,19 @@ impl Network {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
 
+    /// Seed a local chat's transcript bytes read directly from disk so switching doesn't re-stream megabytes over base64.
+    pub fn seed_transcript(&self, host: &str, session: &str, bytes: Vec<u8>) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let entry = remote.transcripts.entry(session.to_owned()).or_default();
+            let before = entry.contiguous_end();
+            entry.seed_bytes(bytes);
+            if entry.contiguous_end() > before {
+                self.shared.changed(&mut inner);
+            }
+        }
+    }
+
     /// The mesh's members, as this machine's host process has them. Empty with none, or no host process here.
     pub fn members(&self) -> Vec<Member> {
         self.read(|state| {

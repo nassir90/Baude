@@ -734,14 +734,35 @@ pub fn waiting_for(
                     row.set_tooltip_text(Some(tip));
                 }
                 match &b.bot {
-                    Some((_, _, name)) => row.add_prefix(
-                        &adw::Avatar::builder()
+                    Some((bhost, bsid, name)) => {
+                        let avatar = adw::Avatar::builder()
                             .size(20)
                             .text(name.as_str())
                             .show_initials(true)
                             .valign(gtk::Align::Center)
-                            .build(),
-                    ),
+                            .build();
+                        let stamp = shell.network.read(|app| {
+                            app.hosts
+                                .remotes
+                                .get(bhost)?
+                                .chats
+                                .iter()
+                                .find(|c| c.id == *bsid)?
+                                .bot
+                                .as_ref()?
+                                .as_ref()?
+                                .picture
+                                .as_ref()?
+                                .as_ref()
+                                .map(|p| p.to_string())
+                        });
+                        if let Some(stamp) = stamp {
+                            shell
+                                .sidebar
+                                .load_bot_picture(&shell, bhost, bsid, &stamp, &avatar);
+                        }
+                        row.add_prefix(&avatar);
+                    }
                     None => {
                         let icon = gtk::Image::from_icon_name(b.icon);
                         if b.waiting {

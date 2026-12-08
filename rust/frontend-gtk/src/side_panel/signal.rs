@@ -213,7 +213,7 @@ fn scene_popover(shell: &Rc<Shell>, name: &str) -> bool {
             .trim_start_matches(links::SCHEME)
             .trim_end_matches('#')
     );
-    let mut stack = vec![shell.chat.transcript.clone().upcast::<gtk::Widget>()];
+    let mut stack = vec![shell.chat.transcript.list.clone().upcast::<gtk::Widget>()];
     while let Some(w) = stack.pop() {
         if let Some(label) = w.downcast_ref::<gtk::Label>()
             && label.label().contains(&want)

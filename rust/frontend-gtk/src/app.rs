@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -19,7 +20,7 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
-    state::{HostItem, LinkState, SettingsFile, ViewState},
+    state::{HostItem, LinkState, SettingsFile, SidebarGrouping, ViewState},
     wire::types::{Session, SessionState},
 };
 use gtk::{gdk, gio, glib};
@@ -151,10 +152,22 @@ pub fn run() -> ExitCode {
     result.get()
 }
 
+/// Cheap fingerprint of a host's raw `Transcript` so unchanged refreshes skip parsing and locking.
+type TranscriptStamp = (u64, usize, Option<u64>, usize);
+
+/// Small LRU cache of parsed chats so switching back to a recently opened chat is instantaneous.
+type TranscriptCacheEntry = (
+    HostItem,
+    TranscriptStamp,
+    Arc<ChatHistory>,
+    Arc<Vec<Arc<ChatBlock>>>,
+);
+const TRANSCRIPT_CACHE_CAP: usize = 8;
+
 /// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 pub struct ChatPane {
     pub root: gtk::Box,
-    pub transcript: gtk::Box,
+    pub transcript: chat::TranscriptView,
     pub scroller: gtk::ScrolledWindow,
     pub input: gtk::TextView,
     pub send: gtk::Button,
@@ -164,7 +177,6 @@ pub struct ChatPane {
     pub context_bar: gtk::LevelBar,
     /// The count drawn in the bar ("24k / 200k"), chatparts.ContextMeter's.
     pub context_count: gtk::Label,
-    pub clamp: adw::Clamp,
     /// Kept at the end as what's drawn grows (opened at its end, or followed there), till it's scrolled up.
     pub stick: Rc<Cell<bool>>,
     pub dots: gtk::Label,
@@ -202,10 +214,15 @@ pub struct Shell {
     was_busy: Cell<bool>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
-    history: RefCell<(Option<HostItem>, ChatHistory)>,
-    /// The blocks drawn, and the linked text each reply was drawn from (chat::linked).
-    parts: RefCell<Vec<ChatBlock>>,
-    linked: RefCell<Vec<Option<String>>>,
+    history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
+    /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
+    parts: RefCell<Arc<Vec<Arc<ChatBlock>>>>,
+    /// Recently parsed chats kept in memory so switching back needs zero re-parsing.
+    transcript_cache: RefCell<Vec<TranscriptCacheEntry>>,
+    /// Generation counter for off-main-thread transcript parses; stale results are discarded.
+    parse_gen: Cell<u64>,
+    /// The `(item, stamp)` currently being parsed off-thread, to avoid duplicate spawns.
+    in_flight_parse: RefCell<Option<(Option<HostItem>, Option<TranscriptStamp>)>>,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
@@ -399,6 +416,7 @@ impl Shell {
             network,
             view: RefCell::new(ViewState {
                 side_panel_open: launch.panel,
+                sidebar_grouping: SidebarGrouping::from_setting(&settings.current()),
                 ..ViewState::default()
             }),
             style,
@@ -410,9 +428,11 @@ impl Shell {
             pending: Cell::new(false),
             was_busy: Cell::new(false),
             drafts: RefCell::default(),
-            history: RefCell::default(),
-            parts: RefCell::default(),
-            linked: RefCell::default(),
+            history: RefCell::new((None, Arc::new(ChatHistory::default()))),
+            parts: RefCell::new(Arc::new(Vec::new())),
+            transcript_cache: RefCell::default(),
+            parse_gen: Cell::new(0),
+            in_flight_parse: RefCell::default(),
             drawn: RefCell::default(),
             note: RefCell::default(),
             title,
@@ -537,6 +557,11 @@ impl Shell {
             while settings.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
                 shell.refresh_width();
+                let grouping = SidebarGrouping::from_setting(&shell.settings.current());
+                if shell.view.borrow().sidebar_grouping != grouping {
+                    shell.view.borrow_mut().sidebar_grouping = grouping;
+                    shell.sidebar.refresh(&shell);
+                }
             }
         });
         #[cfg(feature = "hotpatch")]
@@ -617,29 +642,9 @@ impl Shell {
             .unwrap_or(0)
     }
 
-    /// The replies whose links changed drawn again, where they are (Signal's links changed: WindowSignal's relink).
-    /// Not the whole chat drawn again: Signal says its links changed every few lookups, and a long chat took most of
-    /// a second to draw from scratch, and was scrolled to its end each time.
+    /// The visible replies whose links changed drawn again, where they are (Signal's links changed: WindowSignal's relink).
     pub fn relink(&self) {
-        let shown = self.parts.borrow();
-        let mut linked = self.linked.borrow_mut();
-        let mut child = self.chat.transcript.first_child();
-        for (part, was) in shown.iter().zip(linked.iter_mut()) {
-            let Some(widget) = child else { break };
-            child = widget.next_sibling();
-            let Some(now) = chat::linked(part) else {
-                continue;
-            };
-            if was.as_deref() == Some(now.as_str()) {
-                continue;
-            }
-            let drawn = chat::render_linked(part, Some(&now));
-            self.chat
-                .transcript
-                .insert_child_after(&drawn, widget.prev_sibling().as_ref());
-            self.chat.transcript.remove(&widget);
-            *was = Some(now);
-        }
+        self.chat.transcript.relink();
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -660,29 +665,19 @@ impl Shell {
         }
     }
 
-    /// The open chat's listing, as its host last sent it.
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
-    /// among what's drawn.
+    /// among what's loaded.
     pub fn jump_to_tool(&self, id: &str) -> bool {
         let at = self
             .parts
             .borrow()
             .iter()
-            .position(|p| matches!(p, ChatBlock::Tool(t) if t.id == id));
-        let mut child = self.chat.transcript.first_child();
-        for _ in 0..at.unwrap_or(usize::MAX).min(100_000) {
-            child = child.and_then(|c| c.next_sibling());
-        }
-        let Some(card) = child.filter(|_| at.is_some()) else {
-            return false;
-        };
-        let Some(p) = card.compute_point(&self.chat.transcript, &gtk::graphene::Point::new(0., 0.))
-        else {
+            .position(|p| matches!(p.as_ref(), ChatBlock::Tool(t) if t.id == id));
+        let Some(at) = at else {
             return false;
         };
         self.chat.stick.set(false);
-        self.chat.scroller.vadjustment().set_value(f64::from(p.y()));
-        true
+        self.chat.transcript.jump_to(at)
     }
 
     pub fn current_chat(&self) -> Option<Session> {
@@ -714,13 +709,7 @@ impl Shell {
         if !self.changed("width", full) {
             return;
         }
-        let (most, tighten) = if full {
-            (100_000, 100_000)
-        } else {
-            (px("gap.chat-max"), px("gap.chat-tighten"))
-        };
-        self.chat.clamp.set_maximum_size(most);
-        self.chat.clamp.set_tightening_threshold(tighten);
+        self.chat.transcript.set_full_width(full);
     }
 
     pub fn is_here(&self, host: &str) -> bool {
@@ -1024,75 +1013,151 @@ impl Shell {
         });
     }
 
-    fn refresh_transcript(&self, reset: bool) {
-        let item = self.view.borrow().selected_chat.clone();
-        let (transcript, key) = self.network.read(|app| {
-            let found = item
-                .as_ref()
-                .and_then(|item| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id));
-            let key = found.map(|t| {
-                (
-                    t.size,
-                    t.chunks.len(),
-                    t.chunks.values().map(|c| c.next).max(),
-                    t.live.len(),
-                )
-            });
-            let mut history = self.history.borrow_mut();
-            if history.0 != item || found.is_none() {
-                *history = (item.clone(), ChatHistory::default());
+    fn apply_parsed_transcript(
+        self: &Rc<Self>,
+        item: Option<HostItem>,
+        stamp: Option<TranscriptStamp>,
+        history: Arc<ChatHistory>,
+        blocks: Arc<Vec<Arc<ChatBlock>>>,
+        reset: bool,
+    ) {
+        if let (Some(it), Some(st)) = (&item, stamp) {
+            let mut cache = self.transcript_cache.borrow_mut();
+            cache.retain(|(k, ..)| k != it);
+            cache.push((it.clone(), st, Arc::clone(&history), Arc::clone(&blocks)));
+            if cache.len() > TRANSCRIPT_CACHE_CAP {
+                cache.remove(0);
             }
-            if let Some(found) = found {
-                history.1.update(found);
-            }
-            (found.map(|_| history.1.clone()), key)
-        });
-        if !self.changed("transcript", (&item, key)) && !reset {
-            return;
         }
-        let transcript = transcript.unwrap_or_default();
-        let mut shown = self.parts.borrow_mut();
-        let keep = if reset {
-            0
-        } else {
-            shown
-                .iter()
-                .zip(&transcript.blocks)
-                .take_while(|(a, b)| a == b)
-                .count()
-        };
         self.chat.cost.set_text(&say(
             "status_bar.cost",
             &[(
                 "cost",
-                format!("{:.4}", transcript.cost.unwrap_or(0.0)).into(),
+                format!("{:.4}", history.cost.unwrap_or(0.0)).into(),
             )],
         ));
-        if keep == shown.len() && keep == transcript.blocks.len() && !reset {
+        *self.history.borrow_mut() = (item, history);
+        *self.parts.borrow_mut() = Arc::clone(&blocks);
+        self.chat
+            .transcript
+            .sync(&blocks, reset, &self.chat.stick, &self.chat.scroller);
+        crate::side_panel::signal::window(self);
+    }
+
+    fn refresh_transcript(self: &Rc<Self>, reset: bool) {
+        let item = self.view.borrow().selected_chat.clone();
+        // Read only a lightweight stamp under the global network mutex — never parse JSONL while holding it.
+        let stamp: Option<TranscriptStamp> = self.network.read(|app| {
+            let found = item
+                .as_ref()
+                .and_then(|item| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id))?;
+            Some((
+                found.size,
+                found.chunks.len(),
+                found.chunks.values().map(|c| c.next).max(),
+                found.live.len(),
+            ))
+        });
+        if !self.changed("transcript", (&item, stamp)) && !reset {
             return;
         }
-        let adjustment = self.chat.scroller.vadjustment();
-        let follow =
-            reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
-        for _ in keep..shown.len() {
-            if let Some(last) = self.chat.transcript.last_child() {
-                self.chat.transcript.remove(&last);
-            }
+        let (Some(item_key), Some(stamp_val)) = (item.clone(), stamp) else {
+            self.parse_gen.set(self.parse_gen.get().wrapping_add(1));
+            *self.in_flight_parse.borrow_mut() = None;
+            let empty_hist = Arc::new(ChatHistory::default());
+            let empty_blocks = Arc::new(Vec::new());
+            self.apply_parsed_transcript(item, None, empty_hist, empty_blocks, reset);
+            return;
+        };
+        // Fast path: LRU hit for recently opened chat (0 ms parse time).
+        let cached = self
+            .transcript_cache
+            .borrow()
+            .iter()
+            .find(|(k, st, ..)| *k == item_key && *st == stamp_val)
+            .map(|(_, _, h, b)| (Arc::clone(h), Arc::clone(b)));
+        if let Some((hist, blocks)) = cached {
+            self.parse_gen.set(self.parse_gen.get().wrapping_add(1));
+            *self.in_flight_parse.borrow_mut() = None;
+            self.apply_parsed_transcript(Some(item_key), Some(stamp_val), hist, blocks, reset);
+            return;
         }
-        let mut linked = self.linked.borrow_mut();
-        linked.truncate(keep);
-        for part in &transcript.blocks[keep..] {
-            let text = chat::linked(part);
+        // Avoid spawning duplicate background parses for the exact same (item, stamp).
+        if !reset && *self.in_flight_parse.borrow() == Some((Some(item_key.clone()), Some(stamp_val)))
+        {
+            return;
+        }
+        // Shallow O(chunks) Arc<[u8]> snapshot — releases the network mutex in microseconds.
+        let Some(snapshot) = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&item_key.host)?
+                .transcripts
+                .get(&item_key.id)
+                .cloned()
+        }) else {
+            return;
+        };
+        let generation = self.parse_gen.get().wrapping_add(1);
+        self.parse_gen.set(generation);
+        *self.in_flight_parse.borrow_mut() = Some((Some(item_key.clone()), Some(stamp_val)));
+        // When switching to a new uncached chat, clear the old chat's rows immediately so the UI feels instant.
+        if reset && self.history.borrow().0.as_ref() != Some(&item_key) {
+            let empty_hist = Arc::new(ChatHistory::default());
+            let empty_blocks = Arc::new(Vec::new());
+            *self.history.borrow_mut() = (Some(item_key.clone()), empty_hist);
+            *self.parts.borrow_mut() = Arc::clone(&empty_blocks);
             self.chat
                 .transcript
-                .append(&chat::render_linked(part, text.as_deref()));
-            linked.push(text);
+                .sync(&empty_blocks, true, &self.chat.stick, &self.chat.scroller);
         }
-        *shown = transcript.blocks;
-        if follow {
-            self.chat.stick.set(true);
-            adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
-        }
+        let prev_history = {
+            let cur = self.history.borrow();
+            if cur.0.as_ref() == Some(&item_key) {
+                (*cur.1).clone()
+            } else {
+                ChatHistory::default()
+            }
+        };
+        let prev_blocks = if self.history.borrow().0.as_ref() == Some(&item_key) {
+            Arc::clone(&self.parts.borrow())
+        } else {
+            Arc::new(Vec::new())
+        };
+        let task = tokio::task::spawn_blocking(move || {
+            let mut history = prev_history;
+            let settled_before = history.settled();
+            let rebuilds_before = history.rebuilds;
+            history.update(&snapshot);
+            // Reuse existing Arc<ChatBlock> handles for unchanged prefix blocks so ListView skips rebinding them.
+            let reuse = if history.rebuilds == rebuilds_before {
+                settled_before.min(prev_blocks.len()).min(history.blocks.len())
+            } else {
+                0
+            };
+            let mut blocks = Vec::with_capacity(history.blocks.len());
+            for b in &prev_blocks[..reuse] {
+                blocks.push(Arc::clone(b));
+            }
+            for b in &history.blocks[reuse..] {
+                blocks.push(Arc::new(b.clone()));
+            }
+            (Arc::new(history), Arc::new(blocks))
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok((history, blocks)) = task.await else {
+                return;
+            };
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.parse_gen.get() != generation
+                || shell.view.borrow().selected_chat.as_ref() != Some(&item_key)
+            {
+                return;
+            }
+            *shell.in_flight_parse.borrow_mut() = None;
+            shell.apply_parsed_transcript(Some(item_key), Some(stamp_val), history, blocks, reset);
+        });
     }
 
     fn refresh_status(self: &Rc<Self>) {
@@ -1215,6 +1280,7 @@ impl Shell {
                 .unwrap_or(""),
         );
         self.show_main("chat");
+        self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.refresh();
         self.chat.input.grab_focus();
@@ -1286,6 +1352,7 @@ impl Shell {
                 .unwrap_or(""),
         );
         self.show_main("chat");
+        self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.redraw("sidebar");
         self.refresh();
@@ -1295,14 +1362,45 @@ impl Shell {
         let Some(client) = self.network.client(&item.host) else {
             return;
         };
+        let (have_offset, local_path) = self.network.read(|app| {
+            let Some(remote) = app.hosts.remotes.get(&item.host) else {
+                return (0, None);
+            };
+            let have = remote
+                .transcripts
+                .get(&item.id)
+                .map_or(0, |t| t.contiguous_end());
+            let local_path = (have == 0 && remote.mine())
+                .then(|| {
+                    app.session(&item)?
+                        .transcript
+                        .as_ref()?
+                        .as_ref()
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_file())
+                })
+                .flatten();
+            (have, local_path)
+        });
+        let network = self.network.clone();
+        let host = item.host.clone();
         let id = item.id.clone();
         let task = tokio::spawn(async move {
+            let mut offset = have_offset;
+            // Local host fast-path: read raw bytes directly off-thread instead of base64-streaming megabytes over socket.
+            if let Some(path) = local_path
+                && let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&path)).await
+                && !bytes.is_empty()
+            {
+                offset = bytes.len() as u64;
+                network.seed_transcript(&host, &id, bytes);
+            }
             if attach {
                 // (this window answers what the chat asks)
-                client.attach_chat(&id, true).await?;
+                client.attach_chat_from(&id, true, offset).await?;
                 ChatAsked::ask(&client, &id).await.map(Some)
             } else {
-                client.read_chat(&id).await.map(|()| None)
+                client.read_chat_from(&id, offset).await.map(|()| None)
             }
         });
         self.finish(task, move |shell, asked| {
@@ -1692,34 +1790,18 @@ fn set_send_button(send: &gtk::Button, busy: bool) {
     }
 }
 
-/// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
+/// The chat's column: its virtualised conversation ListView, its box, its status line (ChatView.build).
 fn chat_pane() -> ChatPane {
     #[allow(non_snake_case)]
     let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
-    let transcript = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_top(px("gap.chat-v"))
-        .margin_bottom(px("gap.chat-v"))
-        .margin_start(px("gap.chat-h"))
-        .margin_end(px("gap.chat-h"))
-        .css_classes(["zoomable"])
-        .build();
-    let clamp = adw::Clamp::builder()
-        .child(&transcript)
-        .maximum_size(px("gap.chat-max"))
-        .tightening_threshold(px("gap.chat-tighten"))
-        .build();
-    // (its parts at their natural heights: at the minimum a viewport gives by default, every code block shrank to a line)
-    let viewport = gtk::Viewport::builder()
-        .child(&clamp)
-        .vscroll_policy(gtk::ScrollablePolicy::Natural)
-        .build();
+    let transcript = chat::TranscriptView::new();
+    // ListView implements GtkScrollable directly — never wrap it in a Viewport or virtualisation is disabled.
     let scroller = gtk::ScrolledWindow::builder()
-        .child(&viewport)
+        .child(&transcript.list)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    transcript.attach_scroller(&scroller);
     let stick = Rc::new(Cell::new(true));
     let adjustment = scroller.vadjustment();
     adjustment.connect_upper_notify({
@@ -1732,7 +1814,7 @@ fn chat_pane() -> ChatPane {
     });
     adjustment.connect_page_size_notify({
         let stick = Rc::clone(&stick);
-        let transcript_root = transcript.clone();
+        let transcript_root = transcript.list.clone();
         move |adj| {
             if adj.page_size() > 0.0 {
                 chat::set_code_max_height(
@@ -1891,7 +1973,6 @@ fn chat_pane() -> ChatPane {
         context_bar,
         context_count,
         stick,
-        clamp,
         dots,
         tasks,
         tasks_label,

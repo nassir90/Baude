@@ -1,11 +1,13 @@
 //! Shared desktop state. Apply connection updates in the order they arrive.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
@@ -338,7 +340,7 @@ impl HostState {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Transcript {
     /// Raw JSONL byte ranges, including earlier pages loaded out of order. Ranges never overlap.
     pub chunks: BTreeMap<u64, TranscriptChunk>,
@@ -349,6 +351,32 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Highest contiguous byte offset from `0` already cached in `chunks`.
+    pub fn contiguous_end(&self) -> u64 {
+        let mut end = 0u64;
+        for chunk in self.chunks.values() {
+            if chunk.offset > end {
+                break;
+            }
+            end = end.max(chunk.next);
+        }
+        end
+    }
+
+    /// Seed raw transcript bytes read directly from local disk (`0..len`).
+    pub fn seed_bytes(&mut self, bytes: Vec<u8>) {
+        let len = bytes.len() as u64;
+        if len == 0 || self.contiguous_end() >= len {
+            return;
+        }
+        self.insert(TranscriptChunk {
+            offset: 0,
+            next: len,
+            size: len.max(self.size),
+            bytes: Arc::from(bytes),
+        });
+    }
+
     fn insert(&mut self, mut chunk: TranscriptChunk) {
         // A shorter file or conflicting bytes at the same offset invalidate the old history.
         if chunk.size < self.size
@@ -373,30 +401,33 @@ impl Transcript {
             .filter(|(_, old)| old.next > chunk.offset)
             .map(|(&offset, _)| offset)
             .collect();
-        for offset in overlaps {
-            let old = self.chunks.remove(&offset).unwrap();
-            if old.offset < chunk.offset {
-                let mut start = old.bytes[..(chunk.offset - old.offset) as usize].to_vec();
-                start.extend_from_slice(&chunk.bytes);
-                chunk.bytes = start;
-                chunk.offset = old.offset;
+        if !overlaps.is_empty() {
+            let mut merged = chunk.bytes.to_vec();
+            for offset in overlaps {
+                let old = self.chunks.remove(&offset).unwrap();
+                if old.offset < chunk.offset {
+                    let mut start = old.bytes[..(chunk.offset - old.offset) as usize].to_vec();
+                    start.extend_from_slice(&merged);
+                    merged = start;
+                    chunk.offset = old.offset;
+                }
+                if old.next > chunk.next {
+                    merged.extend_from_slice(&old.bytes[(chunk.next - old.offset) as usize..]);
+                    chunk.next = old.next;
+                }
             }
-            if old.next > chunk.next {
-                chunk
-                    .bytes
-                    .extend_from_slice(&old.bytes[(chunk.next - old.offset) as usize..]);
-                chunk.next = old.next;
-            }
+            chunk.bytes = Arc::from(merged);
         }
         self.chunks.insert(chunk.offset, chunk);
     }
 }
 
+#[derive(Clone)]
 pub struct TranscriptChunk {
     pub offset: u64,
     pub next: u64,
     pub size: u64,
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<[u8]>,
 }
 
 impl TryFrom<&TranscriptReply> for TranscriptChunk {
@@ -432,7 +463,7 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
             offset,
             next,
             size,
-            bytes,
+            bytes: Arc::from(bytes),
         })
     }
 }
@@ -588,6 +619,35 @@ pub struct HostItem {
     pub id: String,
 }
 
+/// How the sessions sidebar groups regular chats (settings.json's `sidebar_group`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarGrouping {
+    #[default]
+    Folder,
+    Created,
+    #[serde(alias = "date")]
+    Updated,
+}
+
+impl SidebarGrouping {
+    pub fn from_setting(settings: &Settings) -> Self {
+        match settings.0.get("sidebar_group").and_then(Value::as_str) {
+            Some("created") => Self::Created,
+            Some("updated" | "date") => Self::Updated,
+            _ => Self::Folder,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Created => "created",
+            Self::Updated => "updated",
+        }
+    }
+}
+
 /// One window's navigation state, independent of host connections and widget instances.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -600,6 +660,7 @@ pub struct ViewState {
     pub dismissed_inbox_open: bool,
     pub sidebar_groups: BTreeSet<String>,
     pub sidebar_hosts: BTreeSet<String>,
+    pub sidebar_grouping: SidebarGrouping,
     pub inbox_hosts: BTreeSet<String>,
     /// The Inbox's search, and the Bots its filter picked (none: every one).
     pub inbox_query: String,

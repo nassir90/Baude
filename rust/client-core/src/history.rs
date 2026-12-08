@@ -488,7 +488,7 @@ mod tests {
             offset,
             next,
             size: next,
-            bytes,
+            bytes: std::sync::Arc::from(bytes),
         }
     }
 
@@ -559,7 +559,7 @@ mod tests {
                     offset: offset as u64,
                     next: (offset + part.len()) as u64,
                     size: bytes.len() as u64,
-                    bytes: part.to_vec(),
+                    bytes: std::sync::Arc::from(part.to_vec()),
                 },
             );
         }
@@ -604,7 +604,7 @@ mod tests {
                 offset: 0,
                 next: cut as u64,
                 size: cut as u64,
-                bytes: row[..cut].to_vec(),
+                bytes: std::sync::Arc::from(row[..cut].to_vec()),
             },
         );
         let mut history = ChatHistory::read(&transcript);
@@ -616,7 +616,7 @@ mod tests {
                 offset: cut as u64,
                 next: row.len() as u64,
                 size: row.len() as u64,
-                bytes: row[cut..].to_vec(),
+                bytes: std::sync::Arc::from(row[cut..].to_vec()),
             },
         );
         history.update(&transcript);

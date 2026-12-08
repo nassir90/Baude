@@ -6,8 +6,9 @@
 //! What its agent says comes back as the chat's own does (op claude, this connection attached to it as it starts): its
 //! thread is read from that, as a chat's transcript, and drawn by the frontends' transcript drawing.
 
-use baude_wire::types::Started;
-use serde_json::{Value, json};
+use baude_wire::types::{Start, StartOp, Started};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::rows::Mark;
 use crate::{
@@ -60,13 +61,68 @@ pub struct Said {
     pub answers: usize,
 }
 
+/// Fields of a raw agent stream-json frame inspected by a side question.
+#[derive(Default, Deserialize)]
+struct LiveFrame {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    is_error: Option<bool>,
+    parent_tool_use_id: Option<String>,
+    result: Option<String>,
+    response: Option<ControlResponse>,
+}
+
+#[derive(Deserialize)]
+struct ControlResponse {
+    subtype: Option<String>,
+    request_id: Option<String>,
+    response: Option<baude_wire::types::ContextUsage>,
+}
+
+#[derive(Serialize)]
+struct SyntheticUser<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: SyntheticUserMessage<'a>,
+}
+
+#[derive(Serialize)]
+struct SyntheticUserMessage<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct SyntheticAssistant {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: SyntheticAssistantMessage,
+}
+
+#[derive(Serialize)]
+struct SyntheticAssistantMessage {
+    role: &'static str,
+    content: [SyntheticText; 1],
+}
+
+#[derive(Serialize)]
+struct SyntheticText {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+}
+
 impl SideQuestion {
-    /// What its session's said so far (live: its session's live messages, as the host relayed them).
+    /// What its session's said so far (live: raw agent stream-json frames as the host relayed them).
     pub fn said(&self, live: &[Value]) -> Said {
-        let results: Vec<(usize, &Value)> = live
+        let parsed: Vec<LiveFrame> = live
+            .iter()
+            .map(|f| serde_json::from_value(f.clone()).unwrap_or_default())
+            .collect();
+        let results: Vec<(usize, &LiveFrame)> = parsed
             .iter()
             .enumerate()
-            .filter(|(_, f)| f["type"] == "result")
+            .filter(|(_, f)| f.kind.as_deref() == Some("result"))
             .collect();
         let last_ask = self.asks.last().map(|(_, at)| *at);
         let answered = last_ask.is_none_or(|at| results.iter().any(|(i, _)| *i >= at));
@@ -78,53 +134,74 @@ impl SideQuestion {
             Some(Mark::Failed)
         } else if self.stopped && last.is_some() {
             Some(Mark::Interrupted)
-        } else if last.is_some_and(|f| f["is_error"] == true) {
+        } else if last.is_some_and(|f| f.is_error == Some(true)) {
             Some(Mark::Failed)
         } else {
             None
         };
         // (the thread: each follow-up as the chat's user turns are, then what came of it; never its echoed messages)
-        let mut thread = Vec::new();
+        // Raw agent stream-json frames for Transcript.live.
+        let mut thread: Vec<Value> = Vec::new();
         for (n, (text, at)) in self.asks.iter().enumerate() {
             let end = self.asks.get(n + 1).map_or(live.len(), |(_, next)| *next);
-            if n > 0 {
-                thread.push(json!({"type": "user", "message": {"role": "user", "content": text}}));
+            if n > 0
+                && let Ok(v) = serde_json::to_value(SyntheticUser {
+                    kind: "user",
+                    message: SyntheticUserMessage {
+                        role: "user",
+                        content: text,
+                    },
+                })
+            {
+                thread.push(v);
             }
-            let frames = &live[(*at).min(live.len())..end.min(live.len())];
+            let start = (*at).min(live.len());
+            let stop = end.min(live.len());
             let mut said = false;
-            for frame in frames {
-                if frame["type"] == "user" || frame["parent_tool_use_id"].is_string() {
+            for (raw, frame) in live[start..stop].iter().zip(&parsed[start..stop]) {
+                if frame.kind.as_deref() == Some("user") || frame.parent_tool_use_id.is_some() {
                     continue;
                 }
-                if frame["type"] == "assistant" {
+                if frame.kind.as_deref() == Some("assistant") {
                     said = true;
                 }
-                if frame["type"] == "result" && frame["is_error"] == true && !said {
-                    let why = frame["result"]
-                        .as_str()
+                if frame.kind.as_deref() == Some("result") && frame.is_error == Some(true) && !said
+                {
+                    let why = frame
+                        .result
+                        .as_deref()
                         .filter(|r| !r.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| say("side_questions.failed", &[]));
-                    thread.push(json!({"type": "assistant", "message": {"role": "assistant",
-                                       "content": [{"type": "text", "text": format!("*{why}*")}]}}));
+                    if let Ok(v) = serde_json::to_value(SyntheticAssistant {
+                        kind: "assistant",
+                        message: SyntheticAssistantMessage {
+                            role: "assistant",
+                            content: [SyntheticText {
+                                kind: "text",
+                                text: format!("*{why}*"),
+                            }],
+                        },
+                    }) {
+                        thread.push(v);
+                    }
                 }
-                thread.push(frame.clone());
+                thread.push(raw.clone());
             }
         }
-        let context = live.iter().rev().find_map(|f| {
-            let response = &f["response"];
-            (f["type"] == "control_response"
-                && response["subtype"] == "success"
+        let context = parsed.iter().rev().find_map(|f| {
+            let response = f.response.as_ref()?;
+            (f.kind.as_deref() == Some("control_response")
+                && response.subtype.as_deref() == Some("success")
                 && self
                     .usage_asks
                     .iter()
-                    .any(|id| response["request_id"].as_str() == Some(id)))
+                    .any(|id| response.request_id.as_deref() == Some(id)))
             .then(|| {
-                serde_json::from_value::<baude_wire::types::ContextUsage>(
-                    response["response"].clone(),
-                )
-                .ok()
-                .and_then(|u| crate::chat::context_count(&u))
+                response
+                    .response
+                    .as_ref()
+                    .and_then(crate::chat::context_count)
             })
             .flatten()
         });
@@ -192,17 +269,42 @@ pub async fn start(
     model: Option<&str>,
 ) -> Result<String, Error> {
     let codex = model.is_some_and(|m| m.contains("codex") || m.starts_with("gpt"));
-    let mut request = json!({"op": "start", "ephemeral": true, "prompt": "", "attach": true,
-                             "mode": if codex { "default" } else { "plan" }});
-    let fields = request.as_object_mut().unwrap();
-    if let Some(model) = model {
-        fields.insert("model".into(), json!(model));
-    }
-    match chat {
-        Some(chat) => fields.insert("fork_from".into(), json!(chat)),
-        None => fields.insert("cwd".into(), json!(cwd.unwrap_or("~"))),
+    let ask = Start {
+        op: StartOp::Value,
+        req: None,
+        trace: None,
+        prompt: Some(String::new()),
+        cwd: chat.is_none().then(|| cwd.unwrap_or("~").to_owned()),
+        model: model.map(|m| Some(m.to_owned())),
+        fast: None,
+        effort: None,
+        account: None,
+        mode: Some(Some(if codex { "default" } else { "plan" }.into())),
+        group: None,
+        title: None,
+        attach: Some(true),
+        answers: None,
+        spawned_by: None,
+        bot_of: None,
+        task_run: None,
+        system: None,
+        add_dirs: None,
+        allowed_tools: None,
+        disallowed_tools: None,
+        fork_from: chat.map(str::to_owned),
+        ask_timeout: None,
+        ask_default: None,
+        draft: None,
+        ephemeral: Some(true),
+        adopt: None,
+        env: None,
+        start_key: None,
+        app_tools: None,
+        grace: None,
+        as_meta: None,
+        r#as: None,
+        bot: None,
     };
-    let ask: baude_wire::types::Start = serde_json::from_value(request)?;
     let reply: Started = client.call(&ask).await?;
     reply
         .session
@@ -283,16 +385,21 @@ mod tests {
             id: "s".into(),
         });
         q.asks.push(("why?".into(), 0));
-        let mut live = vec![json!({"type": "user", "message": {"content": "echo"}})];
+        let frame = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let mut live = vec![frame(r#"{"type": "user", "message": {"content": "echo"}}"#)];
         assert_eq!(q.said(&live).mark, Some(Mark::Running));
-        live.push(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "because"}]}}));
-        live.push(json!({"type": "result", "is_error": false}));
+        live.push(frame(
+            r#"{"type": "assistant", "message": {"content": [{"type": "text", "text": "because"}]}}"#,
+        ));
+        live.push(frame(r#"{"type": "result", "is_error": false}"#));
         let said = q.said(&live);
         assert!(!said.busy);
         assert_eq!(said.mark, None);
         assert_eq!(said.thread.live.len(), 2);
         q.asks.push(("and?".into(), live.len()));
-        live.push(json!({"type": "result", "is_error": true, "result": "no"}));
+        live.push(frame(
+            r#"{"type": "result", "is_error": true, "result": "no"}"#,
+        ));
         let said = q.said(&live);
         assert_eq!(said.mark, Some(Mark::Failed));
         assert_eq!(said.thread.live.len(), 5);

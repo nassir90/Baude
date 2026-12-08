@@ -3,19 +3,32 @@
 //! closes), its frames (JPEG) and state as they come; what's done on the page sent to it one call after another, in
 //! the order it's done, each answered before the next goes.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use baude_wire::{
+    Integer,
+    types::{
+        BotRef, Emission, EmissionFrame, EmissionOp, EmissionReply, EmissionWatch,
+        EmissionWatchEnd, EmissionWatchOp, EmissionWatchSay, EmissionWatchSayOp, WatchSay,
+        WatchState,
+    },
+};
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::{
     runtime::Handle,
     sync::{mpsc, oneshot},
     time::{Duration, timeout},
 };
 
+use super::input::PaneCall;
 use crate::{
     connection::{Client, Connection, Endpoint, Identity},
     copy::say,
@@ -30,12 +43,18 @@ pub struct Whose {
 }
 
 impl Whose {
-    /// As a host's asked about it: {"bot": {id, name}} or {"default": true}.
-    pub fn fields(&self) -> Value {
+    /// As the wire types identify a browser: `(Some(BotRef), None)` or `(None, Some(true))`.
+    pub fn wire_target(&self) -> (Option<BotRef>, Option<bool>) {
         if self.default {
-            json!({"default": true})
+            (None, Some(true))
         } else {
-            json!({"bot": {"id": self.id, "name": self.name}})
+            (
+                Some(BotRef {
+                    id: self.id.clone(),
+                    name: Some(Some(self.name.clone())),
+                }),
+                None,
+            )
         }
     }
 }
@@ -65,13 +84,13 @@ pub enum Ended {
 #[derive(Clone, Debug)]
 pub enum Said {
     Frame(Frame),
-    State(Value),
+    State(Box<WatchState>),
     Ended(Ended),
 }
 
 /// A watch of a Bot's Emission, running till dropped. What it says goes to the channel given; ack and resize go back.
 pub struct Watch {
-    says: mpsc::UnboundedSender<Value>,
+    says: mpsc::UnboundedSender<WatchSay>,
     pub size: (u32, u32),
     _task: AbortOnDrop,
 }
@@ -102,13 +121,21 @@ impl Watch {
 
     /// The frame seq is on screen: the next may come.
     pub fn ack(&self, seq: i64) {
-        let _ = self.says.send(json!({"ack": seq}));
+        let _ = self.says.send(WatchSay {
+            ack: Some(Integer::from(seq)),
+            max_w: None,
+            max_h: None,
+        });
     }
 
     /// Frames asked for at size from now.
     pub fn resize(&mut self, size: (u32, u32)) {
         self.size = size;
-        let _ = self.says.send(json!({"max_w": size.0, "max_h": size.1}));
+        let _ = self.says.send(WatchSay {
+            ack: None,
+            max_w: Some(Integer::from(size.0 as i64)),
+            max_h: Some(Integer::from(size.1 as i64)),
+        });
     }
 }
 
@@ -119,7 +146,7 @@ async fn run<T: Clone + Send + Sync>(
     mut lazy: bool,
     tag: &T,
     out: &mpsc::UnboundedSender<(T, Said)>,
-    mut says: mpsc::UnboundedReceiver<Value>,
+    mut says: mpsc::UnboundedReceiver<WatchSay>,
 ) -> Ended {
     let mut connection = match Connection::connect(&endpoint, &Identity::default()).await {
         Ok(connection) => connection,
@@ -127,16 +154,19 @@ async fn run<T: Clone + Send + Sync>(
     };
     let client = connection.client.clone();
     let ask = |lazy: bool| {
-        let mut msg = json!({"op": "emission_watch", "max_w": size.0, "max_h": size.1});
-        if let Value::Object(fields) = whose.fields() {
-            msg.as_object_mut().unwrap().extend(fields);
+        let (bot, default) = whose.wire_target();
+        EmissionWatch {
+            op: EmissionWatchOp::Value,
+            req: None,
+            trace: None,
+            bot,
+            default,
+            max_w: Some(Integer::from(size.0 as i64)),
+            max_h: Some(Integer::from(size.1 as i64)),
+            lazy: (lazy && !whose.default).then_some(true),
         }
-        if lazy && !whose.default {
-            msg["lazy"] = json!(true);
-        }
-        msg
     };
-    let mut replies = match client.request(ask(lazy)).await {
+    let mut replies = match client.stream(&ask(lazy)).await {
         Ok(replies) => replies,
         Err(error) => return Ended::Stopped(Some(error.to_string())),
     };
@@ -144,7 +174,12 @@ async fn run<T: Clone + Send + Sync>(
         tokio::select! {
             said = says.recv() => {
                 let Some(line) = said else { return Ended::Stopped(None) };
-                let _ = client.notify(json!({"op": "emission_watch_say", "line": line})).await;
+                let _ = client.send(&EmissionWatchSay {
+                    op: EmissionWatchSayOp::Value,
+                    req: None,
+                    trace: None,
+                    line: Some(line),
+                }).await;
             }
             // (nothing unasked comes on this connection; what does is let be)
             _ = connection.updates.recv() => {}
@@ -153,13 +188,13 @@ async fn run<T: Clone + Send + Sync>(
                     Ok(msg) => msg,
                     Err(error) => return Ended::Stopped(Some(error.to_string())),
                 };
-                match msg["op"].as_str() {
-                    Some("error") => {
-                        let why = msg["error"].as_str().map(str::to_owned);
+                match msg.op.as_str() {
+                    "error" => {
+                        let why = msg.decode_error().map(|e| e.error);
                         if lazy && why.as_deref().is_some_and(|w| w.contains("lazy")) {
                             // (a host from before lazy: watched as it was)
                             lazy = false;
-                            replies = match client.request(ask(false)).await {
+                            replies = match client.stream(&ask(false)).await {
                                 Ok(replies) => replies,
                                 Err(error) => return Ended::Stopped(Some(error.to_string())),
                             };
@@ -169,32 +204,37 @@ async fn run<T: Clone + Send + Sync>(
                             why.unwrap_or_else(|| say("bot_browser.host_said_no", &[])),
                         ));
                     }
-                    Some("emission_watch_end") => {
-                        return if msg["idle"].as_bool() == Some(true) {
+                    "emission_watch_end" => {
+                        let end = msg.decode::<EmissionWatchEnd>().ok();
+                        return if end.and_then(|e| e.idle) == Some(true) {
                             Ended::Idle
                         } else {
                             Ended::Stopped(None)
                         };
                     }
-                    Some("emission_frame") => {
-                        if let Some(why) = msg["error"].as_str() {
-                            return Ended::Stopped(Some(why.to_owned()));
+                    "emission_frame" => {
+                        let Ok(ef) = msg.decode::<EmissionFrame>() else { continue };
+                        if let Some(why) = ef.error {
+                            return Ended::Stopped(Some(why));
                         }
-                        if let Some(state) = msg.get("state").filter(|s| !s.is_null()) {
-                            let _ = out.send((tag.clone(), Said::State(state.clone())));
+                        if let Some(state) = ef.state {
+                            let _ = out.send((tag.clone(), Said::State(Box::new(state))));
                             continue;
                         }
-                        let (Some(seq), Some(jpeg)) = (msg["frame"].as_i64(), msg["jpeg"].as_str()) else {
+                        let (Some(seq), Some(jpeg)) = (ef.frame.as_ref().and_then(|n| n.as_i64()), ef.jpeg) else {
                             continue;
                         };
-                        let Ok(jpeg) = STANDARD.decode(jpeg) else { continue };
-                        let view = msg["view"].as_array().and_then(|v| {
-                            Some((v.first()?.as_u64()? as u32, v.get(1)?.as_u64()? as u32))
+                        let Ok(jpeg) = STANDARD.decode(&jpeg) else { continue };
+                        let view = ef.view.flatten().and_then(|v| {
+                            Some((
+                                v.first()?.as_i64()?.max(0) as u32,
+                                v.get(1)?.as_i64()?.max(0) as u32,
+                            ))
                         });
                         let frame = Frame {
                             seq,
-                            w: msg["w"].as_u64().unwrap_or(0) as u32,
-                            h: msg["h"].as_u64().unwrap_or(0) as u32,
+                            w: ef.w.as_ref().and_then(|n| n.as_i64()).unwrap_or(0).max(0) as u32,
+                            h: ef.h.as_ref().and_then(|n| n.as_i64()).unwrap_or(0).max(0) as u32,
                             jpeg: Arc::new(jpeg),
                             view,
                         };
@@ -219,7 +259,15 @@ pub fn unreached(why: &str) -> bool {
     ) || why.starts_with("can't reach")
 }
 
-type Asked = (Client, Whose, Value, oneshot::Sender<Result<Value, String>>);
+/// Typed fields the Browser pane reads from an `EmissionReply.result`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct CallResult {
+    pub error: Option<String>,
+    pub text: Option<String>,
+    pub handled: Option<bool>,
+}
+
+type Asked = (Client, Whose, PaneCall, oneshot::Sender<Result<CallResult, String>>);
 
 /// What's done in the page, sent to the Bot's Emission one after another, in the order it's done (each answered
 /// before the next goes).
@@ -237,7 +285,7 @@ impl Asks {
         let count = Arc::clone(&pending);
         let task = runtime.spawn(async move {
             while let Some((client, whose, call, answered)) = rx.recv().await {
-                let got = call_emission(&client, &whose, call).await;
+                let got = call_emission(&client, &whose, &call).await;
                 count.fetch_sub(1, Ordering::Relaxed);
                 let _ = answered.send(got);
             }
@@ -259,8 +307,8 @@ impl Asks {
         &self,
         client: Client,
         whose: Whose,
-        call: Value,
-    ) -> oneshot::Receiver<Result<Value, String>> {
+        call: PaneCall,
+    ) -> oneshot::Receiver<Result<CallResult, String>> {
         let (tx, rx) = oneshot::channel();
         self.pending.fetch_add(1, Ordering::Relaxed);
         if self.queue.send((client, whose, call, tx)).is_err() {
@@ -271,28 +319,54 @@ impl Asks {
 }
 
 /// One call to whose Emission (the emission op): what it answered, or why not (its error, or Emission's).
-pub async fn call_emission(client: &Client, whose: &Whose, call: Value) -> Result<Value, String> {
-    let mut msg = json!({"op": "emission", "call": call});
-    if let Value::Object(fields) = whose.fields() {
-        msg.as_object_mut().unwrap().extend(fields);
-    }
-    let got = timeout(Duration::from_secs(120), async {
-        let mut replies = client.request(msg).await.map_err(|e| e.to_string())?;
-        replies.recv().await.map_err(|e| e.to_string())
-    })
+pub async fn call_emission(
+    client: &Client,
+    whose: &Whose,
+    call: &PaneCall,
+) -> Result<CallResult, String> {
+    // Wire schema `Emission.call` is an open JSON object (`BTreeMap<String, Value>`).
+    let mut call_map: BTreeMap<String, Value> = match serde_json::to_value(call) {
+        Ok(Value::Object(map)) => map.into_iter().collect(),
+        _ => BTreeMap::new(),
+    };
+    call_map.insert("from_pane".into(), Value::Bool(true));
+    let (bot, default) = whose.wire_target();
+    let msg = Emission {
+        op: EmissionOp::Value,
+        req: None,
+        trace: None,
+        bot,
+        default,
+        call: Some(call_map),
+    };
+    let got = timeout(
+        Duration::from_secs(120),
+        client.call_or_error::<Emission, EmissionReply>(&msg),
+    )
     .await
-    .map_err(|_| "the server didn't answer".to_owned())??;
-    if got["op"] == "emission" {
-        let result = got["result"].clone();
-        if let Some(why) = result["error"].as_str() {
-            return Err(why.to_owned());
+    .map_err(|_| "the server didn't answer".to_owned())?
+    .map_err(|e| e.to_string())?;
+    match got {
+        Ok(reply) => {
+            // Wire schema `EmissionReply.result` is an open JSON object (`BTreeMap<String, Value>`).
+            let raw = Value::Object(
+                reply
+                    .result
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            );
+            let parsed: CallResult = serde_json::from_value(raw).unwrap_or_default();
+            if let Some(why) = parsed.error {
+                return Err(why);
+            }
+            Ok(parsed)
         }
-        Ok(result)
-    } else {
-        Err(got["error"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| say("agent_proxy.no_answer", &[])))
+        Err(err) => Err(if err.error.is_empty() {
+            say("agent_proxy.no_answer", &[])
+        } else {
+            err.error
+        }),
     }
 }
 

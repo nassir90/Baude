@@ -30,7 +30,6 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip,
 };
-use serde_json::Value;
 
 use super::{
     super::{
@@ -77,17 +76,16 @@ fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
         let token = ask.token;
         let task = shell.runtime.spawn(async move {
             let Some(client) = client else {
-                return Err::<Value, String>("the server isn't there".into());
+                return core::GitReply::Error("the server isn't there".into());
             };
-            tokio::time::timeout(Duration::from_secs(60), async move {
-                let mut replies = client.request(request).await.map_err(|e| e.to_string())?;
-                replies.recv().await.map_err(|e| e.to_string())
-            })
-            .await
-            .map_err(|_| "the server didn't answer".to_owned())?
+            tokio::time::timeout(Duration::from_secs(60), request.send(&client))
+                .await
+                .unwrap_or_else(|_| core::GitReply::Error("the server didn't answer".into()))
         });
         cx.spawn(async move |this, cx| {
-            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            let reply = task
+                .await
+                .unwrap_or_else(|e| core::GitReply::Error(e.to_string()));
             let _ = this.update(cx, |shell, cx| {
                 let asks = shell.side.git.view.took(token, reply);
                 send(shell, asks, cx);
@@ -1471,14 +1469,17 @@ fn diff_page(
 }
 
 fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<Shell>) -> AnyElement {
-    let dep = state
-        .view
-        .page
-        .as_ref()
-        .and_then(|p| p.missing.clone())
-        .unwrap_or_default();
-    let name = dep["name"].as_str().unwrap_or("Git").to_owned();
-    let fix = dep["fix"].as_str().unwrap_or("").to_owned();
+    let dep = state.view.page.as_ref().and_then(|p| p.missing.as_ref());
+    let name = dep
+        .map(|d| d.name.as_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("Git")
+        .to_owned();
+    let fix = dep
+        .and_then(|d| d.fix.as_ref())
+        .and_then(Option::as_deref)
+        .unwrap_or("")
+        .to_owned();
     column()
         .size_full()
         .items_center()

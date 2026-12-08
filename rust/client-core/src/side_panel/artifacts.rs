@@ -5,6 +5,7 @@
 use std::sync::OnceLock;
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::copy::say;
@@ -76,25 +77,35 @@ pub struct Artifacts {
     pub list: Vec<Artifact>,
 }
 
+#[derive(Default, Deserialize)]
+struct ArtifactToolInput {
+    type_url: Option<String>,
+    file_path: Option<String>,
+    icon: Option<String>,
+    title: Option<String>,
+    description: Option<String>,
+}
+
+fn non_empty(s: Option<String>) -> Option<String> {
+    s.filter(|s| !s.is_empty())
+}
+
 impl Artifacts {
     /// One seen (newer info wins, but a known title is never lost to the generic one): its row replaced where it is,
     /// or a new one at the top.
-    pub fn add(&mut self, info: Value) {
-        let text = |key: &str| {
-            info[key]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let Some(url) = text("url") else { return };
+    pub fn add(&mut self, info: Artifact) {
+        if info.url.is_empty() {
+            return;
+        }
+        let url = info.url;
         let generic = say("references.claude_artifact", &[]);
         let new = Artifact {
             url: url.clone(),
-            title: text("title"),
-            path: text("path"),
-            icon: text("icon"),
-            version: info["version"].as_u64(),
-            description: text("description"),
+            title: non_empty(info.title),
+            path: non_empty(info.path),
+            icon: non_empty(info.icon),
+            version: info.version,
+            description: non_empty(info.description),
         };
         match self.list.iter_mut().find(|a| a.url == url) {
             Some(old) => {
@@ -132,25 +143,32 @@ impl Artifacts {
             .collect();
         for url in urls {
             if !self.list.iter().any(|a| a.url == url) {
-                self.add(serde_json::json!({"url": url, "title": say("references.claude_artifact", &[])}));
+                self.add(Artifact {
+                    url,
+                    title: Some(say("references.claude_artifact", &[])),
+                    ..Artifact::default()
+                });
             }
         }
     }
 
     /// An Artifact call and its result (artifact_from_tool): what it published, if it published anything.
+    /// `input` is the raw tool-call JSON input (arbitrary JSON per tool).
     pub fn published(&mut self, input: &Value, result: &str) {
+        let parsed: ArtifactToolInput = serde_json::from_value(input.clone()).unwrap_or_default();
         let re = format!(r"Published (\S+) at ({})", url_re().as_str());
         let caps = Regex::new(&re).ok().and_then(|re| re.captures(result));
         let url = caps.as_ref().map(|c| c[2].to_owned()).or_else(|| {
-            input["type_url"]
-                .as_str()
+            parsed
+                .type_url
+                .as_deref()
                 .and(url_re().find(result).map(|m| m.as_str().to_owned()))
         });
         let Some(url) = url else { return };
         let path = caps
             .as_ref()
             .map(|c| c[1].to_owned())
-            .or_else(|| input["file_path"].as_str().map(str::to_owned));
+            .or(parsed.file_path);
         let version = Regex::new(r"\(Version (\d+)")
             .ok()
             .and_then(|re| re.captures(result))
@@ -159,18 +177,19 @@ impl Artifacts {
             .ok()
             .and_then(|re| re.captures(result))
             .map(|c| c[1].to_owned())
-            .or_else(|| input["icon"].as_str().map(str::to_owned));
-        let title = input["title"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
+            .or(parsed.icon);
+        let title = non_empty(parsed.title)
             .or_else(|| path.as_deref().and_then(html_title))
             .or_else(|| path.as_deref().map(file_title))
             .unwrap_or_else(|| say("artifacts.untitled", &[]));
-        self.add(serde_json::json!({
-            "url": url, "title": title, "path": path, "icon": icon, "version": version,
-            "description": input["description"],
-        }));
+        self.add(Artifact {
+            url,
+            title: Some(title),
+            path,
+            icon,
+            version,
+            description: parsed.description,
+        });
     }
 }
 
@@ -221,20 +240,19 @@ fn file_title(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn newest_first_a_new_version_in_place() {
         let mut list = Artifacts::default();
         list.published(
-            &json!({"title": "Ops", "icon": "chart"}),
+            &serde_json::from_str::<Value>(r#"{"title": "Ops", "icon": "chart"}"#).unwrap(),
             "Published /tmp/a.html at https://claude.ai/artifact/AAA (Version 1, version id x) Icon: \"chart\".",
         );
         list.linked("see https://claude.ai/artifact/BBB and https://claude.ai/artifact/AAA");
         assert_eq!(list.list.len(), 2);
         assert_eq!(list.list[0].url, "https://claude.ai/artifact/BBB");
         list.published(
-            &json!({"title": "Ops"}),
+            &serde_json::from_str::<Value>(r#"{"title": "Ops"}"#).unwrap(),
             "Published /tmp/a.html at https://claude.ai/artifact/AAA (Version 2, version id y)",
         );
         assert_eq!(list.list[1].version, Some(2));

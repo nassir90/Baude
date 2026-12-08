@@ -105,7 +105,7 @@ pub fn with_chat<R>(item: &HostItem, f: impl FnOnce(&mut ChatWork) -> R) -> Opti
     CHATS.with(|chats| chats.borrow_mut().get_mut(item).map(f))
 }
 
-fn fetch_subagents(shell: &Rc<Shell>, item: HostItem, have: serde_json::Value) {
+fn fetch_subagents(shell: &Rc<Shell>, item: HostItem, have: work::SubagentsHave) {
     let Some(client) = shell.network.client(&item.host) else {
         with_chat(&item, |chat| chat.fetching = false);
         return;

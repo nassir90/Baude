@@ -4,15 +4,23 @@
 //! folded), and what the page's dialogs send (Change Task, Change Inputs, Add Trigger, Bind, the run form, Delete).
 //!
 //! A state machine both frontends drive, as client_core::docs is: what it asks of its host comes out as [`Ask`]s, each
-//! sent with Client::request and its first reply handed back to [`TasksView::took`]; [`TasksView::tick`] each second
+//! sent via [`TaskRequest::send`] and its reply handed back to [`TasksView::took`]; [`TasksView::tick`] each second
 //! reads again what's going.
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use baude_wire::types::{
+    Clock as WireClock, RunTask, RunTaskOp, Task as WireTask, TaskBind, TaskBindOp, TaskBinding,
+    TaskChoice, TaskChoices, TaskChoicesOp, TaskChoicesReply, TaskChoicesType, TaskField,
+    TaskFieldType, TaskGet, TaskGetOp, TaskLogLine, TaskLogLineKind, TaskLogLineOver,
+    TaskReply as WireTaskReply, TaskRun, TaskRunGet, TaskRunGetOp, TaskRunKind, TaskRunReply,
+    TaskRunStatus, TaskRuntime, TaskStarted, TaskStop, TaskStopOp, TaskTrigger, TaskTriggerKind,
+    TaskVariable, TaskVariableType, Tasks as WireTasks, TasksOp, TasksReply,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::copy::say;
+use crate::{connection::Client, copy::say};
 
 /// The task a script run once is kept under (baudelib.tasks.INLINE).
 pub const INLINE: &str = "inline";
@@ -31,6 +39,15 @@ pub struct Clock {
     pub offset: Option<i64>,
 }
 
+impl Clock {
+    fn from_wire(c: &WireClock) -> Self {
+        Self {
+            zone: c.zone.clone().flatten(),
+            offset: c.offset.as_ref().and_then(|n| n.as_i64()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Field {
@@ -39,11 +56,29 @@ pub struct Field {
     #[serde(rename = "type")]
     pub kind: String,
     pub choices: Option<Vec<String>>,
+    /// Schema `TaskField.default` is arbitrary JSON (string, number, bool, or null).
     pub default: Option<Value>,
     pub required: Option<bool>,
 }
 
 impl Field {
+    fn from_wire(f: &TaskField) -> Self {
+        Self {
+            name: f.name.clone(),
+            label: f.label.clone().flatten(),
+            kind: match f.r#type {
+                TaskFieldType::Text => "text",
+                TaskFieldType::Number => "number",
+                TaskFieldType::Bool => "bool",
+                TaskFieldType::Choice => "choice",
+            }
+            .into(),
+            choices: f.choices.clone().flatten(),
+            default: f.default.clone(),
+            required: f.required.flatten(),
+        }
+    }
+
     pub fn title(&self) -> &str {
         self.label
             .as_deref()
@@ -62,7 +97,64 @@ pub struct Trigger {
     pub days: Option<Vec<i64>>,
     pub repo: Option<String>,
     pub branch: Option<String>,
+    pub poll_s: Option<i64>,
+    pub fills: Option<BTreeMap<String, String>>,
     pub error: Option<String>,
+}
+
+impl Trigger {
+    fn from_wire(t: &TaskTrigger) -> Self {
+        Self {
+            id: t.id.clone(),
+            kind: match t.kind {
+                TaskTriggerKind::Schedule => "schedule",
+                TaskTriggerKind::GitPush => "git_push",
+            }
+            .into(),
+            every: t.every.as_ref().and_then(Option::as_ref).and_then(|n| n.as_i64()),
+            at: t.at.clone().flatten(),
+            days: t
+                .days
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|d| d.iter().filter_map(|n| n.as_i64()).collect()),
+            repo: t.repo.clone().flatten(),
+            branch: t.branch.clone().flatten(),
+            poll_s: t.poll_s.as_ref().and_then(Option::as_ref).and_then(|n| n.as_i64()),
+            fills: t.fills.clone().flatten(),
+            error: t.error.clone().flatten(),
+        }
+    }
+
+    /// Build a new trigger from the Add Trigger dialog (with `fills`: input name -> payload key).
+    pub fn from_new(t: &NewTrigger, fills: &BTreeMap<String, String>) -> Self {
+        match t {
+            NewTrigger::Every(m) => Self {
+                kind: "schedule".into(),
+                every: Some(*m),
+                fills: Some(fills.clone()),
+                ..Self::default()
+            },
+            NewTrigger::At { at, days } => Self {
+                kind: "schedule".into(),
+                at: Some(at.trim().to_owned()),
+                days: Some(days.clone()),
+                fills: Some(fills.clone()),
+                ..Self::default()
+            },
+            NewTrigger::Push { repo, branch } => Self {
+                kind: "git_push".into(),
+                repo: Some(repo.trim().to_owned()),
+                branch: Some(if branch.trim().is_empty() {
+                    "main".into()
+                } else {
+                    branch.trim().to_owned()
+                }),
+                fills: Some(fills.clone()),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -74,12 +166,67 @@ pub struct Variable {
     pub description: Option<String>,
 }
 
+impl Variable {
+    fn from_wire(v: &TaskVariable) -> Self {
+        Self {
+            name: v.name.clone(),
+            kind: match v.r#type {
+                TaskVariableType::Model => "model",
+                TaskVariableType::Decider => "decider",
+                TaskVariableType::Host => "host",
+                TaskVariableType::BrowserHost => "browser_host",
+                TaskVariableType::TerminalHost => "terminal_host",
+                TaskVariableType::KubeContext => "kube_context",
+                TaskVariableType::Pod => "pod",
+                TaskVariableType::Container => "container",
+                TaskVariableType::Database => "database",
+                TaskVariableType::Text => "text",
+            }
+            .into(),
+            description: v.description.clone().flatten(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Binding {
     pub value: String,
     pub label: Option<String>,
     pub effort: Option<String>,
+    pub host: Option<String>,
+    pub model: Option<String>,
+    pub context: Option<String>,
+    pub namespace: Option<String>,
+    pub container: Option<String>,
+}
+
+impl Binding {
+    fn from_wire(b: &TaskBinding) -> Self {
+        Self {
+            value: b.value.clone(),
+            label: b.label.clone().flatten(),
+            effort: b.effort.clone().flatten(),
+            host: b.host.clone().flatten(),
+            model: b.model.clone().flatten(),
+            context: b.context.clone().flatten(),
+            namespace: b.namespace.clone().flatten(),
+            container: b.container.clone().flatten(),
+        }
+    }
+
+    fn to_wire(&self) -> TaskBinding {
+        TaskBinding {
+            value: self.value.clone(),
+            label: self.label.clone().map(Some),
+            effort: self.effort.clone().map(Some),
+            host: self.host.clone().map(Some),
+            model: self.model.clone().map(Some),
+            context: self.context.clone().map(Some),
+            namespace: self.namespace.clone().map(Some),
+            container: self.container.clone().map(Some),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -99,6 +246,99 @@ pub struct Run {
     pub chats: Option<Vec<String>>,
 }
 
+impl Run {
+    fn from_wire(r: &TaskRun) -> Self {
+        Self {
+            id: r.id.clone(),
+            task: r.task.clone(),
+            name: r.name.clone().flatten(),
+            version: r.version.clone().flatten(),
+            kind: match r.kind {
+                TaskRunKind::Manual => "manual",
+                TaskRunKind::Schedule => "schedule",
+                TaskRunKind::GitPush => "git_push",
+            }
+            .into(),
+            status: match r.status {
+                TaskRunStatus::Running => "running",
+                TaskRunStatus::Asking => "asking",
+                TaskRunStatus::Done => "done",
+                TaskRunStatus::Failed => "failed",
+                TaskRunStatus::Stopped => "stopped",
+                TaskRunStatus::Skipped => "skipped",
+            }
+            .into(),
+            started: r.started.as_f64().unwrap_or(0.),
+            offset: r.offset.as_ref().and_then(Option::as_ref).and_then(|n| n.as_i64()),
+            ended: r.ended.as_ref().and_then(Option::as_ref).and_then(|n| n.as_f64()),
+            seconds: r.seconds.as_ref().and_then(Option::as_ref).and_then(|n| n.as_f64()),
+            error: r.error.clone().flatten(),
+            chats: r.chats.clone().flatten(),
+        }
+    }
+}
+
+/// One typed change to a task's settings sent via `TasksView::save`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TaskChange {
+    Name(String),
+    Paused(bool),
+    NotifyFailure(bool),
+    NotifyExit(bool),
+    Triggers(Vec<Trigger>),
+    Form(Vec<Field>),
+}
+
+#[derive(Serialize)]
+struct SetField {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    choices: Option<Vec<String>>,
+    /// Schema `TaskField.default` is arbitrary JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct SetTrigger {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    every: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    days: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    poll_s: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fills: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Serialize)]
+struct SetTask {
+    id: String,
+    name: String,
+    runtime: String,
+    form: Option<Vec<SetField>>,
+    triggers: Option<Vec<SetTrigger>>,
+    notify_failure: Option<bool>,
+    notify_exit: Option<bool>,
+    timeout_s: Option<i64>,
+    paused: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Task {
@@ -112,18 +352,53 @@ pub struct Task {
     pub warnings: Option<BTreeMap<String, String>>,
     pub notify_failure: Option<bool>,
     pub notify_exit: Option<bool>,
+    pub timeout_s: Option<i64>,
     pub paused: Option<bool>,
     pub last: Option<Run>,
-    /// The task as its host sent it (what's sent back to set it, its script left as it is).
-    #[serde(skip)]
-    pub raw: Value,
 }
 
 impl Task {
-    fn from(value: &Value) -> Option<Self> {
-        let mut task: Task = serde_json::from_value(value.clone()).ok()?;
-        task.raw = value.clone();
-        Some(task)
+    fn from_wire(t: &WireTask) -> Self {
+        Self {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            runtime: match t.runtime {
+                TaskRuntime::Python => "python",
+                TaskRuntime::Shell => "shell",
+                TaskRuntime::Bot => "bot",
+            }
+            .into(),
+            form: t
+                .form
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|v| v.iter().map(Field::from_wire).collect()),
+            triggers: t
+                .triggers
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|v| v.iter().map(Trigger::from_wire).collect()),
+            variables: t
+                .variables
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|v| v.iter().map(Variable::from_wire).collect()),
+            bindings: t.bindings.as_ref().and_then(Option::as_ref).map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), Binding::from_wire(v)))
+                    .collect()
+            }),
+            warnings: t.warnings.clone().flatten(),
+            notify_failure: t.notify_failure.flatten(),
+            notify_exit: t.notify_exit.flatten(),
+            timeout_s: t
+                .timeout_s
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|n| n.as_i64()),
+            paused: t.paused.flatten(),
+            last: t.last.as_ref().and_then(Option::as_ref).map(Run::from_wire),
+        }
     }
 
     pub fn title(&self) -> String {
@@ -173,30 +448,61 @@ impl Task {
         )
     }
 
-    /// The task as it's sent to be set again (its script left as it is: the Bot's to change), with changed
-    /// (taskspage.kept).
-    pub fn kept(&self, changed: &[(&str, Value)]) -> Value {
-        let mut out = Map::new();
-        for key in [
-            "id",
-            "name",
-            "runtime",
-            "form",
-            "triggers",
-            "notify_failure",
-            "notify_exit",
-            "timeout_s",
-            "paused",
-        ] {
-            out.insert(
-                key.into(),
-                self.raw.get(key).cloned().unwrap_or(Value::Null),
-            );
+    /// The task as it's sent to be set again (its script left as it is: the Bot's to change), with `change`
+    /// (taskspage.kept). Returns `BTreeMap<String, Value>` because wire schema `Tasks.set` is an open map.
+    pub fn kept(&self, change: TaskChange) -> BTreeMap<String, Value> {
+        let mut copy = self.clone();
+        match change {
+            TaskChange::Name(name) => copy.name = name,
+            TaskChange::Paused(paused) => copy.paused = Some(paused),
+            TaskChange::NotifyFailure(on) => copy.notify_failure = Some(on),
+            TaskChange::NotifyExit(on) => copy.notify_exit = Some(on),
+            TaskChange::Triggers(triggers) => copy.triggers = Some(triggers),
+            TaskChange::Form(form) => copy.form = Some(form),
         }
-        for (key, value) in changed {
-            out.insert((*key).into(), value.clone());
+        let payload = SetTask {
+            id: copy.id,
+            name: copy.name,
+            runtime: copy.runtime,
+            form: copy.form.map(|fields| {
+                fields
+                    .into_iter()
+                    .map(|f| SetField {
+                        name: f.name,
+                        label: f.label,
+                        kind: f.kind,
+                        choices: f.choices,
+                        default: f.default,
+                        required: f.required,
+                    })
+                    .collect()
+            }),
+            triggers: copy.triggers.map(|triggers| {
+                triggers
+                    .into_iter()
+                    .map(|t| SetTrigger {
+                        id: (!t.id.is_empty()).then_some(t.id),
+                        kind: t.kind,
+                        every: t.every,
+                        at: t.at,
+                        days: t.days,
+                        repo: t.repo,
+                        branch: t.branch,
+                        poll_s: t.poll_s,
+                        fills: t.fills,
+                    })
+                    .collect()
+            }),
+            notify_failure: copy.notify_failure,
+            notify_exit: copy.notify_exit,
+            timeout_s: copy.timeout_s,
+            paused: copy.paused,
+        };
+        // Wire schema `Tasks.set` is an open JSON object (`BTreeMap<String, Value>`).
+        match serde_json::to_value(payload) {
+            Ok(Value::Object(map)) => map.into_iter().collect(),
+            _ => BTreeMap::new(),
         }
-        Value::Object(out)
     }
 }
 
@@ -206,33 +512,72 @@ pub struct LogLine {
     pub at: f64,
     pub kind: String,
     pub text: String,
-    pub values: Option<Value>,
+    /// Schema `TaskLogLine.values` is an arbitrary form-values map.
+    pub values: Option<BTreeMap<String, Value>>,
     pub error: Option<bool>,
     pub session: Option<String>,
     pub over: Option<String>,
 }
 
+impl LogLine {
+    fn from_wire(l: &TaskLogLine) -> Self {
+        Self {
+            at: l.at.as_f64().unwrap_or(0.),
+            kind: match l.kind {
+                TaskLogLineKind::Out => "out",
+                TaskLogLineKind::Err => "err",
+                TaskLogLineKind::Say => "say",
+                TaskLogLineKind::Ask => "ask",
+                TaskLogLineKind::Answer => "answer",
+                TaskLogLineKind::Status => "status",
+                TaskLogLineKind::Agent => "agent",
+                TaskLogLineKind::Warning => "warning",
+            }
+            .into(),
+            text: l.text.clone(),
+            values: l.values.clone().flatten(),
+            error: l.error.flatten(),
+            session: l.session.clone(),
+            over: l.over.map(|o| {
+                match o {
+                    TaskLogLineOver::Finished => "finished",
+                    TaskLogLineOver::Stopped => "stopped",
+                    TaskLogLineOver::Failed => "failed",
+                }
+                .into()
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Choice {
-    pub binding: Value,
+    pub binding: Binding,
     pub detail: Option<String>,
     pub efforts: Option<Vec<String>>,
 }
 
 impl Choice {
+    fn from_wire(c: &TaskChoice) -> Self {
+        Self {
+            binding: Binding::from_wire(&c.binding),
+            detail: c.detail.clone().flatten(),
+            efforts: c.efforts.clone().flatten(),
+        }
+    }
+
     pub fn shown(&self) -> String {
         bound_label(&self.binding)
     }
 }
 
 /// What a binding's shown as: its label, else its value.
-pub fn bound_label(b: &Value) -> String {
-    b["label"]
-        .as_str()
+pub fn bound_label(b: &Binding) -> String {
+    b.label
+        .as_deref()
         .filter(|s| !s.is_empty())
-        .or_else(|| b["value"].as_str())
-        .unwrap_or("")
+        .unwrap_or(&b.value)
         .to_owned()
 }
 
@@ -429,8 +774,8 @@ pub fn payload(kind: &str) -> &'static [&'static str] {
 /// Does a choice offered for a variable have each word typed in its name, value or where it is (taskspage.matches)?
 pub fn matches(choice: &Choice, words: &[String]) -> bool {
     let hay = [
-        choice.binding["label"].as_str(),
-        choice.binding["value"].as_str(),
+        choice.binding.label.as_deref(),
+        Some(choice.binding.value.as_str()),
         choice.detail.as_deref(),
     ]
     .into_iter()
@@ -442,6 +787,7 @@ pub fn matches(choice: &Choice, words: &[String]) -> bool {
 }
 
 /// text as a number (baudelib.tasks.number_of): Ok(None) when empty; Err when it isn't a finite number in plain digits.
+/// Returns `Value` because task form inputs (`RunTask.inputs`) are schema-open JSON values.
 pub fn number_of(text: &str) -> Result<Option<Value>, ()> {
     let text = text.trim();
     if text.is_empty() {
@@ -456,9 +802,9 @@ pub fn number_of(text: &str) -> Result<Option<Value>, ()> {
         return Err(());
     }
     Ok(Some(if n.fract() == 0. && n.abs() < 9e15 {
-        json!(n as i64)
+        Value::from(n as i64)
     } else {
-        json!(n)
+        Value::from(n)
     }))
 }
 
@@ -481,23 +827,24 @@ pub fn default_text(field: &Field) -> String {
 }
 
 /// A run form's values sent with run_task (one empty left out; a number read as one).
-pub fn form_inputs(fields: &[Field], values: &[FormValue]) -> Value {
-    let mut out = Map::new();
+/// Wire schema `RunTask.inputs` maps field names to arbitrary JSON values (bool/number/string).
+pub fn form_inputs(fields: &[Field], values: &[FormValue]) -> BTreeMap<String, Value> {
+    let mut out = BTreeMap::new();
     for (f, v) in fields.iter().zip(values) {
         let value = match v {
-            FormValue::Bool(b) => Some(json!(b)),
-            FormValue::Choice(c) => Some(json!(c)),
+            FormValue::Bool(b) => Some(Value::Bool(*b)),
+            FormValue::Choice(c) => Some(Value::String(c.clone())),
             FormValue::Text(t) if f.kind == "number" => match number_of(t) {
                 Ok(n) => n,
-                Err(()) => Some(json!(t)),
+                Err(()) => Some(Value::String(t.clone())),
             },
-            FormValue::Text(t) => Some(json!(t)),
+            FormValue::Text(t) => Some(Value::String(t.clone())),
         };
         if let Some(value) = value {
             out.insert(f.name.clone(), value);
         }
     }
-    Value::Object(out)
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -550,51 +897,37 @@ pub enum NewTrigger {
     Push { repo: String, branch: String },
 }
 
-/// The trigger to add (fills: input name -> payload key).
-pub fn trigger_value(t: &NewTrigger, fills: &BTreeMap<String, String>) -> Value {
-    let mut out = match t {
-        NewTrigger::Every(m) => json!({"kind": "schedule", "every": m}),
-        NewTrigger::At { at, days } => json!({"kind": "schedule", "at": at.trim(), "days": days}),
-        NewTrigger::Push { repo, branch } => json!({"kind": "git_push", "repo": repo.trim(),
-            "branch": if branch.trim().is_empty() { "main" } else { branch.trim() }}),
-    };
-    out["fills"] = json!(fills);
-    out
-}
-
 /// The inputs as Change Inputs makes them: (name, type, choices typed comma-separated, default typed).
-pub fn form_value(rows: &[(String, String, String, String)]) -> Value {
-    Value::Array(
-        rows.iter()
-            .map(|(name, kind, choices, default)| {
-                let mut f = json!({"name": name.trim(), "type": kind});
-                if kind == "choice" {
-                    f["choices"] = json!(
-                        choices
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|c| !c.is_empty())
-                            .collect::<Vec<_>>()
-                    );
-                }
-                if !default.is_empty() {
-                    f["default"] = json!(default);
-                }
-                f
-            })
-            .collect(),
-    )
+pub fn form_fields(rows: &[(String, String, String, String)]) -> Vec<Field> {
+    rows.iter()
+        .map(|(name, kind, choices, default)| Field {
+            name: name.trim().to_owned(),
+            label: None,
+            kind: kind.clone(),
+            choices: (kind == "choice").then(|| {
+                choices
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            }),
+            // Schema `TaskField.default` is arbitrary JSON; Change Inputs edits defaults as strings.
+            default: (!default.is_empty()).then(|| Value::String(default.clone())),
+            required: None,
+        })
+        .collect()
 }
 
 /// The binding Bind saves (taskspage.bind's done): what's picked, if what's typed is still what it shows; else a
 /// choice whose label or value is what's typed; else what's typed; a model's effort beside it.
 pub fn binding_for(
     typed: &str,
-    picked: Option<&Value>,
+    picked: Option<&Binding>,
     choices: &[Choice],
     effort: Option<&str>,
     model: bool,
-) -> Value {
+) -> Option<Binding> {
     let text = typed.trim();
     let mut binding = match picked {
         Some(p) if bound_label(p) == typed => Some(p.clone()),
@@ -603,23 +936,24 @@ pub fn binding_for(
             .iter()
             .find(|c| {
                 let low = text.to_lowercase();
-                c.binding["label"]
-                    .as_str()
+                c.binding
+                    .label
+                    .as_deref()
                     .is_some_and(|l| l.to_lowercase() == low)
-                    || c.binding["value"]
-                        .as_str()
-                        .is_some_and(|v| v.to_lowercase() == low)
+                    || c.binding.value.to_lowercase() == low
             })
             .map(|c| c.binding.clone())
-            .or_else(|| Some(json!({"value": text}))),
+            .or_else(|| {
+                Some(Binding {
+                    value: text.to_owned(),
+                    ..Binding::default()
+                })
+            }),
     };
-    if model && let Some(b) = binding.as_mut().and_then(Value::as_object_mut) {
-        b.remove("effort");
-        if let Some(e) = effort {
-            b.insert("effort".into(), json!(e));
-        }
+    if model && let Some(b) = binding.as_mut() {
+        b.effort = effort.map(str::to_owned);
     }
-    binding.unwrap_or(Value::Null)
+    binding
 }
 
 // ---- a run's log ----------------------------------------------------------------------------------------------------
@@ -703,9 +1037,7 @@ pub fn log_parts(
                     _ => say("tasks.asked_bot", &[("bot", bot.as_str().into())]),
                 };
                 let text = match &x.values {
-                    Some(v) if !v.is_null() && v.as_object().is_none_or(|o| !o.is_empty()) => {
-                        serde_json::to_string(v).unwrap_or_default()
-                    }
+                    Some(v) if !v.is_empty() => serde_json::to_string(v).unwrap_or_default(),
                     _ => x.text.clone(),
                 };
                 parts.push(Part::Card { head, text });
@@ -791,10 +1123,93 @@ pub enum Shown {
     Run,
 }
 
+/// A typed wire request the Tasks page sends to a Bot's host.
+#[derive(Clone, Debug)]
+pub enum TaskRequest {
+    Tasks(WireTasks),
+    Task(TaskGet),
+    TaskRun(TaskRunGet),
+    Run(RunTask),
+    Stop(TaskStop),
+    Choices(TaskChoices),
+    Bind(TaskBind),
+}
+
+/// A typed reply returned for a `TaskRequest`.
+#[derive(Clone, Debug)]
+pub enum TaskReply {
+    Tasks(TasksReply),
+    Task(Box<WireTaskReply>),
+    TaskRun(Box<TaskRunReply>),
+    Started(Box<TaskStarted>),
+    Choices(TaskChoicesReply),
+    Error(String),
+}
+
+impl TaskRequest {
+    /// Send the request over `client`, decoding the wire reply into `TaskReply`.
+    pub async fn send(&self, client: &Client) -> TaskReply {
+        match self {
+            TaskRequest::Tasks(req) => match client.call_or_error::<_, TasksReply>(req).await {
+                Ok(Ok(reply)) => TaskReply::Tasks(reply),
+                Ok(Err(err)) => TaskReply::Error(err.error),
+                Err(e) => TaskReply::Error(e.to_string()),
+            },
+            TaskRequest::Task(req) => match client.call_or_error::<_, WireTaskReply>(req).await {
+                Ok(Ok(reply)) => TaskReply::Task(Box::new(reply)),
+                Ok(Err(err)) => TaskReply::Error(err.error),
+                Err(e) => TaskReply::Error(e.to_string()),
+            },
+            TaskRequest::TaskRun(req) => match client.call_or_error::<_, TaskRunReply>(req).await {
+                Ok(Ok(reply)) => TaskReply::TaskRun(Box::new(reply)),
+                Ok(Err(err)) => TaskReply::Error(err.error),
+                Err(e) => TaskReply::Error(e.to_string()),
+            },
+            TaskRequest::Run(req) => match client.call_or_error::<_, TaskStarted>(req).await {
+                Ok(Ok(reply)) => TaskReply::Started(Box::new(reply)),
+                Ok(Err(err)) => TaskReply::Error(err.error),
+                Err(e) => TaskReply::Error(e.to_string()),
+            },
+            TaskRequest::Stop(req) => match client.call_or_error::<_, TaskRunReply>(req).await {
+                Ok(Ok(reply)) => TaskReply::TaskRun(Box::new(reply)),
+                Ok(Err(err)) => TaskReply::Error(err.error),
+                Err(e) => TaskReply::Error(e.to_string()),
+            },
+            TaskRequest::Choices(req) => {
+                match client.call_or_error::<_, TaskChoicesReply>(req).await {
+                    Ok(Ok(reply)) => TaskReply::Choices(reply),
+                    Ok(Err(err)) => TaskReply::Error(err.error),
+                    Err(e) => TaskReply::Error(e.to_string()),
+                }
+            }
+            TaskRequest::Bind(req) => match client.call_or_error::<_, WireTaskReply>(req).await {
+                Ok(Ok(reply)) => TaskReply::Task(Box::new(reply)),
+                Ok(Err(err)) => TaskReply::Error(err.error),
+                Err(e) => TaskReply::Error(e.to_string()),
+            },
+        }
+    }
+}
+
+fn choices_type(kind: &str) -> Option<TaskChoicesType> {
+    Some(match kind {
+        "model" => TaskChoicesType::Model,
+        "decider" => TaskChoicesType::Decider,
+        "host" => TaskChoicesType::Host,
+        "browser_host" => TaskChoicesType::BrowserHost,
+        "terminal_host" => TaskChoicesType::TerminalHost,
+        "kube_context" => TaskChoicesType::KubeContext,
+        "pod" => TaskChoicesType::Pod,
+        "container" => TaskChoicesType::Container,
+        "database" => TaskChoicesType::Database,
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub host: String,
-    pub request: Value,
+    pub request: TaskRequest,
     pub token: Token,
 }
 
@@ -829,18 +1244,67 @@ pub struct TasksView {
 }
 
 impl TasksView {
-    fn ask(&self, mut request: Value, doing: &'static str) -> Option<Ask> {
+    fn ask(&self, build: impl FnOnce(String) -> TaskRequest, doing: &'static str) -> Option<Ask> {
         let (host, session) = self.target.clone()?;
-        request["session"] = json!(session);
         Some(Ask {
             host,
-            request,
+            request: build(session),
             token: Token {
                 round: self.round,
                 doing,
                 then_list: false,
             },
         })
+    }
+
+    fn ask_tasks(&self) -> Option<Ask> {
+        self.ask(
+            |session| {
+                TaskRequest::Tasks(WireTasks {
+                    op: TasksOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    set: None,
+                    delete: None,
+                })
+            },
+            "load",
+        )
+    }
+
+    fn ask_task(&self, id: &str) -> Option<Ask> {
+        let id = id.to_owned();
+        self.ask(
+            |session| {
+                TaskRequest::Task(TaskGet {
+                    op: TaskGetOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    id,
+                    script: None,
+                })
+            },
+            "load",
+        )
+    }
+
+    fn ask_run(&self, run: &str) -> Option<Ask> {
+        let run = run.to_owned();
+        self.ask(
+            |session| {
+                TaskRequest::TaskRun(TaskRunGet {
+                    op: TaskRunGetOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    run,
+                    pictures: None,
+                })
+            },
+            "load",
+        )
     }
 
     pub fn target(&self) -> Option<&(String, String)> {
@@ -869,19 +1333,16 @@ impl TasksView {
 
     /// What's shown read again: the list, and the task or run open.
     pub fn refresh(&mut self) -> Vec<Ask> {
-        let mut asks: Vec<Ask> = self
-            .ask(json!({"op": "tasks"}), "load")
-            .into_iter()
-            .collect();
+        let mut asks: Vec<Ask> = self.ask_tasks().into_iter().collect();
         if self.shown == Shown::Task
             && let Some(t) = &self.task
         {
-            asks.extend(self.ask(json!({"op": "task", "id": t.id}), "load"));
+            asks.extend(self.ask_task(&t.id));
         }
         if self.shown == Shown::Run
             && let Some(r) = &self.run
         {
-            asks.extend(self.ask(json!({"op": "task_run", "run": r.id}), "load"));
+            asks.extend(self.ask_run(&r.id));
         }
         asks
     }
@@ -901,22 +1362,20 @@ impl TasksView {
             || self.inline.iter().any(|r| going(&r.status));
         if self.shown == Shown::Run
             && let Some(r) = &self.run
-        {
-            if going(&r.status)
+            && (going(&r.status)
                 || (r.chats.as_ref().is_some_and(|c| !c.is_empty())
                     && self.ticks % 5 == 0
-                    && !all_reported(r, &self.log, now))
-            {
-                asks.extend(self.ask(json!({"op": "task_run", "run": r.id}), "load"));
-            }
+                    && !all_reported(r, &self.log, now)))
+        {
+            asks.extend(self.ask_run(&r.id));
         }
         if self.ticks % if going_any { 5 } else { 30 } == 0 {
-            asks.extend(self.ask(json!({"op": "tasks"}), "load"));
+            asks.extend(self.ask_tasks());
             if self.shown == Shown::Task
                 && going_any
                 && let Some(t) = &self.task
             {
-                asks.extend(self.ask(json!({"op": "task", "id": t.id}), "load"));
+                asks.extend(self.ask_task(&t.id));
             }
         }
         asks
@@ -927,9 +1386,7 @@ impl TasksView {
         self.task = self.tasks.iter().find(|t| t.id == id).cloned();
         self.runs.clear();
         self.shown = Shown::Task;
-        self.ask(json!({"op": "task", "id": id}), "load")
-            .into_iter()
-            .collect()
+        self.ask_task(id).into_iter().collect()
     }
 
     /// A run's page opened.
@@ -938,9 +1395,7 @@ impl TasksView {
         self.run = Some(run);
         self.log.clear();
         self.shown = Shown::Run;
-        self.ask(json!({"op": "task_run", "run": id}), "load")
-            .into_iter()
-            .collect()
+        self.ask_run(&id).into_iter().collect()
     }
 
     /// Back: from a run to its task (to the list for a script run once), from a task to the list.
@@ -957,18 +1412,54 @@ impl TasksView {
         if !task.form().is_empty() {
             return (true, Vec::new());
         }
+        let id = task.id.clone();
         (
             false,
-            self.ask(json!({"op": "run_task", "id": task.id}), "run")
-                .into_iter()
-                .collect(),
+            self.ask(
+                |session| {
+                    TaskRequest::Run(RunTask {
+                        op: RunTaskOp::Value,
+                        req: None,
+                        trace: None,
+                        session,
+                        id: Some(id),
+                        script: None,
+                        runtime: None,
+                        name: None,
+                        timeout_s: None,
+                        stop_on: None,
+                        inputs: None,
+                        waited: None,
+                    })
+                },
+                "run",
+            )
+            .into_iter()
+            .collect(),
         )
     }
 
     /// The task run with its form filled.
-    pub fn run_with(&mut self, task: &Task, inputs: Value) -> Vec<Ask> {
+    /// `inputs` holds schema-open form JSON values matching `RunTask.inputs`.
+    pub fn run_with(&mut self, task: &Task, inputs: BTreeMap<String, Value>) -> Vec<Ask> {
+        let id = task.id.clone();
         self.ask(
-            json!({"op": "run_task", "id": task.id, "inputs": inputs}),
+            |session| {
+                TaskRequest::Run(RunTask {
+                    op: RunTaskOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    id: Some(id),
+                    script: None,
+                    runtime: None,
+                    name: None,
+                    timeout_s: None,
+                    stop_on: None,
+                    inputs: Some(inputs),
+                    waited: None,
+                })
+            },
             "run",
         )
         .into_iter()
@@ -976,14 +1467,40 @@ impl TasksView {
     }
 
     /// The task set again as changed (its script left as it is).
-    pub fn save(&mut self, task: &Task, changed: &[(&str, Value)]) -> Vec<Ask> {
-        self.ask(json!({"op": "tasks", "set": task.kept(changed)}), "save")
-            .into_iter()
-            .collect()
+    pub fn save(&mut self, task: &Task, change: TaskChange) -> Vec<Ask> {
+        let set = task.kept(change);
+        self.ask(
+            |session| {
+                TaskRequest::Tasks(WireTasks {
+                    op: TasksOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    set: Some(set),
+                    delete: None,
+                })
+            },
+            "save",
+        )
+        .into_iter()
+        .collect()
     }
 
     pub fn delete(&mut self, task: &Task) -> Vec<Ask> {
-        let mut ask = self.ask(json!({"op": "tasks", "delete": task.id}), "delete");
+        let id = task.id.clone();
+        let mut ask = self.ask(
+            |session| {
+                TaskRequest::Tasks(WireTasks {
+                    op: TasksOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    set: None,
+                    delete: Some(id),
+                })
+            },
+            "delete",
+        );
         if let Some(a) = ask.as_mut() {
             a.token.then_list = true;
         }
@@ -991,74 +1508,104 @@ impl TasksView {
     }
 
     pub fn stop(&mut self, run: &Run) -> Vec<Ask> {
-        self.ask(json!({"op": "task_stop", "run": run.id}), "stop")
-            .into_iter()
-            .collect()
+        let id = run.id.clone();
+        self.ask(
+            |session| {
+                TaskRequest::Stop(TaskStop {
+                    op: TaskStopOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    run: id,
+                })
+            },
+            "stop",
+        )
+        .into_iter()
+        .collect()
     }
 
     /// The choices a variable's type has on its host (the Bind dialog's list; none for text).
     pub fn choices_for(&mut self, kind: &str) -> Vec<Ask> {
         self.choices = None;
-        if kind == "text" {
+        let Some(kind) = choices_type(kind) else {
             return Vec::new();
-        }
-        self.ask(json!({"op": "task_choices", "type": kind}), "load")
-            .into_iter()
-            .collect()
+        };
+        self.ask(
+            |session| {
+                TaskRequest::Choices(TaskChoices {
+                    op: TaskChoicesOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    r#type: kind,
+                })
+            },
+            "load",
+        )
+        .into_iter()
+        .collect()
     }
 
-    pub fn bind(&mut self, task: &Task, name: &str, binding: Value) -> Vec<Ask> {
+    pub fn bind(&mut self, task: &Task, name: &str, binding: Option<Binding>) -> Vec<Ask> {
+        let id = task.id.clone();
+        let name = name.to_owned();
+        let binding = Some(binding.map(|b| b.to_wire()));
         self.ask(
-            json!({"op": "task_bind", "id": task.id, "name": name, "binding": binding}),
+            |session| {
+                TaskRequest::Bind(TaskBind {
+                    op: TaskBindOp::Value,
+                    req: None,
+                    trace: None,
+                    session,
+                    id,
+                    name,
+                    binding,
+                })
+            },
             "save",
         )
         .into_iter()
         .collect()
     }
 
-    /// A reply (Err: its host not reached).
-    pub fn took(&mut self, token: Token, reply: Result<Value, String>) -> Vec<Ask> {
+    /// A reply (Error: its host not reached or refused/errored).
+    pub fn took(&mut self, token: Token, reply: TaskReply) -> Vec<Ask> {
         if token.round != self.round {
             return Vec::new();
         }
-        let r = match reply {
-            Ok(r) if r["op"] != "error" && r["op"] != "refused" => r,
-            Ok(r) => {
-                let why = r["error"]
-                    .as_str()
-                    .or(r["message"].as_str())
-                    .map(str::to_owned);
-                self.said = Some((say("tasks.couldnt", &[("doing", token.doing.into())]), why));
-                return Vec::new();
-            }
-            Err(why) => {
-                self.said = Some((
-                    say("tasks.couldnt", &[("doing", token.doing.into())]),
-                    Some(why),
-                ));
-                return Vec::new();
-            }
-        };
-        self.said = None;
-        if let Ok(clock) = serde_json::from_value::<Clock>(r["clock"].clone())
-            && !r["clock"].is_null()
-        {
-            self.clock = Some(clock);
+        if let TaskReply::Error(why) = reply {
+            self.said = Some((
+                say("tasks.couldnt", &[("doing", token.doing.into())]),
+                (!why.is_empty()).then_some(why),
+            ));
+            return Vec::new();
         }
+        self.said = None;
         let mut asks = Vec::new();
         if token.then_list {
             self.shown = Shown::List;
             self.task = None;
         }
-        match r["op"].as_str() {
-            Some("tasks") => {
-                self.tasks = r["tasks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Task::from)
+        match reply {
+            TaskReply::Tasks(r) => {
+                if let Some(clock) = r.clock.as_ref() {
+                    self.clock = Some(Clock::from_wire(clock));
+                }
+                self.tasks = r
+                    .tasks
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(Task::from_wire)
                     .collect();
-                self.inline = serde_json::from_value(r["inline"].clone()).unwrap_or_default();
+                self.inline = r
+                    .inline
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(Run::from_wire)
+                    .collect();
                 if let Some(t) = &self.task
                     && !self.tasks.iter().any(|x| x.id == t.id)
                 {
@@ -1066,15 +1613,30 @@ impl TasksView {
                     self.shown = Shown::List;
                 }
             }
-            Some("task") => {
-                self.task = Task::from(&r["task"]);
-                self.runs = serde_json::from_value(r["runs"].clone()).unwrap_or_default();
+            TaskReply::Task(r) => {
+                if let Some(clock) = r.clock.as_ref() {
+                    self.clock = Some(Clock::from_wire(clock));
+                }
+                self.task = r.task.as_ref().map(Task::from_wire);
+                self.runs = r
+                    .runs
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(Run::from_wire)
+                    .collect();
             }
-            Some("task_run") => {
-                self.run = serde_json::from_value(r["run"].clone()).ok();
-                self.log = serde_json::from_value(r["log"].clone()).unwrap_or_default();
-                if let Some(bot) = r["bot"].as_str() {
-                    self.bot = Some(bot.to_owned());
+            TaskReply::TaskRun(r) => {
+                self.run = Some(Run::from_wire(&r.run));
+                self.log = r
+                    .log
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(LogLine::from_wire)
+                    .collect();
+                if let Some(Some(bot)) = r.bot {
+                    self.bot = Some(bot);
                 }
                 if let Some(run) = &self.run {
                     if run.task == INLINE {
@@ -1083,27 +1645,32 @@ impl TasksView {
                     } else if !run.task.is_empty()
                         && self.task.as_ref().map(|t| t.id.as_str()) != Some(run.task.as_str())
                     {
+                        let task_id = run.task.clone();
                         self.task = None;
                         self.runs.clear();
-                        asks.extend(self.ask(json!({"op": "task", "id": run.task}), "load"));
+                        asks.extend(self.ask_task(&task_id));
                     }
                 }
             }
-            Some("task_started") => {
-                self.run = serde_json::from_value(r["run"].clone())
-                    .ok()
-                    .or(self.run.take());
-                asks.extend(self.ask(json!({"op": "tasks"}), "load"));
+            TaskReply::Started(r) => {
+                self.run = Some(Run::from_wire(&r.run));
+                asks.extend(self.ask_tasks());
                 if let Some(t) = &self.task {
-                    asks.extend(self.ask(json!({"op": "task", "id": t.id}), "load"));
+                    asks.extend(self.ask_task(&t.id));
                 }
             }
-            Some("task_choices") => {
-                let kind = r["type"].as_str().unwrap_or("").to_owned();
-                let choices = serde_json::from_value(r["choices"].clone()).unwrap_or_default();
+            TaskReply::Choices(r) => {
+                let kind = r.r#type.unwrap_or_default();
+                let choices = r
+                    .choices
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(Choice::from_wire)
+                    .collect();
                 self.choices = Some((kind, choices));
             }
-            _ => {}
+            TaskReply::Error(_) => {}
         }
         asks
     }
@@ -1115,18 +1682,18 @@ mod tests {
 
     #[test]
     fn triggers_said() {
-        let t = |v: Value| serde_json::from_value::<Trigger>(v).unwrap();
-        assert!(trigger_said(&t(json!({"kind": "schedule", "every": 120})), None).contains('2'));
+        let t = |s: &str| serde_json::from_str::<Trigger>(s).unwrap();
+        assert!(trigger_said(&t(r#"{"kind": "schedule", "every": 120}"#), None).contains('2'));
         assert!(
             !trigger_said(
-                &t(json!({"kind": "schedule", "at": "09:00", "days": [0,1,2,3,4]})),
+                &t(r#"{"kind": "schedule", "at": "09:00", "days": [0,1,2,3,4]}"#),
                 None
             )
             .is_empty()
         );
         assert!(
             trigger_said(
-                &t(json!({"kind": "git_push", "repo": "/home/a/site", "branch": "main"})),
+                &t(r#"{"kind": "git_push", "repo": "/home/a/site", "branch": "main"}"#),
                 Some("/home/a")
             )
             .contains("~/site")
@@ -1135,7 +1702,7 @@ mod tests {
 
     #[test]
     fn numbers() {
-        assert_eq!(number_of("12").unwrap(), Some(json!(12)));
+        assert_eq!(number_of("12").unwrap(), Some(Value::from(12)));
         assert_eq!(number_of(" ").unwrap(), None);
         assert!(number_of("1_000").is_err());
         assert!(number_of("nan").is_err());
@@ -1147,7 +1714,7 @@ mod tests {
         assert!(!form_valid(&[f.clone()], &[FormValue::Text("x".into())]));
         assert_eq!(
             form_inputs(&[f], &[FormValue::Text("2.5".into())]),
-            json!({"n": 2.5})
+            BTreeMap::from([("n".into(), Value::from(2.5))])
         );
     }
 
@@ -1176,14 +1743,23 @@ mod tests {
     #[test]
     fn binds() {
         let choices = vec![Choice {
-            binding: json!({"value": "sonnet", "label": "Sonnet 5.5"}),
+            binding: Binding {
+                value: "sonnet".into(),
+                label: Some("Sonnet 5.5".into()),
+                ..Default::default()
+            },
             ..Default::default()
         }];
         let b = binding_for("sonnet 5.5", None, &choices, Some("low"), true);
         assert_eq!(
             b,
-            json!({"value": "sonnet", "label": "Sonnet 5.5", "effort": "low"})
+            Some(Binding {
+                value: "sonnet".into(),
+                label: Some("Sonnet 5.5".into()),
+                effort: Some("low".into()),
+                ..Default::default()
+            })
         );
-        assert_eq!(binding_for("", None, &choices, None, false), Value::Null);
+        assert_eq!(binding_for("", None, &choices, None, false), None);
     }
 }

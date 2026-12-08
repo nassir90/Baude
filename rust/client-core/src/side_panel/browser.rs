@@ -13,12 +13,17 @@ pub mod pointer;
 pub mod watch;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value, json};
+use baude_wire::{
+    Integer,
+    types::{PointerEvent, PointerEventKind, Session, SessionState, WatchState},
+};
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::{runtime::Handle, sync::mpsc};
 
 use crate::{
@@ -26,11 +31,10 @@ use crate::{
     copy::say,
     network::Network,
     state::{HostItem, Settings},
-    wire::types::{Session, SessionState},
 };
-use input::{Button, Clicks, Key, Mods, Press, Scroll};
+use input::{Button, Clicks, Key, Mods, PaneCall, Press, Scroll};
 pub use watch::Whose;
-use watch::{Asks, Ended, Frame, Said, Watch};
+use watch::{Asks, CallResult, Ended, Frame, Said, Watch};
 
 /// The side panel's address at its narrowest: the bar, every button shown, fits the panel.
 pub const ADDRESS_PX: i32 = 74;
@@ -114,6 +118,7 @@ fn keep_read_only(id: &str, on: bool) {
     let Ok(mut settings) = Settings::load(&path) else {
         return;
     };
+    // Settings is free-form settings.json shared across pages.
     let mut held = settings
         .0
         .get(READ_ONLY_KEY)
@@ -159,16 +164,49 @@ pub struct Card {
     pub ok_disabled: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PromptId {
+    Str(String),
+    Int(i64),
+    // Fallback if a prompt id is another JSON scalar.
+    Other(Value),
+}
+
+impl PromptId {
+    fn into_string(self) -> String {
+        match self {
+            PromptId::Str(s) => s,
+            PromptId::Int(n) => n.to_string(),
+            PromptId::Other(Value::Null) => String::new(),
+            PromptId::Other(v) => v.to_string(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct PromptFields {
+    id: Option<PromptId>,
+    kind: Option<String>,
+    host: Option<String>,
+    realm: Option<String>,
+    message: Option<String>,
+    default: Option<String>,
+}
+
 impl Card {
-    pub fn of(p: &Value) -> Self {
-        let kind = p["kind"].as_str().unwrap_or("");
-        let host = p["host"]
-            .as_str()
+    /// Wire schema `WatchState.prompts` holds open JSON objects (`BTreeMap<String, Value>`).
+    pub fn of(p: &BTreeMap<String, Value>) -> Self {
+        let fields: PromptFields =
+            serde_json::from_value(Value::Object(p.iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
+                .unwrap_or_default();
+        let kind = fields.kind.as_deref().unwrap_or("");
+        let host = fields
+            .host
             .filter(|h| !h.is_empty())
-            .map(str::to_owned)
             .unwrap_or_else(|| say("browser.a_site", &[]));
         let text = match kind {
-            "sign_in" => match p["realm"].as_str().filter(|r| !r.is_empty()) {
+            "sign_in" => match fields.realm.as_deref().filter(|r| !r.is_empty()) {
                 Some(realm) => say(
                     "browser.sign_in_realm",
                     &[("host", host.into()), ("realm", realm.into())],
@@ -176,12 +214,12 @@ impl Card {
                 None => say("browser.sign_in", &[("host", host.into())]),
             },
             "files" => say("bot_browser.asks_for_files", &[]),
-            _ => p["message"].as_str().unwrap_or("").to_owned(),
+            _ => fields.message.unwrap_or_default(),
         };
         Self {
-            id: id_of(&p["id"]),
+            id: fields.id.map(PromptId::into_string).unwrap_or_default(),
             text,
-            text_field: (kind == "prompt").then(|| p["default"].as_str().unwrap_or("").to_owned()),
+            text_field: (kind == "prompt").then(|| fields.default.unwrap_or_default()),
             sign_in: kind == "sign_in",
             cancel: kind != "alert",
             ok_disabled: kind == "files",
@@ -189,11 +227,17 @@ impl Card {
     }
 }
 
-fn id_of(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
+fn empty_state() -> WatchState {
+    WatchState {
+        profile: None,
+        agent: None,
+        view: None,
+        selected: None,
+        tabs: None,
+        prompts: None,
+        downloads: None,
+        now: None,
+        pointer: None,
     }
 }
 
@@ -221,9 +265,9 @@ pub enum Event {
     Watch(u64, Said),
     Answered {
         generation: u64,
-        op: String,
+        op: &'static str,
         then: Then,
-        got: Result<Value, String>,
+        got: Result<CallResult, String>,
     },
     Timer(Timer, u64),
 }
@@ -264,7 +308,7 @@ pub struct Pane {
     /// The hosts there are (key, name), the chat's first.
     pub hosts: Vec<(String, String)>,
     pub body: Body,
-    pub state: Value,
+    pub state: WatchState,
     pub frame: Option<Frame>,
     /// The page's size, CSS pixels.
     pub view_size: Option<(f64, f64)>,
@@ -347,7 +391,7 @@ impl Pane {
                 title: say("bot_browser.no_pages", &[]),
                 text: String::new(),
             },
-            state: json!({}),
+            state: empty_state(),
             frame: None,
             view_size: None,
             said: None,
@@ -418,7 +462,7 @@ impl Pane {
         self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
         self.said = None;
         self.list_hosts();
-        self.set_state(json!({}));
+        self.set_state(empty_state());
         self.show_out();
         self.watch_if_shown();
         self.presence_check();
@@ -472,7 +516,7 @@ impl Pane {
         self.stop(false);
         self.generation += 1;
         self.remote = Some(key);
-        self.set_state(json!({}));
+        self.set_state(empty_state());
         self.watch_if_shown();
     }
 
@@ -530,8 +574,10 @@ impl Pane {
 
     /// The profile's name (a window's bar shows it greyed).
     pub fn profile(&self) -> String {
-        self.state["profile"]
-            .as_str()
+        self.state
+            .profile
+            .as_ref()
+            .and_then(Option::as_deref)
             .map(str::to_owned)
             .or_else(|| self.whose.as_ref().map(|w| w.name.clone()))
             .unwrap_or_default()
@@ -748,7 +794,7 @@ impl Pane {
                 }
                 match said {
                     Said::Frame(frame) => self.got_frame(frame),
-                    Said::State(state) if !self.scene_state => self.set_state(state),
+                    Said::State(state) if !self.scene_state => self.set_state(*state),
                     Said::State(_) => {}
                     Said::Ended(why) => self.ended(why),
                 }
@@ -763,7 +809,7 @@ impl Pane {
                 if generation != self.generation && !matches!(then, Then::Copied(_)) {
                     return false;
                 }
-                self.answered(&op, then, got);
+                self.answered(op, then, got);
                 true
             }
             Event::Timer(timer, n) => {
@@ -805,12 +851,12 @@ impl Pane {
     }
 
     /// The browser's state, as its watch says it (or a scene sets it).
-    pub fn set_state(&mut self, state: Value) {
-        self.state = if state.is_object() { state } else { json!({}) };
-        if let Some(view) = self.state["view"].as_array()
+    pub fn set_state(&mut self, state: WatchState) {
+        self.state = state;
+        if let Some(Some(view)) = &self.state.view
             && let (Some(w), Some(h)) = (
-                view.first().and_then(Value::as_f64),
-                view.get(1).and_then(Value::as_f64),
+                view.first().and_then(|n| n.as_number().as_f64()),
+                view.get(1).and_then(|n| n.as_number().as_f64()),
             )
             && w > 0.
             && h > 0.
@@ -820,10 +866,7 @@ impl Pane {
                 self.fit_page();
             }
         }
-        let log = self.state["pointer"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let log = self.state.pointer.clone().unwrap_or_default();
         self.play_pointer(&log);
         if let Some(now) = self.selected() {
             self.address = now.url;
@@ -831,18 +874,18 @@ impl Pane {
     }
 
     fn agent(&self) -> bool {
-        self.state["agent"].as_bool().unwrap_or(false)
+        self.state.agent.unwrap_or(false)
     }
 
-    fn play_pointer(&mut self, log: &[Value]) {
+    fn play_pointer(&mut self, log: &[PointerEvent]) {
         if self.watch.is_none() {
             return;
         }
-        let seq = |e: &Value| e["seq"].as_i64().unwrap_or(0);
+        let seq = |e: &PointerEvent| e.seq.as_i64().unwrap_or(0);
         let top = log.iter().map(seq).max().unwrap_or(0);
         match self.pointer_seen {
             Some(seen) if top >= seen => {
-                let mut log: Vec<&Value> = log.iter().filter(|e| seq(e) > seen).collect();
+                let mut log: Vec<&PointerEvent> = log.iter().filter(|e| seq(e) > seen).collect();
                 log.sort_by_key(|e| seq(e));
                 for ev in log {
                     self.pointer.play(ev);
@@ -855,36 +898,35 @@ impl Pane {
 
     /// Its tabs, in order, as the strip shows them.
     pub fn tabs(&self) -> Vec<Tab> {
-        self.state["tabs"]
-            .as_array()
-            .map(|tabs| {
-                tabs.iter()
-                    .map(|t| {
-                        let url = t["url"].as_str().unwrap_or("").to_owned();
-                        let title = t["title"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                if url.is_empty() {
-                                    say("browser.untitled_tab", &[])
-                                } else {
-                                    url.clone()
-                                }
-                            });
-                        Tab {
-                            id: id_of(&t["tab"]),
-                            title,
-                            url,
-                            loading: t["loading"].as_bool().unwrap_or(false),
-                            selected: t["selected"].as_bool().unwrap_or(false),
-                            acting: t["acting"].as_bool().unwrap_or(false)
-                                || (t["acted"].as_bool().unwrap_or(false) && self.acting),
-                        }
-                    })
-                    .collect()
-            })
+        self.state
+            .tabs
+            .as_deref()
             .unwrap_or_default()
+            .iter()
+            .map(|t| {
+                let url = t.url.clone().unwrap_or_default();
+                let title = t
+                    .title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        if url.is_empty() {
+                            say("browser.untitled_tab", &[])
+                        } else {
+                            url.clone()
+                        }
+                    });
+                Tab {
+                    id: t.tab.clone().unwrap_or_default(),
+                    title,
+                    url,
+                    loading: t.loading.unwrap_or(false),
+                    selected: t.selected.unwrap_or(false),
+                    acting: t.acted.unwrap_or(false) && self.acting,
+                }
+            })
+            .collect()
     }
 
     /// The tab in front.
@@ -893,8 +935,10 @@ impl Pane {
     }
 
     fn tab(&self) -> Option<String> {
-        self.state["selected"]
-            .as_str()
+        self.state
+            .selected
+            .as_ref()
+            .and_then(Option::as_deref)
             .map(str::to_owned)
             .or_else(|| self.selected().map(|t| t.id))
     }
@@ -906,10 +950,13 @@ impl Pane {
 
     /// What the pages wait on, each a card.
     pub fn cards(&self) -> Vec<Card> {
-        self.state["prompts"]
-            .as_array()
-            .map(|p| p.iter().map(Card::of).collect())
+        self.state
+            .prompts
+            .as_deref()
             .unwrap_or_default()
+            .iter()
+            .map(Card::of)
+            .collect()
     }
 
     /// Whether the bar, tabs and prompts can be used (not read-only, not on a phone).
@@ -942,7 +989,12 @@ impl Pane {
                 }
                 if let Some(at) = self.pointer_at.and_then(|p| self.to_page(p)) {
                     let tab = self.tab();
-                    self.ask(json!({"op": "hover", "tab": tab, "x": at.0, "y": at.1, "css": true}));
+                    self.ask(PaneCall::Hover {
+                        tab,
+                        x: at.0,
+                        y: at.1,
+                        css: true,
+                    });
                 }
                 false
             }
@@ -1004,11 +1056,11 @@ impl Pane {
 
     /// call to the browser (as its tools' are: real input there), after what was asked before it. Nothing while it's
     /// read-only.
-    pub fn ask(&mut self, call: Value) {
+    pub fn ask(&mut self, call: PaneCall) {
         self.ask_then(call, Then::Nothing);
     }
 
-    fn ask_then(&mut self, mut call: Value, then: Then) {
+    fn ask_then(&mut self, call: PaneCall, then: Then) {
         if self.read_only || self.phoned {
             return;
         }
@@ -1023,8 +1075,7 @@ impl Pane {
             });
             return;
         };
-        call["from_pane"] = json!(true);
-        let op = call["op"].as_str().unwrap_or("").to_owned();
+        let op = call.op();
         let answer = self.asks.put(client, whose, call);
         let (events, generation) = (self.events.clone(), self.generation);
         self.runtime.spawn(async move {
@@ -1040,7 +1091,7 @@ impl Pane {
         });
     }
 
-    fn answered(&mut self, op: &str, then: Then, got: Result<Value, String>) {
+    fn answered(&mut self, op: &str, then: Then, got: Result<CallResult, String>) {
         match &got {
             Err(why) if op != "resize" => {
                 self.said = Some(SaidLine {
@@ -1057,42 +1108,56 @@ impl Pane {
             _ => {}
         }
         if let (Then::Copied(key), Ok(r)) = (then, got) {
-            if let Some(text) = r["text"].as_str().filter(|t| !t.is_empty()) {
-                self.clipboard = Some(text.to_owned());
-            } else if key == 'c' && !input::primary_is_cmd() && r["handled"] != json!(true) {
+            if let Some(text) = r.text.filter(|t| !t.is_empty()) {
+                self.clipboard = Some(text);
+            } else if key == 'c' && !input::primary_is_cmd() && r.handled != Some(true) {
                 let tab = self.tab();
-                self.ask(json!({"op": "key", "tab": tab, "keys": "ctrl+c"}));
+                self.ask(PaneCall::Key {
+                    tab,
+                    keys: "ctrl+c".into(),
+                });
             }
         }
     }
 
     pub fn back(&mut self) {
         let tab = self.tab();
-        self.ask(json!({"op": "navigate", "url": "back", "tab": tab}));
+        self.ask(PaneCall::Navigate {
+            url: "back".into(),
+            tab,
+        });
     }
 
     pub fn forward(&mut self) {
         let tab = self.tab();
-        self.ask(json!({"op": "navigate", "url": "forward", "tab": tab}));
+        self.ask(PaneCall::Navigate {
+            url: "forward".into(),
+            tab,
+        });
     }
 
     pub fn reload(&mut self) {
         let tab = self.tab();
-        self.ask(json!({"op": "navigate", "url": "reload", "tab": tab}));
+        self.ask(PaneCall::Navigate {
+            url: "reload".into(),
+            tab,
+        });
     }
 
     pub fn new_tab(&mut self) {
-        self.ask(json!({"op": "new_tab", "url": "about:blank"}));
+        self.ask(PaneCall::NewTab {
+            url: "about:blank".into(),
+        });
     }
 
     pub fn select_tab(&mut self, id: &str) {
         if self.tab().as_deref() != Some(id) {
-            self.ask(json!({"op": "select_tab", "tab": id}));
+            self.ask(PaneCall::SelectTab { tab: id.to_owned() });
         }
     }
 
     pub fn close_tab(&mut self, id: &str) {
-        self.ask(json!({"op": "close_tab", "tab": id}));
+        self.ask(PaneCall::CloseTab { tab: id.to_owned() });
     }
 
     /// An address typed and Enter pressed: opened in the tab in front (blank: nothing). A browser not started is
@@ -1110,16 +1175,22 @@ impl Pane {
             }
         }
         let tab = self.tab();
-        self.ask(json!({"op": "navigate", "url": url, "tab": tab}));
+        self.ask(PaneCall::Navigate {
+            url: url.to_owned(),
+            tab,
+        });
     }
 
     /// A prompt answered: OK (accept) or Cancel, with what its fields have.
     pub fn answer_prompt(&mut self, id: &str, accept: bool, fields: &[(&str, String)]) {
-        let mut call = json!({"op": "answer_prompt", "id": id, "accept": accept});
-        for (k, v) in fields {
-            call[*k] = json!(v);
-        }
-        self.ask(call);
+        self.ask(PaneCall::AnswerPrompt {
+            id: id.to_owned(),
+            accept,
+            fields: fields
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .collect(),
+        });
     }
 
     /// Read-only on or off: kept for the browser; a streamed Bot's page fitted to the panel again, or its own size.
@@ -1132,7 +1203,12 @@ impl Pane {
             if on {
                 self.view_size = None;
                 self.read_only = false;
-                self.ask(json!({"op": "resize", "restore": true}));
+                self.ask(PaneCall::Resize {
+                    width: None,
+                    height: None,
+                    fit: None,
+                    restore: Some(true),
+                });
             }
         }
         self.read_only = on;
@@ -1216,7 +1292,12 @@ impl Pane {
         if self.view_size == Some((size.0 as f64, size.1 as f64)) {
             return;
         }
-        self.ask(json!({"op": "resize", "width": size.0, "height": size.1, "fit": true}));
+        self.ask(PaneCall::Resize {
+            width: Some(size.0),
+            height: Some(size.1),
+            fit: Some(true),
+            restore: None,
+        });
     }
 
     /// Where the frame's drawn in the picture: (x, y, width, height) and its CSS pixels' scale (sx, sy).
@@ -1296,10 +1377,7 @@ impl Pane {
                 self.flush_typing();
                 if c != 'v' {
                     let tab = self.tab();
-                    self.ask_then(
-                        json!({"op": "copy", "tab": tab, "cut": c == 'x'}),
-                        Then::Copied(c),
-                    );
+                    self.ask_then(PaneCall::Copy { tab, cut: c == 'x' }, Then::Copied(c));
                 }
                 // (paste: the frontend reads this machine's clipboard and calls paste)
                 true
@@ -1307,7 +1385,7 @@ impl Pane {
             Key::Press(combo) => {
                 self.flush_typing();
                 let tab = self.tab();
-                self.ask(json!({"op": "key", "tab": tab, "keys": combo}));
+                self.ask(PaneCall::Key { tab, keys: combo });
                 true
             }
         }
@@ -1317,7 +1395,10 @@ impl Pane {
     pub fn paste(&mut self, text: &str) {
         if !text.is_empty() {
             let tab = self.tab();
-            self.ask(json!({"op": "paste", "tab": tab, "text": text}));
+            self.ask(PaneCall::Paste {
+                tab,
+                text: text.to_owned(),
+            });
         }
     }
 
@@ -1326,7 +1407,11 @@ impl Pane {
         if !self.typed.is_empty() {
             let text = std::mem::take(&mut self.typed);
             let tab = self.tab();
-            self.ask(json!({"op": "type", "tab": tab, "text": text, "anywhere": true}));
+            self.ask(PaneCall::Type {
+                tab,
+                text,
+                anywhere: true,
+            });
         }
     }
 
@@ -1346,7 +1431,7 @@ impl Pane {
             return true;
         }
         if let Some(state) = ask.strip_prefix("browser-state:") {
-            if let Ok(state) = serde_json::from_str::<Value>(state) {
+            if let Ok(state) = serde_json::from_str::<WatchState>(state) {
                 self.scene_state = true;
                 self.set_state(state);
             }
@@ -1372,8 +1457,16 @@ impl Pane {
             self.scene_acting = true;
             self.acting = true;
             self.pointer.set_acting(true);
-            self.pointer
-                .play(&json!({"seq": 1, "kind": "hover", "x": 240, "y": 180}));
+            self.pointer.play(&PointerEvent {
+                seq: Integer::from(1),
+                kind: Some(PointerEventKind::Hover),
+                x: Some(serde_json::Number::from(240)),
+                y: Some(serde_json::Number::from(180)),
+                path: None,
+                count: None,
+                dx: None,
+                dy: None,
+            });
             return true;
         }
         if ask == "browser-read-only" {
@@ -1393,11 +1486,6 @@ impl Pane {
     /// Whether the glow and pointer are drawn for a scene's frame too (browser-acting).
     pub fn presence_wanted(&self) -> bool {
         (self.watch.is_some() || self.acting) && self.body == Body::Page
-    }
-
-    /// Settings each tab's state keeps between scenes (only the scene asks need it).
-    pub fn state_fields(&self) -> Map<String, Value> {
-        self.state.as_object().cloned().unwrap_or_default()
     }
 }
 
@@ -1473,17 +1561,28 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
 mod tests {
     use super::*;
 
+    fn prompt_map(s: &str) -> BTreeMap<String, Value> {
+        serde_json::from_str(s).unwrap()
+    }
+
     #[test]
     fn cards() {
-        let card = Card::of(&json!({"id": 3, "kind": "sign_in", "host": "", "realm": "r"}));
+        let card = Card::of(&prompt_map(
+            r#"{"id": 3, "kind": "sign_in", "host": "", "realm": "r"}"#,
+        ));
         assert!(card.sign_in && card.cancel && !card.ok_disabled);
         assert_eq!(card.id, "3");
-        let alert = Card::of(&json!({"id": "a", "kind": "alert", "message": "hi"}));
+        let alert = Card::of(&prompt_map(
+            r#"{"id": "a", "kind": "alert", "message": "hi"}"#,
+        ));
         assert!(!alert.cancel);
         assert_eq!(alert.text, "hi");
-        assert!(Card::of(&json!({"id": "f", "kind": "files"})).ok_disabled);
+        assert!(Card::of(&prompt_map(r#"{"id": "f", "kind": "files"}"#)).ok_disabled);
         assert_eq!(
-            Card::of(&json!({"id": "p", "kind": "prompt", "default": "x"})).text_field,
+            Card::of(&prompt_map(
+                r#"{"id": "p", "kind": "prompt", "default": "x"}"#
+            ))
+            .text_field,
             Some("x".into())
         );
     }

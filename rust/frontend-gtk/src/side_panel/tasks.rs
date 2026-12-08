@@ -14,7 +14,7 @@ use client_core::{
     desktop::{Dot, chat_title},
     side_panel::{
         memory::working,
-        tasks::{self as core, Ask, FormValue, NewTrigger, Shown, Task, TasksView},
+        tasks::{self as core, Ask, Binding, FormValue, NewTrigger, Shown, Task, TaskChange, TasksView},
     },
 };
 use gtk::{glib, pango};
@@ -325,13 +325,20 @@ impl Inner {
         for ask in asks {
             let weak = Rc::downgrade(self);
             let token = ask.token;
-            host_ask::ask(&shell.network, &ask.host, ask.request, move |reply| {
-                if let Some(inner) = weak.upgrade() {
-                    let asks = inner.view.borrow_mut().took(token, reply);
-                    inner.send(asks);
-                    inner.draw(false);
-                }
-            });
+            let request = ask.request;
+            host_ask::send(
+                &shell.network,
+                &ask.host,
+                move |client| async move { request.send(&client).await },
+                move |reply| {
+                    let reply = reply.unwrap_or_else(core::TaskReply::Error);
+                    if let Some(inner) = weak.upgrade() {
+                        let asks = inner.view.borrow_mut().took(token, reply);
+                        inner.send(asks);
+                        inner.draw(false);
+                    }
+                },
+            );
         }
     }
 
@@ -511,7 +518,7 @@ impl Inner {
                     let asks = inner
                         .view
                         .borrow_mut()
-                        .save(&task, &[("paused", json!(!sw.is_active()))]);
+                        .save(&task, TaskChange::Paused(!sw.is_active()));
                     inner.send(asks);
                 }
             });
@@ -626,14 +633,14 @@ impl Inner {
         if t.runtime != "bot" {
             let lb = listbox();
             lb.set_margin_top(2);
-            for (key, title, active) in [
+            for (notify_exit, title, active) in [
                 (
-                    "notify_failure",
+                    false,
                     say("tasks.notify_failure", &[]),
                     t.notify_failure.unwrap_or(true),
                 ),
                 (
-                    "notify_exit",
+                    true,
                     say("tasks.notify_exit", &[]),
                     t.notify_exit.unwrap_or(false),
                 ),
@@ -646,10 +653,12 @@ impl Inner {
                 let (weak, task) = (Rc::downgrade(self), t.clone());
                 row.connect_active_notify(move |r| {
                     if let Some(inner) = weak.upgrade() {
-                        let asks = inner
-                            .view
-                            .borrow_mut()
-                            .save(&task, &[(key, json!(r.is_active()))]);
+                        let change = if notify_exit {
+                            TaskChange::NotifyExit(r.is_active())
+                        } else {
+                            TaskChange::NotifyFailure(r.is_active())
+                        };
+                        let asks = inner.view.borrow_mut().save(&task, change);
                         inner.send(asks);
                     }
                 });
@@ -697,17 +706,16 @@ impl Inner {
                 let (weak, task, id) = (Rc::downgrade(self), t.clone(), tr.id.clone());
                 remove.connect_clicked(move |_| {
                     if let Some(inner) = weak.upgrade() {
-                        let left: Vec<Value> = task.raw["triggers"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|x| x["id"].as_str() != Some(id.as_str()))
+                        let left: Vec<core::Trigger> = task
+                            .triggers()
+                            .iter()
+                            .filter(|x| x.id != id)
                             .cloned()
                             .collect();
                         let asks = inner
                             .view
                             .borrow_mut()
-                            .save(&task, &[("triggers", json!(left))]);
+                            .save(&task, TaskChange::Triggers(left));
                         inner.send(asks);
                     }
                 });
@@ -1077,7 +1085,7 @@ impl Inner {
                 let asks = inner
                     .view
                     .borrow_mut()
-                    .save(&task, &[("name", json!(name.text().as_str()))]);
+                    .save(&task, TaskChange::Name(name.text().to_string()));
                 inner.send(asks);
             }
         });
@@ -1439,12 +1447,12 @@ impl Inner {
                 .filter(|(_, dd, _)| dd.selected() > 0)
                 .map(|(n, dd, keys)| (n.clone(), keys[dd.selected() as usize - 1].to_owned()))
                 .collect();
-            let mut all: Vec<Value> = task.raw["triggers"].as_array().cloned().unwrap_or_default();
-            all.push(core::trigger_value(&new, &map));
+            let mut all: Vec<core::Trigger> = task.triggers().to_vec();
+            all.push(core::Trigger::from_new(&new, &map));
             let asks = inner
                 .view
                 .borrow_mut()
-                .save(&task, &[("triggers", json!(all))]);
+                .save(&task, TaskChange::Triggers(all));
             inner.send(asks);
         });
     }
@@ -1545,7 +1553,7 @@ impl Inner {
             let asks = inner
                 .view
                 .borrow_mut()
-                .save(&task, &[("form", core::form_value(&given))]);
+                .save(&task, TaskChange::Form(core::form_fields(&given)));
             inner.send(asks);
         });
     }
@@ -1554,7 +1562,6 @@ impl Inner {
     /// picked from the list under what's typed, or to whatever's typed; a model's effort beside it. Clear unbinds it.
     fn bind(self: &Rc<Self>, t: &Task, var: &core::Variable) {
         let bound = t.binding(&var.name).cloned();
-        let bound_value = t.raw["bindings"][&var.name].clone();
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let entry = gtk::Entry::builder()
             .placeholder_text(core::variable_type(&var.kind))
@@ -1595,18 +1602,13 @@ impl Inner {
         let effort = gtk::DropDown::from_strings(&[&say("meta_settings.effort_default", &[])]);
         effort_row.append(&effort);
         column.append(&effort_row);
-        let picked: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(
-            (!bound_value.is_null()).then_some(bound_value.clone()),
-        ));
+        let picked: Rc<RefCell<Option<Binding>>> = Rc::new(RefCell::new(bound.clone()));
         let efforts: Rc<RefCell<Vec<String>>> = Rc::default();
         let set_efforts = {
             let (efforts, effort, picked) = (efforts.clone(), effort.clone(), picked.clone());
             Rc::new(move |levels: Vec<String>| {
                 let mut levels = levels;
-                let have = picked
-                    .borrow()
-                    .as_ref()
-                    .and_then(|p| p["effort"].as_str().map(str::to_owned));
+                let have = picked.borrow().as_ref().and_then(|p| p.effort.clone());
                 if let Some(h) = &have
                     && !levels.contains(h)
                 {
@@ -1672,7 +1674,7 @@ impl Inner {
                         .build();
                     if picked_now
                         .as_ref()
-                        .is_some_and(|p| p["value"] == c.binding["value"])
+                        .is_some_and(|p| p.value == c.binding.value)
                     {
                         row.add_suffix(&gtk::Image::from_icon_name("object-select-symbolic"));
                     }
@@ -1718,25 +1720,31 @@ impl Inner {
         // (the choices, once they're in: the list filled, the bound one's efforts offered)
         for ask in asks {
             let Some(shell) = self.shell() else { break };
-            let (weak, token, f3, set_efforts, bound_value) = (
+            let (weak, token, request, f3, set_efforts, bound_match) = (
                 Rc::downgrade(self),
                 ask.token,
+                ask.request,
                 f.clone(),
                 set_efforts.clone(),
-                bound_value.clone(),
+                bound.clone(),
             );
-            host_ask::ask(&shell.network, &ask.host, ask.request, move |reply| {
-                if let Some(inner) = weak.upgrade() {
-                    inner.view.borrow_mut().took(token, reply);
-                    let hit = inner.view.borrow().choices.as_ref().and_then(|(_, c)| {
-                        c.iter()
-                            .find(|c| c.binding["value"] == bound_value["value"])
-                            .cloned()
-                    });
-                    set_efforts(hit.and_then(|h| h.efforts).unwrap_or_default());
-                    f3();
-                }
-            });
+            host_ask::send(
+                &shell.network,
+                &ask.host,
+                move |client| async move { request.send(&client).await },
+                move |reply| {
+                    let reply = reply.unwrap_or_else(core::TaskReply::Error);
+                    if let Some(inner) = weak.upgrade() {
+                        inner.view.borrow_mut().took(token, reply);
+                        let hit = inner.view.borrow().choices.as_ref().and_then(|(_, c)| {
+                            let wanted = bound_match.as_ref()?.value.as_str();
+                            c.iter().find(|c| c.binding.value == wanted).cloned()
+                        });
+                        set_efforts(hit.and_then(|h| h.efforts).unwrap_or_default());
+                        f3();
+                    }
+                },
+            );
         }
         let mut responses = vec![("cancel", say("common.cancel", &[]), false)];
         if bound.is_some() {
@@ -1765,7 +1773,7 @@ impl Inner {
             Rc::new(move |r: &str| {
                 let Some(inner) = weak.upgrade() else { return };
                 let binding = if r == "clear" {
-                    Value::Null
+                    None
                 } else {
                     let choices = inner
                         .view

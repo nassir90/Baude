@@ -4,9 +4,10 @@
 //! frontends draw what look() says; the shapes (arrow_at, hint_at, chevrons) and the glow's pixels (glow_frame) are
 //! worked out here.
 
-use std::{sync::OnceLock, time::Instant};
+use std::{collections::BTreeMap, sync::OnceLock, time::Instant};
 
-use serde_json::Value;
+use baude_wire::types::{PointerEvent, PointerEventKind};
+use serde::Deserialize;
 
 /// schema/tokens' pointer group, read once.
 pub struct Tokens {
@@ -31,35 +32,102 @@ pub struct Tokens {
     pub hint_halo: f64,
 }
 
+#[derive(Default, Deserialize)]
+struct TokensDoc {
+    #[serde(default)]
+    pointer: PointerGroup,
+}
+
+#[derive(Default, Deserialize)]
+struct PointerGroup {
+    #[serde(rename = "glide-shortest")]
+    glide_shortest: Option<TokenNum>,
+    #[serde(rename = "glide-longest")]
+    glide_longest: Option<TokenNum>,
+    press: Option<TokenNum>,
+    ring: Option<TokenNum>,
+    hint: Option<TokenNum>,
+    idle: Option<TokenNum>,
+    fade: Option<TokenNum>,
+    appear: Option<TokenNum>,
+    #[serde(rename = "glow-in")]
+    glow_in: Option<TokenNum>,
+    #[serde(rename = "glow-out")]
+    glow_out: Option<TokenNum>,
+    #[serde(rename = "glow-hold")]
+    glow_hold: Option<TokenNum>,
+    behind: Option<TokenNum>,
+    #[serde(rename = "glow-reach")]
+    glow_reach: Option<TokenNum>,
+    #[serde(rename = "glow-strength")]
+    glow_strength: Option<TokenNum>,
+    #[serde(default)]
+    arrow: BTreeMap<String, TokenPoint>,
+    #[serde(rename = "arrow-shadow")]
+    arrow_shadow: Option<TokenPoint>,
+    #[serde(rename = "arrow-edge")]
+    arrow_edge: Option<TokenNum>,
+    #[serde(rename = "ring-edge")]
+    ring_edge: Option<TokenNum>,
+    #[serde(rename = "hint-edge")]
+    hint_edge: Option<TokenNum>,
+    #[serde(rename = "hint-halo")]
+    hint_halo: Option<TokenNum>,
+}
+
+#[derive(Deserialize)]
+struct TokenNum {
+    #[serde(rename = "$value")]
+    value: TokenValue,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TokenValue {
+    Number(f64),
+    Unit { value: f64 },
+}
+
+impl TokenNum {
+    fn as_f64(&self) -> f64 {
+        match self.value {
+            TokenValue::Number(v) | TokenValue::Unit { value: v } => v,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct TokenPoint {
+    x: Option<TokenNum>,
+    y: Option<TokenNum>,
+}
+
+impl TokenPoint {
+    fn as_pair(&self, fallback: (f64, f64)) -> (f64, f64) {
+        (
+            self.x.as_ref().map_or(fallback.0, TokenNum::as_f64),
+            self.y.as_ref().map_or(fallback.1, TokenNum::as_f64),
+        )
+    }
+}
+
 pub fn tokens() -> &'static Tokens {
     static TOKENS: OnceLock<Tokens> = OnceLock::new();
     TOKENS.get_or_init(|| {
-        let doc: Value = baude_wire::tokens::DOCUMENTS
+        let doc: TokensDoc = baude_wire::tokens::DOCUMENTS
             .iter()
             .find(|(name, _)| *name == "base.tokens.json")
             .and_then(|(_, text)| serde_json::from_str(text).ok())
             .unwrap_or_default();
-        let group = &doc["pointer"];
-        let value = |v: &Value| match &v["$value"] {
-            Value::Number(n) => n.as_f64(),
-            other => other["value"].as_f64(),
+        let group = &doc.pointer;
+        let n = |slot: &Option<TokenNum>, fallback: f64| {
+            slot.as_ref().map_or(fallback, TokenNum::as_f64)
         };
-        let n = |key: &str, fallback: f64| value(&group[key]).unwrap_or(fallback);
-        let point = |v: &Value, fallback: (f64, f64)| {
-            (
-                value(&v["x"]).unwrap_or(fallback.0),
-                value(&v["y"]).unwrap_or(fallback.1),
-            )
-        };
-        let mut arrow: Vec<(u32, (f64, f64))> = group["arrow"]
-            .as_object()
-            .map(|points| {
-                points
-                    .iter()
-                    .filter_map(|(k, v)| Some((k.parse().ok()?, point(v, (0., 0.)))))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut arrow: Vec<(u32, (f64, f64))> = group
+            .arrow
+            .iter()
+            .filter_map(|(k, v)| Some((k.parse().ok()?, v.as_pair((0., 0.)))))
+            .collect();
         arrow.sort_by_key(|(k, _)| *k);
         let mut arrow: Vec<(f64, f64)> = arrow.into_iter().map(|(_, p)| p).collect();
         if arrow.len() < 3 {
@@ -74,25 +142,31 @@ pub fn tokens() -> &'static Tokens {
             ];
         }
         Tokens {
-            glide: (n("glide-shortest", 0.16), n("glide-longest", 0.65)),
-            press: n("press", 0.14),
-            ring: n("ring", 0.5),
-            hint: n("hint", 0.6),
-            idle: n("idle", 6.),
-            fade: n("fade", 0.35),
-            appear: n("appear", 0.15),
-            glow_in: n("glow-in", 0.35),
-            glow_out: n("glow-out", 0.8),
-            glow_hold: n("glow-hold", 0.5),
-            behind: n("behind", 6.) as usize,
-            glow_reach: n("glow-reach", 40.),
-            glow_strength: n("glow-strength", 0.72),
+            glide: (
+                n(&group.glide_shortest, 0.16),
+                n(&group.glide_longest, 0.65),
+            ),
+            press: n(&group.press, 0.14),
+            ring: n(&group.ring, 0.5),
+            hint: n(&group.hint, 0.6),
+            idle: n(&group.idle, 6.),
+            fade: n(&group.fade, 0.35),
+            appear: n(&group.appear, 0.15),
+            glow_in: n(&group.glow_in, 0.35),
+            glow_out: n(&group.glow_out, 0.8),
+            glow_hold: n(&group.glow_hold, 0.5),
+            behind: n(&group.behind, 6.) as usize,
+            glow_reach: n(&group.glow_reach, 40.),
+            glow_strength: n(&group.glow_strength, 0.72),
             arrow,
-            arrow_shadow: point(&group["arrow-shadow"], (0.6, 1.6)),
-            arrow_edge: n("arrow-edge", 1.6),
-            ring_edge: n("ring-edge", 2.5),
-            hint_edge: n("hint-edge", 2.8),
-            hint_halo: n("hint-halo", 5.),
+            arrow_shadow: group
+                .arrow_shadow
+                .as_ref()
+                .map_or((0.6, 1.6), |p| p.as_pair((0.6, 1.6))),
+            arrow_edge: n(&group.arrow_edge, 1.6),
+            ring_edge: n(&group.ring_edge, 2.5),
+            hint_edge: n(&group.hint_edge, 2.8),
+            hint_halo: n(&group.hint_halo, 5.),
         }
     })
 }
@@ -186,25 +260,25 @@ impl BotPointer {
         self.born.elapsed().as_secs_f64()
     }
 
-    /// ev (a PointerEvent: {seq, kind, x, y, path?, count?, dx?, dy?}) played here, after what's waiting.
-    pub fn play(&mut self, ev: &Value) {
+    /// ev (a wire PointerEvent) played here, after what's waiting.
+    pub fn play(&mut self, ev: &PointerEvent) {
         let now = self.now();
         self.play_at(ev, now);
     }
 
-    pub fn play_at(&mut self, ev: &Value, now: f64) {
-        let x = ev["x"].as_f64().unwrap_or(0.);
-        let y = ev["y"].as_f64().unwrap_or(0.);
-        let kind = ev["kind"].as_str().unwrap_or("");
-        let path: Vec<(f64, f64)> = ev["path"]
-            .as_array()
+    pub fn play_at(&mut self, ev: &PointerEvent, now: f64) {
+        let x = ev.x.as_ref().and_then(|n| n.as_f64()).unwrap_or(0.);
+        let y = ev.y.as_ref().and_then(|n| n.as_f64()).unwrap_or(0.);
+        let path: Vec<(f64, f64)> = ev
+            .path
+            .as_deref()
             .map(|p| {
                 p.iter()
-                    .filter_map(|q| Some((q[0].as_f64()?, q[1].as_f64()?)))
+                    .filter_map(|q| Some((q.first()?.as_f64()?, q.get(1)?.as_f64()?)))
                     .collect()
             })
             .unwrap_or_default();
-        if kind == "drag" && path.len() >= 2 {
+        if ev.kind == Some(PointerEventKind::Drag) && path.len() >= 2 {
             self.steps.push(Step::Glide(path[0], 1.0));
             self.steps.push(Step::Press(true));
             let whole: f64 = path.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>();
@@ -217,15 +291,20 @@ impl BotPointer {
             self.steps.push(Step::Press(false));
         } else {
             self.steps.push(Step::Glide((x, y), 1.0));
-            if kind == "click" {
-                let count = ev["count"].as_i64().unwrap_or(1).clamp(1, 3);
+            if ev.kind == Some(PointerEventKind::Click) {
+                let count = ev
+                    .count
+                    .as_ref()
+                    .and_then(|n| n.as_i64())
+                    .unwrap_or(1)
+                    .clamp(1, 3);
                 for _ in 0..count {
                     self.steps.push(Step::Tap);
                 }
-            } else if kind == "scroll" {
+            } else if ev.kind == Some(PointerEventKind::Scroll) {
                 self.steps.push(Step::Hint(
-                    ev["dx"].as_f64().unwrap_or(0.),
-                    ev["dy"].as_f64().unwrap_or(0.),
+                    ev.dx.as_ref().and_then(|n| n.as_f64()).unwrap_or(0.),
+                    ev.dy.as_ref().and_then(|n| n.as_f64()).unwrap_or(0.),
                 ));
             }
         }
@@ -506,13 +585,16 @@ pub fn glow_frame(w: usize, h: usize, rgb: (f64, f64, f64), scale: f64) -> Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn ev(s: &str) -> PointerEvent {
+        serde_json::from_str(s).unwrap()
+    }
 
     #[test]
     fn plays_a_click_and_fades() {
         let mut p = BotPointer::default();
         p.play_at(
-            &json!({"seq": 1, "kind": "click", "x": 10, "y": 20, "count": 2}),
+            &ev(r#"{"seq": 1, "kind": "click", "x": 10, "y": 20, "count": 2}"#),
             0.,
         );
         let first = p.look_at(0.);
@@ -530,9 +612,9 @@ mod tests {
     #[test]
     fn a_drag_glides_along_its_path() {
         let mut p = BotPointer::default();
-        p.play_at(&json!({"kind": "hover", "x": 0, "y": 0}), 0.);
+        p.play_at(&ev(r#"{"seq": 1, "kind": "hover", "x": 0, "y": 0}"#), 0.);
         p.play_at(
-            &json!({"kind": "drag", "x": 0, "y": 0, "path": [[0, 0], [100, 0], [100, 100]]}),
+            &ev(r#"{"seq": 2, "kind": "drag", "x": 0, "y": 0, "path": [[0, 0], [100, 0], [100, 100]]}"#),
             0.,
         );
         let mut t = 0.;

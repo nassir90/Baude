@@ -2,7 +2,110 @@
 //! gesture for press, move and let go (a click or a drag, as it turns out), presses counted into double and triple
 //! clicks, keys made text or key presses, a wheel's turns merged, points of the picture made the page's.
 
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+use serde::Serialize;
+
+/// A typed Emission browser call sent from the Browser pane.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PaneCall {
+    Hover {
+        tab: Option<String>,
+        x: f64,
+        y: f64,
+        css: bool,
+    },
+    Click {
+        tab: Option<String>,
+        x: f64,
+        y: f64,
+        css: bool,
+        press: u32,
+        button: &'static str,
+        modifiers: Vec<&'static str>,
+    },
+    Drag {
+        tab: Option<String>,
+        path: Vec<[f64; 2]>,
+        css: bool,
+    },
+    Scroll {
+        tab: Option<String>,
+        x: f64,
+        y: f64,
+        css: bool,
+        dx: i64,
+        dy: i64,
+    },
+    Navigate {
+        url: String,
+        tab: Option<String>,
+    },
+    NewTab {
+        url: String,
+    },
+    SelectTab {
+        tab: String,
+    },
+    CloseTab {
+        tab: String,
+    },
+    AnswerPrompt {
+        id: String,
+        accept: bool,
+        #[serde(flatten)]
+        fields: BTreeMap<String, String>,
+    },
+    Resize {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        width: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        height: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fit: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        restore: Option<bool>,
+    },
+    Copy {
+        tab: Option<String>,
+        cut: bool,
+    },
+    Key {
+        tab: Option<String>,
+        keys: String,
+    },
+    Paste {
+        tab: Option<String>,
+        text: String,
+    },
+    Type {
+        tab: Option<String>,
+        text: String,
+        anywhere: bool,
+    },
+}
+
+impl PaneCall {
+    pub fn op(&self) -> &'static str {
+        match self {
+            PaneCall::Hover { .. } => "hover",
+            PaneCall::Click { .. } => "click",
+            PaneCall::Drag { .. } => "drag",
+            PaneCall::Scroll { .. } => "scroll",
+            PaneCall::Navigate { .. } => "navigate",
+            PaneCall::NewTab { .. } => "new_tab",
+            PaneCall::SelectTab { .. } => "select_tab",
+            PaneCall::CloseTab { .. } => "close_tab",
+            PaneCall::AnswerPrompt { .. } => "answer_prompt",
+            PaneCall::Resize { .. } => "resize",
+            PaneCall::Copy { .. } => "copy",
+            PaneCall::Key { .. } => "key",
+            PaneCall::Paste { .. } => "paste",
+            PaneCall::Type { .. } => "type",
+        }
+    }
+}
 
 /// The pointer still this long over the page: it hovers there.
 pub const HOVER_MS: u64 = 300;
@@ -167,22 +270,31 @@ pub fn release_call(
     now: f64,
     tab: Option<&str>,
     to_page: impl Fn((f64, f64)) -> Option<(f64, f64)>,
-) -> Option<Value> {
+) -> Option<PaneCall> {
     if press.is_drag() {
         let points = press.drag_path(&to_page);
         if points.len() >= 2 {
-            let path: Vec<Value> = points.iter().map(|(x, y)| json!([x, y])).collect();
-            return Some(json!({"op": "drag", "tab": tab, "path": path, "css": true}));
+            let path = points.into_iter().map(|(x, y)| [x, y]).collect();
+            return Some(PaneCall::Drag {
+                tab: tab.map(str::to_owned),
+                path,
+                css: true,
+            });
         }
         return None;
     }
     let at = press.path[0];
     let (x, y) = to_page(at)?;
     let n = clicks.press(at, now);
-    Some(
-        json!({"op": "click", "tab": tab, "x": x, "y": y, "css": true, "press": n,
-                "button": press.button.name(), "modifiers": press.mods.names()}),
-    )
+    Some(PaneCall::Click {
+        tab: tab.map(str::to_owned),
+        x,
+        y,
+        css: true,
+        press: n,
+        button: press.button.name(),
+        modifiers: press.mods.names(),
+    })
 }
 
 /// What a key press on the page is (BrowserPane.keyed).
@@ -271,13 +383,18 @@ impl Scroll {
     }
 
     /// What's due, taken: the scroll's call at the page point, or None (nothing to scroll, or off the page).
-    pub fn take(&mut self, tab: Option<&str>, at: Option<(f64, f64)>) -> Option<Value> {
+    pub fn take(&mut self, tab: Option<&str>, at: Option<(f64, f64)>) -> Option<PaneCall> {
         let (dx, dy) = (self.due.0.round() as i64, self.due.1.round() as i64);
         self.due = (0., 0.);
         let (x, y) = at?;
-        (dx != 0 || dy != 0).then(
-            || json!({"op": "scroll", "tab": tab, "x": x, "y": y, "css": true, "dx": dx, "dy": dy}),
-        )
+        (dx != 0 || dy != 0).then(|| PaneCall::Scroll {
+            tab: tab.map(str::to_owned),
+            x,
+            y,
+            css: true,
+            dx,
+            dy,
+        })
     }
 }
 
@@ -306,14 +423,17 @@ mod tests {
         let mut press = Press::new((10., 10.), Button::Left, Mods::default());
         press.moved((12., 13.));
         let call = release_call(&press, &mut clicks, 0., Some("1"), page).unwrap();
-        assert_eq!(call["op"], "click");
+        assert_eq!(call.op(), "click");
         let mut press = Press::new((10., 10.), Button::Left, Mods::default());
         for i in 0..100 {
             press.moved((10. + i as f64, 10.));
         }
         let call = release_call(&press, &mut clicks, 1., Some("1"), page).unwrap();
-        assert_eq!(call["op"], "drag");
-        assert!(call["path"].as_array().unwrap().len() < 45);
+        assert_eq!(call.op(), "drag");
+        match call {
+            PaneCall::Drag { path, .. } => assert!(path.len() < 45),
+            other => panic!("expected drag, got {other:?}"),
+        }
     }
 
     #[test]
@@ -364,7 +484,10 @@ mod tests {
         s.add(0., 1., true);
         s.add(0., 0.5, true);
         let call = s.take(None, Some((1., 2.))).unwrap();
-        assert_eq!(call["dy"], 75);
+        match call {
+            PaneCall::Scroll { dy, .. } => assert_eq!(dy, 75),
+            other => panic!("expected scroll, got {other:?}"),
+        }
         assert!(s.take(None, Some((1., 2.))).is_none());
     }
 }

@@ -16,7 +16,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{Signal, names, now};
 
@@ -34,13 +34,54 @@ pub struct Decision {
     pub why: Option<String>,
 }
 
+/// One content block from an assistant message in the reader's stream-json output.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssistantBlock {
+    Text(String),
+    ToolUse {
+        id: String,
+        name: String,
+        /// Arbitrary tool-call JSON input from Claude Code's stream-json.
+        input: Value,
+    },
+}
+
+/// One tool_result block from a user message in the reader's stream-json output.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolResultBlock {
+    pub tool_use_id: String,
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// One accepted decision shown in the reader's glossary line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlossaryRow {
+    pub surface: String,
+    pub kind: Option<String>,
+    pub verdict: String,
+}
+
+/// Typed payload for an entry of the reader's chat (`Entry`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryContent {
+    Part(String),
+    Done(String),
+    Refused(String),
+    Assistant(Vec<AssistantBlock>),
+    Results(Vec<ToolResultBlock>),
+    Glossary {
+        rows: Vec<GlossaryRow>,
+        rejected: usize,
+    },
+}
+
 /// An entry of the reader's chat (reader_said): part (given), assistant (its message's content), results (its tool
 /// calls' results), glossary (what the checks kept), done, refused.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub when: f64,
-    pub kind: String,
-    pub value: Value,
+    pub content: EntryContent,
 }
 
 /// The reader's state, in Signal's.
@@ -72,6 +113,7 @@ pub enum Event {
     Call {
         id: String,
         name: String,
+        /// Arbitrary tool-call JSON input from the chat transcript.
         input: Value,
     },
     Result {
@@ -79,6 +121,50 @@ pub enum Event {
         text: String,
     },
     Reply(String),
+}
+
+/// Known fields pulled out of an arbitrary tool-call JSON input for one-line summaries.
+#[derive(Default, Deserialize)]
+struct CallInputFields {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    file_path: Option<String>,
+    #[serde(default)]
+    notebook_path: Option<String>,
+    #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    pattern: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    glob: Option<String>,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    subagent_type: Option<String>,
+    #[serde(default)]
+    decisions: Option<Vec<serde::de::IgnoredAny>>,
+}
+
+impl CallInputFields {
+    fn from_value(input: &Value) -> Self {
+        serde_json::from_value(input.clone()).unwrap_or_default()
+    }
+
+    fn summary_arg(&self) -> Option<String> {
+        self.name
+            .as_deref()
+            .or(self.pattern.as_deref())
+            .or(self.command.as_deref())
+            .or(self.file_path.as_deref())
+            .map(str::to_owned)
+    }
 }
 
 /// text cut to about limit characters, its start and end kept (_ref_trim).
@@ -99,18 +185,21 @@ fn trim(text: &str, limit: usize) -> String {
 
 /// A tool call in one line: its name and what it's about (_ref_call_line).
 fn call_line(name: &str, input: &Value) -> String {
-    let s = |k: &str| input[k].as_str().unwrap_or("").to_owned();
+    let f = CallInputFields::from_value(input);
+    fn str_or(v: &Option<String>) -> &str {
+        v.as_deref().unwrap_or("")
+    }
     let what = match name {
         "Read" | "Edit" | "Write" | "NotebookEdit" | "MultiEdit" => {
-            let mut w = if s("file_path").is_empty() {
-                s("notebook_path")
+            let mut w = if str_or(&f.file_path).is_empty() {
+                str_or(&f.notebook_path).to_owned()
             } else {
-                s("file_path")
+                str_or(&f.file_path).to_owned()
             };
-            if input.get("offset").is_some() || input.get("limit").is_some() {
-                w += &format!(" (from line {}", input["offset"].as_i64().unwrap_or(1));
-                w += &input["limit"]
-                    .as_i64()
+            if f.offset.is_some() || f.limit.is_some() {
+                w += &format!(" (from line {}", f.offset.unwrap_or(1));
+                w += &f
+                    .limit
                     .map(|l| format!(", {l} lines)"))
                     .unwrap_or_else(|| ")".into());
             }
@@ -118,35 +207,35 @@ fn call_line(name: &str, input: &Value) -> String {
         }
         "Grep" => format!(
             "{:?}{}{}",
-            s("pattern"),
-            if s("path").is_empty() {
+            str_or(&f.pattern),
+            if str_or(&f.path).is_empty() {
                 String::new()
             } else {
-                format!(" in {}", s("path"))
+                format!(" in {}", str_or(&f.path))
             },
-            if s("glob").is_empty() {
+            if str_or(&f.glob).is_empty() {
                 String::new()
             } else {
-                format!(" ({})", s("glob"))
+                format!(" ({})", str_or(&f.glob))
             }
         ),
         "Glob" => format!(
             "{}{}",
-            s("pattern"),
-            if s("path").is_empty() {
+            str_or(&f.pattern),
+            if str_or(&f.path).is_empty() {
                 String::new()
             } else {
-                format!(" in {}", s("path"))
+                format!(" in {}", str_or(&f.path))
             }
         ),
-        "Bash" => s("command"),
+        "Bash" => str_or(&f.command).to_owned(),
         "Agent" | "Task" => format!(
             "{} ({})",
-            s("description"),
-            if s("subagent_type").is_empty() {
-                "general-purpose".into()
+            str_or(&f.description),
+            if str_or(&f.subagent_type).is_empty() {
+                "general-purpose"
             } else {
-                s("subagent_type")
+                str_or(&f.subagent_type)
             }
         ),
         _ => input.to_string(),
@@ -204,14 +293,14 @@ impl ReaderState {
     /// Its mark, as a subagent's is (SignalPage.reader_state): running, error (its last call refused), interrupted
     /// (stopped partway), done.
     pub fn mark(&self, running: bool) -> &'static str {
-        let last = self.chat.last().map(|e| e.kind.as_str());
+        let last = self.chat.last().map(|e| &e.content);
         if running && self.busy() {
             return "running";
         }
-        if last == Some("refused") {
+        if matches!(last, Some(EntryContent::Refused(_))) {
             return "error";
         }
-        if !matches!(last, Some("done") | None)
+        if !matches!(last, Some(EntryContent::Done(_)) | None)
             || (self.cost >= self.budget && self.part.is_some())
             || (self.stopped && self.given < self.replies.len())
         {
@@ -226,28 +315,28 @@ impl ReaderState {
             return format!("Reading replies {a} to {b}");
         }
         for e in self.chat.iter().rev() {
-            if matches!(e.kind.as_str(), "part" | "done" | "refused")
-                && let Some(t) = e.value.as_str()
-            {
-                return t.to_owned();
-            }
-            if e.kind == "assistant" {
-                let said: Vec<&str> = e
-                    .value
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|c| c.get("text").and_then(Value::as_str))
-                    .collect();
-                let said = said
-                    .join(" ")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !said.is_empty() {
-                    return said;
+            match &e.content {
+                EntryContent::Part(t) | EntryContent::Done(t) | EntryContent::Refused(t) => {
+                    return t.clone();
                 }
+                EntryContent::Assistant(blocks) => {
+                    let said: Vec<&str> = blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            AssistantBlock::Text(t) => Some(t.as_str()),
+                            AssistantBlock::ToolUse { .. } => None,
+                        })
+                        .collect();
+                    let said = said
+                        .join(" ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !said.is_empty() {
+                        return said;
+                    }
+                }
+                EntryContent::Results(_) | EntryContent::Glossary { .. } => {}
             }
         }
         String::new()
@@ -283,11 +372,10 @@ impl ReaderState {
             .map(|(_, d)| d)
     }
 
-    fn said(&mut self, kind: &str, value: Value) {
+    fn said(&mut self, content: EntryContent) {
         self.chat.push(Entry {
             when: now(),
-            kind: kind.into(),
-            value,
+            content,
         });
         let cut = self.chat.len().saturating_sub(400);
         self.chat.drain(..cut);
@@ -319,23 +407,147 @@ are in, answer with one short line."
     )
 }
 
+#[derive(Serialize)]
+struct JsonSchema {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required: Option<Vec<&'static str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<BTreeMap<&'static str, JsonSchema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    items: Option<Box<JsonSchema>>,
+    #[serde(rename = "maxItems", skip_serializing_if = "Option::is_none")]
+    max_items: Option<usize>,
+    #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
+    variants: Option<Vec<&'static str>>,
+}
+
+impl JsonSchema {
+    fn scalar(kind: &'static str) -> Self {
+        Self {
+            kind,
+            required: None,
+            properties: None,
+            items: None,
+            max_items: None,
+            variants: None,
+        }
+    }
+
+    fn string_enum(variants: Vec<&'static str>) -> Self {
+        Self {
+            variants: Some(variants),
+            ..Self::scalar("string")
+        }
+    }
+
+    fn array(items: JsonSchema, max_items: usize) -> Self {
+        Self {
+            items: Some(Box::new(items)),
+            max_items: Some(max_items),
+            ..Self::scalar("array")
+        }
+    }
+
+    fn object(
+        required: Option<Vec<&'static str>>,
+        props: impl IntoIterator<Item = (&'static str, JsonSchema)>,
+    ) -> Self {
+        Self {
+            required,
+            properties: Some(props.into_iter().collect()),
+            ..Self::scalar("object")
+        }
+    }
+}
+
+/// An MCP tool definition exposed to the Signal reader.
+#[derive(Serialize)]
+pub struct McpToolDef {
+    name: &'static str,
+    description: &'static str,
+    #[serde(rename = "inputSchema")]
+    input_schema: JsonSchema,
+}
+
 /// The reader's tools, as Claude Code sees them (SIGNAL_READER_TOOLS).
-pub fn tools() -> Value {
-    json!([
-        {"name": "known", "description": "What Baude knows about some names: the rules' answer (places, or why not found) and the decisions made for them in earlier replies.",
-         "inputSchema": {"type": "object", "required": ["names"], "properties": {"names": {"type": "array", "items": {"type": "string"}, "maxItems": 60}, "reply": {"type": "integer"}}}},
-        {"name": "lookup", "description": "Search the repository for a name as Baude's rules do: files by the end of their path, definitions, env vars, HTTP routes, config keys, Kubernetes objects. Returns the matches.",
-         "inputSchema": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}, "kind": {"type": "string"}}}},
-        {"name": "schema", "description": "The live databases' tables and their columns (read-only).",
-         "inputSchema": {"type": "object", "properties": {"table": {"type": "string"}, "column": {"type": "string"}}}},
-        {"name": "kube", "description": "The Kubernetes objects this repository defines, each with its place; by name or part of one, kind or namespace.",
-         "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "kind": {"type": "string"}, "namespace": {"type": "string"}}}},
-        {"name": "decide", "description": "Record decisions about names in replies. Each is checked: the reply must write the name, a linked path must exist, and not_in_code needs a search first. Returns what was kept and what was rejected, and why.",
-         "inputSchema": {"type": "object", "required": ["decisions"], "properties": {"decisions": {"type": "array", "maxItems": 200, "items": {"type": "object", "required": ["reply", "name", "verdict"], "properties": {
-             "reply": {"type": "integer"}, "name": {"type": "string"}, "verdict": {"type": "string", "enum": ["link", "plain", "not_in_code"]},
-             "kind": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"}, "role": {"type": "string"},
-             "why": {"type": "string", "enum": ["proposed", "external", "elsewhere", "not_found"]}, "note": {"type": "string"}}}}}}}
-    ])
+pub fn tools() -> Vec<McpToolDef> {
+    let decision_item = JsonSchema::object(
+        Some(vec!["reply", "name", "verdict"]),
+        [
+            ("reply", JsonSchema::scalar("integer")),
+            ("name", JsonSchema::scalar("string")),
+            (
+                "verdict",
+                JsonSchema::string_enum(vec!["link", "plain", "not_in_code"]),
+            ),
+            ("kind", JsonSchema::scalar("string")),
+            ("path", JsonSchema::scalar("string")),
+            ("line", JsonSchema::scalar("integer")),
+            ("role", JsonSchema::scalar("string")),
+            (
+                "why",
+                JsonSchema::string_enum(vec!["proposed", "external", "elsewhere", "not_found"]),
+            ),
+            ("note", JsonSchema::scalar("string")),
+        ],
+    );
+    vec![
+        McpToolDef {
+            name: "known",
+            description: "What Baude knows about some names: the rules' answer (places, or why not found) and the decisions made for them in earlier replies.",
+            input_schema: JsonSchema::object(
+                Some(vec!["names"]),
+                [
+                    ("names", JsonSchema::array(JsonSchema::scalar("string"), 60)),
+                    ("reply", JsonSchema::scalar("integer")),
+                ],
+            ),
+        },
+        McpToolDef {
+            name: "lookup",
+            description: "Search the repository for a name as Baude's rules do: files by the end of their path, definitions, env vars, HTTP routes, config keys, Kubernetes objects. Returns the matches.",
+            input_schema: JsonSchema::object(
+                Some(vec!["name"]),
+                [
+                    ("name", JsonSchema::scalar("string")),
+                    ("kind", JsonSchema::scalar("string")),
+                ],
+            ),
+        },
+        McpToolDef {
+            name: "schema",
+            description: "The live databases' tables and their columns (read-only).",
+            input_schema: JsonSchema::object(
+                None,
+                [
+                    ("table", JsonSchema::scalar("string")),
+                    ("column", JsonSchema::scalar("string")),
+                ],
+            ),
+        },
+        McpToolDef {
+            name: "kube",
+            description: "The Kubernetes objects this repository defines, each with its place; by name or part of one, kind or namespace.",
+            input_schema: JsonSchema::object(
+                None,
+                [
+                    ("name", JsonSchema::scalar("string")),
+                    ("kind", JsonSchema::scalar("string")),
+                    ("namespace", JsonSchema::scalar("string")),
+                ],
+            ),
+        },
+        McpToolDef {
+            name: "decide",
+            description: "Record decisions about names in replies. Each is checked: the reply must write the name, a linked path must exist, and not_in_code needs a search first. Returns what was kept and what was rejected, and why.",
+            input_schema: JsonSchema::object(
+                Some(vec!["decisions"]),
+                [("decisions", JsonSchema::array(decision_item, 200))],
+            ),
+        },
+    ]
 }
 
 /// Whether a Bash command only reads (ref_agent_bash_ok).
@@ -381,6 +593,18 @@ impl Drop for Session {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct RelayAsk {
+    #[serde(default)]
+    name: String,
+    /// Arbitrary JSON arguments for an MCP tool call.
+    #[serde(default)]
+    arguments: Value,
+    #[allow(dead_code)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+}
+
 /// The socket the reader's tools are asked over, served by this process for one Signal.
 #[cfg(unix)]
 pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
@@ -398,13 +622,17 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
                 if reader.read_line(&mut line).is_err() {
                     return;
                 }
-                let asked: Value = serde_json::from_str(&line).unwrap_or_default();
+                let asked: RelayAsk = serde_json::from_str(&line).unwrap_or_default();
                 let answer = match signal.upgrade() {
-                    Some(s) => s.tool(asked["name"].as_str().unwrap_or(""), &asked["arguments"]),
-                    None => json!({"error": "Signal is gone"}),
+                    Some(s) => s.tool(&asked.name, &asked.arguments),
+                    None => ToolReply::Error {
+                        error: "Signal is gone".into(),
+                    },
                 };
-                let mut out = &stream;
-                let _ = writeln!(out, "{answer}");
+                if let Ok(encoded) = serde_json::to_string(&answer) {
+                    let mut out = &stream;
+                    let _ = writeln!(out, "{encoded}");
+                }
             });
         }
     });
@@ -433,23 +661,27 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
                 if reader.read_line(&mut line).is_err() {
                     return;
                 }
-                let asked: Value = serde_json::from_str(&line).unwrap_or_default();
-                if asked["secret"].as_str() != Some(secret.as_str()) {
+                let asked: RelayAsk = serde_json::from_str(&line).unwrap_or_default();
+                if asked.secret.as_deref() != Some(secret.as_str()) {
                     return;
                 }
                 let answer = match signal.upgrade() {
-                    Some(s) => s.tool(asked["name"].as_str().unwrap_or(""), &asked["arguments"]),
-                    None => json!({"error": "Signal is gone"}),
+                    Some(s) => s.tool(&asked.name, &asked.arguments),
+                    None => ToolReply::Error {
+                        error: "Signal is gone".into(),
+                    },
                 };
-                let mut out = &stream;
-                let _ = writeln!(out, "{answer}");
+                if let Ok(encoded) = serde_json::to_string(&answer) {
+                    let mut out = &stream;
+                    let _ = writeln!(out, "{encoded}");
+                }
             });
         }
     });
     Some(path)
 }
 
-fn relay_call(socket: &Path, payload: &Value) -> Option<String> {
+fn relay_call(socket: &Path, payload: &RelayAsk) -> Option<String> {
     #[cfg(unix)]
     let mut s = UnixStream::connect(socket).ok()?;
     #[cfg(not(unix))]
@@ -458,13 +690,82 @@ fn relay_call(socket: &Path, payload: &Value) -> Option<String> {
         let mut lines = file.lines();
         let (addr, secret) = (lines.next()?, lines.next()?);
         let mut payload = payload.clone();
-        payload["secret"] = Value::String(secret.to_owned());
+        payload.secret = Some(secret.to_owned());
         (std::net::TcpStream::connect(addr.trim()).ok()?, payload)
     };
-    writeln!(s, "{payload}").ok()?;
+    let encoded = serde_json::to_string(&payload).ok()?;
+    writeln!(s, "{encoded}").ok()?;
     let mut back = String::new();
     BufReader::new(s).read_line(&mut back).ok()?;
     Some(back)
+}
+
+#[derive(Deserialize)]
+struct McpRpcIn {
+    /// JSON-RPC 2.0 request id (string, number, or null).
+    id: Option<Value>,
+    #[serde(default)]
+    method: String,
+    #[serde(default)]
+    params: McpRpcParams,
+}
+
+#[derive(Default, Deserialize)]
+struct McpRpcParams {
+    #[serde(rename = "protocolVersion")]
+    protocol_version: Option<String>,
+    #[serde(default)]
+    name: String,
+    /// Arbitrary JSON arguments for an MCP tool call.
+    #[serde(default)]
+    arguments: Value,
+}
+
+#[derive(Serialize)]
+struct EmptyObj {}
+
+#[derive(Serialize)]
+struct McpCapabilities {
+    tools: EmptyObj,
+}
+
+#[derive(Serialize)]
+struct McpServerInfo {
+    name: &'static str,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct McpInitResult {
+    #[serde(rename = "protocolVersion")]
+    protocol_version: String,
+    capabilities: McpCapabilities,
+    #[serde(rename = "serverInfo")]
+    server_info: McpServerInfo,
+}
+
+#[derive(Serialize)]
+struct McpTextContent {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum McpResult {
+    Initialize(McpInitResult),
+    ToolsList { tools: Vec<McpToolDef> },
+    ToolCall { content: Vec<McpTextContent> },
+    Empty(EmptyObj),
+}
+
+#[derive(Serialize)]
+struct McpRpcOut {
+    jsonrpc: &'static str,
+    /// JSON-RPC 2.0 request id (string, number, or null).
+    id: Value,
+    result: McpResult,
 }
 
 /// The MCP server Claude Code starts for the reader: initialize, tools/list, and each tools/call relayed to socket
@@ -473,36 +774,53 @@ pub fn mcp_relay(socket: &Path) {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+        let Ok(msg) = serde_json::from_str::<McpRpcIn>(&line) else {
             continue;
         };
-        let id = msg.get("id").cloned();
-        let result = match msg["method"].as_str().unwrap_or("") {
-            "initialize" => {
-                json!({"protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                                   "capabilities": {"tools": {}}, "serverInfo": {"name": "signal", "version": "1"}})
-            }
-            "tools/list" => json!({"tools": tools()}),
+        let id = msg.id;
+        let result = match msg.method.as_str() {
+            "initialize" => McpResult::Initialize(McpInitResult {
+                protocol_version: msg
+                    .params
+                    .protocol_version
+                    .unwrap_or_else(|| "2025-06-18".into()),
+                capabilities: McpCapabilities { tools: EmptyObj {} },
+                server_info: McpServerInfo {
+                    name: "signal",
+                    version: "1",
+                },
+            }),
+            "tools/list" => McpResult::ToolsList { tools: tools() },
             "tools/call" => {
-                let payload =
-                    json!({"name": msg["params"]["name"], "arguments": msg["params"]["arguments"]});
+                let payload = RelayAsk {
+                    name: msg.params.name,
+                    arguments: msg.params.arguments,
+                    secret: None,
+                };
                 let answer = relay_call(socket, &payload)
                     .unwrap_or_else(|| "{\"error\": \"Baude isn't answering\"}".into());
-                json!({"content": [{"type": "text", "text": answer.trim()}]})
+                McpResult::ToolCall {
+                    content: vec![McpTextContent {
+                        kind: "text",
+                        text: answer.trim().to_owned(),
+                    }],
+                }
             }
             _ => {
                 if id.is_none() {
                     continue; // (a notification)
                 }
-                json!({})
+                McpResult::Empty(EmptyObj {})
             }
         };
-        if let Some(id) = id {
-            let _ = writeln!(
-                stdout,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": id, "result": result})
-            );
+        if let Some(id) = id
+            && let Ok(encoded) = serde_json::to_string(&McpRpcOut {
+                jsonrpc: "2.0",
+                id,
+                result,
+            })
+        {
+            let _ = writeln!(stdout, "{encoded}");
             let _ = stdout.flush();
         }
     }
@@ -650,10 +968,9 @@ impl Signal {
             r.part = Some((k, a, b));
             r.started = now();
             let total = r.replies.len();
-            r.said(
-                "part",
-                json!(format!("Part {k} · replies {a} to {b} of {total}")),
-            );
+            r.said(EntryContent::Part(format!(
+                "Part {k} · replies {a} to {b} of {total}"
+            )));
             (k, a, b, text, r.model.clone())
         };
         self.say_activity(Some(format!(
@@ -665,10 +982,16 @@ impl Signal {
             *session = self.spawn_reader(&model);
         }
         let sent = session.as_mut().is_some_and(|s| {
-            let msg = json!({"type": "user", "message": {"role": "user", "content": text}});
-            writeln!(s.stdin, "{msg}")
-                .and_then(|_| s.stdin.flush())
-                .is_ok()
+            let msg = ReaderUserMsg {
+                kind: "user",
+                message: ReaderUserBody {
+                    role: "user",
+                    content: &text,
+                },
+            };
+            serde_json::to_string(&msg)
+                .ok()
+                .is_some_and(|encoded| writeln!(s.stdin, "{encoded}").and_then(|_| s.stdin.flush()).is_ok())
         });
         if !sent {
             *session = None;
@@ -676,10 +999,9 @@ impl Signal {
             self.update(|st| {
                 st.reader.part = None;
                 st.reader.stopped = true;
-                st.reader.said(
-                    "refused",
-                    json!("The reader couldn't start: Claude Code isn't here to run"),
-                );
+                st.reader.said(EntryContent::Refused(
+                    "The reader couldn't start: Claude Code isn't here to run".into(),
+                ));
             });
             self.say_activity(None);
         }
@@ -701,11 +1023,30 @@ impl Signal {
         };
         let exe = std::env::current_exe().ok()?;
         let cfg = socket.with_extension("json");
-        let mcp =
-            json!({"mcpServers": {"signal": {"command": exe, "args": ["--signal-mcp", socket]}}});
-        std::fs::write(&cfg, mcp.to_string()).ok()?;
-        let agent = json!({"signal-reader": {"description": "Baude Signal's reader: links the names in a chat's replies", "prompt": intro(&self.root)}});
-        let settings = json!({"autoMemoryEnabled": false, "disableClaudeAiConnectors": true});
+        let mcp = McpConfigFile {
+            mcp_servers: McpServers {
+                signal: McpServerEntry {
+                    command: exe,
+                    args: vec![
+                        "--signal-mcp".to_owned(),
+                        socket.to_string_lossy().into_owned(),
+                    ],
+                },
+            },
+        };
+        std::fs::write(&cfg, serde_json::to_string(&mcp).ok()?).ok()?;
+        let agent = ReaderAgentsFlag {
+            signal_reader: ReaderAgentSpec {
+                description: "Baude Signal's reader: links the names in a chat's replies",
+                prompt: intro(&self.root),
+            },
+        };
+        let agent_json = serde_json::to_string(&agent).ok()?;
+        let settings = ReaderSettingsFlag {
+            auto_memory_enabled: false,
+            disable_claude_ai_connectors: true,
+        };
+        let settings_json = serde_json::to_string(&settings).ok()?;
         let claude = std::env::var("BAUDE_CLAUDE")
             .ok()
             .filter(|c| !c.is_empty())
@@ -731,7 +1072,7 @@ impl Signal {
                 "--max-turns",
                 "80",
                 "--agents",
-                &agent.to_string(),
+                &agent_json,
                 "--agent",
                 "signal-reader",
                 "--tools",
@@ -740,7 +1081,7 @@ impl Signal {
                 "--setting-sources",
                 "user",
                 "--settings",
-                &settings.to_string(),
+                &settings_json,
             ])
             .current_dir(&self.root)
             .envs([
@@ -760,8 +1101,8 @@ impl Signal {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let Some(signal) = weak.upgrade() else { return };
-                if let Ok(msg) = serde_json::from_str::<Value>(&line) {
-                    signal.on_reader(&msg);
+                if let Ok(msg) = serde_json::from_str::<ReaderStreamMsg>(&line) {
+                    signal.on_reader(msg);
                 }
             }
             if let Some(signal) = weak.upgrade() {
@@ -772,44 +1113,62 @@ impl Signal {
         Some(Session { child, stdin })
     }
 
-    fn respond(&self, request_id: &str, response: Value) {
+    fn respond(&self, request_id: &str, response: PermissionResponse) {
         if let Some(s) = self.session.lock().unwrap().as_mut() {
-            let msg = json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}});
-            let _ = writeln!(s.stdin, "{msg}");
-            let _ = s.stdin.flush();
+            let msg = ControlResponseOut {
+                kind: "control_response",
+                response: ControlResponseInner {
+                    subtype: "success",
+                    request_id,
+                    response,
+                },
+            };
+            if let Ok(encoded) = serde_json::to_string(&msg) {
+                let _ = writeln!(s.stdin, "{encoded}");
+                let _ = s.stdin.flush();
+            }
         }
     }
 
     /// A message of the reader's session (SignalReader.on_msg).
-    fn on_reader(self: &Arc<Self>, msg: &Value) {
-        match msg["type"].as_str().unwrap_or("") {
-            "assistant" if msg.get("parent_tool_use_id").is_none_or(Value::is_null) => {
-                let content = msg["message"]["content"].clone();
-                let call = content
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c["type"] == "tool_use")
-                    .map(|c| {
-                        let inp = &c["input"];
-                        let what = ["name", "pattern", "command", "file_path"]
-                            .iter()
-                            .find_map(|k| inp[k].as_str().map(str::to_owned))
+    fn on_reader(self: &Arc<Self>, msg: ReaderStreamMsg) {
+        match msg.kind.as_str() {
+            "assistant" if msg.parent_tool_use_id.is_none() => {
+                let blocks: Vec<AssistantBlock> = match msg.message.and_then(|m| m.content) {
+                    Some(StreamContent::Blocks(items)) => items
+                        .into_iter()
+                        .filter_map(|b| match b.kind.as_str() {
+                            "text" => Some(AssistantBlock::Text(b.text)),
+                            "tool_use" => Some(AssistantBlock::ToolUse {
+                                id: b.id,
+                                name: b.name,
+                                input: b.input,
+                            }),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let call = blocks.iter().find_map(|b| match b {
+                    AssistantBlock::ToolUse { name, input, .. } => {
+                        let fields = CallInputFields::from_value(input);
+                        let what = fields
+                            .summary_arg()
                             .or_else(|| {
-                                inp["decisions"]
-                                    .as_array()
+                                fields
+                                    .decisions
+                                    .as_ref()
                                     .map(|d| format!("{} decisions", d.len()))
                             })
                             .unwrap_or_default();
-                        format!(
+                        Some(format!(
                             "{} {}",
-                            c["name"]
-                                .as_str()
-                                .unwrap_or("")
-                                .trim_start_matches("mcp__signal__"),
+                            name.trim_start_matches("mcp__signal__"),
                             what.chars().take(70).collect::<String>()
-                        )
-                    });
+                        ))
+                    }
+                    AssistantBlock::Text(_) => None,
+                });
                 self.update(|st| {
                     if let Some(call) = call {
                         let (model, k) = (
@@ -818,52 +1177,73 @@ impl Signal {
                         );
                         st.activity = Some(format!("{model}, part {k}: {call}"));
                     }
-                    st.reader.said("assistant", content);
+                    st.reader.said(EntryContent::Assistant(blocks));
                 });
             }
-            "user" if msg["message"]["content"].is_array() => {
-                let content = msg["message"]["content"].clone();
-                self.update(|st| st.reader.said("results", content));
+            "user" => {
+                let Some(StreamContent::Blocks(items)) = msg.message.and_then(|m| m.content) else {
+                    return;
+                };
+                let results: Vec<ToolResultBlock> = items
+                    .into_iter()
+                    .filter(|b| b.kind == "tool_result")
+                    .map(|b| ToolResultBlock {
+                        tool_use_id: b.tool_use_id,
+                        text: b.content.into_text(),
+                        is_error: b.is_error,
+                    })
+                    .collect();
+                self.update(|st| st.reader.said(EntryContent::Results(results)));
             }
-            "control_request" if msg["request"]["subtype"] == "can_use_tool" => {
-                let req = &msg["request"];
-                let name = req["tool_name"].as_str().unwrap_or("");
-                let inp = req["input"].clone();
-                let rid = msg["request_id"].as_str().unwrap_or("").to_owned();
+            "control_request" => {
+                let Some(req) = msg.request.filter(|r| r.subtype == "can_use_tool") else {
+                    return;
+                };
+                let name = req.tool_name;
+                let inp = req.input;
+                let rid = msg.request_id.unwrap_or_default();
+                let fields = CallInputFields::from_value(&inp);
                 let ok = name.starts_with("mcp__signal__")
-                    || matches!(name, "Read" | "Grep" | "Glob" | "LS")
-                    || (name == "Bash" && bash_ok(inp["command"].as_str().unwrap_or("")));
-                let kubeconfig = inp.to_string().contains("kube/config")
-                    || inp.to_string().contains("kubeconfig");
+                    || matches!(name.as_str(), "Read" | "Grep" | "Glob" | "LS")
+                    || (name == "Bash" && bash_ok(fields.command.as_deref().unwrap_or("")));
+                let inp_str = inp.to_string();
+                let kubeconfig =
+                    inp_str.contains("kube/config") || inp_str.contains("kubeconfig");
                 if ok && !name.starts_with("mcp__signal__") && kubeconfig {
-                    self.respond(&rid, json!({"behavior": "deny", "message": "Signal's reader doesn't read kubeconfig files (they hold cluster credentials): mcp__signal__kube lists their contexts' names, clusters and namespaces."}));
+                    self.respond(
+                        &rid,
+                        PermissionResponse::Deny {
+                            message: "Signal's reader doesn't read kubeconfig files (they hold cluster credentials): mcp__signal__kube lists their contexts' names, clusters and namespaces.",
+                        },
+                    );
                     self.update(|st| {
-                        st.reader.said(
-                            "refused",
-                            json!(format!("Refused: reading a kubeconfig ({name})")),
-                        )
+                        st.reader.said(EntryContent::Refused(format!(
+                            "Refused: reading a kubeconfig ({name})"
+                        )))
                     });
                 } else if ok {
-                    self.respond(&rid, json!({"behavior": "allow", "updatedInput": inp}));
+                    self.respond(
+                        &rid,
+                        PermissionResponse::Allow { updated_input: inp },
+                    );
                 } else {
-                    self.respond(&rid, json!({"behavior": "deny", "message": "Signal's reader is read-only: use Grep, Glob, Read, read-only git commands, or the mcp__signal__ tools."}));
-                    let what = inp["command"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| inp.to_string());
+                    self.respond(
+                        &rid,
+                        PermissionResponse::Deny {
+                            message: "Signal's reader is read-only: use Grep, Glob, Read, read-only git commands, or the mcp__signal__ tools.",
+                        },
+                    );
+                    let what = fields.command.unwrap_or(inp_str);
                     self.update(|st| {
-                        st.reader.said(
-                            "refused",
-                            json!(format!(
-                                "Refused: {name} {}",
-                                what.chars().take(100).collect::<String>()
-                            )),
-                        )
+                        st.reader.said(EntryContent::Refused(format!(
+                            "Refused: {name} {}",
+                            what.chars().take(100).collect::<String>()
+                        )))
                     });
                 }
             }
             "result" => {
-                let total = msg["total_cost_usd"].as_f64().unwrap_or(0.);
+                let total = msg.total_cost_usd.unwrap_or(0.);
                 let more = self.update_with(|st| {
                     let r = &mut st.reader;
                     let delta = (total - r.cost).max(0.);
@@ -872,14 +1252,11 @@ impl Signal {
                         r.given = b;
                         let took = now() - r.started;
                         let cost = r.cost;
-                        r.said(
-                            "done",
-                            json!(format!(
-                                "Part {k} read in {took:.0} s ({}; {} so far)",
-                                money(delta),
-                                money(cost)
-                            )),
-                        );
+                        r.said(EntryContent::Done(format!(
+                            "Part {k} read in {took:.0} s ({}; {} so far)",
+                            money(delta),
+                            money(cost)
+                        )));
                     }
                     st.activity = None;
                     !st.halted
@@ -896,51 +1273,73 @@ impl Signal {
     }
 
     /// One of the reader's tools answered (Signal._job_tool).
-    pub fn tool(self: &Arc<Self>, name: &str, args: &Value) -> Value {
+    pub fn tool(self: &Arc<Self>, name: &str, args: &Value) -> ToolReply {
         match name {
             "known" => {
-                let names: Vec<String> = args["names"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .take(60)
-                    .map(str::to_owned)
-                    .collect();
+                let parsed: KnownArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+                let names: Vec<String> = parsed.names.into_iter().take(60).collect();
                 self.with(|st| {
-                    let number: BTreeMap<&str, usize> = st.reader.replies.iter().enumerate().map(|(i, (_, h))| (h.as_str(), i + 1)).collect();
-                    let out: Vec<Value> = names
+                    let number: BTreeMap<&str, usize> = st
+                        .reader
+                        .replies
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (_, h))| (h.as_str(), i + 1))
+                        .collect();
+                    let out: Vec<KnownNameOut> = names
                         .iter()
                         .map(|n| {
                             let key = names::key(n.trim_matches('`'));
-                            let mut item = json!({"name": n});
+                            let mut item = KnownNameOut {
+                                name: n.clone(),
+                                kind: None,
+                                status: None,
+                                places: None,
+                                why: None,
+                                decided: None,
+                            };
                             if let Some(r) = st.refs.get(&key) {
-                                item["kind"] = json!(r.kind);
-                                item["status"] = json!(r.status);
-                                item["places"] = json!(places(r, 5));
+                                item.kind = Some(r.kind.clone());
+                                item.status = Some(r.status.clone());
+                                item.places = Some(places(r, 5));
                                 if !r.reason.is_empty() {
-                                    item["why"] = json!(r.reason);
+                                    item.why = Some(r.reason.clone());
                                 }
                             }
-                            let decided: Vec<Value> = st.reader.decisions.values().filter(|d| d.surface == key).take(4)
-                                .map(|d| json!({"reply": number.get(d.message.as_str()), "verdict": d.verdict, "place": d.path, "why": d.why, "note": d.note}))
+                            let decided: Vec<KnownDecidedOut> = st
+                                .reader
+                                .decisions
+                                .values()
+                                .filter(|d| d.surface == key)
+                                .take(4)
+                                .map(|d| KnownDecidedOut {
+                                    reply: number.get(d.message.as_str()).copied(),
+                                    verdict: d.verdict.clone(),
+                                    place: d.path.clone(),
+                                    why: d.why.clone(),
+                                    note: d.note.clone(),
+                                })
                                 .collect();
                             if !decided.is_empty() {
-                                item["decided"] = json!(decided);
+                                item.decided = Some(decided);
                             }
                             item
                         })
                         .collect();
-                    json!({"names": out})
+                    ToolReply::Known { names: out }
                 })
             }
             "lookup" => {
-                let name = names::key(args["name"].as_str().unwrap_or("").trim_matches('`'));
+                let parsed: LookupArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+                let name = names::key(parsed.name.trim_matches('`'));
                 if name.is_empty() {
-                    return json!({"error": "no name"});
+                    return ToolReply::Error {
+                        error: "no name".into(),
+                    };
                 }
-                let kind = args["kind"]
-                    .as_str()
+                let kind = parsed
+                    .kind
+                    .as_deref()
                     .filter(|k| !k.is_empty())
                     .map(|k| match k {
                         "file" => "file",
@@ -960,45 +1359,68 @@ impl Signal {
                 });
                 let mut repo = super::resolve::Repo::new(&self.folder);
                 let r = repo.resolve(&name, kind, &[], &self.agents);
-                json!({"name": name, "kind": r.kind, "status": r.status, "places": places(&r, 12), "why": (!r.reason.is_empty()).then_some(r.reason)})
+                ToolReply::Lookup(LookupOut {
+                    name,
+                    kind: r.kind.clone(),
+                    status: r.status.clone(),
+                    places: places(&r, 12),
+                    why: (!r.reason.is_empty()).then_some(r.reason),
+                })
             }
             "kube" => {
-                let want = args["name"].as_str().unwrap_or("");
+                let parsed: KubeArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+                let want = parsed.name.as_str();
                 let mut repo = super::resolve::Repo::new(&self.folder);
                 let r = repo.kube(want);
-                let objects: Vec<Value> = r.locations.iter().map(|l| json!({"kind": l.role, "name": want, "place": format!("{}:{}", l.path, l.line.unwrap_or(1))})).collect();
-                json!({"objects": objects})
+                let objects: Vec<KubeObjectOut> = r
+                    .locations
+                    .iter()
+                    .map(|l| KubeObjectOut {
+                        kind: l.role.clone(),
+                        name: want.to_owned(),
+                        place: format!("{}:{}", l.path, l.line.unwrap_or(1)),
+                    })
+                    .collect();
+                ToolReply::Kube { objects }
             }
-            "schema" => json!({"error": "no live databases here"}),
+            "schema" => ToolReply::Error {
+                error: "no live databases here".into(),
+            },
             "decide" => self.decide(args),
-            other => json!({"error": format!("no tool {other}")}),
+            other => ToolReply::Error {
+                error: format!("no tool {other}"),
+            },
         }
     }
 
     /// The reader's decisions, checked one by one, kept for their reply (_tool_decide).
-    fn decide(self: &Arc<Self>, args: &Value) -> Value {
+    fn decide(self: &Arc<Self>, args: &Value) -> ToolReply {
+        let parsed: DecideArgs = serde_json::from_value(args.clone()).unwrap_or_default();
         let (mut kept, mut rejected, mut rows) = (0, Vec::new(), Vec::new());
         let replies: Vec<(String, String)> = self.with(|st| st.reader.replies.clone());
-        for (i, d) in args["decisions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let Some(n) = d["reply"].as_i64() else {
-                rejected.push(json!({"i": i, "why": "reply must be a number"}));
+        for (i, d) in parsed.decisions.into_iter().enumerate() {
+            let Some(n) = d.reply.and_then(|v| v.as_i64()) else {
+                rejected.push(RejectedDecision {
+                    i,
+                    name: None,
+                    why: "reply must be a number".into(),
+                });
                 continue;
             };
-            let name = d["name"]
-                .as_str()
+            let name = d
+                .name
+                .as_deref()
                 .unwrap_or("")
                 .trim()
                 .trim_matches('`')
                 .to_owned();
             let Some((text, message)) = replies.get((n - 1).max(0) as usize).filter(|_| n >= 1)
             else {
-                rejected
-                    .push(json!({"i": i, "name": name, "why": format!("there is no reply {n}")}));
+                rejected.push(RejectedDecision {
+                    i,
+                    name: Some(name),
+                    why: format!("there is no reply {n}"),
+                });
                 continue;
             };
             let key = names::key(&name);
@@ -1007,35 +1429,46 @@ impl Signal {
             } else if let Some(at) = text.to_lowercase().find(&key.to_lowercase()) {
                 text[at..at + key.len()].to_owned()
             } else {
-                rejected.push(json!({"i": i, "name": name, "why": format!("reply {n} doesn't write {name:?}")}));
+                rejected.push(RejectedDecision {
+                    i,
+                    name: Some(name.clone()),
+                    why: format!("reply {n} doesn't write {name:?}"),
+                });
                 continue;
             };
-            let verdict = d["verdict"].as_str().unwrap_or("").to_owned();
+            let verdict = d.verdict.unwrap_or_default();
             let mut row = Decision {
                 message: message.clone(),
                 surface: surface.clone(),
                 verdict: verdict.clone(),
-                kind: d["kind"].as_str().map(|k| k.chars().take(20).collect()),
-                note: d["note"]
-                    .as_str()
+                kind: d.kind.as_deref().map(|k| k.chars().take(20).collect()),
+                note: d
+                    .note
+                    .as_deref()
                     .map(|t| t.lines().next().unwrap_or("").chars().take(160).collect()),
                 ..Decision::default()
             };
             match verdict.as_str() {
                 "link" => {
-                    let rel = d["path"]
-                        .as_str()
-                        .unwrap_or("")
+                    let raw_path = d.path.as_deref().unwrap_or("");
+                    let rel = raw_path
                         .trim_start_matches("./")
                         .trim_start_matches(&format!("{}/", self.root))
                         .to_owned();
                     let full = Path::new(&self.root).join(&rel);
                     if rel.is_empty() || !full.exists() {
-                        rejected.push(json!({"i": i, "name": name, "why": format!("{:?} isn't in this checkout ({}); not_in_code with why elsewhere, if it's somewhere else", d["path"], self.root)}));
+                        rejected.push(RejectedDecision {
+                            i,
+                            name: Some(name),
+                            why: format!(
+                                "{:?} isn't in this checkout ({}); not_in_code with why elsewhere, if it's somewhere else",
+                                raw_path, self.root
+                            ),
+                        });
                         continue;
                     }
-                    row.line = d["line"].as_i64().filter(|_| full.is_file());
-                    row.role = Some(d["role"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                    row.line = d.line.and_then(|v| v.as_i64()).filter(|_| full.is_file());
+                    row.role = Some(d.role.unwrap_or_else(|| {
                         if full.is_dir() {
                             "folder".into()
                         } else {
@@ -1045,8 +1478,9 @@ impl Signal {
                     row.path = Some(rel);
                 }
                 "not_in_code" => {
-                    let why = d["why"]
-                        .as_str()
+                    let why = d
+                        .why
+                        .as_deref()
                         .filter(|w| ["proposed", "external", "elsewhere", "not_found"].contains(w))
                         .unwrap_or("not_found");
                     let searched = self.with(|st| {
@@ -1054,7 +1488,13 @@ impl Signal {
                             || st.refs.get(&surface).is_some_and(|r| r.status != "pending")
                     });
                     if why != "external" && !searched {
-                        rejected.push(json!({"i": i, "name": name, "why": format!("search for {surface:?} first (lookup, or Grep): it may be in the code")}));
+                        rejected.push(RejectedDecision {
+                            i,
+                            name: Some(name),
+                            why: format!(
+                                "search for {surface:?} first (lookup, or Grep): it may be in the code"
+                            ),
+                        });
                         continue;
                     }
                     row.why = Some(why.into());
@@ -1064,12 +1504,22 @@ impl Signal {
                         && !names::cloud_provider(&surface)
                         && surface.contains(['_', '/', '.', '('])
                     {
-                        rejected.push(json!({"i": i, "name": name, "why": format!("{surface:?} is written as code, not English: link it, or not_in_code")}));
+                        rejected.push(RejectedDecision {
+                            i,
+                            name: Some(name),
+                            why: format!(
+                                "{surface:?} is written as code, not English: link it, or not_in_code"
+                            ),
+                        });
                         continue;
                     }
                 }
                 _ => {
-                    rejected.push(json!({"i": i, "name": name, "why": "verdict is link, plain or not_in_code"}));
+                    rejected.push(RejectedDecision {
+                        i,
+                        name: Some(name),
+                        why: "verdict is link, plain or not_in_code".into(),
+                    });
                     continue;
                 }
             }
@@ -1078,9 +1528,13 @@ impl Signal {
         }
         let n_rejected = rejected.len();
         if !rows.is_empty() {
-            let glossary: Vec<Value> = rows
+            let glossary: Vec<GlossaryRow> = rows
                 .iter()
-                .map(|r| json!({"surface": r.surface, "kind": r.kind, "verdict": r.verdict}))
+                .map(|r| GlossaryRow {
+                    surface: r.surface.clone(),
+                    kind: r.kind.clone(),
+                    verdict: r.verdict.clone(),
+                })
                 .collect();
             self.update(|st| {
                 for r in &rows {
@@ -1091,13 +1545,13 @@ impl Signal {
                         st.strong.insert(r.surface.clone());
                     }
                 }
-                st.reader.said(
-                    "glossary",
-                    json!({"rows": glossary, "rejected": n_rejected}),
-                );
+                st.reader.said(EntryContent::Glossary {
+                    rows: glossary,
+                    rejected: n_rejected,
+                });
             });
         }
-        json!({"kept": kept, "rejected": rejected})
+        ToolReply::Decide { kept, rejected }
     }
 
     /// Activate Signal off, or its cap: the reader stops at once.
@@ -1203,67 +1657,48 @@ pub enum Item {
 pub fn items(chat: &[Entry]) -> Vec<Item> {
     let e = super::page::esc;
     let mut results: BTreeMap<String, (String, bool)> = BTreeMap::new();
-    for entry in chat.iter().filter(|e| e.kind == "results") {
-        for c in entry.value.as_array().into_iter().flatten() {
-            if c["type"] == "tool_result" {
-                let text = match &c["content"] {
-                    Value::String(s) => s.clone(),
-                    Value::Array(parts) => parts
-                        .iter()
-                        .filter_map(|p| p["text"].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    _ => String::new(),
-                };
-                results.insert(
-                    c["tool_use_id"].as_str().unwrap_or("").to_owned(),
-                    (text, c["is_error"].as_bool().unwrap_or(false)),
-                );
+    for entry in chat {
+        if let EntryContent::Results(blocks) = &entry.content {
+            for b in blocks {
+                results.insert(b.tool_use_id.clone(), (b.text.clone(), b.is_error));
             }
         }
     }
     let mut out = Vec::new();
     for entry in chat {
-        match entry.kind.as_str() {
-            "assistant" => {
-                for c in entry.value.as_array().into_iter().flatten() {
-                    match c["type"].as_str() {
-                        Some("text")
-                            if c["text"].as_str().is_some_and(|t| !t.trim().is_empty()) =>
-                        {
-                            out.push(Item::Reply(c["text"].as_str().unwrap().trim().to_owned()));
+        match &entry.content {
+            EntryContent::Assistant(blocks) => {
+                for b in blocks {
+                    match b {
+                        AssistantBlock::Text(text) if !text.trim().is_empty() => {
+                            out.push(Item::Reply(text.trim().to_owned()));
                         }
-                        Some("tool_use") => {
-                            let id = c["id"].as_str().unwrap_or("").to_owned();
-                            let name = c["name"].as_str().unwrap_or("").to_owned();
-                            let input = c["input"].clone();
-                            let what = ["name", "pattern", "command", "file_path"]
-                                .iter()
-                                .find_map(|k| input[k].as_str().map(str::to_owned))
+                        AssistantBlock::ToolUse { id, name, input } => {
+                            let what = CallInputFields::from_value(input)
+                                .summary_arg()
                                 .unwrap_or_default();
                             let (output, failed) = results
-                                .get(&id)
+                                .get(id)
                                 .cloned()
                                 .map_or((None, false), |(t, f)| (Some(t), f));
                             out.push(Item::Tool(crate::history::ToolCall {
-                                id,
-                                name,
-                                body: serde_json::to_string_pretty(&input).unwrap_or_default(),
-                                input,
+                                id: id.clone(),
+                                name: name.clone(),
+                                body: serde_json::to_string_pretty(input).unwrap_or_default(),
+                                input: input.clone(),
                                 description: what,
                                 output,
                                 failed,
                             }));
                         }
-                        _ => {}
+                        AssistantBlock::Text(_) => {}
                     }
                 }
             }
-            "glossary" => {
-                let rows = entry.value["rows"].as_array().cloned().unwrap_or_default();
+            EntryContent::Glossary { rows, rejected } => {
                 let of = |v: &str| {
                     rows.iter()
-                        .filter(|r| r["verdict"] == v)
+                        .filter(|r| r.verdict == v)
                         .collect::<Vec<_>>()
                 };
                 let mut parts = Vec::new();
@@ -1273,12 +1708,13 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                         .iter()
                         .take(30)
                         .map(|r| {
-                            let kind = r["kind"]
-                                .as_str()
+                            let kind = r
+                                .kind
+                                .as_deref()
                                 .filter(|k| !k.is_empty())
                                 .map(|k| format!(" ({})", e(k)))
                                 .unwrap_or_default();
-                            format!("<tt>{}</tt>{kind}", e(r["surface"].as_str().unwrap_or("")))
+                            format!("<tt>{}</tt>{kind}", e(&r.surface))
                         })
                         .collect();
                     let more = if links.len() > 30 {
@@ -1295,7 +1731,7 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                         absent
                             .iter()
                             .take(20)
-                            .map(|r| format!("<tt>{}</tt>", e(r["surface"].as_str().unwrap_or(""))))
+                            .map(|r| format!("<tt>{}</tt>", e(&r.surface)))
                             .collect::<Vec<_>>()
                             .join(", ")
                     ));
@@ -1307,23 +1743,33 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                         plain
                             .iter()
                             .take(20)
-                            .map(|r| e(r["surface"].as_str().unwrap_or("")))
+                            .map(|r| e(&r.surface))
                             .collect::<Vec<_>>()
                             .join(", ")
                     ));
                 }
-                if let Some(n) = entry.value["rejected"].as_u64().filter(|n| *n > 0) {
-                    parts.push(format!("{n} rejected by the checks"));
+                if *rejected > 0 {
+                    parts.push(format!("{rejected} rejected by the checks"));
                 }
                 out.push(Item::Glossary {
                     markup: parts.join("\n"),
                     when: entry.when,
                 });
             }
-            "results" => {}
-            kind => out.push(Item::Line {
-                kind: kind.to_owned(),
-                text: entry.value.as_str().unwrap_or("").to_owned(),
+            EntryContent::Results(_) => {}
+            EntryContent::Part(text) => out.push(Item::Line {
+                kind: "part".into(),
+                text: text.clone(),
+                when: entry.when,
+            }),
+            EntryContent::Done(text) => out.push(Item::Line {
+                kind: "done".into(),
+                text: text.clone(),
+                when: entry.when,
+            }),
+            EntryContent::Refused(text) => out.push(Item::Line {
+                kind: "refused".into(),
+                text: text.clone(),
                 when: entry.when,
             }),
         }
@@ -1331,6 +1777,310 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
     let cut = out.len().saturating_sub(400);
     out.drain(..cut);
     out
+}
+
+#[derive(Serialize)]
+struct ReaderUserMsg<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: ReaderUserBody<'a>,
+}
+
+#[derive(Serialize)]
+struct ReaderUserBody<'a> {
+    role: &'static str,
+    content: &'a str,
+}
+
+#[derive(Serialize)]
+struct McpConfigFile {
+    #[serde(rename = "mcpServers")]
+    mcp_servers: McpServers,
+}
+
+#[derive(Serialize)]
+struct McpServers {
+    signal: McpServerEntry,
+}
+
+#[derive(Serialize)]
+struct McpServerEntry {
+    command: PathBuf,
+    args: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ReaderAgentsFlag {
+    #[serde(rename = "signal-reader")]
+    signal_reader: ReaderAgentSpec,
+}
+
+#[derive(Serialize)]
+struct ReaderAgentSpec {
+    description: &'static str,
+    prompt: String,
+}
+
+#[derive(Serialize)]
+struct ReaderSettingsFlag {
+    #[serde(rename = "autoMemoryEnabled")]
+    auto_memory_enabled: bool,
+    #[serde(rename = "disableClaudeAiConnectors")]
+    disable_claude_ai_connectors: bool,
+}
+
+#[derive(Serialize)]
+struct ControlResponseOut<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    response: ControlResponseInner<'a>,
+}
+
+#[derive(Serialize)]
+struct ControlResponseInner<'a> {
+    subtype: &'static str,
+    request_id: &'a str,
+    response: PermissionResponse,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "behavior")]
+enum PermissionResponse {
+    #[serde(rename = "allow")]
+    Allow {
+        /// Arbitrary tool-call JSON input echoed back to Claude Code's permission prompt.
+        #[serde(rename = "updatedInput")]
+        updated_input: Value,
+    },
+    #[serde(rename = "deny")]
+    Deny { message: &'static str },
+}
+
+#[derive(Deserialize)]
+struct ReaderStreamMsg {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    parent_tool_use_id: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    message: Option<StreamMessageBody>,
+    #[serde(default)]
+    request: Option<ControlRequestBody>,
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    total_cost_usd: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct StreamMessageBody {
+    #[serde(default)]
+    content: Option<StreamContent>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StreamContent {
+    Blocks(Vec<StreamBlock>),
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Deserialize)]
+struct StreamBlock {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    /// Arbitrary tool-call JSON input from Claude Code's stream-json.
+    #[serde(default)]
+    input: Value,
+    #[serde(default)]
+    tool_use_id: String,
+    #[serde(default)]
+    is_error: bool,
+    #[serde(default)]
+    content: ToolResultContent,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ToolResultContent {
+    Text(String),
+    Parts(Vec<TextPart>),
+    Other(serde::de::IgnoredAny),
+}
+
+impl Default for ToolResultContent {
+    fn default() -> Self {
+        Self::Other(serde::de::IgnoredAny)
+    }
+}
+
+impl ToolResultContent {
+    fn into_text(self) -> String {
+        match self {
+            Self::Text(s) => s,
+            Self::Parts(parts) => parts
+                .into_iter()
+                .filter_map(|p| p.text)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Other(_) => String::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TextPart {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ControlRequestBody {
+    #[serde(default)]
+    subtype: String,
+    #[serde(default)]
+    tool_name: String,
+    /// Arbitrary tool-call JSON input from Claude Code's permission prompt.
+    #[serde(default)]
+    input: Value,
+}
+
+#[derive(Default, Deserialize)]
+struct KnownArgs {
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct LookupArgs {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeArgs {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+struct DecideArgs {
+    #[serde(default)]
+    decisions: Vec<RawDecision>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MaybeI64 {
+    Int(i64),
+    Other(serde::de::IgnoredAny),
+}
+
+impl MaybeI64 {
+    fn as_i64(self) -> Option<i64> {
+        match self {
+            Self::Int(n) => Some(n),
+            Self::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RawDecision {
+    #[serde(default)]
+    reply: Option<MaybeI64>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    verdict: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    line: Option<MaybeI64>,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// Typed reply serialized back over the Signal reader's MCP socket.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ToolReply {
+    Known {
+        names: Vec<KnownNameOut>,
+    },
+    Lookup(LookupOut),
+    Kube {
+        objects: Vec<KubeObjectOut>,
+    },
+    Decide {
+        kept: usize,
+        rejected: Vec<RejectedDecision>,
+    },
+    Error {
+        error: String,
+    },
+}
+
+#[derive(Serialize)]
+pub struct KnownNameOut {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    places: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decided: Option<Vec<KnownDecidedOut>>,
+}
+
+#[derive(Serialize)]
+pub struct KnownDecidedOut {
+    reply: Option<usize>,
+    verdict: String,
+    place: Option<String>,
+    why: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct LookupOut {
+    name: String,
+    kind: String,
+    status: String,
+    places: Vec<String>,
+    why: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct KubeObjectOut {
+    kind: String,
+    name: String,
+    place: String,
+}
+
+#[derive(Serialize)]
+pub struct RejectedDecision {
+    i: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    why: String,
 }
 
 /// The reader's row and page header: (shown, its mark, its title, its line).

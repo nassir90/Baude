@@ -2,7 +2,6 @@
 //! (its summary, its list line, its status line, its kind's word, its logo).
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use crate::copy::say;
 
@@ -56,6 +55,178 @@ impl Loc {
     }
 }
 
+/// Live database location stored in `RefData.db`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefDb {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    pub database: String,
+    pub container: String,
+    pub engine: String,
+}
+
+/// A GitHub pull request or issue attached to a commit/branch/pr ref.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefPr {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<bool>,
+}
+
+/// One input parameter of a Claude Code tool schema.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolField {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub required: bool,
+    pub doc: String,
+}
+
+/// Typed metadata kept in a Signal `Ref` (and serialized into `.baude/signal.db`'s `entity.data` JSON column).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pick: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lsp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branches: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remotes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewritten: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub successor: Option<String>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prs: Option<Vec<RefPr>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sdk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<ToolField>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub how: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub db: Option<RefDb>,
+}
+
+impl RefData {
+    pub fn has_context(&self) -> bool {
+        self.context.as_deref().is_some_and(|c| !c.is_empty())
+    }
+
+    pub fn has_pick(&self) -> bool {
+        self.pick.as_deref().is_some_and(|p| !p.is_empty())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ref {
@@ -65,7 +236,7 @@ pub struct Ref {
     pub status: String,
     pub canonical: String,
     pub reason: String,
-    pub data: Map<String, Value>,
+    pub data: RefData,
     pub locations: Vec<Loc>,
     pub written_at: Option<f64>,
 }
@@ -125,14 +296,6 @@ pub fn date(iso: Option<&str>) -> String {
     }
 }
 
-fn s<'a>(data: &'a Map<String, Value>, key: &str) -> &'a str {
-    data.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-fn n(data: &Map<String, Value>, key: &str) -> i64 {
-    data.get(key).and_then(Value::as_i64).unwrap_or(0)
-}
-
 impl Ref {
     pub fn new(surface: &str, kind: &str, status: &str) -> Self {
         Self {
@@ -142,19 +305,6 @@ impl Ref {
             canonical: surface.into(),
             ..Self::default()
         }
-    }
-
-    pub fn str(&self, key: &str) -> &str {
-        s(&self.data, key)
-    }
-
-    pub fn flag(&self, key: &str) -> bool {
-        self.data.get(key).is_some_and(|v| match v {
-            Value::Bool(b) => *b,
-            Value::Null => false,
-            Value::String(s) => !s.is_empty(),
-            _ => true,
-        })
     }
 
     pub fn found(&self) -> bool {
@@ -221,17 +371,17 @@ impl Ref {
             }
             _ => {}
         }
-        if self.flag("plain") {
+        if self.data.plain.unwrap_or(false) {
             return say("lookup.plain", &[]);
         }
         if self.status == "ambiguous" {
             let count = self.locations.len();
-            return if self.flag("pick") {
+            return if let Some(pick) = d.pick.as_deref().filter(|p| !p.is_empty()) {
                 say(
                     "lookup.matches_pick",
                     &[
                         ("n", count.into()),
-                        ("pick", s(d, "pick").into()),
+                        ("pick", pick.into()),
                         ("why", self.reason.clone().into()),
                     ],
                 )
@@ -246,29 +396,30 @@ impl Ref {
             "commit" => {
                 return format!(
                     "{} ({}, +{} −{})",
-                    s(d, "subject"),
-                    date(d.get("date").and_then(Value::as_str)),
-                    n(d, "added"),
-                    n(d, "removed")
+                    d.subject.as_deref().unwrap_or(""),
+                    date(d.date.as_deref()),
+                    d.added.unwrap_or(0),
+                    d.removed.unwrap_or(0)
                 );
             }
             "branch" => {
                 return format!(
                     "{} ({})",
-                    s(d, "subject"),
-                    date(d.get("date").and_then(Value::as_str))
+                    d.subject.as_deref().unwrap_or(""),
+                    date(d.date.as_deref())
                 );
             }
             "pr" => {
-                let state = if s(d, "state").is_empty() {
-                    say("lookup.on_github", &[])
-                } else {
-                    s(d, "state").to_owned()
-                };
+                let state = d
+                    .state
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| say("lookup.on_github", &[]));
                 return format!(
                     "#{} {} ({state})",
-                    d.get("number").map(|v| v.to_string()).unwrap_or_default(),
-                    s(d, "title")
+                    d.number.map(|v| v.to_string()).unwrap_or_default(),
+                    d.title.as_deref().unwrap_or("")
                 )
                 .replace("  ", " ");
             }
@@ -279,12 +430,12 @@ impl Ref {
                 );
             }
             "tool" => {
-                let inputs = d.get("input").and_then(Value::as_array).map_or(0, Vec::len);
-                let name = if s(d, "tool").is_empty() {
-                    &self.canonical
-                } else {
-                    s(d, "tool")
-                };
+                let inputs = d.input.as_deref().map_or(0, <[ToolField]>::len);
+                let name = d
+                    .tool
+                    .as_deref()
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(&self.canonical);
                 let head = if inputs > 0 {
                     say(
                         "lookup.tool_inputs",
@@ -293,7 +444,7 @@ impl Ref {
                 } else {
                     say("lookup.tool_named", &[("name", name.into())])
                 };
-                let desc = s(d, "description");
+                let desc = d.description.as_deref().unwrap_or("");
                 return if desc.is_empty() {
                     head
                 } else {
@@ -301,7 +452,7 @@ impl Ref {
                 };
             }
             "subagent" | "skill" => {
-                let desc = s(d, "description");
+                let desc = d.description.as_deref().unwrap_or("");
                 let head = format!("{} {}", kind_word(&self.kind), self.canonical);
                 return if desc.is_empty() {
                     head
@@ -311,7 +462,7 @@ impl Ref {
             }
             _ => {}
         }
-        let note = s(d, "note");
+        let note = d.note.as_deref().unwrap_or("");
         if matches!(
             self.kind.as_str(),
             "service" | "k8s" | "package" | "cli" | "external"
@@ -376,12 +527,12 @@ impl Ref {
             "stale" => return say("lookup.stale", &[]),
             _ => {}
         }
-        if self.kind == "file" && self.status == "resolved" && !self.flag("plain") {
+        if self.kind == "file" && self.status == "resolved" && !self.data.plain.unwrap_or(false) {
             return crate::side_panel::files::parent(self.canonical.trim_end_matches('/'))
                 .trim_start_matches('.')
                 .to_owned();
         }
-        if self.kind == "env" && self.status == "resolved" && !self.flag("plain") {
+        if self.kind == "env" && self.status == "resolved" && !self.data.plain.unwrap_or(false) {
             return capitalise(&self.env_counts());
         }
         self.summary()
@@ -435,15 +586,11 @@ impl Ref {
         if self.status == "pending" {
             return None;
         }
-        if let Some(live) = self.data.get("db").and_then(Value::as_object) {
-            if live
-                .get("table")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
+        if let Some(live) = &self.data.db {
+            if live.table.as_deref().is_none_or(str::is_empty) {
                 return Some(say("databases.database", &[]));
             }
-            return Some(if s(live, "engine") == "ArangoDB" {
+            return Some(if live.engine == "ArangoDB" {
                 "Database collection".into()
             } else {
                 say("databases.database_table", &[])
@@ -465,14 +612,14 @@ impl Ref {
                 say("databases.database_table", &[])
             });
         }
-        if self.flag("context") {
-            return Some(if self.flag("cluster_only") {
+        if self.data.has_context() {
+            return Some(if self.data.cluster_only.unwrap_or(false) {
                 say("lookup.kubeconfig_cluster", &[])
             } else {
                 say("lookup.kubeconfig_context", &[])
             });
         }
-        if self.flag("issue") {
+        if self.data.issue.unwrap_or(false) {
             return Some(say("lookup.issue", &[]));
         }
         Some(kind_word(&self.kind))
@@ -514,8 +661,8 @@ impl Ref {
     /// The names it could be running under in a cluster (ref_run_names).
     pub fn run_names(&self) -> Vec<String> {
         if !matches!(self.status.as_str(), "resolved" | "ambiguous")
-            || self.flag("context")
-            || self.flag("db")
+            || self.data.has_context()
+            || self.data.db.is_some()
         {
             return Vec::new();
         }
@@ -530,12 +677,14 @@ impl Ref {
             "Rollout",
             "Service",
         ];
-        if self.kind == "k8s" && !WORKLOADS.contains(&self.str("kind")) {
+        if self.kind == "k8s"
+            && !WORKLOADS.contains(&self.data.kind.as_deref().unwrap_or(""))
+        {
             return Vec::new();
         }
         let mut names: Vec<String> = if matches!(self.kind.as_str(), "k8s" | "service") {
             vec![
-                self.str("name").to_owned(),
+                self.data.name.clone().unwrap_or_default(),
                 self.surface.clone(),
                 self.canonical.clone(),
             ]
@@ -559,13 +708,13 @@ impl Ref {
     }
 }
 
-pub fn icon(kind: &str, data: &Map<String, Value>, roles: &[&str]) -> Option<&'static str> {
-    let live = data.get("db").and_then(Value::as_object);
-    if kind == "pr" && !s(data, "state").is_empty() {
-        let issue = data
-            .get("issue")
-            .is_some_and(|v| v.as_bool().unwrap_or(true) && !v.is_null());
-        let state = s(data, "state").to_lowercase();
+pub fn icon(kind: &str, data: &RefData, roles: &[&str]) -> Option<&'static str> {
+    let live = data.db.as_ref();
+    if kind == "pr"
+        && let Some(state) = data.state.as_deref().filter(|s| !s.is_empty())
+    {
+        let issue = data.issue.unwrap_or(false);
+        let state = state.to_lowercase();
         return Some(if issue {
             if state == "closed" {
                 "issue_closed"
@@ -581,7 +730,7 @@ pub fn icon(kind: &str, data: &Map<String, Value>, roles: &[&str]) -> Option<&'s
         });
     }
     if live.is_some() || roles.iter().any(|r| *r == "table" || *r == "column") {
-        return Some(if live.is_some_and(|l| s(l, "engine") == "ArangoDB") {
+        return Some(if live.is_some_and(|l| l.engine == "ArangoDB") {
             "arango"
         } else {
             "db"

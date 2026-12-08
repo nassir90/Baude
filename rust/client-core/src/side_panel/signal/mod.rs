@@ -21,7 +21,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::watch;
 
 pub use refs::{Loc, Ref};
@@ -77,13 +77,14 @@ pub fn chat_switches(chat: Option<&str>) -> (bool, bool) {
 
 /// A chat's switches kept (keep_chat_signal): the last SIGNAL_CHATS chats'.
 pub fn keep_chat_switches(chat: &str, on: bool, links: bool) {
+    // settings.json stores free-form per-chat `[on, links]` flags under `"signal_chats"`.
     let mut chats: Vec<(String, Value)> = files::setting("signal_chats")
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
         .into_iter()
         .filter(|(k, _)| k != chat)
         .collect();
-    chats.push((chat.to_owned(), json!([on, links])));
+    chats.push((chat.to_owned(), Value::Array(vec![Value::Bool(on), Value::Bool(links)])));
     let start = chats.len().saturating_sub(SIGNAL_CHATS);
     let kept: serde_json::Map<String, Value> = chats.drain(start..).collect();
     files::set_setting("signal_chats", Value::Object(kept));
@@ -307,7 +308,7 @@ impl Signal {
                     st.strong.insert(s.clone());
                 }
                 let known = st.refs.get(s);
-                let local = known.is_some_and(|r| r.flag("local"));
+                let local = known.is_some_and(|r| r.data.local.unwrap_or(false));
                 if known.is_none() || (local && look && !halted) {
                     if look && !halted {
                         st.refs.insert(s.clone(), Ref::new(s, c.kind, "pending"));
@@ -731,7 +732,7 @@ fn work(
                                 anchor(&repo.root, loc);
                             }
                             if !keep {
-                                r.data.insert("local".into(), json!(true));
+                                r.data.local = Some(true);
                             }
                             r
                         }
@@ -846,6 +847,7 @@ pub fn set_option(which: &str, on: bool) {
         "lsp" => "signal_lsp",
         _ => "signal_tool_schemas",
     };
+    // settings.json stores free-form option values.
     files::set_setting(key, Value::Bool(on));
     if which == "lsp" && on && lsp::commands().is_empty() {
         std::thread::spawn(lsp::fetch); // (the first time on: the pinned servers fetched once, with npm)

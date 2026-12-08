@@ -8,11 +8,11 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
 
 use super::{
     names,
-    refs::{Loc, Ref},
+    refs::{Loc, Ref, RefData, ToolField},
 };
 use crate::side_panel::files::{git, git_out};
 
@@ -451,30 +451,26 @@ impl Repo {
             .filter(|r| !r.ends_with("/HEAD"))
             .map(str::to_owned)
             .collect();
-        let mut data = Map::new();
-        data.insert("sha".into(), json!(full));
-        data.insert("author".into(), json!(author));
-        data.insert("date".into(), json!(adate));
-        data.insert("committed".into(), json!(cdate));
-        data.insert("subject".into(), json!(subject));
-        data.insert("files".into(), json!(num(r"(\d+) files? changed")));
-        data.insert("added".into(), json!(num(r"(\d+) insertions?")));
-        data.insert("removed".into(), json!(num(r"(\d+) deletions?")));
-        data.insert(
-            "branches".into(),
-            json!(branches.iter().take(12).collect::<Vec<_>>()),
-        );
-        data.insert(
-            "remotes".into(),
-            json!(remotes.iter().take(12).collect::<Vec<_>>()),
-        );
-        data.insert("pushed".into(), json!(!remotes.is_empty()));
+        let mut data = RefData {
+            sha: Some(full.to_owned()),
+            author: Some(author.to_owned()),
+            date: Some(adate.to_owned()),
+            committed: Some(cdate.to_owned()),
+            subject: Some(subject.to_owned()),
+            files: Some(num(r"(\d+) files? changed")),
+            added: Some(num(r"(\d+) insertions?")),
+            removed: Some(num(r"(\d+) deletions?")),
+            branches: Some(branches.into_iter().take(12).collect()),
+            remotes: Some(remotes.iter().take(12).cloned().collect()),
+            pushed: Some(!remotes.is_empty()),
+            ..RefData::default()
+        };
         if span.is_some() {
             let count = git_out(&top, &["rev-list", "--count", &format!("{base}..{sha}")])
                 .and_then(|c| c.trim().parse::<i64>().ok())
                 .unwrap_or(0);
-            data.insert("range".into(), json!(base));
-            data.insert("count".into(), json!(count));
+            data.range = Some(base.clone());
+            data.count = Some(count);
         }
         if let Some(gh) = &self.github
             && !remotes.is_empty()
@@ -484,10 +480,10 @@ impl Repo {
             } else {
                 format!("https://github.com/{gh}/commit/{full}")
             };
-            data.insert("url".into(), json!(url));
+            data.url = Some(url);
         }
         if refs.is_empty() {
-            data.insert("rewritten".into(), json!(true));
+            data.rewritten = Some(true);
             let log = git_out(
                 &top,
                 &[
@@ -504,7 +500,7 @@ impl Repo {
             for row in log.lines() {
                 let (c, s) = row.split_once('\0').unwrap_or((row, ""));
                 if s == subject && c != full {
-                    data.insert("successor".into(), json!(c));
+                    data.successor = Some(c.to_owned());
                     break;
                 }
             }
@@ -575,19 +571,17 @@ impl Repo {
                 ],
             )
             .is_some_and(|s| !s.is_empty());
-        let mut data = Map::new();
-        for (k, v) in [
-            ("ref", git_ref.as_str()),
-            ("name", name.as_str()),
-            ("sha", sha.as_str()),
-            ("subject", f[1]),
-            ("date", f[2]),
-            ("upstream", upstream.as_str()),
-            ("base", base.as_str()),
-        ] {
-            data.insert(k.into(), json!(v));
-        }
-        data.insert("pushed".into(), json!(pushed));
+        let mut data = RefData {
+            git_ref: Some(git_ref.clone()),
+            name: Some(name.clone()),
+            sha: Some(sha),
+            subject: Some(f[1].to_owned()),
+            date: Some(f[2].to_owned()),
+            upstream: Some(upstream),
+            base: Some(base.clone()),
+            pushed: Some(pushed),
+            ..RefData::default()
+        };
         if !base.is_empty() && base != surface {
             let counts = git_out(
                 &top,
@@ -604,17 +598,14 @@ impl Repo {
                 .filter_map(|n| n.parse().ok())
                 .collect();
             if c.len() == 2 {
-                data.insert("behind".into(), json!(c[0]));
-                data.insert("ahead".into(), json!(c[1]));
+                data.behind = Some(c[0]);
+                data.ahead = Some(c[1]);
             }
         }
         if let Some(gh) = &self.github
             && pushed
         {
-            data.insert(
-                "url".into(),
-                json!(format!("https://github.com/{gh}/tree/{name}")),
-            );
+            data.url = Some(format!("https://github.com/{gh}/tree/{name}"));
         }
         let mut r = Ref::new(surface, "branch", "resolved");
         r.canonical = git_ref;
@@ -638,12 +629,9 @@ impl Repo {
         let n: i64 = c[2].parse().unwrap_or(0);
         let mut r = Ref::new(surface, "pr", "resolved");
         r.canonical = format!("{repo}#{n}");
-        r.data.insert("number".into(), json!(n));
-        r.data.insert("repo".into(), json!(repo));
-        r.data.insert(
-            "url".into(),
-            json!(format!("https://github.com/{repo}/pull/{n}")),
-        );
+        r.data.number = Some(n);
+        r.data.repo = Some(repo.clone());
+        r.data.url = Some(format!("https://github.com/{repo}/pull/{n}"));
         r
     }
 
@@ -1267,8 +1255,8 @@ impl Repo {
                 "ambiguous"
             },
         );
-        r.data.insert("kind".into(), json!(hits[0].2));
-        r.data.insert("name".into(), json!(name));
+        r.data.kind = Some(hits[0].2.clone());
+        r.data.name = Some(name);
         if hits.len() > 1 {
             r.reason = format!("{} manifests define it", hits.len());
         }
@@ -1538,15 +1526,19 @@ pub fn tool(surface: &str) -> Ref {
     }
     let mut r = Ref::new(surface, "tool", "resolved");
     r.canonical = name.clone();
-    r.data.insert("tool".into(), json!(name));
+    r.data.tool = Some(name.clone());
     if let Some((tools, cli, sdk)) = tool_catalog()
         && let Some(entry) = tools.get(&name)
     {
-        r.data.extend(entry.clone());
-        r.data.insert("cli".into(), json!(cli));
-        if let Some(sdk) = sdk {
-            r.data.insert("sdk".into(), json!(sdk));
-        }
+        r.data.description = entry.description.clone();
+        r.data.permission = entry.permission;
+        r.data.anchor = entry.anchor.clone();
+        r.data.source = entry.source.clone();
+        r.data.input = entry.input.clone();
+        r.data.input_text = entry.input_text.clone();
+        r.data.output_text = entry.output_text.clone();
+        r.data.cli = Some(cli);
+        r.data.sdk = sdk;
         return r;
     }
     let (desc, asks) = match name.as_str() {
@@ -1568,27 +1560,42 @@ pub fn tool(surface: &str) -> Ref {
         _ => ("", false),
     };
     if !desc.is_empty() {
-        r.data.insert("description".into(), json!(desc));
-        r.data.insert("permission".into(), json!(asks));
+        r.data.description = Some(desc.into());
+        r.data.permission = Some(asks);
     }
     r
+}
+
+/// A subagent type or skill definition read from `.claude/agents` or `.claude/skills`.
+#[derive(Clone, Debug, Default)]
+pub struct AgentDef {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub model: Option<String>,
+    pub tools: Option<String>,
+    pub built_in: bool,
+    pub path: Option<String>,
 }
 
 /// The subagent types and skills defined here (.claude/agents, .claude/skills; the user's too) and built in.
 #[derive(Default, Clone)]
 pub struct Agents {
-    pub agents: BTreeMap<String, Map<String, Value>>,
-    pub skills: BTreeMap<String, Map<String, Value>>,
+    pub agents: BTreeMap<String, AgentDef>,
+    pub skills: BTreeMap<String, AgentDef>,
 }
 
 impl Agents {
     pub fn read(root: &str) -> Self {
         let mut out = Self::default();
         for (name, desc) in names::SUBAGENTS_BUILT_IN {
-            let mut d = Map::new();
-            d.insert("description".into(), json!(desc));
-            d.insert("built_in".into(), json!(true));
-            out.agents.insert((*name).into(), d);
+            out.agents.insert(
+                (*name).into(),
+                AgentDef {
+                    description: Some((*desc).into()),
+                    built_in: true,
+                    ..AgentDef::default()
+                },
+            );
         }
         let home = std::env::var("HOME").unwrap_or_default();
         let claude =
@@ -1598,19 +1605,14 @@ impl Agents {
                 for e in read.flatten() {
                     let p = e.path();
                     if p.extension().is_some_and(|x| x == "md") {
-                        let front = frontmatter(&p);
-                        let name = front
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                p.file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned()
-                            });
-                        let mut d = front;
-                        d.insert("path".into(), json!(p.to_string_lossy()));
+                        let mut d = frontmatter(&p);
+                        let name = d.name.clone().unwrap_or_else(|| {
+                            p.file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        });
+                        d.path = Some(p.to_string_lossy().into_owned());
                         out.agents.entry(name).or_insert(d);
                     }
                 }
@@ -1620,7 +1622,7 @@ impl Agents {
                     let p = e.path().join("SKILL.md");
                     if p.exists() {
                         let mut d = frontmatter(&p);
-                        d.insert("path".into(), json!(p.to_string_lossy()));
+                        d.path = Some(p.to_string_lossy().into_owned());
                         out.skills
                             .entry(e.file_name().to_string_lossy().into_owned())
                             .or_insert(d);
@@ -1659,8 +1661,13 @@ impl Agents {
             return r;
         };
         let mut r = Ref::new(surface, kind, "resolved");
-        r.data = d.clone();
-        if let Some(path) = d.get("path").and_then(Value::as_str) {
+        r.data.name = d.name.clone();
+        r.data.description = d.description.clone();
+        r.data.model = d.model.clone();
+        r.data.tools = d.tools.clone();
+        r.data.built_in = d.built_in.then_some(true);
+        r.data.path = d.path.clone();
+        if let Some(path) = &d.path {
             r.locations.push(Loc::new("definition", path, Some(1)));
         }
         r
@@ -1668,8 +1675,8 @@ impl Agents {
 }
 
 /// A markdown file's YAML frontmatter as flat strings.
-fn frontmatter(path: &Path) -> Map<String, Value> {
-    let mut out = Map::new();
+fn frontmatter(path: &Path) -> AgentDef {
+    let mut out = AgentDef::default();
     let Ok(text) = std::fs::read_to_string(path) else {
         return out;
     };
@@ -1682,7 +1689,14 @@ fn frontmatter(path: &Path) -> Map<String, Value> {
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            out.insert(k.trim().to_owned(), json!(v.trim().trim_matches('"')));
+            let val = v.trim().trim_matches('"').to_owned();
+            match k.trim() {
+                "name" => out.name = Some(val),
+                "description" => out.description = Some(val),
+                "model" => out.model = Some(val),
+                "tools" => out.tools = Some(val),
+                _ => {}
+            }
         }
     }
     out
@@ -1755,8 +1769,20 @@ pub fn claude_version() -> Option<String> {
     VERSION.clone()
 }
 
+/// Parsed SDK/docs metadata for one Claude Code tool.
+#[derive(Clone, Debug, Default)]
+pub struct ToolInfo {
+    pub description: Option<String>,
+    pub permission: Option<bool>,
+    pub anchor: Option<String>,
+    pub source: Option<String>,
+    pub input: Option<Vec<ToolField>>,
+    pub input_text: Option<String>,
+    pub output_text: Option<String>,
+}
+
 /// The top-level fields of a generated TypeScript interface body (_ts_fields).
-fn ts_fields(body: &str) -> Vec<Value> {
+fn ts_fields(body: &str) -> Vec<ToolField> {
     let lines: Vec<&str> = body.split('\n').collect();
     let field = rx(r#"^  ("?[\w$-]+"?)(\??): (.*)$"#);
     let (mut out, mut doc, mut i) = (Vec::new(), String::new(), 0);
@@ -1792,8 +1818,12 @@ fn ts_fields(body: &str) -> Vec<Value> {
                 .trim_end_matches(';')
                 .trim()
                 .to_owned();
-            out.push(json!({"name": c[1].trim_matches('"'), "type": typ, "required": c[2].is_empty(), "doc": doc}));
-            doc.clear();
+            out.push(ToolField {
+                name: c[1].trim_matches('"').to_owned(),
+                kind: typ,
+                required: c[2].is_empty(),
+                doc: std::mem::take(&mut doc),
+            });
         } else if !line.trim().is_empty() && !line.starts_with("  ") {
             doc.clear();
         }
@@ -1802,8 +1832,8 @@ fn ts_fields(body: &str) -> Vec<Value> {
     out
 }
 
-/// {tool: {input, input_text, output_text}} from the SDK's sdk-tools.d.ts (tool_parse_sdk).
-fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
+/// {tool: ToolInfo} from the SDK's sdk-tools.d.ts (tool_parse_sdk).
+fn parse_sdk(text: &str) -> BTreeMap<String, ToolInfo> {
     let head = rx(r"(?m)^export (?:interface (\w+) \{|type (\w+) =)");
     let starts: Vec<(usize, String, bool)> = head
         .captures_iter(text)
@@ -1817,12 +1847,12 @@ fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
             )
         })
         .collect();
-    let mut tools: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    let mut tools: BTreeMap<String, ToolInfo> = BTreeMap::new();
     let next_doc = rx(r"(?s)\n/\*\*(?:[^*]|\*[^/])*\*/\s*$");
     for (k, (at, name, iface)) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(text.len(), |s| s.0);
         let chunk = next_doc.replace(&text[*at..end], "").trim_end().to_owned();
-        for (suffix, key) in [("Input", "input"), ("Output", "output")] {
+        for (suffix, is_input) in [("Input", true), ("Output", false)] {
             if !name.ends_with(suffix) || name == "ToolInputSchemas" || name == "ToolOutputSchemas"
             {
                 continue;
@@ -1838,20 +1868,21 @@ fn parse_sdk(text: &str) -> BTreeMap<String, Map<String, Value>> {
                 other => other,
             };
             let entry = tools.entry(tool.to_owned()).or_default();
-            if key == "input"
-                && *iface
-                && let (Some(a), Some(b)) = (chunk.find('{'), chunk.rfind('}'))
-            {
-                entry.insert("input".into(), Value::Array(ts_fields(&chunk[a + 1..b])));
+            if is_input {
+                if *iface && let (Some(a), Some(b)) = (chunk.find('{'), chunk.rfind('}')) {
+                    entry.input = Some(ts_fields(&chunk[a + 1..b]));
+                }
+                entry.input_text = Some(chunk.trim().to_owned());
+            } else {
+                entry.output_text = Some(chunk.trim().to_owned());
             }
-            entry.insert(format!("{key}_text"), json!(chunk.trim()));
         }
     }
     tools
 }
 
-/// {tool: {description, permission, anchor}} from the docs' tools reference table (tool_parse_docs).
-fn parse_docs(text: &str) -> BTreeMap<String, Map<String, Value>> {
+/// {tool: ToolInfo} from the docs' tools reference table (tool_parse_docs).
+fn parse_docs(text: &str) -> BTreeMap<String, ToolInfo> {
     let row = rx(r"(?m)^\| `([\w-]+)` \| (.*?) \| (Yes|No)[^|]*\|\s*$");
     let mut out = BTreeMap::new();
     for c in row.captures_iter(text) {
@@ -1866,20 +1897,22 @@ fn parse_docs(text: &str) -> BTreeMap<String, Map<String, Value>> {
             .replace_all(&desc, "")
             .trim()
             .to_owned();
-        let mut m = Map::new();
-        m.insert("description".into(), json!(desc));
-        m.insert("permission".into(), json!(&c[3] == "Yes"));
-        if let Some(a) = anchor {
-            m.insert("anchor".into(), json!(a));
-        }
-        out.insert(c[1].to_owned(), m);
+        out.insert(
+            c[1].to_owned(),
+            ToolInfo {
+                description: Some(desc),
+                permission: Some(&c[3] == "Yes"),
+                anchor,
+                ..ToolInfo::default()
+            },
+        );
     }
     out
 }
 
 /// The tools of the installed Claude Code from the cached SDK types and docs (ToolCatalog.load): their data, and the
 /// CLI and SDK versions they're of.
-pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, Option<String>)> {
+pub fn tool_catalog() -> Option<(BTreeMap<String, ToolInfo>, String, Option<String>)> {
     let root = tool_dir();
     let mut folder = claude_version()
         .map(|v| root.join(v))
@@ -1905,11 +1938,21 @@ pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, O
     let docs = std::fs::read_to_string(folder.join("tools-reference.md"))
         .map(|t| parse_docs(&t))
         .unwrap_or_default();
-    let mut tools: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    let mut tools: BTreeMap<String, ToolInfo> = BTreeMap::new();
     for name in sdk.keys().chain(docs.keys()) {
         let mut entry = docs.get(name).cloned().unwrap_or_default();
-        entry.extend(sdk.get(name).cloned().unwrap_or_default());
-        entry.insert("source".into(), json!("anthropic"));
+        if let Some(s) = sdk.get(name) {
+            if s.input.is_some() {
+                entry.input = s.input.clone();
+            }
+            if s.input_text.is_some() {
+                entry.input_text = s.input_text.clone();
+            }
+            if s.output_text.is_some() {
+                entry.output_text = s.output_text.clone();
+            }
+        }
+        entry.source = Some("anthropic".into());
         tools.insert(name.clone(), entry);
     }
     let sdk_version = std::fs::read_to_string(folder.join("sdk-version"))
@@ -1917,6 +1960,11 @@ pub fn tool_catalog() -> Option<(BTreeMap<String, Map<String, Value>>, String, O
         .map(|s| s.trim().to_owned());
     let cli = folder.file_name()?.to_string_lossy().into_owned();
     (!tools.is_empty()).then_some((tools, cli, sdk_version))
+}
+
+#[derive(Deserialize)]
+struct NpmLatest {
+    version: Option<String>,
 }
 
 /// The Agent SDK's types and the docs' tools reference fetched for this CLI into tool_dir() (tool_fetch: curl and
@@ -1949,8 +1997,8 @@ pub fn tool_fetch() -> Result<String, String> {
         }
         let v = std::fs::read_to_string(&latest)
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|j| j.get("version").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|t| serde_json::from_str::<NpmLatest>(&t).ok())
+            .and_then(|j| j.version)
             .ok_or("couldn't fetch the tool schemas: no version")?;
         let _ = std::fs::remove_file(&latest);
         if !get(&format!("{base}/-/claude-agent-sdk-{v}.tgz"), &tgz) {
@@ -2015,6 +2063,72 @@ impl Running {
     }
 }
 
+#[derive(Default, Deserialize)]
+struct KubeConfig {
+    #[serde(default)]
+    clusters: Vec<KubeClusterEntry>,
+    #[serde(default)]
+    contexts: Vec<KubeContextEntry>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeClusterEntry {
+    name: Option<String>,
+    cluster: Option<KubeClusterDetail>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeClusterDetail {
+    server: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeContextEntry {
+    name: Option<String>,
+    context: Option<KubeContextDetail>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeContextDetail {
+    cluster: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeList {
+    #[serde(default)]
+    items: Vec<KubeObject>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeObject {
+    #[serde(default)]
+    metadata: KubeMetadata,
+    #[serde(default)]
+    spec: KubeSpec,
+    #[serde(default)]
+    status: KubeStatus,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeMetadata {
+    name: Option<String>,
+    namespace: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct KubeSpec {
+    suspend: Option<bool>,
+    replicas: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KubeStatus {
+    desired_number_scheduled: Option<i64>,
+    number_ready: Option<i64>,
+    ready_replicas: Option<i64>,
+}
+
 /// Where workloads called one of names run in your local clusters (a context whose API server is on this machine,
 /// never a remote one; only reads: kubectl get --raw); nothing without kubectl. Blocking: call off the main loop.
 pub fn kube_running(names: &[String]) -> Vec<Running> {
@@ -2033,17 +2147,11 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
     let Some(config) = run(&["config", "view", "-o", "json"]) else {
         return Vec::new();
     };
-    let config: Value = serde_json::from_str(&config).unwrap_or_default();
-    let servers: BTreeMap<String, String> = config["clusters"]
-        .as_array()
+    let config: KubeConfig = serde_json::from_str(&config).unwrap_or_default();
+    let servers: BTreeMap<String, String> = config
+        .clusters
         .into_iter()
-        .flatten()
-        .filter_map(|c| {
-            Some((
-                c["name"].as_str()?.to_owned(),
-                c["cluster"]["server"].as_str()?.to_owned(),
-            ))
-        })
+        .filter_map(|c| Some((c.name?, c.cluster?.server?)))
         .collect();
     let local = |server: &str| {
         let host = server
@@ -2059,17 +2167,17 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
         ) || host.ends_with(".localhost")
             || host.starts_with("127.")
     };
-    let contexts: Vec<String> = config["contexts"]
-        .as_array()
+    let contexts: Vec<String> = config
+        .contexts
         .into_iter()
-        .flatten()
         .filter(|c| {
-            c["context"]["cluster"]
-                .as_str()
+            c.context
+                .as_ref()
+                .and_then(|d| d.cluster.as_deref())
                 .and_then(|n| servers.get(n))
                 .is_some_and(|s| local(s))
         })
-        .filter_map(|c| c["name"].as_str().map(str::to_owned))
+        .filter_map(|c| c.name)
         .collect();
     const RUNS: &[(&str, &str)] = &[
         ("Deployment", "/apis/apps/v1/deployments"),
@@ -2090,14 +2198,14 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
             ]) else {
                 continue;
             };
-            let list: Value = serde_json::from_str(&list).unwrap_or_default();
-            for o in list["items"].as_array().into_iter().flatten() {
-                let name = o["metadata"]["name"].as_str().unwrap_or("").to_owned();
+            let list: KubeList = serde_json::from_str(&list).unwrap_or_default();
+            for o in list.items {
+                let name = o.metadata.name.unwrap_or_default();
                 if !names.contains(&name) {
                     continue;
                 }
                 let (state, ok) = if *kind == "CronJob" {
-                    if o["spec"]["suspend"].as_bool() == Some(true) {
+                    if o.spec.suspend == Some(true) {
                         (crate::copy::say("lookup.kube_suspended", &[]), false)
                     } else {
                         (crate::copy::say("lookup.kube_not_run_yet", &[]), true)
@@ -2105,13 +2213,13 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
                 } else {
                     let (want, ready) = if *kind == "DaemonSet" {
                         (
-                            o["status"]["desiredNumberScheduled"].as_i64().unwrap_or(0),
-                            o["status"]["numberReady"].as_i64().unwrap_or(0),
+                            o.status.desired_number_scheduled.unwrap_or(0),
+                            o.status.number_ready.unwrap_or(0),
                         )
                     } else {
                         (
-                            o["spec"]["replicas"].as_i64().unwrap_or(1),
-                            o["status"]["readyReplicas"].as_i64().unwrap_or(0),
+                            o.spec.replicas.unwrap_or(1),
+                            o.status.ready_replicas.unwrap_or(0),
                         )
                     };
                     if want == 0 {
@@ -2128,7 +2236,7 @@ pub fn kube_running(names: &[String]) -> Vec<Running> {
                 };
                 out.push(Running {
                     context: context.clone(),
-                    namespace: o["metadata"]["namespace"].as_str().unwrap_or("").to_owned(),
+                    namespace: o.metadata.namespace.unwrap_or_default(),
                     kind: (*kind).to_owned(),
                     name,
                     state,

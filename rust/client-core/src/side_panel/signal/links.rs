@@ -115,7 +115,7 @@ pub fn link_in(
         if !(backticked || state.strong.contains(&r.surface) || r.found()) {
             return None;
         }
-        if r.flag("plain") {
+        if r.data.plain.unwrap_or(false) {
             return None;
         }
         if !r.found()

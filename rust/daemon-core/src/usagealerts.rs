@@ -145,5 +145,8 @@ pub(crate) fn dismiss(server: &mut Server, d: &wire::UsageAlertDismiss, req: Opt
     }
     alerts.write(&server.dir);
     look(server);
-    crate::server::reply(&json!({"req": req}), "accepted", json!({}))
+    crate::state::encode(wire::Accepted {
+        req,
+        ..Default::default()
+    })
 }

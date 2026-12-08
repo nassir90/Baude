@@ -70,7 +70,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
         // (a request no module here takes, past the dispatch's: one this host doesn't do)
         return Some(refused(
             msg,
-            "unsupported_operation",
+            wire::ErrorCode::UnsupportedOperation,
             "unsupported operation",
             format!("no op {} here", request.op()),
         ));
@@ -1072,7 +1072,12 @@ fn session_request(
             session.save(&server.dir)?;
             encode(wire::WaitsOnReply { req, session: sid, ..Default::default() })
         }
-        _ => refused(msg, "unsupported_operation", "unsupported operation", format!("no op {op} here")),
+        _ => refused(
+            msg,
+            wire::ErrorCode::UnsupportedOperation,
+            "unsupported operation",
+            format!("no op {op} here"),
+        ),
     };
     if changed {
         session.save(&server.dir)?;

@@ -2499,18 +2499,24 @@ pub(crate) fn stop_all(server: &mut Server) {
 }
 
 /// Each run going, as a pending restart lists it (RestartBlocker).
-pub(crate) fn blocking(server: &Server) -> Vec<Value> {
+pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
     server
         .tasks
         .running
         .iter()
-        .map(|(rid, r)| {
-            let mut b = json!({"kind": "task", "session": r.sid, "task": r.task, "run": rid, "name": r.name,
-                "what": if r.asking > 0 { copy("tasks.waiting_input") } else { copy("tasks.task_running") }});
-            if r.asking > 0 {
-                b["waiting"] = json!(true);
-            }
-            b
+        .map(|(rid, r)| wire::RestartBlocker {
+            kind: wire::RestartBlockerKind::Task,
+            session: Some(r.sid.clone()),
+            task: Some(r.task.clone()),
+            run: Some(rid.clone()),
+            name: r.name.clone(),
+            waiting: (r.asking > 0).then_some(true),
+            what: Some(if r.asking > 0 {
+                copy("tasks.waiting_input")
+            } else {
+                copy("tasks.task_running")
+            }),
+            ..Default::default()
         })
         .collect()
 }
@@ -2693,7 +2699,7 @@ pub(crate) fn hello(server: &mut Server, conn: u64, msg: &Value) -> Result<Value
     if bot.is_null() {
         return Err(refused(
             msg,
-            "access_denied",
+            wire::ErrorCode::AccessDenied,
             "access denied",
             say("host_errors.no_task_token", &[]),
         ));

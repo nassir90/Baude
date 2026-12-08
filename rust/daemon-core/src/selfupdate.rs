@@ -13,9 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use baude_wire::types as wire;
+use serde_json::Value;
 
-use crate::server::{Host, Sender, Server, error, reply};
+use crate::{
+    server::{Host, Sender, Server, req_of},
+    state::encode,
+};
 
 const CHECK_S: u64 = 30;
 const READY_S: u64 = 2;
@@ -255,7 +259,7 @@ pub(crate) fn restart_when_free(
     server: &mut Server,
     by: &'static str,
     to: Option<String>,
-) -> Value {
+) -> Option<wire::RestartState> {
     if !server.restart_requested() {
         server.setup.restart_owners.clear();
         server.setup.restart_to = None;
@@ -285,23 +289,22 @@ pub(crate) fn drop_restart(server: &mut Server, by: &'static str) {
 }
 
 /// info's restart: the restart kept, or None. by: a head's while one's asked for it, else its updater's.
-pub(crate) fn restart_state(server: &Server) -> Value {
+pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
     if !server.restart_requested() {
-        return Value::Null;
+        return None;
     }
     let owners = &server.setup.restart_owners;
     let by = if owners.is_empty() || owners.contains("head") {
-        "head"
+        wire::RestartStateBy::Head
     } else {
-        "update"
+        wire::RestartStateBy::Update
     };
-    let mut out = json!({"by": by});
-    if let Some(to) = &server.setup.restart_to {
-        out["to"] = json!(to);
-    }
-    out["paused"] = json!(server.restart_paused());
-    out["blockers"] = json!(server.restart_blockers());
-    out
+    Some(wire::RestartState {
+        by,
+        to: server.setup.restart_to.clone(),
+        paused: server.restart_paused(),
+        blockers: server.restart_blockers(),
+    })
 }
 
 /// update: the checkout brought up to date, and restarted onto once nothing blocks it; the apps on this machine told
@@ -317,9 +320,12 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
                 let key = why.map_or("mesh_versions.update_none".to_owned(), |w| {
                     format!("mesh_versions.update_{w}")
                 });
-                let mut e = error(&msg, crate::wording::say(&key, &[]));
-                e["plain"] = json!(true);
-                let _ = tx.send(e);
+                let _ = tx.send(encode(wire::Error {
+                    req: req_of(&msg),
+                    error: crate::wording::say(&key, &[]),
+                    plain: Some(true),
+                    ..Default::default()
+                }));
                 return;
             };
             log(&format!(
@@ -336,13 +342,20 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
                 .map(|(id, _)| *id)
                 .collect();
             for c in heads {
-                server.send(c, json!({"op": "apps_update", "to": commit}));
+                server.send(
+                    c,
+                    encode(wire::AppsUpdate {
+                        to: commit.clone(),
+                        ..Default::default()
+                    }),
+                );
             }
-            let _ = tx.send(reply(
-                &msg,
-                "updating",
-                json!({"to": commit, "restart": state}),
-            ));
+            let _ = tx.send(encode(wire::Updating {
+                req: req_of(&msg),
+                to: commit,
+                restart: Some(state),
+                ..Default::default()
+            }));
         })
         .ok();
 }
@@ -358,7 +371,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
         .spawn(move || {
             let (mut ready, mut waited, mut looked): (
                 Option<String>,
-                Option<Value>,
+                Option<Vec<wire::Running>>,
                 Option<Instant>,
             ) = (None, None, None);
             let mut first = true;
@@ -393,7 +406,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     }
                     ready = None;
                     waited = None;
-                    set_update(&mut server, Value::Null);
+                    set_update(&mut server, None);
                     continue;
                 }
                 if let Some(r) = ready.clone()
@@ -405,7 +418,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     waited = None;
                     let mut server = host.lock().unwrap();
                     drop_restart(&mut server, "update");
-                    set_update(&mut server, Value::Null);
+                    set_update(&mut server, None);
                 }
                 if ready.is_none() {
                     let found = check(started.as_deref(), &root, follow).0;
@@ -422,32 +435,39 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     ready = Some(r);
                 }
                 let mut server = host.lock().unwrap();
-                let waiting = json!(running(&server));
+                let waiting = running(&server);
                 if Some(&waiting) != waited.as_ref() {
                     waited = Some(waiting.clone());
                 }
                 let r = ready.clone().unwrap();
-                set_update(&mut server, json!({"to": r, "waiting": waiting}));
+                set_update(
+                    &mut server,
+                    Some(wire::Update {
+                        to: Some(r),
+                        waiting: Some(waiting),
+                    }),
+                );
             }
         })
         .ok();
 }
 
 /// Every command its sessions' agents are running: [{session, what}].
-fn running(server: &Server) -> Vec<Value> {
+fn running(server: &Server) -> Vec<wire::Running> {
     server
         .sessions
         .values()
         .flat_map(|s| {
             let sid = s.session_id().to_owned();
-            s.running_commands()
-                .into_iter()
-                .map(move |c| json!({"session": sid, "what": c["what"]}))
+            s.running_commands().into_iter().map(move |c| wire::Running {
+                session: sid.clone(),
+                what: c["what"].as_str().map(str::to_owned),
+            })
         })
         .collect()
 }
 
-fn set_update(server: &mut Server, update: Value) {
+fn set_update(server: &mut Server, update: Option<wire::Update>) {
     if server.setup.update != update {
         server.setup.update = update;
         server.info_dirty = true;
@@ -455,6 +475,6 @@ fn set_update(server: &mut Server, update: Value) {
 }
 
 /// info's update: None, or {to, waiting}.
-pub(crate) fn update_state(server: &Server) -> Value {
+pub(crate) fn update_state(server: &Server) -> Option<wire::Update> {
     server.setup.update.clone()
 }

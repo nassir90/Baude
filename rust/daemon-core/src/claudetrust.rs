@@ -8,12 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::{
     atomic,
-    server::{Server, error, reply},
-    state::{os_text, real},
+    server::{Server, error, req_of},
+    state::{encode, os_text, real},
 };
 
 const TRIES: usize = 5;
@@ -109,7 +110,11 @@ pub(crate) fn handle(server: &mut Server, msg: &Value) -> Value {
     let folder = msg["folder"].as_str().unwrap_or_default();
     let config = msg["config"].as_str().unwrap_or_default();
     match trust(folder, config, Some(s.meta.cwd.as_str())) {
-        Ok(()) => reply(msg, "trusted", json!({"session": sid})),
+        Ok(()) => encode(wire::Trusted {
+            req: req_of(msg),
+            session: sid.to_owned(),
+            ..Default::default()
+        }),
         Err(e) => error(msg, e),
     }
 }

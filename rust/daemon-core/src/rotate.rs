@@ -11,12 +11,13 @@ use std::{
     time::Instant,
 };
 
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::{
-    server::{Server, reply},
+    server::{Server, req_of},
     sessions::program,
-    state::{Session, now, session_file, text, truthy},
+    state::{Session, encode, now, session_file, text, truthy},
     wording::say,
 };
 
@@ -380,24 +381,32 @@ pub(crate) fn op(server: &mut Server, session: &mut Session, msg: &Value) -> Val
             let thread = thread
                 .and_then(|t| server.sessions.get(&t))
                 .map(|t| crate::bot::listing(server, &t));
-            reply(
-                msg,
-                "rotated",
-                json!({"session": crate::bot::listing(server, &session), "thread": thread}),
-            )
+            encode(wire::Rotated {
+                req: req_of(msg),
+                session: crate::bot::listing(server, session),
+                thread: Some(thread),
+                ..Default::default()
+            })
         }
-        Err(Refused::Plain(e)) => reply(msg, "error", json!({"error": e, "plain": true})),
+        Err(Refused::Plain(e)) => encode(wire::Error {
+            req: req_of(msg),
+            error: e,
+            plain: Some(true),
+            ..Default::default()
+        }),
         Err(Refused::Background(mut whats)) => {
             whats.retain(|w| !w.is_empty());
             if whats.is_empty() {
                 whats.push("?".into());
             }
-            reply(
-                msg,
-                "error",
-                json!({"error": say("host_errors.background_running", &[]), "plain": true, "code": "background_running",
-                   "detail": whats.join(", ")}),
-            )
+            encode(wire::Error {
+                req: req_of(msg),
+                error: say("host_errors.background_running", &[]),
+                plain: Some(true),
+                code: Some(wire::ErrorCode::BackgroundRunning),
+                detail: Some(whats.join(", ")),
+                ..Default::default()
+            })
         }
     }
 }

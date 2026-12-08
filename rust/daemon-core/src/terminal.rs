@@ -12,7 +12,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::constants;
+use baude_wire::{constants, types as wire};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
@@ -705,13 +705,19 @@ pub(crate) fn reap(server: &mut Server) {
 }
 
 /// Each terminal running that someone's attached to, as a pending restart lists it (RestartBlocker).
-pub(crate) fn blocking(server: &Server) -> Vec<Value> {
+pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
     server
         .terminals
         .terms
         .iter()
         .filter(|t| !t.viewers.is_empty() && t.status.is_none())
-        .map(|t| json!({"kind": "terminal", "terminal": t.id, "name": t.title, "what": t.argv.join(" ")}))
+        .map(|t| wire::RestartBlocker {
+            kind: wire::RestartBlockerKind::Terminal,
+            terminal: Some(t.id.clone()),
+            name: t.title.clone(),
+            what: Some(t.argv.join(" ")),
+            ..Default::default()
+        })
         .collect()
 }
 

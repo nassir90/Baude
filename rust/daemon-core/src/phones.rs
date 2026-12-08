@@ -9,13 +9,14 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     emission::HOST_WAIT,
-    server::{Host, Server, error, reply},
-    state::truthy,
+    server::{Host, Server, error, req_of},
+    state::{encode, truthy},
     wording::say,
 };
 
@@ -123,7 +124,12 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
         }
         server.send(
             conn,
-            reply(msg, "emission_serving", json!({"bot": bot, "on": false})),
+            encode(wire::EmissionServing {
+                req: req_of(msg),
+                bot: Some(bot),
+                on: Some(false),
+                ..Default::default()
+            }),
         );
         return;
     }
@@ -137,7 +143,12 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
     }
     server.send(
         conn,
-        reply(msg, "emission_serving", json!({"bot": bot, "on": true})),
+        encode(wire::EmissionServing {
+            req: req_of(msg),
+            bot: Some(bot.clone()),
+            on: Some(true),
+            ..Default::default()
+        }),
     );
     note(server, (bot.clone(), None, Vec::new(), String::new()));
     let was = server.phones.serving.insert(bot.clone(), conn);
@@ -145,7 +156,11 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
         server.phones.fail(was, Some(&bot));
         server.send(
             was,
-            json!({"op": "emission_unserved", "bot": bot, "why": say("host_errors.another_phone", &[])}),
+            encode(wire::EmissionUnserved {
+                bot: Some(bot),
+                why: Some(say("host_errors.another_phone", &[])),
+                ..Default::default()
+            }),
         );
     }
     server.phones.listed();

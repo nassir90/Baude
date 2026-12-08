@@ -2,14 +2,16 @@
 //! it comes (infer_head, infer_data, infer_end), as baudelib/mesh.py's _infer and _forward do it. On a blocking
 //! thread of its own.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use base64::Engine;
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::{
     mlxserver, providers,
-    server::{Sender, error, reply},
+    server::{Sender, error, req_of},
+    state::encode,
 };
 
 const INFER_S: u64 = 600;
@@ -168,20 +170,21 @@ fn forward(
             ));
         }
     };
-    let mut head = serde_json::Map::new();
+    let mut head = BTreeMap::new();
     if let Some(v) = resp
         .headers()
         .get("Content-Type")
         .and_then(|v| v.to_str().ok())
         .filter(|v| !v.is_empty())
     {
-        head.insert("Content-Type".into(), json!(v));
+        head.insert("Content-Type".into(), Value::String(v.to_owned()));
     }
-    send(reply(
-        msg,
-        "infer_head",
-        json!({"status": resp.status().as_u16(), "headers": head}),
-    ));
+    send(encode(wire::InferHead {
+        req: req_of(msg),
+        status: Some(i64::from(resp.status().as_u16()).into()),
+        headers: Some(head),
+        ..Default::default()
+    }));
     let mut reader = resp.into_body().into_reader();
     loop {
         match providers::read_chunk(&mut reader, CHUNK) {
@@ -190,11 +193,11 @@ fn forward(
                 if tx.is_closed() {
                     return; // (whoever asked has gone: the provider's let go of)
                 }
-                send(reply(
-                    msg,
-                    "infer_data",
-                    json!({"data": base64::engine::general_purpose::STANDARD.encode(chunk)}),
-                ));
+                send(encode(wire::InferData {
+                    req: req_of(msg),
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(chunk)),
+                    ..Default::default()
+                }));
             }
             Err(e) => {
                 return send(error(
@@ -204,5 +207,8 @@ fn forward(
             }
         }
     }
-    send(reply(msg, "infer_end", json!({})));
+    send(encode(wire::InferEnd {
+        req: req_of(msg),
+        ..Default::default()
+    }));
 }

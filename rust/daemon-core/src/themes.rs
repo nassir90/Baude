@@ -14,12 +14,13 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use baude_wire::{Request, types as wire};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::{
     atomic,
-    state::{now, os_text, write_strict, xdg},
+    state::{encode, now, os_text, write_strict, xdg},
 };
 
 const GROUPS: [&str; 2] = ["libadwaita", "baude"];
@@ -57,10 +58,11 @@ pub(crate) fn folder() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("baude/themes")
 }
 
-pub(crate) fn check_name(name: &Value) -> Result<&str> {
-    match name.as_str() {
-        Some(name) if NAME.is_match(name) => Ok(name),
-        _ => Err("A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit.".into()),
+pub(crate) fn check_name(name: &str) -> Result<&str> {
+    if NAME.is_match(name) {
+        Ok(name)
+    } else {
+        Err("A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit.".into())
     }
 }
 
@@ -83,12 +85,13 @@ pub(crate) fn names() -> Vec<String> {
 }
 
 /// A theme's files as written: {"css": text or null, "tokens": data or null}; None if it isn't here.
-fn files(name: &str) -> Result<Option<Value>> {
+fn files(name: &str) -> Result<Option<wire::ThemeFiles>> {
     let where_ = folder().join(name);
     if !where_.is_dir() {
         return Ok(None);
     }
-    let mut out = json!({"css": null, "tokens": null});
+    let mut css: Option<String> = None;
+    let mut tokens: Option<BTreeMap<String, Value>> = None;
     for (key, file) in [("css", CSS_FILE), ("tokens", TOKENS_FILE)] {
         let path = where_.join(file);
         let text = match fs::File::open(&path) {
@@ -109,13 +112,20 @@ fn files(name: &str) -> Result<Option<Value>> {
             return Err(format!("{name}'s {file} is over {} KB.", SIZE_MAX / 1024));
         }
         if key == "css" {
-            out["css"] = json!(text);
+            css = Some(text);
         } else {
-            out["tokens"] = serde_json::from_str(&text)
+            let parsed: Value = serde_json::from_str(&text)
                 .map_err(|e| format!("{name}'s {file} isn't JSON: {}", json_error(&e)))?;
+            let obj = parsed
+                .as_object()
+                .ok_or_else(|| format!("{name}'s {file} must be a JSON object."))?;
+            tokens = Some(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
         }
     }
-    Ok(Some(out))
+    Ok(Some(wire::ThemeFiles {
+        css: Some(css),
+        tokens: Some(tokens),
+    }))
 }
 
 /// A JSON error as Python's json module words the common ones.
@@ -145,7 +155,7 @@ fn package_path(name: &str) -> PathBuf {
 }
 
 /// name's package as the wire has it (ThemePackage): its size, SHA-256 and version; None with none.
-fn package(name: &str) -> Option<Value> {
+fn package(name: &str) -> Option<wire::ThemePackage> {
     let path = package_path(name);
     let st = fs::metadata(&path).ok()?;
     let stamp = crate::platform::mtime_ns(&st);
@@ -161,7 +171,13 @@ fn package(name: &str) -> Option<Value> {
             }
         }
     };
-    let mut out = json!({"size": st.len(), "sha256": sha});
+    let mut out = wire::ThemePackage {
+        size: (st.len() as i64).into(),
+        sha256: sha,
+        version: None,
+        baude: None,
+        format: None,
+    };
     if let Some(manifest) = fs::File::open(&path)
         .ok()
         .and_then(|f| zip::ZipArchive::new(f).ok())
@@ -176,28 +192,18 @@ fn package(name: &str) -> Option<Value> {
         .filter(Value::is_object)
     {
         if let Some(v) = manifest["version"].as_str().filter(|v| !v.is_empty()) {
-            out["version"] = json!(v);
+            out.version = Some(v.to_owned());
         }
-        let c = compat(&manifest);
-        if !c.is_empty() {
-            out["baude"] = Value::Object(c);
+        let wire_min = manifest["baude"]["wire_min"].as_i64().map(Into::into);
+        let wire_max = manifest["baude"]["wire_max"].as_i64().map(Into::into);
+        if wire_min.is_some() || wire_max.is_some() {
+            out.baude = Some(wire::ThemeCompat { wire_min, wire_max });
         }
-        if manifest["format"].is_i64() || manifest["format"].is_u64() {
-            out["format"] = manifest["format"].clone();
+        if let Some(f) = manifest["format"].as_i64() {
+            out.format = Some(f.into());
         }
     }
     Some(out)
-}
-
-fn compat(manifest: &Value) -> Map<String, Value> {
-    let mut out = Map::new();
-    for k in ["wire_min", "wire_max"] {
-        let v = &manifest["baude"][k];
-        if v.is_i64() || v.is_u64() {
-            out.insert(k.into(), v.clone());
-        }
-    }
-    out
 }
 
 fn works(c: &Value) -> bool {
@@ -243,7 +249,7 @@ fn site_update() -> std::result::Result<Vec<String>, String> {
     let mut updated = vec![];
     for name in names() {
         let Some(here) = package(&name) else { continue };
-        let here_version = here["version"].as_str().unwrap_or_default();
+        let here_version = here.version.as_deref().unwrap_or_default();
         let version = |t: &Value| match &t["version"] {
             Value::String(s) => s.clone(),
             Value::Null => String::new(),
@@ -312,10 +318,14 @@ fn site_soon() {
 }
 
 /// A part of name's package (theme_file): {name, offset, size, sha256, data (base64)}.
-pub(crate) fn package_part(name: &str, offset: &Value, length: &Value) -> Result<Value> {
+pub(crate) fn package_part(
+    name: &str,
+    offset: Option<i64>,
+    length: Option<i64>,
+) -> Result<wire::ThemeFileReply> {
     let info = package(name).ok_or_else(|| format!("{name} has no package."))?;
-    let offset = offset.as_i64().unwrap_or(0).max(0);
-    let length = match length.as_i64() {
+    let offset = offset.unwrap_or(0).max(0);
+    let length = match length {
         Some(n) if n != 0 => n,
         _ => PART_MAX,
     }
@@ -328,10 +338,14 @@ pub(crate) fn package_part(name: &str, offset: &Value, length: &Value) -> Result
     f.take(length as u64)
         .read_to_end(&mut data)
         .map_err(|e| os_text(&e, None))?;
-    Ok(
-        json!({"name": name, "offset": offset, "size": info["size"], "sha256": info["sha256"],
-              "data": STANDARD.encode(data)}),
-    )
+    Ok(wire::ThemeFileReply {
+        name: Some(name.to_owned()),
+        offset: Some(offset.into()),
+        size: Some(info.size),
+        sha256: Some(info.sha256),
+        data: Some(STANDARD.encode(data)),
+        ..Default::default()
+    })
 }
 
 fn read_manifest(path: &Path) -> Result<Value> {
@@ -363,7 +377,7 @@ fn read_manifest(path: &Path) -> Result<Value> {
     if !manifest.is_object() {
         return Err("manifest.json is an object.".into());
     }
-    check_name(&manifest["name"])?;
+    check_name(manifest["name"].as_str().unwrap_or_default())?;
     Ok(manifest)
 }
 
@@ -655,9 +669,10 @@ fn colour(flat: &Flat, path: &str, set: &BTreeSet<String>) -> Result<[f64; 4]> {
     resolve(flat, path, &mut vec![])
 }
 
-/// What a theme's tokens.json comes to: {"light": {path: hex}, "dark": {path: hex}}.
-pub(crate) fn colours(doc: Option<&Value>) -> Result<Value> {
-    let mut out = Map::new();
+/// What a theme's tokens.json comes to: (light, dark) maps of path → hex.
+pub(crate) fn colours(doc: Option<&Value>) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+    let mut light = BTreeMap::new();
+    let mut dark = BTreeMap::new();
     for context in CONTEXTS {
         let base = &TREES[context];
         let own = flat(base);
@@ -682,54 +697,67 @@ pub(crate) fn colours(doc: Option<&Value>) -> Result<Value> {
             }
         }
         let flat_merged = flat(&merged);
-        let mut changed = Map::new();
+        let target = if context == "light" { &mut light } else { &mut dark };
         for (path, entry) in &flat_merged {
             if GROUPS.contains(&path.split('.').next().unwrap_or_default()) && entry[1] == "color" {
                 let now = hex_of(colour(&flat_merged, path, &set)?);
                 if now != hex_of(colour(&own, path, &BTreeSet::new())?) {
-                    changed.insert(path.clone(), json!(now));
+                    target.insert(path.clone(), now);
                 }
             }
         }
-        out.insert(context.into(), Value::Object(changed));
     }
-    Ok(Value::Object(out))
+    Ok((light, dark))
 }
 
 /// A theme as the wire has it (Theme): its name, CSS and colours, or an error in their place.
-pub(crate) fn theme(name: &str) -> Value {
-    let result = (|| -> Result<Value> {
+pub(crate) fn theme(name: &str) -> wire::Theme {
+    let result = (|| -> Result<wire::Theme> {
         let Some(f) = files(name)? else {
-            return Ok(json!({"name": name, "error": format!("There's no theme {name}.")}));
+            return Ok(wire::Theme {
+                name: name.to_owned(),
+                error: Some(format!("There's no theme {name}.")),
+                ..Default::default()
+            });
         };
-        let mut out = json!({"name": name, "css": f["css"].as_str().unwrap_or_default()});
-        let tokens = (!f["tokens"].is_null()).then_some(&f["tokens"]);
-        for (k, v) in colours(tokens)?.as_object().unwrap() {
-            out[k] = v.clone();
-        }
-        if let Some(pkg) = package(name) {
-            out["package"] = pkg;
-        }
-        Ok(out)
+        let tokens_val = f
+            .tokens
+            .flatten()
+            .map(|m| Value::Object(m.into_iter().collect()));
+        let (light, dark) = colours(tokens_val.as_ref())?;
+        Ok(wire::Theme {
+            name: name.to_owned(),
+            css: Some(f.css.flatten().unwrap_or_default()),
+            light: Some(light),
+            dark: Some(dark),
+            package: package(name),
+            error: None,
+        })
     })();
-    result.unwrap_or_else(|e| json!({"name": name, "error": e}))
+    result.unwrap_or_else(|e| wire::Theme {
+        name: name.to_owned(),
+        error: Some(e),
+        ..Default::default()
+    })
 }
 
-pub(crate) fn listing() -> Value {
+pub(crate) fn listing() -> Vec<wire::Theme> {
     let names = names();
     if names.iter().any(|n| package_path(n).is_file()) {
         site_soon();
     }
-    Value::Array(names.iter().map(|n| theme(n)).collect())
+    names.iter().map(|n| theme(n)).collect()
 }
 
-/// A theme written once its tokens are checked: what it had before ({css, tokens}, or null if new).
-pub(crate) fn save(name: &Value, css: &Value, tokens: &Value) -> Result<Value> {
+/// A theme written once its tokens are checked: what it had before ({css, tokens}, or None if new).
+pub(crate) fn save(
+    name: &str,
+    css: Option<&str>,
+    tokens: Option<&BTreeMap<String, Value>>,
+) -> Result<Option<wire::ThemeFiles>> {
     let name = check_name(name)?;
-    let css = (!css.is_null()).then_some(css);
-    let tokens = (!tokens.is_null()).then_some(tokens);
     if let Some(css) = css
-        && css.as_str().is_none_or(|c| c.len() > SIZE_MAX)
+        && css.len() > SIZE_MAX
     {
         return Err(format!(
             "A theme's CSS is text, at most {} KB.",
@@ -739,24 +767,22 @@ pub(crate) fn save(name: &Value, css: &Value, tokens: &Value) -> Result<Value> {
     if css.is_none() && tokens.is_none() {
         return Err("A theme has CSS, tokens or both.".into());
     }
-    if let Some(tokens) = tokens {
-        colours(Some(tokens))?;
-        if atomic::dumps(tokens, None).len() > SIZE_MAX {
+    let tokens_val = tokens.map(|t| Value::Object(t.iter().map(|(k, v)| (k.clone(), v.clone())).collect()));
+    if let Some(tokens_val) = &tokens_val {
+        colours(Some(tokens_val))?;
+        if atomic::dumps(tokens_val, None).len() > SIZE_MAX {
             return Err(format!(
                 "A theme's tokens are at most {} KB.",
                 SIZE_MAX / 1024
             ));
         }
     }
-    let before = files(name)?.unwrap_or(Value::Null);
+    let before = files(name)?;
     let where_ = folder().join(name);
     fs::create_dir_all(&where_).map_err(|e| os_text(&e, Some(&where_)))?;
-    let tokens_text = tokens.map(|t| atomic::dumps(t, Some(2)));
+    let tokens_text = tokens_val.as_ref().map(|t| atomic::dumps(t, Some(2)));
     for (file, data) in [
-        (
-            CSS_FILE,
-            css.map(|c| c.as_str().unwrap().as_bytes().to_vec()),
-        ),
+        (CSS_FILE, css.map(|c| c.as_bytes().to_vec())),
         (TOKENS_FILE, tokens_text),
     ] {
         let path = where_.join(file);
@@ -772,40 +798,67 @@ pub(crate) fn save(name: &Value, css: &Value, tokens: &Value) -> Result<Value> {
     Ok(before)
 }
 
-/// A theme taken away: what it had ({css, tokens}), or null if it wasn't here.
-pub(crate) fn remove(name: &str) -> Result<Value> {
+/// A theme taken away: what it had ({css, tokens}), or None if it wasn't here.
+pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
     let before = files(name)?;
     if before.is_some() {
         let path = folder().join(name);
         fs::remove_dir_all(&path).map_err(|e| os_text(&e, Some(&path)))?;
     }
-    Ok(before.unwrap_or(Value::Null))
+    Ok(before)
 }
 
 /// The ops: themes, theme_file, theme_save, theme_remove.
-pub(crate) fn handle(msg: &Value) -> Value {
-    use crate::server::{error, reply};
-    let op = msg["op"].as_str().unwrap_or_default();
-    match op {
-        "themes" => reply(msg, "themes", json!({"themes": listing()})),
-        "theme_file" => match check_name(&msg["name"])
-            .and_then(|n| package_part(n, &msg["offset"], &msg["length"]))
-        {
-            Ok(part) => reply(msg, "theme_file", part),
-            Err(e) => error(msg, e),
+pub(crate) fn handle(request: &Request) -> Value {
+    let req = Some(request.req().cloned());
+    let fail = |e: String| {
+        encode(wire::Error {
+            req: req.clone(),
+            error: e,
+            ..Default::default()
+        })
+    };
+    match request {
+        Request::Themes(_) => encode(wire::ThemesReply {
+            req,
+            themes: Some(listing()),
+            ..Default::default()
+        }),
+        Request::ThemeFile(f) => match check_name(&f.name).and_then(|n| {
+            package_part(
+                n,
+                f.offset.as_ref().and_then(|x| x.as_i64()),
+                f.length.as_ref().and_then(|x| x.as_i64()),
+            )
+        }) {
+            Ok(mut part) => {
+                part.req = req;
+                encode(part)
+            }
+            Err(e) => fail(e),
         },
-        "theme_remove" => match check_name(&msg["name"]).and_then(remove) {
-            Ok(before) => reply(msg, op, json!({"before": before})),
-            Err(e) => error(msg, e),
+        Request::ThemeRemove(r) => match check_name(&r.name).and_then(remove) {
+            Ok(before) => encode(wire::ThemeRemoved {
+                req,
+                before: Some(before),
+                ..Default::default()
+            }),
+            Err(e) => fail(e),
         },
-        _ => match save(&msg["name"], &msg["css"], &msg["tokens"]) {
-            Ok(before) => reply(
-                msg,
-                op,
-                json!({"theme": theme(msg["name"].as_str().unwrap_or_default()), "before": before}),
-            ),
-            Err(e) => error(msg, e),
-        },
+        Request::ThemeSave(s) => {
+            let css = s.css.as_ref().and_then(|o| o.as_deref());
+            let tokens = s.tokens.as_ref().and_then(|o| o.as_ref());
+            match save(&s.name, css, tokens) {
+                Ok(before) => encode(wire::ThemeSaved {
+                    req,
+                    theme: Some(theme(&s.name)),
+                    before: Some(before),
+                    ..Default::default()
+                }),
+                Err(e) => fail(e),
+            }
+        }
+        _ => fail("unexpected theme request".into()),
     }
 }
 
@@ -815,15 +868,15 @@ mod tests {
 
     #[test]
     fn baude_own_colours_come_to_nothing() {
-        let out = colours(None).unwrap();
-        assert_eq!(out, json!({"light": {}, "dark": {}}));
+        let (light, dark) = colours(None).unwrap();
+        assert!(light.is_empty() && dark.is_empty());
     }
 
     #[test]
     fn names_are_checked() {
-        assert!(check_name(&json!("ok name")).is_ok());
-        assert!(check_name(&json!(" bad")).is_err());
-        assert!(check_name(&json!("x".repeat(41))).is_err());
+        assert!(check_name("ok name").is_ok());
+        assert!(check_name(" bad").is_err());
+        assert!(check_name(&"x".repeat(41)).is_err());
     }
 
     #[test]

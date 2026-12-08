@@ -64,7 +64,7 @@ fn subscriptions(server: &Server) -> Vec<Subscription> {
     chats
         .into_iter()
         .map(|((key, provider), running)| {
-            let name = baude_accounts::account(&key).and_then(|a| a["name"].as_str().map(str::to_owned));
+            let name = baude_accounts::account(&key).map(|a| a.name);
             let limits = limits(server, &key);
             Subscription { key, provider, name, running, limits }
         })

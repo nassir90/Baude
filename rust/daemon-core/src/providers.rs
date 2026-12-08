@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::server::{Host, Sender};
+use crate::server::Host;
 
 /// Whether the host's Antigravity CLI default is signed in (a probe started in the background when stale).
 pub(crate) fn antigravity_cli_signed_in(_host: &Host) -> bool {
@@ -33,16 +33,6 @@ pub(crate) fn antigravity_probe_home(home: &Path) -> bool {
         )
         .0
     })
-}
-
-/// agy's sign-in for an account (antigravity.launch_spec's login): accounts.rs's.
-pub(crate) fn antigravity_sign_in(
-    host: &Host,
-    conn: u64,
-    msg: &Value,
-    tx: &Sender,
-) -> Result<(), baude_accounts::Error> {
-    crate::accounts::antigravity_sign_in(host, conn, msg, tx)
 }
 
 /// A Codex subscription's limits (its ChatGPT usage endpoint), None for an API-key sign-in; an expired login

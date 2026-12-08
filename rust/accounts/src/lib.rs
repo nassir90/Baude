@@ -13,6 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use baude_wire::types as wire;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -167,10 +168,85 @@ fn database() -> Result<Connection> {
     Ok(db)
 }
 
+/// An account as the file keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub id: String,
+    /// claude, codex or antigravity.
+    pub provider: String,
+    pub name: String,
+    /// folder or token (Claude), profile (Codex, Antigravity); "" if the row says none.
+    pub kind: String,
+}
+
+impl Account {
+    /// As the accounts op lists it; None for one whose provider or kind isn't one the apps know.
+    pub fn shown(&self) -> Option<wire::Account> {
+        use wire::{AccountKind as K, AccountProvider as P};
+        Some(wire::Account {
+            id: self.id.clone(),
+            provider: match self.provider.as_str() {
+                "claude" => P::Claude,
+                "codex" => P::Codex,
+                "antigravity" => P::Antigravity,
+                _ => return None,
+            },
+            name: self.name.clone(),
+            kind: match self.kind.as_str() {
+                "folder" => K::Folder,
+                "token" => K::Token,
+                "profile" => K::Profile,
+                _ => return None,
+            },
+        })
+    }
+}
+
+/// What an Antigravity account's native sessions last said: the latest one's context, and their cost.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AntigravityUsage {
+    pub context_used: Option<i64>,
+    pub context_size: Option<i64>,
+    /// Their cost, in US dollars (None if none said one in dollars).
+    pub cost_usd: Option<f64>,
+    pub sessions: usize,
+    /// When the latest said it.
+    pub seen: f64,
+}
+
+fn number(x: f64) -> serde_json::Number {
+    serde_json::Number::from_f64(x).unwrap_or_else(|| 0.into())
+}
+
+impl AntigravityUsage {
+    /// As a usage answer tracks it.
+    pub fn tracked(&self) -> wire::AccountsReplyTracked {
+        wire::AccountsReplyTracked {
+            context_used: self.context_used.map(Into::into),
+            context_size: self.context_size.map(Into::into),
+            cost_usd: Some(self.cost_usd.map(number)),
+            sessions: Some((self.sessions as i64).into()),
+            seen: Some(number(self.seen)),
+        }
+    }
+
+    /// As the accounts list says it, by account.
+    pub fn listed(&self) -> wire::AccountsReplyAntigravityUsageAdditional {
+        let t = self.tracked();
+        wire::AccountsReplyAntigravityUsageAdditional {
+            context_used: t.context_used,
+            context_size: t.context_size,
+            cost_usd: t.cost_usd,
+            sessions: t.sessions,
+            seen: t.seen,
+        }
+    }
+}
+
 /// What the file holds now, read only if it's there (a read never makes it).
 #[derive(Default)]
 struct Known {
-    accounts: Vec<Value>,
+    accounts: Vec<Account>,
     sessions: HashMap<String, String>,
     folders: BTreeMap<String, String>,
     switches: BTreeMap<String, (bool, bool)>,
@@ -219,8 +295,7 @@ fn read_known() -> Known {
             if kind.as_deref() == Some("folder") {
                 k.folders.insert(id.clone(), credential.unwrap_or_default());
             }
-            k.accounts
-                .push(json!({"id": id, "provider": provider, "name": name, "kind": kind}));
+            k.accounts.push(Account { id, provider, name, kind: kind.unwrap_or_default() });
         }
         let mut q = db.prepare("SELECT session,profile FROM sessions")?;
         for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
@@ -263,35 +338,26 @@ fn provider_index(p: &str) -> usize {
 }
 
 /// Every account here, by provider then name: [{id, provider, name, kind}].
-pub fn listing() -> Vec<Value> {
+pub fn listing() -> Vec<Account> {
     let mut out = known().accounts.clone();
-    out.sort_by_key(|a| {
-        (
-            provider_index(a["provider"].as_str().unwrap_or_default()),
-            a["name"].as_str().unwrap_or_default().to_lowercase(),
-        )
-    });
+    out.sort_by_key(|a| (provider_index(&a.provider), a.name.to_lowercase()));
     out
 }
 
 /// An account by its id, or None ("": the CLI's own sign-in, or one removed).
-pub fn account(profile: &str) -> Option<Value> {
+pub fn account(profile: &str) -> Option<Account> {
     if profile.is_empty() {
         return None;
     }
-    known()
-        .accounts
-        .iter()
-        .find(|a| a["id"] == profile)
-        .cloned()
+    known().accounts.iter().find(|a| a.id == profile).cloned()
 }
 
 fn account_provider(profile: &str) -> Option<String> {
-    account(profile).and_then(|a| a["provider"].as_str().map(str::to_owned))
+    account(profile).map(|a| a.provider)
 }
 
 fn account_kind(profile: &str) -> Option<String> {
-    account(profile).and_then(|a| a["kind"].as_str().map(str::to_owned))
+    account(profile).map(|a| a.kind).filter(|k| !k.is_empty())
 }
 
 /// The account a new chat on provider's models takes here ("": the CLI's own sign-in).
@@ -315,8 +381,12 @@ pub fn selected(provider: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn defaults() -> Value {
-    json!({"claude": selected("claude"), "codex": selected("codex"), "antigravity": selected("antigravity")})
+pub fn defaults() -> wire::AccountsReplyDefaults {
+    wire::AccountsReplyDefaults {
+        claude: Some(selected("claude")),
+        codex: Some(selected("codex")),
+        antigravity: Some(selected("antigravity")),
+    }
 }
 
 /// A chat's provider picker's pick kept as the one a new chat on provider's models takes.
@@ -574,7 +644,7 @@ pub fn check_name(provider: &str, name: Option<&str>) -> Result<String> {
     }
     if listing()
         .iter()
-        .any(|a| a["provider"] == provider && a["name"] == name)
+        .any(|a| a.provider == provider && a.name == name)
     {
         return Err(Error::Say("subscriptions.name_in_use"));
     }
@@ -772,12 +842,12 @@ pub fn api_key(profile: &str) -> bool {
     let Some(a) = account(profile) else {
         return false;
     };
-    let provider = a["provider"].as_str().unwrap_or_default();
+    let provider = a.provider.as_str();
     let Ok(credential) = credential(provider, profile) else {
         return false;
     };
     if provider == "claude" {
-        return a["kind"] == "token" && is_api_key(&credential);
+        return a.kind == "token" && is_api_key(&credential);
     }
     let auth: Value = fs::read(Path::new(&credential).join("auth.json"))
         .ok()
@@ -1004,36 +1074,26 @@ pub fn note_antigravity_usage(
 }
 
 /// The latest context and cumulative cost reported for an account's native sessions.
-pub fn antigravity_usage(profile: &str) -> Option<Value> {
+pub fn antigravity_usage(profile: &str) -> Option<AntigravityUsage> {
     let key = usage_key("antigravity", profile);
     let db = database().ok()?;
-    let mut q = db
-        .prepare("SELECT used,size,cost,currency,seen FROM antigravity_usage WHERE profile=?")
-        .ok()?;
-    let rows: Vec<(Value, Value, Option<f64>, Option<String>, f64)> = q
+    let mut q = db.prepare("SELECT used,size,cost,currency,seen FROM antigravity_usage WHERE profile=?").ok()?;
+    let rows: Vec<(Option<i64>, Option<i64>, Option<f64>, Option<String>, f64)> = q
         .query_map([key], |r| {
-            Ok((
-                r.get::<_, Option<i64>>(0)?
-                    .map_or(Value::Null, |v| json!(v)),
-                r.get::<_, Option<i64>>(1)?
-                    .map_or(Value::Null, |v| json!(v)),
-                r.get(2)?,
-                r.get(3)?,
-                r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
-            ))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, Option<f64>>(4)?.unwrap_or(0.0)))
         })
         .ok()?
         .filter_map(|r| r.ok())
         .collect();
     let latest = rows.iter().max_by(|a, b| a.4.total_cmp(&b.4))?;
-    let costs: Vec<f64> = rows
-        .iter()
-        .filter(|r| r.3.as_deref() == Some("USD"))
-        .filter_map(|r| r.2)
-        .collect();
-    Some(json!({"context_used": latest.0, "context_size": latest.1,
-                "cost_usd": if costs.is_empty() { Value::Null } else { json!(costs.iter().sum::<f64>()) },
-                "sessions": rows.len(), "seen": latest.4}))
+    let costs: Vec<f64> = rows.iter().filter(|r| r.3.as_deref() == Some("USD")).filter_map(|r| r.2).collect();
+    Some(AntigravityUsage {
+        context_used: latest.0,
+        context_size: latest.1,
+        cost_usd: (!costs.is_empty()).then(|| costs.iter().sum()),
+        sessions: rows.len(),
+        seen: latest.4,
+    })
 }
 
 /// The Claude account a chat run by claude here is under.

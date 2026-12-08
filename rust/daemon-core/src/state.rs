@@ -627,7 +627,7 @@ impl Session {
             taken_up: None,
             elsewhere: Some(false),
             start_key: Some(meta.start_key.clone()),
-            account: Some(account.and_then(|a| serde_json::from_value(a).ok())),
+            account: Some(account.as_ref().and_then(baude_accounts::Account::shown)),
             account_gone: Some(account_gone),
             account_disabled: Some(account_disabled),
             account_exhausted: Some(exhausted),

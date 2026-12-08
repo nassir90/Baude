@@ -89,11 +89,17 @@ pub(crate) fn handle(
         }
         "trust_folder" => Some(crate::claudetrust::handle(server, msg)),
         "accounts" => match request {
-            baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a, msg),
+            baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a),
             _ => None,
         },
-        "login" => crate::accounts::login(host, server, conn, msg),
-        "login_code" => crate::accounts::login_code(server, conn, msg),
+        "login" => match request {
+            baude_wire::Request::Login(asked) => crate::accounts::login(host, server, conn, asked, msg),
+            _ => None,
+        },
+        "login_code" => match request {
+            baude_wire::Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
+            _ => None,
+        },
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),
         "catalogue" => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)

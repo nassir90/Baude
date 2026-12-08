@@ -632,7 +632,7 @@ fn session_request(
                 // (each its agent's own permission request: any JSON its agent sends)
                 asks: Some(session.asks.values().map(from_json).collect()),
                 writes: Some(writes),
-                login: Some(from_json(crate::accounts::attached(server, conn, session.session_id()))),
+                login: Some(crate::accounts::attached(server, conn, session.session_id())),
                 draft: Some(session.meta.composer.clone().filter(|_| writes)),
                 queue: Some(session.meta.queue.clone().filter(|_| writes)),
                 ..Default::default()

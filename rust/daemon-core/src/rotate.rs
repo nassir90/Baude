@@ -312,7 +312,7 @@ fn rotate_to(
     let Some(name) = model.as_str().filter(|m| !str::trim(m).is_empty()) else {
         return Err("model is a model's name".to_owned().into());
     };
-    if !crate::sessions::can_run(server, model) {
+    if !crate::sessions::can_run(server, Some(name)) {
         return Err(say(
             "host_errors.cant_run",
             &[("host", json!(server.name())), ("model", json!(name))],

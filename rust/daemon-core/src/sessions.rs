@@ -62,7 +62,7 @@ fn failure(msg: &Value, issue: Failure) -> Value {
 
 pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Option<Value> {
     match request {
-        Request::Start(_) => return Some(start(server, conn, msg).unwrap_or_else(|e| failure(msg, e))),
+        Request::Start(s) => return Some(start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))),
         Request::ReadFile(_) => return read_file(server, conn, msg),
         _ => {}
     }
@@ -139,34 +139,31 @@ pub(crate) fn program(model: Option<&str>) -> &'static str {
     }
 }
 
-pub(crate) fn can_run(server: &Server, model: &Value) -> bool {
+pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
     // (another member's, run there: while it's in the mesh)
-    if let Some((member, _)) = crate::models::proxied(model.as_str()) {
+    if let Some((member, _)) = crate::models::proxied(model) {
         return server.mesh.view(server).members.iter().flatten().any(|m| m.id == member);
     }
-    match program(model.as_str()) {
+    match program(model) {
         // (Claude's: always, as server.py's has it: one with no claude here starts, and its turn says what's missing)
         "claude" => true,
         "codex" => crate::codex::exe().is_some(),
         // (agy here isn't every Antigravity model: one it lists, (none listed: agy here gone))
         "antigravity" => {
             crate::antigravity::exe().is_some()
-                && (model == "antigravity/default" || {
+                && (model == Some("antigravity/default") || {
                     let listed = crate::antigravity::models(None);
-                    listed.is_empty() || listed.iter().any(|m| m["value"] == *model)
+                    listed.is_empty() || listed.iter().any(|m| model.is_some_and(|model| m["value"] == model))
                 })
         }
         // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
         // one the host lists, as found now)
-        _ => model.as_str().is_some_and(crate::agentproxy::can_run_here) || listed(server, model),
+        _ => model.is_some_and(|m| crate::agentproxy::can_run_here(m) || listed(server, m)),
     }
 }
 
-fn listed(server: &Server, model: &Value) -> bool {
-    server
-        .models
-        .as_array()
-        .is_some_and(|models| models.iter().any(|m| m["value"] == *model))
+fn listed(server: &Server, model: &str) -> bool {
+    server.models.as_array().is_some_and(|models| models.iter().any(|m| m["value"] == model))
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
@@ -208,16 +205,17 @@ pub(crate) fn take_input(
 
 /// A session the host starts itself (an Inbox ask's model's): Err with what Python's thread would say of its failure.
 pub(crate) fn start_from_host(server: &mut Server, msg: &Value) -> Result<Value, String> {
-    start(server, 0, msg).map_err(|issue| match failure(msg, issue) {
-        answer => answer["error"].as_str().unwrap_or_default().to_owned(),
-    })
+    let Ok(Request::Start(s)) = Request::decode(msg) else {
+        return Err("not a start".into());
+    };
+    start(server, 0, &s, msg).map_err(failure_said)
 }
 
-fn model_unavailable(server: &Server, model: &Value) -> Failure {
+fn model_unavailable(server: &Server, model: Option<&str>) -> Failure {
     invalid(format!(
         "{} can't run {}: it, or its program, isn't here",
         server.name(),
-        display(model)
+        model.unwrap_or("the default model")
     ))
 }
 
@@ -237,44 +235,41 @@ fn environment(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn group(server: &Server, msg: &Value) -> Option<String> {
-    msg["group"].as_str().or(server.identity["group"].as_str()).map(str::to_owned)
-}
 
-fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> {
-    if let Some(adopt) = msg["adopt"].as_str() {
-        let Some(sid) = id(&msg["adopt"]) else {
-            return Err(invalid(format!(
-                "not a session's id: {}",
-                crate::text::json_str(&msg["adopt"])
-            )));
-        };
+fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result<Value, Failure> {
+    let req = Some(s.req.clone().flatten());
+    let model_given = s.model.clone().flatten().filter(|m| !m.is_empty());
+    let mode_given = s.mode.clone().flatten().filter(|m| !m.is_empty());
+    let title = s.title.clone().flatten().filter(|t| !t.is_empty());
+    let effort = s.effort.clone().flatten().filter(|e| !e.is_empty());
+    let group = s.group.clone().flatten().or_else(|| server.identity["group"].as_str().map(str::to_owned));
+    let env = s.env.as_ref().map(environment).unwrap_or_default();
+    if let Some(adopt) = &s.adopt {
+        if !crate::state::is_id(adopt) {
+            return Err(invalid(format!("not a session's id: {adopt:?}")));
+        }
+        let sid = adopt.as_str();
         if let Some(session) = server.sessions.get(sid)
             && !server.allowed(conn, "manage_write", Some(session))
         {
             return Err(Failure::Reply(deny(msg, "manage_write")));
         }
         if !server.sessions.contains_key(sid) {
-            let path = find_transcript(sid)
-                .ok_or_else(|| invalid(format!("no conversation {adopt} here to take up")))?;
-            let cwd = folder(text(&msg["cwd"]).unwrap_or("~"))?;
-            if !can_run(server, &msg["model"]) {
-                return Err(model_unavailable(server, &msg["model"]));
+            let path = find_transcript(sid).ok_or_else(|| invalid(format!("no conversation {adopt} here to take up")))?;
+            let cwd = folder(s.cwd.as_deref().filter(|c| !c.is_empty()).unwrap_or("~"))?;
+            if !can_run(server, model_given.as_deref()) {
+                return Err(model_unavailable(server, model_given.as_deref()));
             }
-            let said = fs::metadata(&path)?
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs_f64();
+            let said = fs::metadata(&path)?.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
             let meta = SessionMeta {
                 id: sid.to_owned(),
                 cwd: cwd.to_string_lossy().into_owned(),
-                model: msg["model"].as_str().map(str::to_owned),
+                model: model_given.clone(),
                 profiles: [("claude".to_owned(), String::new())].into(),
-                effort: msg["effort"].as_str().map(str::to_owned),
-                mode: Some(mode(program(msg["model"].as_str()), text(&msg["mode"]).unwrap_or("default"))),
-                group: group(server, msg),
-                title: text(&msg["title"]).map(str::to_owned),
+                effort,
+                mode: Some(mode(program(model_given.as_deref()), mode_given.as_deref().unwrap_or("default"))),
+                group,
+                title,
                 prompt: Some(String::new()),
                 created: now(),
                 path: Some(path.to_string_lossy().into_owned()),
@@ -282,90 +277,71 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
                 ask_default: Some("deny".into()),
                 ..Default::default()
             };
-            let session = Session {
-                meta,
-                ..Session::default()
-            };
+            let session = Session { meta, ..Session::default() };
             session.save(&server.dir)?;
             server.sessions.insert(sid.to_owned(), session);
         }
         let session = server.sessions.get_mut(sid).unwrap();
-        if msg["env"].is_object() {
-            session.environment = environment(&serde_json::from_value(msg["env"].clone()).unwrap_or_default());
+        if s.env.is_some() {
+            session.environment = env;
         }
         server.dirty = true;
-        return Ok(reply(
-            msg,
-            "started",
-            json!({"session":crate::bot::listing(server, &server.sessions[sid])}),
-        ));
+        return Ok(encode(wire::Started {
+            req,
+            session: Some(crate::bot::listing(server, &server.sessions[sid])),
+            ..Default::default()
+        }));
     }
 
-    let origin = text(&msg["fork_from"]).and_then(|sid| server.sessions.get(sid));
+    let fork = s.fork_from.as_deref().filter(|f| !f.is_empty());
+    let origin = fork.and_then(|sid| server.sessions.get(sid));
     if let Some(origin) = origin
         && !server.allowed(conn, "manage_read", Some(origin))
     {
         return Err(Failure::Reply(deny(msg, "manage_read")));
     }
-    let ephemeral = msg["ephemeral"] == true;
+    let ephemeral = s.ephemeral == Some(true);
     let mut source = origin;
-    if let Some(fork) = text(&msg["fork_from"]) {
+    if let Some(fork) = fork {
         match origin {
-            Some(s) if ephemeral && s.transcript(&server.dir).is_none() => source = None,
-            Some(s) if !s.keeps_transcript() && s.transcript(&server.dir).is_some() => {}
+            Some(o) if ephemeral && o.transcript(&server.dir).is_none() => source = None,
+            Some(o) if !o.keeps_transcript() && o.transcript(&server.dir).is_some() => {}
             _ => return Err(invalid(format!("no conversation here to fork: {fork}"))),
         }
     }
     let cwd = folder(
-        text(&msg["cwd"])
-            .or_else(|| origin.and_then(|s| Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty())))
+        s.cwd
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .or_else(|| origin.map(|o| o.meta.cwd.as_str()).filter(|c| !c.is_empty()))
             .unwrap_or("~"),
     )?;
     if let Some(source) = source
-        && cwd != real(&expand(Some(source.meta.cwd.as_str()).unwrap_or_default()))
+        && cwd != real(&expand(&source.meta.cwd))
     {
-        return Err(invalid(format!(
-            "a fork runs in its session's folder: {}",
-            source.meta.cwd
-        )));
+        return Err(invalid(format!("a fork runs in its session's folder: {}", source.meta.cwd)));
     }
-    let mut model = text(&msg["model"])
-        .or_else(|| source.and_then(|s| s.meta.model.as_deref().filter(|s| !s.is_empty())))
-        .map_or(Value::Null, |m| json!(m));
-    // (model stays JSON here as can_run and its refusal take it, till start's on the wire's Start: BaudeInternal#618)
-    if msg["draft"] == true && !model.is_null() && !can_run(server, &model) {
-        model = Value::Null;
+    let mut model = model_given.or_else(|| source.and_then(|o| o.meta.model.clone().filter(|m| !m.is_empty())));
+    if s.draft == Some(true) && model.is_some() && !can_run(server, model.as_deref()) {
+        model = None;
     }
-    if !can_run(server, &model) {
-        return Err(model_unavailable(server, &model));
+    if !can_run(server, model.as_deref()) {
+        return Err(model_unavailable(server, model.as_deref()));
     }
-    let program = program(model.as_str());
-    let mut options = crate::meta::StartOptions {
-        system: text(&msg["system"]).map(str::to_owned),
-        ..Default::default()
-    };
-    for field in ["add_dirs", "allowed_tools", "disallowed_tools"] {
-        let values = msg[field]
-            .as_array()
-            .cloned()
-            .or_else(|| text(&msg[field]).map(|text| vec![json!(text)]));
-        if let Some(values) = values.filter(|values| !values.is_empty()) {
-            if values.iter().any(|v| {
-                !v.as_str()
-                    .is_some_and(|word| !word.trim().is_empty() && !word.starts_with('-'))
-            }) {
-                return Err(invalid(format!(
-                    "{field} is a list of words, none starting with -"
-                )));
-            }
-            let words = values.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-            match field {
-                "add_dirs" => options.add_dirs = words,
-                "allowed_tools" => options.allowed_tools = words,
-                _ => options.disallowed_tools = words,
-            }
+    let program = program(model.as_deref());
+    let words = |field: &str, given: &Option<Vec<String>>| -> Result<Vec<String>, Failure> {
+        let given = given.clone().unwrap_or_default();
+        if given.iter().any(|w| w.trim().is_empty() || w.starts_with('-')) {
+            return Err(invalid(format!("{field} is a list of words, none starting with -")));
         }
-    }
+        Ok(given)
+    };
+    let options = crate::meta::StartOptions {
+        system: s.system.clone().filter(|t| !t.is_empty()),
+        add_dirs: words("add_dirs", &s.add_dirs)?,
+        allowed_tools: words("allowed_tools", &s.allowed_tools)?,
+        disallowed_tools: words("disallowed_tools", &s.disallowed_tools)?,
+    };
     let mut fields: Vec<&str> = [
         ("system", options.system.is_some()),
         ("add_dirs", !options.add_dirs.is_empty()),
@@ -377,19 +353,10 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     .collect();
     if program != "claude" && (!fields.is_empty() || source.is_some()) {
         fields.extend(source.map(|_| "fork_from"));
-        return Err(invalid(format!(
-            "{}: claude's, not {}'s",
-            fields.join(", "),
-            display(&model)
-        )));
+        return Err(invalid(format!("{}: claude's, not {}'s", fields.join(", "), model.as_deref().unwrap_or("default"))));
     }
-    if !msg["ask_default"].is_null()
-        && !matches!(msg["ask_default"].as_str(), Some("allow" | "deny"))
-    {
-        return Err(invalid("ask_default is deny or allow"));
-    }
-    if let Some(tools) = msg["app_tools"].as_array() {
-        if tools.len() > 4 || tools.iter().any(|tool| id(tool).is_none()) {
+    if let Some(tools) = &s.app_tools {
+        if tools.len() > 4 || tools.iter().any(|t| !crate::state::is_id(t)) {
             return Err(invalid("app_tools is a list of up to 4 names"));
         }
         if !tools.is_empty() {
@@ -397,99 +364,93 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
         }
     }
     // A task's run's: nested under its Bot, kept in its record, judged as the member that ran it.
-    let came = if msg["task_run"].is_null() {
-        None
-    } else {
-        Some(crate::tasks::from_run(server, &msg["task_run"]).map_err(invalid)?)
+    let came = match &s.task_run {
+        None => None,
+        Some(t) => Some(crate::tasks::run_came(server, &t.run, &t.token).ok_or_else(|| invalid(crate::wording::say("host_errors.no_run", &[])))?),
     };
+    let spawned_by = came.as_ref().map(|c| c.sid.clone()).or_else(|| s.spawned_by.clone().filter(|p| crate::state::is_id(p)));
+    // (what input reads of the start: as a task's run's, its sender the task's)
     let patched;
     let msg = match &came {
         Some(c) => {
             let mut m = msg.clone();
-            m["spawned_by"] = c["sid"].clone();
+            m["spawned_by"] = json!(c.sid);
             if sent_by(server, conn, &m).is_null() {
-                m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c["name"].as_str().unwrap_or_default()),
-                    "host": server.id(), "host_name": server.name(), "session": c["sid"], "task": c["task"], "run": c["run"]});
+                m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c.name),
+                    "host": server.id(), "host_name": server.name(), "session": c.sid, "task": c.task, "run": c.run});
             }
             patched = m;
             &patched
         }
         None => msg,
     };
-
     let origin_member = server.connections[&conn].origin.as_ref();
+    let ask_default = s.ask_default.unwrap_or(wire::StartAskDefault::Deny);
     if origin_member.is_some()
-        && (msg["env"].as_object().is_some_and(|env| !env.is_empty())
-            || msg["ask_default"] == "allow"
-            || matches!(
-                msg["mode"].as_str(),
-                Some("bypassPermissions" | "dontAsk" | "auto")
-            )
+        && (!env.is_empty()
+            || ask_default == wire::StartAskDefault::Allow
+            || matches!(mode_given.as_deref(), Some("bypassPermissions" | "dontAsk" | "auto"))
             || !options.allowed_tools.is_empty())
         && !server.allowed(conn, "shell", None)
     {
         return Err(Failure::Reply(deny(msg, "shell")));
     }
     let sid = new_id();
-    let prompt = msg["prompt"].as_str().unwrap_or_default();
-    let parent = origin.or_else(|| id(&msg["spawned_by"]).and_then(|sid| server.sessions.get(sid)));
-    let requested = text(&msg["mode"]).unwrap_or("default");
+    let prompt = s.prompt.clone().unwrap_or_default();
+    let parent = origin.or_else(|| spawned_by.as_deref().and_then(|p| server.sessions.get(p)));
+    let requested = mode_given.as_deref().unwrap_or("default");
     let requested = if ephemeral && program == "codex" {
         "default"
-    } else if (parent.is_some() && text(&msg["spawned_by"]).is_some() || msg["as_meta"] == true)
+    } else if (parent.is_some() && spawned_by.is_some() || s.as_meta == Some(true))
         && !matches!(requested, "auto" | "acceptEdits" | "default" | "plan")
     {
         "auto"
     } else {
         requested
     };
-    let profiles = parent.map(|s| s.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
+    let profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
         ["claude", "codex", "antigravity"].into_iter().map(|p| (p.to_owned(), String::new())).collect()
     });
+    let number = |n: &Option<serde_json::Number>| n.as_ref().and_then(serde_json::Number::as_f64);
     let mut meta = SessionMeta {
         id: sid.clone(),
         cwd: cwd.to_string_lossy().into_owned(),
-        model: model.as_str().map(str::to_owned),
-        effort: text(&msg["effort"]).map(str::to_owned),
+        model: model.clone(),
+        effort,
         mode: Some(mode(program, requested)),
-        group: group(server, msg),
-        title: text(&msg["title"]).map(str::to_owned),
-        prompt: Some(prompt.to_owned()),
+        group,
+        title,
+        prompt: Some(prompt.clone()),
         created: now(),
         options,
-        fork_from: source.map(|s| s.meta.agent_id().to_owned()),
-        ask_timeout: msg["ask_timeout"].as_f64().filter(|v| *v != 0.0),
-        ask_default: Some(text(&msg["ask_default"]).unwrap_or("deny").to_owned()),
+        fork_from: source.map(|o| o.meta.agent_id().to_owned()),
+        ask_timeout: number(&s.ask_timeout).filter(|v| *v != 0.0),
+        ask_default: Some(if ask_default == wire::StartAskDefault::Allow { "allow" } else { "deny" }.into()),
         ephemeral,
-        grace: msg["grace"]
-            .as_f64()
-            .filter(|v| ephemeral && *v > 0.0)
-            .map(|v| v.min(constants::GRACE_MAX_S as f64)),
-        spawned_by: id(&msg["spawned_by"]).map(str::to_owned),
-        start_key: id(&msg["start_key"]).map(str::to_owned),
-        draft: msg["draft"] == true && prompt.trim().is_empty(),
+        grace: number(&s.grace).filter(|v| ephemeral && *v > 0.0).map(|v| v.min(constants::GRACE_MAX_S as f64)),
+        spawned_by,
+        start_key: s.start_key.clone().filter(|k| crate::state::is_id(k)),
+        draft: s.draft == Some(true) && prompt.trim().is_empty(),
         profiles,
-        fast: msg["fast"] == true && program == "claude",
+        fast: s.fast == Some(true) && program == "claude",
         ..Default::default()
     };
     if let Some(origin) = origin_member {
         meta.started_by = Some(crate::meta::StartedBy { id: origin.member.clone(), verified: origin.verified });
-    } else if let Some(by) = came.as_ref().map(|c| &c["by"]).filter(|b| b.is_object()) {
-        meta.started_by = serde_json::from_value(by.clone()).ok();
+    } else if let Some(c) = &came {
+        meta.started_by = serde_json::from_value(c.by.clone()).ok();
     }
     if let Some(c) = &came {
         meta.task_run = Some(crate::meta::TaskRunKept {
-            run: baude_wire::types::TaskRunRef {
-                bot: c["sid"].as_str().unwrap_or_default().to_owned(),
-                task: c["task"].as_str().unwrap_or_default().to_owned(),
-                run: c["run"].as_str().unwrap_or_default().to_owned(),
-                name: c["name"].as_str().map(str::to_owned),
-            },
+            run: wire::TaskRunRef { bot: c.sid.clone(), task: c.task.clone(), run: c.run.clone(), name: Some(c.name.clone()) },
             ..Default::default()
         });
     }
     if !ephemeral {
-        if let Some(sent) = crate::bot::bot_of_sent(&msg["bot_of"], "") {
+        let sent = s.bot_of.as_ref().and_then(|b| {
+            crate::bot::clean_bot_of(&wire::BotOf { id: b.id.clone(), name: b.name.clone().map(Some), host: b.host.clone().map(Some) }, "")
+        });
+        if let Some(sent) = sent {
             meta.bot_of = Some(sent);
         } else if let Some(parent) = parent {
             if parent.meta.bot.is_some() {
@@ -499,24 +460,20 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
             }
         }
     }
-    if let Some(account) = msg["account"].as_str() {
+    if let Some(account) = &s.account {
         if !account.is_empty() {
             return Err(invalid(format!("no subscription account {account:?}")));
         }
-        meta.profiles.insert(program.to_string(), account.to_string());
+        meta.profiles.insert(program.to_string(), account.clone());
     }
-    let source_id = source.map(|s| s.session_id().to_owned());
-    let mut session = Session {
-        meta,
-        environment: environment(&serde_json::from_value(msg["env"].clone()).unwrap_or_default()),
-        ..Session::default()
-    };
+    let source_id = source.map(|o| o.session_id().to_owned());
+    let mut session = Session { meta, environment: env, ..Session::default() };
     if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
         session.remote_bot_memory = Some(text);
     }
-    if msg["attach"] == true {
+    if s.attach == Some(true) {
         session.viewers.insert(conn, true);
-        if msg["answers"] != false {
+        if s.answers != Some(false) {
             session.answerers.insert(conn);
         }
         session.attached = true;
@@ -527,9 +484,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
             conn,
             msg,
             &mut session,
-            json!({
-                "type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":""
-            }),
+            json!({"type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":""}),
             true,
         )?;
     }
@@ -544,19 +499,10 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     server.updated.insert(sid.clone(), Instant::now());
     server.sessions.insert(sid.clone(), session);
     if let Some(c) = &came {
-        crate::tasks::add_chat(
-            server,
-            c["run"].as_str().unwrap_or_default(),
-            c["sid"].as_str().unwrap_or_default(),
-            &sid,
-        );
+        crate::tasks::add_chat(server, &c.run, &c.sid, &sid);
     }
     server.dirty = true;
-    Ok(reply(
-        msg,
-        "started",
-        json!({"session":listing,"forked":source_id.is_some()}),
-    ))
+    Ok(encode(wire::Started { req, session: Some(listing), forked: Some(source_id.is_some()), ..Default::default() }))
 }
 
 fn folder(path: &str) -> Result<PathBuf, Failure> {

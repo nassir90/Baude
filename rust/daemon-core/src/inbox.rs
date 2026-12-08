@@ -1712,7 +1712,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
 }
 
 fn to_model(host: &Host, server: &mut Server, aid: &str, model: &str, effort: Option<String>) -> Result<String> {
-    if !crate::sessions::can_run(server, &json!(model)) {
+    if !crate::sessions::can_run(server, Some(model)) {
         return Err(say("host_errors.cant_run", &[("host", json!(server.name())), ("model", json!(model))]));
     }
     let name = server

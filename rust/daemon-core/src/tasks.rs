@@ -3335,10 +3335,20 @@ pub(crate) fn unqueued(server: &mut Server, sid: &str, ids: &[Value]) {
 // --------------------------------------------------------------------------------------- the chats a run starts
 
 /// The run going that a start names (its task_run: {run, token}): {sid, task, run, name, by}, or its error.
-pub(crate) fn from_run(server: &Server, given: &Value) -> Result<Value, String> {
-    let sid = held_sid(server, given).ok_or_else(|| copy("host_errors.no_run"))?;
-    let h = &server.tasks.running[given["run"].as_str().unwrap()];
-    Ok(json!({"sid": sid, "task": h.task, "run": given["run"], "name": h.name, "by": h.by}))
+/// A run going here with its token, as a chat it starts takes it: its Bot's chat, its task, its name, who ran it.
+pub(crate) struct Came {
+    pub sid: String,
+    pub task: String,
+    pub run: String,
+    pub name: String,
+    /// Who ran it ({id, verified}: a mesh member's), as its Held keeps it.
+    pub by: Value,
+}
+
+pub(crate) fn run_came(server: &Server, rid: &str, token: &str) -> Option<Came> {
+    let (sid, task, name) = run_held(server, rid, Some(token))?;
+    let by = server.tasks.running.get(rid)?.by.clone();
+    Some(Came { sid, task, run: rid.to_owned(), name, by })
 }
 
 /// chat, started by the run rid of the Bot sid: kept in its record (chats).

@@ -1,0 +1,3132 @@
+{
+ "name": "host_reads",
+ "setup": [
+  "proj",
+  "kube",
+  "gh"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "start",
+    "cwd": "$SB/home/proj",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "started",
+     "req": 2,
+     "session": {
+      "id": "$uuid_2",
+      "title": null,
+      "cwd": "$SB/home/proj",
+      "model": null,
+      "effort": null,
+      "fast": false,
+      "mode": "default",
+      "group": "alpha",
+      "created": "$time",
+      "said": "$time",
+      "updated": "$time",
+      "size": 0,
+      "state": "stopped",
+      "prompts": 0,
+      "cli_id": null,
+      "transcript": null,
+      "archived": false,
+      "draft": false,
+      "written": null,
+      "subagents": 0,
+      "commands": [],
+      "running_tasks": [],
+      "cut": null,
+      "bot": null,
+      "rotated": null,
+      "task_asks": [],
+      "task_runs": [],
+      "autofix": null,
+      "acting": false,
+      "doing": [],
+      "peeks": [],
+      "context": null,
+      "on_phone": false,
+      "fork_from": null,
+      "spawned_by": null,
+      "bot_of": null,
+      "browser": {
+       "id": "$id_3",
+       "name": "Chats"
+      },
+      "bot_child_archive_at": null,
+      "task_run": null,
+      "desktop": false,
+      "elsewhere": false,
+      "start_key": null,
+      "account": null,
+      "account_gone": false,
+      "account_disabled": false,
+      "account_exhausted": false,
+      "account_resets": null,
+      "resume_at": null,
+      "held": [],
+      "senders": 0,
+      "always_allow": [],
+      "ended": null,
+      "seen": null,
+      "asks": []
+     },
+     "forked": false
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "list_dir",
+    "path": "$SB/home/proj",
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "dir",
+     "req": 3,
+     "path": "$SB/home/proj",
+     "entries": [
+      {
+       "name": "src",
+       "dir": true,
+       "ignored": false
+      },
+      {
+       "name": "notes.txt",
+       "dir": false,
+       "ignored": false,
+       "size": 12
+      },
+      {
+       "name": "README.md",
+       "dir": false,
+       "ignored": false,
+       "size": 47
+      }
+     ],
+     "more": false
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "read_file",
+    "path": "$SB/home/proj/README.md",
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "file",
+     "req": 4,
+     "path": "$SB/home/proj/README.md",
+     "size": 47,
+     "offset": 0,
+     "truncated": false,
+     "data": "IyBGaXh0dXJlCgpBIHByb2plY3QgZm9yIHRoZSBjb250cmFjdCdzIGNhc2VzLgo="
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "read_file",
+    "path": "$SB/home/proj/missing.md",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "file",
+     "req": 5,
+     "path": "$SB/home/proj/missing.md",
+     "error": "No such file or directory"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "git",
+    "cwd": "$SB/home/proj",
+    "what": "log",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "git",
+     "req": 6,
+     "what": "log",
+     "top": "$SB/home/proj",
+     "branch": {
+      "name": "main",
+      "upstream": null
+     },
+     "commits": [
+      {
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
+       "parents": [
+        "496cb3c453ef2862f9b1f59cca89133b25fe4e2d"
+       ],
+       "author": "Fixture",
+       "email": "fixture@example.com",
+       "at": "$time",
+       "refs": [
+        "HEAD -> main"
+       ],
+       "subject": "Second"
+      },
+      {
+       "sha": "496cb3c453ef2862f9b1f59cca89133b25fe4e2d",
+       "parents": [],
+       "author": "Fixture",
+       "email": "fixture@example.com",
+       "at": "$time",
+       "refs": [],
+       "subject": "First"
+      }
+     ],
+     "skip": 0,
+     "more": false
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "git",
+    "cwd": "$SB/home/proj",
+    "what": "log",
+    "limit": 1,
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "git",
+     "req": 7,
+     "what": "log",
+     "top": "$SB/home/proj",
+     "branch": {
+      "name": "main",
+      "upstream": null
+     },
+     "commits": [
+      {
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
+       "parents": [
+        "496cb3c453ef2862f9b1f59cca89133b25fe4e2d"
+       ],
+       "author": "Fixture",
+       "email": "fixture@example.com",
+       "at": "$time",
+       "refs": [
+        "HEAD -> main"
+       ],
+       "subject": "Second"
+      }
+     ],
+     "skip": 0,
+     "more": true
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "git",
+    "cwd": "$SB/home/proj",
+    "what": "page",
+    "limit": 5,
+    "session": "$uuid_2",
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "git",
+     "req": 8,
+     "what": "page",
+     "top": "$SB/home/proj",
+     "folder": "$SB/home/proj",
+     "branches": [
+      {
+       "rev": "main",
+       "name": "main",
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
+       "upstream": null,
+       "ahead": 0,
+       "behind": 0,
+       "gone": false,
+       "worktree": "$SB/home/proj",
+       "label": "main \u2014 proj",
+       "touched": true,
+       "remote": false
+      }
+     ],
+     "picked": [
+      "main"
+     ],
+     "rev": "main",
+     "mine": "main",
+     "branch": {
+      "rev": "main",
+      "name": "main",
+      "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
+      "upstream": null,
+      "ahead": 0,
+      "behind": 0,
+      "gone": false,
+      "worktree": "$SB/home/proj",
+      "label": "main \u2014 proj"
+     },
+     "parent": null,
+     "commits": [
+      {
+       "sha": "93dbe699f2bd90f3dc3e4c76ca2c33076fc10097",
+       "parents": [
+        "496cb3c453ef2862f9b1f59cca89133b25fe4e2d"
+       ],
+       "author": "Fixture",
+       "email": "fixture@example.com",
+       "at": "$time",
+       "ct": 1767225600,
+       "refs": [
+        "HEAD -> main"
+       ],
+       "subject": "Second",
+       "title": "Second",
+       "files": 1,
+       "added": 1,
+       "removed": 0
+      },
+      {
+       "sha": "496cb3c453ef2862f9b1f59cca89133b25fe4e2d",
+       "parents": [],
+       "author": "Fixture",
+       "email": "fixture@example.com",
+       "at": "$time",
+       "ct": 1767225600,
+       "refs": [],
+       "subject": "First",
+       "title": "First",
+       "files": 2,
+       "added": 4,
+       "removed": 0
+      }
+     ],
+     "own": [],
+     "theirs": [],
+     "revs": [
+      "main"
+     ],
+     "repo": null,
+     "every": false,
+     "fetched": null,
+     "found": null,
+     "more": false,
+     "made": [],
+     "heads": [
+      "main"
+     ],
+     "opened": [],
+     "links": [],
+     "prs": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "read_file",
+    "path": "$SB/home/proj/src/main.py",
+    "session": "$uuid_2",
+    "limit": 10,
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "file",
+     "req": 9,
+     "path": "$SB/home/proj/src/main.py",
+     "size": 30,
+     "offset": 0,
+     "truncated": true,
+     "data": "cHJpbnQoJ2hlbA=="
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "signal_names",
+    "cwd": "$SB/home/proj",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "signal_names",
+     "req": 10,
+     "glossary": null,
+     "root": "$SB/home/proj",
+     "refs": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "catalogue",
+    "cwd": "$SB/home/proj",
+    "wait": true,
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "catalogue",
+     "req": 11,
+     "cwd": "$SB/home/proj",
+     "items": [
+      {
+       "surface": "notes.txt",
+       "canonical": "",
+       "faint": false,
+       "icon": "file",
+       "what": "File",
+       "summary": "",
+       "kind": "file",
+       "line": null,
+       "path": "$SB/home/proj/notes.txt",
+       "entry": {
+        "kind": "file",
+        "hint": null,
+        "at": "$time",
+        "sources": [
+         [
+          "File",
+          "notes.txt"
+         ]
+        ]
+       }
+      },
+      {
+       "surface": "README.md",
+       "canonical": "",
+       "faint": false,
+       "icon": "file",
+       "what": "File",
+       "summary": "",
+       "kind": "file",
+       "line": null,
+       "path": "$SB/home/proj/README.md",
+       "entry": {
+        "kind": "file",
+        "hint": null,
+        "at": "$time",
+        "sources": [
+         [
+          "File",
+          "README.md"
+         ]
+        ]
+       }
+      },
+      {
+       "surface": "main.py",
+       "canonical": "",
+       "faint": false,
+       "icon": "file",
+       "what": "File",
+       "summary": "src",
+       "kind": "file",
+       "line": null,
+       "path": "$SB/home/proj/src/main.py",
+       "entry": {
+        "kind": "file",
+        "hint": null,
+        "at": "$time",
+        "sources": [
+         [
+          "File",
+          "src/main.py"
+         ]
+        ]
+       }
+      },
+      {
+       "surface": "main",
+       "canonical": "",
+       "faint": false,
+       "icon": "git",
+       "what": "Branch",
+       "summary": "",
+       "kind": "branch",
+       "line": null,
+       "path": null,
+       "entry": {
+        "kind": "branch",
+        "hint": null,
+        "at": "$time",
+        "sources": [
+         [
+          "Branch",
+          ""
+         ]
+        ]
+       }
+      },
+      {
+       "surface": "k3d-dev",
+       "canonical": "",
+       "faint": false,
+       "icon": "k8s",
+       "what": "Kubeconfig context",
+       "summary": "",
+       "kind": "k8s",
+       "line": null,
+       "path": null,
+       "entry": {
+        "kind": "k8s",
+        "hint": "context",
+        "sources": [
+         [
+          "Kubeconfig context",
+          ""
+         ]
+        ]
+       }
+      },
+      {
+       "surface": "prod",
+       "canonical": "",
+       "faint": false,
+       "icon": "k8s",
+       "what": "Kubeconfig context",
+       "summary": "",
+       "kind": "k8s",
+       "line": null,
+       "path": null,
+       "entry": {
+        "kind": "k8s",
+        "hint": "context",
+        "sources": [
+         [
+          "Kubeconfig context",
+          ""
+         ]
+        ]
+       }
+      },
+      {
+       "surface": "demo-prod",
+       "canonical": "",
+       "faint": false,
+       "icon": "k8s",
+       "what": "EKS cluster",
+       "summary": "prod",
+       "kind": "k8s",
+       "line": null,
+       "path": null,
+       "entry": {
+        "kind": "k8s",
+        "hint": "context",
+        "sources": [
+         [
+          "EKS cluster",
+          "prod"
+         ]
+        ]
+       }
+      }
+     ],
+     "busy": false
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 90
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube",
+    "what": "contexts",
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "kube",
+     "req": 12,
+     "what": "contexts",
+     "contexts": [
+      {
+       "name": "k3d-dev",
+       "server": "https://k3d-dev.local:6443",
+       "current": true,
+       "local": false
+      },
+      {
+       "name": "prod",
+       "server": "https://ABCDEF.gr7.eu-west-1.eks.amazonaws.com",
+       "current": false,
+       "local": false
+      }
+     ],
+     "where": "$SB/home/.kube/config"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube",
+    "what": "connect",
+    "context": "k3d-dev",
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "kube",
+     "req": 13,
+     "what": "connect",
+     "sections": [
+      {
+       "title": "Home",
+       "icon": "baude-kube-home-symbolic",
+       "pages": [
+        {
+         "title": "Home",
+         "resource": "home",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "summary"
+        }
+       ]
+      },
+      {
+       "title": "Nodes",
+       "icon": "baude-kube-nodes-symbolic",
+       "pages": [
+        {
+         "title": "Nodes",
+         "resource": "nodes",
+         "crd": null,
+         "namespaced": false,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Workloads",
+       "icon": "baude-kube-workloads-symbolic",
+       "pages": [
+        {
+         "title": "Pods",
+         "resource": "pods",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Deployments",
+         "resource": "deployments",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "DaemonSets",
+         "resource": "daemonsets",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "StatefulSets",
+         "resource": "statefulsets",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "ReplicaSets",
+         "resource": "replicasets",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Replication Controllers",
+         "resource": "replicationcontrollers",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Jobs",
+         "resource": "jobs",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "CronJobs",
+         "resource": "cronjobs",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Rollouts",
+         "resource": "rollouts.argoproj.io",
+         "crd": "rollouts.argoproj.io",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Config",
+       "icon": "baude-kube-config-symbolic",
+       "pages": [
+        {
+         "title": "ConfigMaps",
+         "resource": "configmaps",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Secrets",
+         "resource": "secrets",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "secrets"
+        },
+        {
+         "title": "Resource Quotas",
+         "resource": "resourcequotas",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Limit Ranges",
+         "resource": "limitranges",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Horizontal Pod Autoscalers",
+         "resource": "horizontalpodautoscalers",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Vertical Pod Autoscalers",
+         "resource": "verticalpodautoscalers",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Pod Disruption Budgets",
+         "resource": "poddisruptionbudgets",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Priority Classes",
+         "resource": "priorityclasses",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Runtime Classes",
+         "resource": "runtimeclasses",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Leases",
+         "resource": "leases",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Mutating Webhook Configurations",
+         "resource": "mutatingwebhookconfigurations",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Validating Webhook Configurations",
+         "resource": "validatingwebhookconfigurations",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Validating Admission Policies",
+         "resource": "validatingadmissionpolicies",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Validating Admission Policy Bindings",
+         "resource": "validatingadmissionpolicybindings",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "KEDA",
+       "icon": "baude-kube-scaling-symbolic",
+       "pages": [
+        {
+         "title": "Scaled Objects",
+         "resource": "scaledobjects.keda.sh",
+         "crd": "scaledobjects.keda.sh",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Scaled Jobs",
+         "resource": "scaledjobs.keda.sh",
+         "crd": "scaledjobs.keda.sh",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Trigger Authentications",
+         "resource": "triggerauthentications.keda.sh",
+         "crd": "triggerauthentications.keda.sh",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Cluster Trigger Authentications",
+         "resource": "clustertriggerauthentications.keda.sh",
+         "crd": "clustertriggerauthentications.keda.sh",
+         "namespaced": false,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Network",
+       "icon": "baude-kube-network-symbolic",
+       "pages": [
+        {
+         "title": "Services",
+         "resource": "services",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Endpoints",
+         "resource": "endpoints",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Endpoint Slices",
+         "resource": "endpointslices",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Ingresses",
+         "resource": "ingresses",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Ingress Classes",
+         "resource": "ingressclasses",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Network Policies",
+         "resource": "networkpolicies",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "HTTP Routes",
+         "resource": "httproutes.gateway.networking.k8s.io",
+         "crd": "httproutes.gateway.networking.k8s.io",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Ingress Routes",
+         "resource": "ingressroutes.traefik.io",
+         "crd": "ingressroutes.traefik.io",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Virtual Services",
+         "resource": "virtualservices.networking.istio.io",
+         "crd": "virtualservices.networking.istio.io",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Storage",
+       "icon": "baude-kube-storage-symbolic",
+       "pages": [
+        {
+         "title": "Persistent Volume Claims",
+         "resource": "persistentvolumeclaims",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Persistent Volumes",
+         "resource": "persistentvolumes",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Storage Classes",
+         "resource": "storageclasses",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Namespaces",
+       "icon": "baude-kube-namespaces-symbolic",
+       "pages": [
+        {
+         "title": "Namespaces",
+         "resource": "namespaces",
+         "crd": null,
+         "namespaced": false,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Events",
+       "icon": "baude-kube-events-symbolic",
+       "pages": [
+        {
+         "title": "Events",
+         "resource": "events",
+         "crd": null,
+         "namespaced": true,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Helm",
+       "icon": "baude-kube-helm-symbolic",
+       "pages": [
+        {
+         "title": "Releases",
+         "resource": "releases",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "helm"
+        }
+       ]
+      },
+      {
+       "title": "User Management",
+       "icon": "baude-kube-users-symbolic",
+       "pages": [
+        {
+         "title": "Service Accounts",
+         "resource": "serviceaccounts",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Cluster Roles",
+         "resource": "clusterroles",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Roles",
+         "resource": "roles",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Cluster Role Bindings",
+         "resource": "clusterrolebindings",
+         "crd": null,
+         "namespaced": false,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        },
+        {
+         "title": "Role Bindings",
+         "resource": "rolebindings",
+         "crd": null,
+         "namespaced": true,
+         "served": false,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Certificates",
+       "icon": "baude-kube-certificates-symbolic",
+       "pages": [
+        {
+         "title": "Certificates",
+         "resource": "certificates.cert-manager.io",
+         "crd": "certificates.cert-manager.io",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Issuers",
+         "resource": "issuers.cert-manager.io",
+         "crd": "issuers.cert-manager.io",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Cluster Issuers",
+         "resource": "clusterissuers.cert-manager.io",
+         "crd": "clusterissuers.cert-manager.io",
+         "namespaced": false,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Monitoring",
+       "icon": "baude-kube-monitoring-symbolic",
+       "pages": [
+        {
+         "title": "Service Monitors",
+         "resource": "servicemonitors.monitoring.coreos.com",
+         "crd": "servicemonitors.monitoring.coreos.com",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Pod Monitors",
+         "resource": "podmonitors.monitoring.coreos.com",
+         "crd": "podmonitors.monitoring.coreos.com",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        },
+        {
+         "title": "Prometheus Rules",
+         "resource": "prometheusrules.monitoring.coreos.com",
+         "crd": "prometheusrules.monitoring.coreos.com",
+         "namespaced": true,
+         "served": false,
+         "optional": true,
+         "source": "kubectl"
+        }
+       ]
+      },
+      {
+       "title": "Custom Resources",
+       "icon": "baude-kube-crds-symbolic",
+       "pages": [
+        {
+         "title": "Definitions",
+         "resource": "customresourcedefinitions",
+         "crd": null,
+         "namespaced": false,
+         "served": true,
+         "optional": false,
+         "source": "kubectl"
+        }
+       ]
+      }
+     ],
+     "namespaces": [
+      "default",
+      "jobs",
+      "shop"
+     ],
+     "nodes": 1
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube",
+    "what": "list",
+    "context": "k3d-dev",
+    "page": "pods",
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "kube",
+     "req": 14,
+     "what": "list",
+     "columns": [
+      {
+       "title": "Name",
+       "kind": "name"
+      },
+      {
+       "title": "Namespace",
+       "kind": "namespace"
+      },
+      {
+       "title": "Containers",
+       "kind": "containers"
+      },
+      {
+       "title": "CPU",
+       "kind": null
+      },
+      {
+       "title": "Memory",
+       "kind": null
+      },
+      {
+       "title": "Restarts",
+       "kind": null
+      },
+      {
+       "title": "Controlled By",
+       "kind": "owner"
+      },
+      {
+       "title": "Node",
+       "kind": null
+      },
+      {
+       "title": "Age",
+       "kind": "age"
+      },
+      {
+       "title": "Status",
+       "kind": "status"
+      }
+     ],
+     "rows": [
+      {
+       "cells": [
+        "web-7d9f-abcde",
+        "shop",
+        "1/1",
+        "0.250",
+        "128.0MiB",
+        "0",
+        "ReplicaSet/web-7d9f",
+        "node-1",
+        "5m00s",
+        "Running"
+       ],
+       "keys": [
+        "web-7d9f-abcde",
+        "shop",
+        [
+         1,
+         1
+        ],
+        0.25,
+        134217728.0,
+        0,
+        "replicaset/web-7d9f",
+        "node-1",
+        "$number",
+        "running"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "ok"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "web-7d9f-abcde",
+       "namespace": "shop",
+       "uid": "shop/web-7d9f-abcde",
+       "version": "1",
+       "owner_kind": "ReplicaSet",
+       "owner_name": "web-7d9f",
+       "containers": [
+        {
+         "name": "main",
+         "look": "ok",
+         "words": "running, ready",
+         "init": false
+        }
+       ],
+       "default": ""
+      },
+      {
+       "cells": [
+        "web-7d9f-fghij",
+        "shop",
+        "1/1",
+        "0.002",
+        "64.0MiB",
+        "2",
+        "ReplicaSet/web-7d9f",
+        "node-1",
+        "3d",
+        "Running"
+       ],
+       "keys": [
+        "web-7d9f-fghij",
+        "shop",
+        [
+         1,
+         1
+        ],
+        0.0015,
+        67108864.0,
+        2,
+        "replicaset/web-7d9f",
+        "node-1",
+        "$number",
+        "running"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "ok"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "web-7d9f-fghij",
+       "namespace": "shop",
+       "uid": "shop/web-7d9f-fghij",
+       "version": "1",
+       "owner_kind": "ReplicaSet",
+       "owner_name": "web-7d9f",
+       "containers": [
+        {
+         "name": "main",
+         "look": "restarted",
+         "words": "$string",
+         "init": false
+        }
+       ],
+       "default": ""
+      },
+      {
+       "cells": [
+        "worker-5c4b-klmno",
+        "jobs",
+        "0/1",
+        "2.000",
+        "1.0GiB",
+        "7",
+        "ReplicaSet/worker-5c4b",
+        "node-1",
+        "1h30m",
+        "CrashLoopBackOff"
+       ],
+       "keys": [
+        "worker-5c4b-klmno",
+        "jobs",
+        [
+         0,
+         1
+        ],
+        2.0,
+        1073741824.0,
+        7,
+        "replicaset/worker-5c4b",
+        "node-1",
+        "$number",
+        "crashloopbackoff"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "bad"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "worker-5c4b-klmno",
+       "namespace": "jobs",
+       "uid": "jobs/worker-5c4b-klmno",
+       "version": "1",
+       "owner_kind": "ReplicaSet",
+       "owner_name": "worker-5c4b",
+       "containers": [
+        {
+         "name": "main",
+         "look": "bad",
+         "words": "waiting: CrashLoopBackOff (7 restarts)",
+         "init": false
+        }
+       ],
+       "default": ""
+      },
+      {
+       "cells": [
+        "batch-1-xyz",
+        "jobs",
+        "0/1",
+        "N/A",
+        "N/A",
+        "0",
+        "Job/batch-1",
+        "node-1",
+        "30m",
+        "Succeeded"
+       ],
+       "keys": [
+        "batch-1-xyz",
+        "jobs",
+        [
+         0,
+         1
+        ],
+        -1,
+        -1,
+        0,
+        "job/batch-1",
+        "node-1",
+        "$number",
+        "succeeded"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "ok"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "batch-1-xyz",
+       "namespace": "jobs",
+       "uid": "jobs/batch-1-xyz",
+       "version": "1",
+       "owner_kind": "Job",
+       "owner_name": "batch-1",
+       "containers": [
+        {
+         "name": "main",
+         "look": "done",
+         "words": "completed",
+         "init": false
+        }
+       ],
+       "default": ""
+      },
+      {
+       "cells": [
+        "old-web-pqrst",
+        "shop",
+        "1/1",
+        "0.010",
+        "32.0MiB",
+        "0",
+        "ReplicaSet/web-7d9f",
+        "node-1",
+        "10h00m",
+        "Terminating"
+       ],
+       "keys": [
+        "old-web-pqrst",
+        "shop",
+        [
+         1,
+         1
+        ],
+        0.01,
+        33554432.0,
+        0,
+        "replicaset/web-7d9f",
+        "node-1",
+        "$number",
+        "terminating"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "warn"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "old-web-pqrst",
+       "namespace": "shop",
+       "uid": "shop/old-web-pqrst",
+       "version": "2",
+       "owner_kind": "ReplicaSet",
+       "owner_name": "web-7d9f",
+       "containers": [
+        {
+         "name": "main",
+         "look": "ok",
+         "words": "running, ready",
+         "init": false
+        }
+       ],
+       "default": ""
+      },
+      {
+       "cells": [
+        "evicted-uvwxy",
+        "jobs",
+        "0/1",
+        "N/A",
+        "N/A",
+        "0",
+        "ReplicaSet/web-7d9f",
+        "node-1",
+        "1d",
+        "Evicted"
+       ],
+       "keys": [
+        "evicted-uvwxy",
+        "jobs",
+        [
+         0,
+         1
+        ],
+        -1,
+        -1,
+        0,
+        "replicaset/web-7d9f",
+        "node-1",
+        "$number",
+        "evicted"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "bad"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "evicted-uvwxy",
+       "namespace": "jobs",
+       "uid": "jobs/evicted-uvwxy",
+       "version": "1",
+       "owner_kind": "ReplicaSet",
+       "owner_name": "web-7d9f",
+       "containers": [
+        {
+         "name": "main",
+         "look": "bad",
+         "words": "terminated: ContainerStatusUnknown (exit code 137)",
+         "init": false
+        }
+       ],
+       "default": ""
+      },
+      {
+       "cells": [
+        "api-6f7c-mnopq",
+        "shop",
+        "1/2",
+        "0.040",
+        "96.0MiB",
+        "0",
+        "ReplicaSet/api-6f7c",
+        "node-1",
+        "2m00s",
+        "Running"
+       ],
+       "keys": [
+        "api-6f7c-mnopq",
+        "shop",
+        [
+         1,
+         2
+        ],
+        0.04,
+        100663296.0,
+        0,
+        "replicaset/api-6f7c",
+        "node-1",
+        "$number",
+        "running"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "ok"
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string",
+        ""
+       ],
+       "name": "api-6f7c-mnopq",
+       "namespace": "shop",
+       "uid": "shop/api-6f7c-mnopq",
+       "version": "1",
+       "owner_kind": "ReplicaSet",
+       "owner_name": "api-6f7c",
+       "containers": [
+        {
+         "name": "migrate",
+         "look": "done",
+         "words": "completed",
+         "init": true
+        },
+        {
+         "name": "api",
+         "look": "starting",
+         "words": "running, not ready yet",
+         "init": false
+        },
+        {
+         "name": "proxy",
+         "look": "ok",
+         "words": "running, ready",
+         "init": false
+        }
+       ],
+       "default": ""
+      }
+     ],
+     "metrics": true
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube",
+    "what": "check",
+    "context": "gone",
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "kube",
+     "req": 15,
+     "what": "check",
+     "removed": true
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "follow",
+   "send": {
+    "op": "kube_follow",
+    "what": "logs",
+    "context": "k3d-dev",
+    "namespace": "default",
+    "pod": "web-0",
+    "container": "web",
+    "req": 16
+   },
+   "answers": [
+    {
+     "op": "kube_text",
+     "req": 16,
+     "text": "Error from server (NotFound): pods \"web-0\" not found\n"
+    },
+    {
+     "op": "kube_end",
+     "req": 16,
+     "code": 1
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 2,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "docker",
+    "what": "contexts",
+    "req": 17
+   },
+   "answers": [
+    {
+     "op": "docker",
+     "req": 17,
+     "what": "contexts",
+     "contexts": [
+      {
+       "name": "colima",
+       "current": true
+      },
+      {
+       "name": "default",
+       "current": false
+      }
+     ],
+     "sections": [
+      {
+       "title": "Containers",
+       "icon": "baude-kube-workloads-symbolic",
+       "pages": [
+        {
+         "title": "Running",
+         "key": "running",
+         "what": "running containers"
+        },
+        {
+         "title": "All",
+         "key": "containers",
+         "what": "containers"
+        }
+       ]
+      },
+      {
+       "title": "Images",
+       "icon": "package-x-generic-symbolic",
+       "pages": [
+        {
+         "title": "Images",
+         "key": "images",
+         "what": "images"
+        }
+       ]
+      },
+      {
+       "title": "Volumes",
+       "icon": "baude-kube-storage-symbolic",
+       "pages": [
+        {
+         "title": "Volumes",
+         "key": "volumes",
+         "what": "volumes"
+        }
+       ]
+      },
+      {
+       "title": "Networks",
+       "icon": "baude-kube-network-symbolic",
+       "pages": [
+        {
+         "title": "Networks",
+         "key": "networks",
+         "what": "networks"
+        }
+       ]
+      },
+      {
+       "title": "Compose Projects",
+       "icon": "view-grid-symbolic",
+       "pages": [
+        {
+         "title": "Compose Projects",
+         "key": "compose",
+         "what": "Compose projects"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "docker",
+    "what": "list",
+    "context": "colima",
+    "page": "containers",
+    "req": 18
+   },
+   "answers": [
+    {
+     "op": "docker",
+     "req": 18,
+     "what": "list",
+     "columns": [
+      {
+       "title": "Name",
+       "kind": "name"
+      },
+      {
+       "title": "Image",
+       "kind": null
+      },
+      {
+       "title": "Status",
+       "kind": "status"
+      },
+      {
+       "title": "Ports",
+       "kind": null
+      },
+      {
+       "title": "Project",
+       "kind": null
+      },
+      {
+       "title": "Age",
+       "kind": "age"
+      }
+     ],
+     "rows": [
+      {
+       "id": "$hex64_4",
+       "name": "shop-api-1",
+       "cells": [
+        "shop-api-1",
+        "shop/api:1.4",
+        "Running",
+        "0.0.0.0:8080->80/tcp",
+        "shop",
+        "$string"
+       ],
+       "keys": [
+        "shop-api-1",
+        "shop/api:1.4",
+        "Running",
+        "0.0.0.0:8080->80/tcp",
+        "shop",
+        "$number"
+       ],
+       "tones": [
+        "",
+        "",
+        "ok",
+        "",
+        "",
+        ""
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string"
+       ],
+       "actions": [
+        "stop",
+        "restart",
+        "remove"
+       ],
+       "logs": true,
+       "shell": [
+        "$SB/bin/docker",
+        "--context",
+        "colima",
+        "exec",
+        "-it",
+        "$hex64_4",
+        "sh",
+        "-c",
+        "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+       ],
+       "running": true,
+       "filters": [
+        "",
+        "",
+        "Running",
+        "",
+        "",
+        ""
+       ]
+      },
+      {
+       "id": "$hex64_5",
+       "name": "shop-db-1",
+       "cells": [
+        "shop-db-1",
+        "postgres:16",
+        "Running (healthy)",
+        "5432/tcp",
+        "shop",
+        "$string"
+       ],
+       "keys": [
+        "shop-db-1",
+        "postgres:16",
+        "Running (healthy)",
+        "5432/tcp",
+        "shop",
+        "$number"
+       ],
+       "tones": [
+        "",
+        "",
+        "ok",
+        "",
+        "",
+        ""
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string"
+       ],
+       "actions": [
+        "stop",
+        "restart",
+        "remove"
+       ],
+       "logs": true,
+       "shell": [
+        "$SB/bin/docker",
+        "--context",
+        "colima",
+        "exec",
+        "-it",
+        "$hex64_5",
+        "sh",
+        "-c",
+        "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+       ],
+       "running": true,
+       "filters": [
+        "",
+        "",
+        "Running",
+        "",
+        "",
+        ""
+       ]
+      },
+      {
+       "id": "$hex64_6",
+       "name": "shop-worker-1",
+       "cells": [
+        "shop-worker-1",
+        "shop/worker:1.4",
+        "Restarting",
+        "",
+        "shop",
+        "$string"
+       ],
+       "keys": [
+        "shop-worker-1",
+        "shop/worker:1.4",
+        "Restarting",
+        "",
+        "shop",
+        "$number"
+       ],
+       "tones": [
+        "",
+        "",
+        "warn",
+        "",
+        "",
+        ""
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string"
+       ],
+       "actions": [
+        "stop",
+        "restart",
+        "remove"
+       ],
+       "logs": true,
+       "shell": [],
+       "running": false,
+       "filters": [
+        "",
+        "",
+        "Restarting",
+        "",
+        "",
+        ""
+       ]
+      },
+      {
+       "id": "$hex64_7",
+       "name": "cache",
+       "cells": [
+        "cache",
+        "redis:7",
+        "Running",
+        "6379/tcp",
+        "",
+        "3d"
+       ],
+       "keys": [
+        "cache",
+        "redis:7",
+        "Running",
+        "6379/tcp",
+        "",
+        "$number"
+       ],
+       "tones": [
+        "",
+        "",
+        "ok",
+        "",
+        "",
+        ""
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string"
+       ],
+       "actions": [
+        "stop",
+        "restart",
+        "remove"
+       ],
+       "logs": true,
+       "shell": [
+        "$SB/bin/docker",
+        "--context",
+        "colima",
+        "exec",
+        "-it",
+        "$hex64_7",
+        "sh",
+        "-c",
+        "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+       ],
+       "running": true,
+       "filters": [
+        "",
+        "",
+        "Running",
+        "",
+        "",
+        ""
+       ]
+      },
+      {
+       "id": "$hex64_8",
+       "name": "migrate-once",
+       "cells": [
+        "migrate-once",
+        "shop/api:1.4",
+        "Exited (0)",
+        "",
+        "",
+        "$string"
+       ],
+       "keys": [
+        "migrate-once",
+        "shop/api:1.4",
+        "Exited (0)",
+        "",
+        "",
+        "$number"
+       ],
+       "tones": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string"
+       ],
+       "actions": [
+        "start",
+        "remove"
+       ],
+       "logs": true,
+       "shell": [],
+       "running": false,
+       "filters": [
+        "",
+        "",
+        "Exited",
+        "",
+        "",
+        ""
+       ]
+      },
+      {
+       "id": "$hex64_9",
+       "name": "smoke-test",
+       "cells": [
+        "smoke-test",
+        "alpine:3.20",
+        "Exited (1)",
+        "",
+        "",
+        "$string"
+       ],
+       "keys": [
+        "smoke-test",
+        "alpine:3.20",
+        "Exited (1)",
+        "",
+        "",
+        "$number"
+       ],
+       "tones": [
+        "",
+        "",
+        "bad",
+        "",
+        "",
+        ""
+       ],
+       "tips": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "$string"
+       ],
+       "actions": [
+        "start",
+        "remove"
+       ],
+       "logs": true,
+       "shell": [],
+       "running": false,
+       "filters": [
+        "",
+        "",
+        "Exited",
+        "",
+        "",
+        ""
+       ]
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "follow",
+   "send": {
+    "op": "docker_follow",
+    "what": "logs",
+    "context": "colima",
+    "page": "containers",
+    "id": "shop-api-1",
+    "req": 19
+   },
+   "answers": [
+    {
+     "op": "docker_text",
+     "req": 19,
+     "text": "$date listening on :80\n$date GET /healthz 200 0.9ms\n$date GET /orders 200 14.2ms\n$date POST /orders 201 31.0ms\n$date GET /orders/1182 200 6.1ms\n"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "databases",
+    "what": "servers",
+    "req": 20
+   },
+   "answers": [
+    {
+     "op": "databases",
+     "req": 20,
+     "what": "servers",
+     "error": "Docker isn't reachable: docker: 'inspect' is not a docker command."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deps",
+    "req": 21
+   },
+   "answers": [
+    {
+     "op": "deps",
+     "req": 21,
+     "deps": [
+      {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      {
+       "dep": "claude",
+       "name": "Claude Code",
+       "where": "host",
+       "present": true,
+       "fix": "curl -fsSL https://claude.ai/install.sh | bash",
+       "link": "https://docs.claude.com/en/docs/claude-code/setup",
+       "group": "deps.providers",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      {
+       "dep": "mlx",
+       "name": "MLX",
+       "where": "host",
+       "present": false,
+       "fix": "uv tool install mlx-vlm",
+       "link": "https://github.com/Blaizzy/mlx-vlm",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      {
+       "dep": "ollama",
+       "name": "Ollama",
+       "where": "host",
+       "present": false,
+       "fix": "ollama serve",
+       "link": "https://ollama.com/download",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      {
+       "dep": "git",
+       "name": "Git",
+       "where": "host",
+       "present": true,
+       "fix": "xcode-select --install",
+       "link": "https://git-scm.com/downloads",
+       "group": "deps.git_github",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "gh",
+       "name": "GitHub CLI",
+       "where": "host",
+       "present": true,
+       "fix": "brew install gh",
+       "link": "https://cli.github.com",
+       "group": "deps.git_github",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "gh_auth",
+       "name": "GitHub Account",
+       "where": "host",
+       "present": true,
+       "fix": "gh auth login",
+       "link": null,
+       "group": "deps.git_github",
+       "check": true,
+       "ready": "Signed in"
+      },
+      {
+       "dep": "kubectl",
+       "name": "kubectl",
+       "where": "host",
+       "present": true,
+       "fix": "brew install kubectl",
+       "link": "https://kubernetes.io/docs/tasks/tools/",
+       "group": "window.kubernetes",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "kubeconfig",
+       "name": "kubeconfig",
+       "where": "host",
+       "present": true,
+       "fix": null,
+       "link": null,
+       "group": "window.kubernetes",
+       "check": true,
+       "ready": "2 contexts"
+      },
+      {
+       "dep": "docker",
+       "name": "Docker",
+       "where": "host",
+       "present": true,
+       "fix": "brew install --cask docker",
+       "link": "https://docs.docker.com/get-started/get-docker/",
+       "group": "window.docker",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "vte",
+       "name": "VTE",
+       "where": "app",
+       "present": true,
+       "fix": "brew install vte3",
+       "link": "https://gitlab.gnome.org/GNOME/vte",
+       "group": "deps.multiplex",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "webkit_macos",
+       "name": "WebKit",
+       "where": "app",
+       "present": true,
+       "fix": null,
+       "link": null,
+       "group": "mesh_versions.emission",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "node",
+       "name": "Node.js",
+       "where": "app",
+       "present": true,
+       "fix": "brew install node",
+       "link": "https://nodejs.org/en/download",
+       "group": "side_panel.signal",
+       "check": false,
+       "ready": "Installed"
+      },
+      {
+       "dep": "line_profiler",
+       "name": "line_profiler",
+       "where": "host",
+       "present": false,
+       "fix": "/opt/homebrew/opt/python@3.15/bin/python3.15 -m pip install --user --break-system-packages line_profiler",
+       "link": "https://github.com/pyutils/line_profiler",
+       "group": "telemetry.title",
+       "check": false,
+       "ready": null
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "themes",
+    "req": 22
+   },
+   "answers": [
+    {
+     "op": "themes",
+     "req": 22,
+     "themes": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": "fixture",
+    "css": "window { color: red; }",
+    "req": 23
+   },
+   "answers": [
+    {
+     "op": "theme_save",
+     "req": 23,
+     "theme": {
+      "name": "fixture",
+      "css": "window { color: red; }",
+      "light": {},
+      "dark": {}
+     },
+     "before": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": "fixture",
+    "req": 24
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 24,
+     "error": "fixture has no package."
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": "fixture",
+    "req": 25
+   },
+   "answers": [
+    {
+     "op": "theme_remove",
+     "req": 25,
+     "before": {
+      "css": "window { color: red; }",
+      "tokens": null
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "list",
+    "req": 26
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 26,
+     "what": "list",
+     "accounts": [],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deciders",
+    "req": 27
+   },
+   "answers": [
+    {
+     "op": "deciders",
+     "req": 27,
+     "what": "list",
+     "deciders": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deciders",
+    "what": "list",
+    "req": 28
+   },
+   "answers": [
+    {
+     "op": "deciders",
+     "req": 28,
+     "what": "list",
+     "deciders": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "fixes",
+    "what": "list",
+    "req": 29
+   },
+   "answers": [
+    {
+     "op": "fixes",
+     "req": 29,
+     "what": "list",
+     "repo": "nassir90/Baude",
+     "items": [],
+     "can_write": false,
+     "locations": [
+      "nassir90/Baude"
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "usage_alert_dismiss",
+    "key": "claude",
+    "window": "five_hour",
+    "req": 30
+   },
+   "answers": [
+    {
+     "op": "accepted",
+     "req": 30
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "health_seen",
+    "kind": "oom",
+    "req": 31
+   },
+   "answers": [
+    {
+     "op": "accepted",
+     "req": 31
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "search_chats",
+    "query": "anything",
+    "req": 32
+   },
+   "answers": [
+    {
+     "op": "search_chats",
+     "req": 32,
+     "hits": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  }
+ ],
+ "files": {
+  "$DATA/baude/fixes/issues.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "can_write",
+    "items",
+    "locations",
+    "read",
+    "repo"
+   ]
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/sessions/<uuid>.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "ask_default",
+    "ask_timeout",
+    "created",
+    "cwd",
+    "draft",
+    "effort",
+    "ephemeral",
+    "fork_from",
+    "grace",
+    "group",
+    "id",
+    "mode",
+    "model",
+    "options",
+    "profiles",
+    "prompt",
+    "spawned_by",
+    "start_key",
+    "title"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  },
+  "$STATE/usage_alerts_dismissed.json": {
+   "format": "json",
+   "required": true,
+   "keys": "json list"
+  }
+ },
+ "late": []
+}

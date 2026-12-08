@@ -1,0 +1,1396 @@
+{
+ "name": "access_accounts",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": "$string",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "access",
+     "req": 2,
+     "state": {
+      "host": "alpha",
+      "rules": {
+       "shell": {
+        "who": "everybody"
+       },
+       "browser_read": {
+        "who": "everybody"
+       },
+       "browser_write": {
+        "who": "everybody"
+       },
+       "providers": {
+        "who": "everybody"
+       },
+       "model_files": {
+        "who": "everybody"
+       },
+       "spawn": {
+        "who": "everybody"
+       },
+       "manage_read": {
+        "who": "everybody"
+       },
+       "manage_write": {
+        "who": "everybody"
+       },
+       "kube_read": {
+        "who": "everybody"
+       },
+       "kube_write": {
+        "who": "everybody"
+       },
+       "docker_read": {
+        "who": "everybody"
+       },
+       "docker_write": {
+        "who": "everybody"
+       },
+       "databases": {
+        "who": "everybody"
+       },
+       "subscriptions_read": {
+        "who": "everybody"
+       },
+       "subscriptions_write": {
+        "who": "everybody"
+       },
+       "access_read": {
+        "who": "everybody"
+       },
+       "access_write": {
+        "who": "nobody"
+       }
+      },
+      "groups": {},
+      "members": [],
+      "editable": true
+     },
+     "session": null,
+     "chat": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access_set",
+    "groups": {
+     "friends": [
+      "fixture-member"
+     ]
+    },
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "access_set",
+     "req": 3,
+     "state": {
+      "host": "alpha",
+      "rules": {
+       "shell": {
+        "who": "everybody"
+       },
+       "browser_read": {
+        "who": "everybody"
+       },
+       "browser_write": {
+        "who": "everybody"
+       },
+       "providers": {
+        "who": "everybody"
+       },
+       "model_files": {
+        "who": "everybody"
+       },
+       "spawn": {
+        "who": "everybody"
+       },
+       "manage_read": {
+        "who": "everybody"
+       },
+       "manage_write": {
+        "who": "everybody"
+       },
+       "kube_read": {
+        "who": "everybody"
+       },
+       "kube_write": {
+        "who": "everybody"
+       },
+       "docker_read": {
+        "who": "everybody"
+       },
+       "docker_write": {
+        "who": "everybody"
+       },
+       "databases": {
+        "who": "everybody"
+       },
+       "subscriptions_read": {
+        "who": "everybody"
+       },
+       "subscriptions_write": {
+        "who": "everybody"
+       },
+       "access_read": {
+        "who": "everybody"
+       },
+       "access_write": {
+        "who": "nobody"
+       }
+      },
+      "groups": {
+       "friends": [
+        "fixture-member"
+       ]
+      },
+      "members": [],
+      "editable": true
+     },
+     "session": null,
+     "chat": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access_set",
+    "capability": "kube_read",
+    "rule": {
+     "who": "chosen",
+     "members": [
+      "group:friends"
+     ]
+    },
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "access_set",
+     "req": 4,
+     "state": {
+      "host": "alpha",
+      "rules": {
+       "shell": {
+        "who": "everybody"
+       },
+       "browser_read": {
+        "who": "everybody"
+       },
+       "browser_write": {
+        "who": "everybody"
+       },
+       "providers": {
+        "who": "everybody"
+       },
+       "model_files": {
+        "who": "everybody"
+       },
+       "spawn": {
+        "who": "everybody"
+       },
+       "manage_read": {
+        "who": "everybody"
+       },
+       "manage_write": {
+        "who": "everybody"
+       },
+       "kube_read": {
+        "who": "chosen",
+        "members": [
+         "group:friends"
+        ]
+       },
+       "kube_write": {
+        "who": "chosen",
+        "members": [
+         "group:friends"
+        ]
+       },
+       "docker_read": {
+        "who": "everybody"
+       },
+       "docker_write": {
+        "who": "everybody"
+       },
+       "databases": {
+        "who": "everybody"
+       },
+       "subscriptions_read": {
+        "who": "everybody"
+       },
+       "subscriptions_write": {
+        "who": "everybody"
+       },
+       "access_read": {
+        "who": "everybody"
+       },
+       "access_write": {
+        "who": "nobody"
+       }
+      },
+      "groups": {
+       "friends": [
+        "fixture-member"
+       ]
+      },
+      "members": [],
+      "editable": true
+     },
+     "session": null,
+     "chat": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "access",
+     "req": 5,
+     "state": {
+      "host": "alpha",
+      "rules": {
+       "shell": {
+        "who": "everybody"
+       },
+       "browser_read": {
+        "who": "everybody"
+       },
+       "browser_write": {
+        "who": "everybody"
+       },
+       "providers": {
+        "who": "everybody"
+       },
+       "model_files": {
+        "who": "everybody"
+       },
+       "spawn": {
+        "who": "everybody"
+       },
+       "manage_read": {
+        "who": "everybody"
+       },
+       "manage_write": {
+        "who": "everybody"
+       },
+       "kube_read": {
+        "who": "chosen",
+        "members": [
+         "group:friends"
+        ]
+       },
+       "kube_write": {
+        "who": "chosen",
+        "members": [
+         "group:friends"
+        ]
+       },
+       "docker_read": {
+        "who": "everybody"
+       },
+       "docker_write": {
+        "who": "everybody"
+       },
+       "databases": {
+        "who": "everybody"
+       },
+       "subscriptions_read": {
+        "who": "everybody"
+       },
+       "subscriptions_write": {
+        "who": "everybody"
+       },
+       "access_read": {
+        "who": "everybody"
+       },
+       "access_write": {
+        "who": "nobody"
+       }
+      },
+      "groups": {
+       "friends": [
+        "fixture-member"
+       ]
+      },
+      "members": [],
+      "editable": true
+     },
+     "session": null,
+     "chat": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "start",
+    "cwd": "$SB/home/proj",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "started",
+     "req": 6,
+     "session": {
+      "id": "$uuid_2",
+      "title": null,
+      "cwd": "$SB/home/proj",
+      "model": null,
+      "effort": null,
+      "fast": false,
+      "mode": "default",
+      "group": "alpha",
+      "created": "$time",
+      "said": "$time",
+      "updated": "$time",
+      "size": 0,
+      "state": "stopped",
+      "prompts": 0,
+      "cli_id": null,
+      "transcript": null,
+      "archived": false,
+      "draft": false,
+      "written": null,
+      "subagents": 0,
+      "commands": [],
+      "running_tasks": [],
+      "cut": null,
+      "bot": null,
+      "rotated": null,
+      "task_asks": [],
+      "task_runs": [],
+      "autofix": null,
+      "acting": false,
+      "doing": [],
+      "peeks": [],
+      "context": null,
+      "on_phone": false,
+      "fork_from": null,
+      "spawned_by": null,
+      "bot_of": null,
+      "browser": {
+       "id": "$id_3",
+       "name": "Chats"
+      },
+      "bot_child_archive_at": null,
+      "task_run": null,
+      "desktop": false,
+      "elsewhere": false,
+      "start_key": null,
+      "account": null,
+      "account_gone": false,
+      "account_disabled": false,
+      "account_exhausted": false,
+      "account_resets": null,
+      "resume_at": null,
+      "held": [],
+      "senders": 0,
+      "always_allow": [],
+      "ended": null,
+      "seen": null,
+      "asks": []
+     },
+     "forked": false
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access",
+    "session": "$uuid_2",
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "access",
+     "req": 7,
+     "state": {
+      "host": "alpha",
+      "rules": {
+       "shell": {
+        "who": "everybody"
+       },
+       "browser_read": {
+        "who": "everybody"
+       },
+       "browser_write": {
+        "who": "everybody"
+       },
+       "providers": {
+        "who": "everybody"
+       },
+       "model_files": {
+        "who": "everybody"
+       },
+       "spawn": {
+        "who": "everybody"
+       },
+       "manage_read": {
+        "who": "everybody"
+       },
+       "manage_write": {
+        "who": "everybody"
+       },
+       "kube_read": {
+        "who": "chosen",
+        "members": [
+         "group:friends"
+        ]
+       },
+       "kube_write": {
+        "who": "chosen",
+        "members": [
+         "group:friends"
+        ]
+       },
+       "docker_read": {
+        "who": "everybody"
+       },
+       "docker_write": {
+        "who": "everybody"
+       },
+       "databases": {
+        "who": "everybody"
+       },
+       "subscriptions_read": {
+        "who": "everybody"
+       },
+       "subscriptions_write": {
+        "who": "everybody"
+       },
+       "access_read": {
+        "who": "everybody"
+       },
+       "access_write": {
+        "who": "nobody"
+       }
+      },
+      "groups": {
+       "friends": [
+        "fixture-member"
+       ]
+      },
+      "members": [],
+      "editable": true
+     },
+     "session": "$uuid_2",
+     "chat": null
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "add",
+    "provider": "claude",
+    "name": "Fixture",
+    "token": "sk-ant-oat01-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 8,
+     "what": "add",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "list",
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 9,
+     "what": "list",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "rename",
+    "id": "$hex32_4",
+    "name": "Fixture two",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 10,
+     "what": "rename",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture two",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "disable",
+    "id": "$hex32_4",
+    "on": true,
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 11,
+     "what": "disable",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture two",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [
+      "$hex32_4"
+     ],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "auto_disable",
+    "id": "$hex32_4",
+    "on": false,
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 12,
+     "what": "auto_disable",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture two",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [
+      "$hex32_4"
+     ],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "auto_resume",
+    "id": "$hex32_4",
+    "on": false,
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 13,
+     "what": "auto_resume",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture two",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [
+      "$hex32_4"
+     ],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "use",
+    "id": "$hex32_4",
+    "session": "$uuid_2",
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 14,
+     "what": "use",
+     "accounts": [
+      {
+       "id": "$hex32_4",
+       "provider": "claude",
+       "name": "Fixture two",
+       "kind": "token"
+      }
+     ],
+     "defaults": {
+      "claude": "$hex32_4",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [
+      "$hex32_4"
+     ],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": "remove",
+    "id": "$hex32_4",
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "accounts",
+     "req": 15,
+     "what": "remove",
+     "accounts": [],
+     "defaults": {
+      "claude": "",
+      "codex": "",
+      "antigravity": ""
+     },
+     "claude_cli": true,
+     "antigravity_cli": false,
+     "antigravity_cli_pending": false,
+     "missing": {
+      "codex": {
+       "dep": "codex",
+       "name": "Codex CLI",
+       "where": "host",
+       "present": false,
+       "fix": "npm install -g @openai/codex",
+       "link": "https://github.com/openai/codex",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      },
+      "antigravity": {
+       "dep": "antigravity",
+       "name": "Antigravity CLI",
+       "where": "host",
+       "present": false,
+       "fix": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+       "link": "https://antigravity.google/docs/ide/extensions/acp/",
+       "group": "deps.providers",
+       "check": false,
+       "ready": null
+      }
+     },
+     "last_usage": {},
+     "codex_usage": true,
+     "antigravity_usage": {},
+     "disabled": [],
+     "auto_disable": [],
+     "auto_resume": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "login",
+   "send": {
+    "op": "login",
+    "args": [
+     "auth",
+     "login"
+    ],
+    "req": 16
+   },
+   "answers": [
+    {
+     "op": "login_said",
+     "req": 16,
+     "line": "Opening browser to sign in\u2026"
+    },
+    {
+     "op": "login_said",
+     "req": 16,
+     "line": "If the browser didn't open, visit: \u001b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u0007https://claude.ai/oauth/authorize?code=true&state=abc\u001b]8;;\u0007"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 2,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "login",
+   "send": {
+    "op": "login_code",
+    "code": "bad#code",
+    "req": 17
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "feedback",
+    "text": "A fixture's feedback",
+    "check": true,
+    "req": 18
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 18,
+     "error": "this host can't tell where to file it: is its gh signed in?"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6,
+    "timeout": 30
+   }
+  }
+ ],
+ "files": {
+  "$CONFIG/baude/accounts/profiles.sqlite": {
+   "format": "sqlite",
+   "required": true
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/access.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "groups",
+    "rules"
+   ]
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/sessions/<uuid>.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "account_picked",
+    "ask_default",
+    "ask_timeout",
+    "created",
+    "cwd",
+    "draft",
+    "effort",
+    "ephemeral",
+    "fork_from",
+    "grace",
+    "group",
+    "id",
+    "mode",
+    "model",
+    "options",
+    "profiles",
+    "prompt",
+    "spawned_by",
+    "start_key",
+    "title"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": [
+  "{\"op\": \"login_end\", \"req\": 16}",
+  "{\"op\": \"login_said\", \"req\": 16}"
+ ]
+}

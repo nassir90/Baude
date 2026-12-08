@@ -1,0 +1,7690 @@
+{
+ "name": "refusals",
+ "setup": [],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": "$string",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "no_such_op",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 2,
+     "error": "unsupported operation",
+     "code": "unsupported_operation",
+     "detail": "no op 'no_such_op' here"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access",
+    "zz_not_a_field": 1,
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 3,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "access.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access",
+    "session": {},
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 4,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "access.session: dict where it's string/null"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access_set",
+    "zz_not_a_field": 1,
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 5,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "access_set.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "access_set",
+    "capability": {},
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 6,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "access_set.capability: {} is none of what it may be"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "zz_not_a_field": 1,
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 7,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "accounts.what: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "what": {},
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 8,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "accounts.what: {} isn't one of ['list', 'add', 'rename', 'token', 'remove', 'disable', 'auto_disable', 'auto_resume', 'use', 'usage', 'sign_in', 'code', 'callback']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "accounts",
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 9,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "accounts.what: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "activate",
+    "zz_not_a_field": 1,
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 10,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "activate.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "activate",
+    "id": {},
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 11,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "activate.id: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "agent",
+    "zz_not_a_field": 1,
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 12,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "agent.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "agent",
+    "model": {},
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 13,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "agent.model: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "always_allow",
+    "zz_not_a_field": 1,
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 14,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "always_allow.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "always_allow",
+    "session": {},
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 15,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "always_allow.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "always_allow",
+    "req": 16
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 16,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "always_allow.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "answer_task",
+    "zz_not_a_field": 1,
+    "req": 17
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 17,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "answer_task.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "answer_task",
+    "session": {},
+    "req": 18
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 18,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "answer_task.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "answer_task",
+    "req": 19
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 19,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "answer_task.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "archive",
+    "zz_not_a_field": 1,
+    "req": 20
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 20,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "archive.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "archive",
+    "session": {},
+    "req": 21
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 21,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "archive.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "archive",
+    "req": 22
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 22,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "archive.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "attach",
+    "zz_not_a_field": 1,
+    "req": 23
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 23,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "attach.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "attach",
+    "session": {},
+    "req": 24
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 24,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "attach.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "attach",
+    "req": 25
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 25,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "attach.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "autofix",
+    "zz_not_a_field": 1,
+    "req": 26
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 26,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "autofix.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "autofix",
+    "session": {},
+    "req": 27
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 27,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "autofix.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "autofix",
+    "req": 28
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 28,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "autofix.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot",
+    "zz_not_a_field": 1,
+    "req": 29
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 29,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot",
+    "session": {},
+    "req": 30
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 30,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot",
+    "req": 31
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 31,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "zz_not_a_field": 1,
+    "req": 32
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 32,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot_docs.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "session": {},
+    "req": 33
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 33,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot_docs.action: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "req": 34
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 34,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot_docs.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_picture",
+    "zz_not_a_field": 1,
+    "req": 35
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 35,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot_picture.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_picture",
+    "session": {},
+    "req": 36
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 36,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot_picture.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_picture",
+    "req": 37
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 37,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "bot_picture.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "browser_open",
+    "zz_not_a_field": 1,
+    "req": 38
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 38,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "browser_open.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "catalogue",
+    "zz_not_a_field": 1,
+    "req": 39
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 39,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "catalogue.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "catalogue",
+    "cwd": {},
+    "req": 40
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 40,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "catalogue.cwd: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "chat_size",
+    "zz_not_a_field": 1,
+    "req": 41
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 41,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "chat_size.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "chat_size",
+    "session": {},
+    "req": 42
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 42,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "chat_size.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "chat_size",
+    "req": 43
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 43,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "chat_size.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "close",
+    "zz_not_a_field": 1,
+    "req": 44
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 44,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "close.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "close",
+    "t": {},
+    "req": 45
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 45,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "close.t: dict where it's integer"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "databases",
+    "zz_not_a_field": 1,
+    "req": 46
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 46,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "databases.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "databases",
+    "what": {},
+    "req": 47
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 47,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "databases.what: {} isn't one of ['servers', 'schema', 'rows', 'query']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deactivate",
+    "zz_not_a_field": 1,
+    "req": 48
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 48,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "deactivate.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deactivate",
+    "id": {},
+    "req": 49
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 49,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "deactivate.id: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "decide",
+    "zz_not_a_field": 1,
+    "req": 50
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 50,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "decide.questions: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "decide",
+    "decider": {},
+    "req": 51
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 51,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "decide.questions: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "decide",
+    "req": 52
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 52,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "decide.questions: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deciders",
+    "zz_not_a_field": 1,
+    "req": 53
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 53,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "deciders.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deciders",
+    "what": {},
+    "req": 54
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 54,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "deciders.what: {} isn't one of ['list', 'add', 'remove', 'test']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "delete",
+    "zz_not_a_field": 1,
+    "req": 55
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 55,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "delete.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "delete",
+    "session": {},
+    "req": 56
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 56,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "delete.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "delete",
+    "req": 57
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 57,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "delete.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "deps",
+    "zz_not_a_field": 1,
+    "req": 58
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 58,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "deps.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "detach",
+    "zz_not_a_field": 1,
+    "req": 59
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 59,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "detach.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "detach",
+    "session": {},
+    "req": 60
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 60,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "detach.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "detach",
+    "req": 61
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 61,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "detach.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "docker",
+    "zz_not_a_field": 1,
+    "req": 62
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 62,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "docker.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "docker",
+    "what": {},
+    "req": 63
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 63,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "docker.what: {} isn't one of ['contexts', 'list', 'inspect', 'start', 'stop', 'restart', 'remove', 'logs', 'exec']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "docker_follow",
+    "zz_not_a_field": 1,
+    "req": 64
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 64,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "docker_follow.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "docker_follow",
+    "what": {},
+    "req": 65
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 65,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "docker_follow.what: {} isn't one of ['logs']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "draft_save",
+    "zz_not_a_field": 1,
+    "req": 66
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 66,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "draft_save.text: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "draft_save",
+    "session": {},
+    "req": 67
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 67,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "draft_save.text: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "draft_save",
+    "req": 68
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 68,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "draft_save.text: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_adopt",
+    "zz_not_a_field": 1,
+    "req": 69
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 69,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_adopt.edits: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_adopt",
+    "edits": "x",
+    "req": 70
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 70,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_adopt.edits: str where it's array"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_adopt",
+    "req": 71
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 71,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_adopt.edits: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_decide",
+    "zz_not_a_field": 1,
+    "req": 72
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 72,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_decide.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_decide",
+    "notebook": {},
+    "req": 73
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 73,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_decide.id: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_decide",
+    "req": 74
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 74,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_decide.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_propose",
+    "zz_not_a_field": 1,
+    "req": 75
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 75,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_propose.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_propose",
+    "notebook": {},
+    "req": 76
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 76,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_propose.page: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_propose",
+    "req": 77
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 77,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_propose.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_revise",
+    "zz_not_a_field": 1,
+    "req": 78
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 78,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_revise.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_revise",
+    "notebook": {},
+    "req": 79
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 79,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_revise.id: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_revise",
+    "req": 80
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 80,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_revise.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_withdraw",
+    "zz_not_a_field": 1,
+    "req": 81
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 81,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_withdraw.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_withdraw",
+    "notebook": {},
+    "req": 82
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 82,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_withdraw.id: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_withdraw",
+    "req": 83
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 83,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edit_withdraw.notebook: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edits",
+    "zz_not_a_field": 1,
+    "req": 84
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 84,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edits.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edits",
+    "notebook": {},
+    "req": 85
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 85,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "edits.notebook: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission",
+    "zz_not_a_field": 1,
+    "req": 86
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 86,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission",
+    "bot": "x",
+    "req": 87
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 87,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission.bot: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_answer",
+    "zz_not_a_field": 1,
+    "req": 88
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 88,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_answer.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_answer",
+    "id": {},
+    "req": 89
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 89,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_answer.id: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_serve",
+    "zz_not_a_field": 1,
+    "req": 90
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 90,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_serve.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_serve",
+    "bot": {},
+    "req": 91
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 91,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_serve.bot: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_watch",
+    "zz_not_a_field": 1,
+    "req": 92
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 92,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_watch.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_watch",
+    "bot": "x",
+    "req": 93
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 93,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_watch.bot: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_watch_say",
+    "zz_not_a_field": 1,
+    "req": 94
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 94,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_watch_say.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "emission_watch_say",
+    "line": "x",
+    "req": 95
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 95,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "emission_watch_say.line: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "feedback",
+    "zz_not_a_field": 1,
+    "req": 96
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 96,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "feedback.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "feedback",
+    "note": {},
+    "req": 97
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 97,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "feedback.note: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "files",
+    "zz_not_a_field": 1,
+    "req": 98
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 98,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "files.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "files",
+    "method": {},
+    "req": 99
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 99,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "files.method: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "fixes",
+    "zz_not_a_field": 1,
+    "req": 100
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 100,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "fixes.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "fixes",
+    "what": {},
+    "req": 101
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 101,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "fixes.what: {} isn't one of ['list', 'shot', 'merge', 'discard', 'reopen', 'reply', 'fix', 'stop']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "git",
+    "zz_not_a_field": 1,
+    "req": 102
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 102,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "git.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "git",
+    "cwd": {},
+    "req": 103
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 103,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "git.cwd: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "health_seen",
+    "zz_not_a_field": 1,
+    "req": 104
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 104,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "health_seen.kind: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "health_seen",
+    "kind": {},
+    "req": 105
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 105,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "health_seen.kind: {} isn't one of ['oom']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "health_seen",
+    "req": 106
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 106,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "health_seen.kind: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "held",
+    "zz_not_a_field": 1,
+    "req": 107
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 107,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "held.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "held",
+    "session": {},
+    "req": 108
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 108,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "held.id: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "held",
+    "req": 109
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 109,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "held.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "zz_not_a_field": 1,
+    "req": 110
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 110,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "hello.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": {},
+    "req": 111
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 111,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "hello.client: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "in",
+    "zz_not_a_field": 1,
+    "req": 112
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 112,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "in.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "in",
+    "line": {},
+    "req": 113
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 113,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "in.line: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox",
+    "zz_not_a_field": 1,
+    "req": 114
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 114,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_dismiss",
+    "zz_not_a_field": 1,
+    "req": 115
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 115,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_dismiss.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_dismiss",
+    "ask": {},
+    "req": 116
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 116,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_dismiss.ask: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_dismiss",
+    "req": 117
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 117,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_dismiss.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_picture",
+    "zz_not_a_field": 1,
+    "req": 118
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 118,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_picture.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_picture",
+    "ask": {},
+    "req": 119
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 119,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_picture.version: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_picture",
+    "req": 120
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 120,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_picture.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_press",
+    "zz_not_a_field": 1,
+    "req": 121
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 121,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_press.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_press",
+    "ask": {},
+    "req": 122
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 122,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_press.button: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_press",
+    "req": 123
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 123,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_press.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_raise",
+    "zz_not_a_field": 1,
+    "req": 124
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 124,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_raise.body: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_raise",
+    "session": {},
+    "req": 125
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 125,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_raise.body: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_raise",
+    "req": 126
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 126,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_raise.body: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_remove",
+    "zz_not_a_field": 1,
+    "req": 127
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 127,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_remove.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_remove",
+    "ask": {},
+    "req": 128
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 128,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_remove.ask: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_remove",
+    "req": 129
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 129,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_remove.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_revise",
+    "zz_not_a_field": 1,
+    "req": 130
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 130,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_revise.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_revise",
+    "ask": {},
+    "req": 131
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 131,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_revise.ask: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_revise",
+    "req": 132
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 132,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_revise.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_route",
+    "zz_not_a_field": 1,
+    "req": 133
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 133,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_route.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_route",
+    "bot_host": {},
+    "req": 134
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 134,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_route.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_route",
+    "req": 135
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 135,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_route.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_say",
+    "zz_not_a_field": 1,
+    "req": 136
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 136,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_say.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_say",
+    "ask": {},
+    "req": 137
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 137,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_say.text: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_say",
+    "req": 138
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 138,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_say.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_send_now",
+    "zz_not_a_field": 1,
+    "req": 139
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 139,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_send_now.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_send_now",
+    "ask": {},
+    "req": 140
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 140,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_send_now.comment: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_send_now",
+    "req": 141
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 141,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_send_now.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_thread_reply",
+    "zz_not_a_field": 1,
+    "req": 142
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 142,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_thread_reply.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_thread_reply",
+    "ask": {},
+    "req": 143
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 143,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_thread_reply.text: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_thread_reply",
+    "req": 144
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 144,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_thread_reply.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_wait",
+    "zz_not_a_field": 1,
+    "req": 145
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 145,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_wait.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_wait",
+    "ask": {},
+    "req": 146
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 146,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_wait.ask: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_wait",
+    "req": 147
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 147,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_wait.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_withdraw",
+    "zz_not_a_field": 1,
+    "req": 148
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 148,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_withdraw.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_withdraw",
+    "ask": {},
+    "req": 149
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 149,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_withdraw.ask: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_withdraw",
+    "req": 150
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 150,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "inbox_withdraw.ask: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "infer",
+    "zz_not_a_field": 1,
+    "req": 151
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 151,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "infer.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "infer",
+    "provider": {},
+    "req": 152
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 152,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "infer.provider: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "input",
+    "zz_not_a_field": 1,
+    "req": 153
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 153,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "input.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "input",
+    "session": {},
+    "req": 154
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 154,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "input.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "input",
+    "req": 155
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 155,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "input.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "join",
+    "zz_not_a_field": 1,
+    "req": 156
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 156,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "join.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "join",
+    "host": "x",
+    "req": 157
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 157,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "join.host: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kill",
+    "zz_not_a_field": 1,
+    "req": 158
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 158,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "kill.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube",
+    "zz_not_a_field": 1,
+    "req": 159
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 159,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "kube.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube",
+    "what": {},
+    "req": 160
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 160,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "kube.what: {} isn't one of ['contexts', 'check', 'connect', 'list', 'yaml', 'owner', 'summary', 'delete', 'apply', 'logs', 'exec']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube_follow",
+    "zz_not_a_field": 1,
+    "req": 161
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 161,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "kube_follow.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "kube_follow",
+    "what": {},
+    "req": 162
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 162,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "kube_follow.what: {} isn't one of ['contexts', 'logs', 'watch']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "link",
+    "zz_not_a_field": 1,
+    "req": 163
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 163,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "link.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "link",
+    "where": "x",
+    "req": 164
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 164,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "link.where: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "list_dir",
+    "zz_not_a_field": 1,
+    "req": 165
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 165,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "list_dir.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "list_dir",
+    "path": {},
+    "req": 166
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 166,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "list_dir.path: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "login",
+    "zz_not_a_field": 1,
+    "req": 167
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 167,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "login.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "login",
+    "args": "x",
+    "req": 168
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 168,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "login.args: str where it's array"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "login_code",
+    "zz_not_a_field": 1,
+    "req": 169
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 169,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "login_code.code: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "login_code",
+    "code": {},
+    "req": 170
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 170,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "login_code.code: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "login_code",
+    "req": 171
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 171,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "login_code.code: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp",
+    "zz_not_a_field": 1,
+    "req": 172
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 172,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp",
+    "conn": {},
+    "req": 173
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 173,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp.conn: dict where it's integer"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp_close",
+    "zz_not_a_field": 1,
+    "req": 174
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 174,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp_close.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp_close",
+    "conn": {},
+    "req": 175
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 175,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp_close.conn: dict where it's integer"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp_line",
+    "zz_not_a_field": 1,
+    "req": 176
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 176,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp_line.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp_line",
+    "line": {},
+    "req": 177
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 177,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp_line.line: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp_relay",
+    "zz_not_a_field": 1,
+    "req": 178
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 178,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp_relay.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "mcp_relay",
+    "run": {},
+    "req": 179
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 179,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "mcp_relay.run: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "zz_not_a_field": 1,
+    "req": 180
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 180,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "memory.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "session": {},
+    "req": 181
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 181,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "memory.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "req": 182
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 182,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "memory.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "multiplex",
+    "zz_not_a_field": 1,
+    "req": 183
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 183,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "multiplex.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "multiplex",
+    "bot": "x",
+    "req": 184
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 184,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "multiplex.bot: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "nest",
+    "zz_not_a_field": 1,
+    "req": 185
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 185,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "nest.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "nest",
+    "session": {},
+    "req": 186
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 186,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "nest.under: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "nest",
+    "req": 187
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 187,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "nest.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "notes",
+    "zz_not_a_field": 1,
+    "req": 188
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 188,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "notes.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "notes",
+    "action": {},
+    "req": 189
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 189,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "notes.action: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "peek",
+    "zz_not_a_field": 1,
+    "req": 190
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 190,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "peek.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "peek",
+    "session": {},
+    "req": 191
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 191,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "peek.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "peek",
+    "req": 192
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 192,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "peek.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "persist",
+    "zz_not_a_field": 1,
+    "req": 193
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 193,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "persist.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "persist",
+    "session": {},
+    "req": 194
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 194,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "persist.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "persist",
+    "req": 195
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 195,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "persist.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "queue",
+    "zz_not_a_field": 1,
+    "req": 196
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 196,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "queue.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "queue",
+    "session": {},
+    "req": 197
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 197,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "queue.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "queue",
+    "req": 198
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 198,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "queue.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "quit",
+    "zz_not_a_field": 1,
+    "req": 199
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 199,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "quit.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "quit",
+    "if_idle": "x",
+    "req": 200
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 200,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "quit.if_idle: str where it's boolean"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "read_file",
+    "zz_not_a_field": 1,
+    "req": 201
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 201,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "read_file.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "read_file",
+    "path": {},
+    "req": 202
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 202,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "read_file.path: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "relay",
+    "zz_not_a_field": 1,
+    "req": 203
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 203,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "relay.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "relay",
+    "to": {},
+    "req": 204
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 204,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "relay.to: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "rename",
+    "zz_not_a_field": 1,
+    "req": 205
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 205,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "rename.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "rename",
+    "session": {},
+    "req": 206
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 206,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "rename.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "rename",
+    "req": 207
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 207,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "rename.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "restart",
+    "zz_not_a_field": 1,
+    "req": 208
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 208,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "restart.do: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "restart",
+    "do": {},
+    "req": 209
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 209,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "restart.do: {} isn't one of ['free', 'now', 'pause']"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "restart",
+    "req": 210
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 210,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "restart.do: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "resume_cancel",
+    "zz_not_a_field": 1,
+    "req": 211
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 211,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "resume_cancel.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "resume_cancel",
+    "session": {},
+    "req": 212
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 212,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "resume_cancel.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "resume_cancel",
+    "req": 213
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 213,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "resume_cancel.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "rotate",
+    "zz_not_a_field": 1,
+    "req": 214
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 214,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "rotate.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "rotate",
+    "session": {},
+    "req": 215
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 215,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "rotate.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "rotate",
+    "req": 216
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 216,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "rotate.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "run_task",
+    "zz_not_a_field": 1,
+    "req": 217
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 217,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "run_task.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "run_task",
+    "session": {},
+    "req": 218
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 218,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "run_task.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "run_task",
+    "req": 219
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 219,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "run_task.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "search_chats",
+    "zz_not_a_field": 1,
+    "req": 220
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 220,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "search_chats.query: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "search_chats",
+    "query": {},
+    "req": 221
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 221,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "search_chats.query: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "search_chats",
+    "req": 222
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 222,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "search_chats.query: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "seen",
+    "zz_not_a_field": 1,
+    "req": 223
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 223,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "seen.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "seen",
+    "session": {},
+    "req": 224
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 224,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "seen.upto: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "seen",
+    "req": 225
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 225,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "seen.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "senders",
+    "zz_not_a_field": 1,
+    "req": 226
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 226,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "senders.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "senders",
+    "session": {},
+    "req": 227
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 227,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "senders.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "senders",
+    "req": 228
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 228,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "senders.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "set_cwd",
+    "zz_not_a_field": 1,
+    "req": 229
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 229,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "set_cwd.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "set_cwd",
+    "session": {},
+    "req": 230
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 230,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "set_cwd.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "set_cwd",
+    "req": 231
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 231,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "set_cwd.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "signal_names",
+    "zz_not_a_field": 1,
+    "req": 232
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 232,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "signal_names.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "signal_names",
+    "cwd": {},
+    "req": 233
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 233,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "signal_names.cwd: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "start",
+    "zz_not_a_field": 1,
+    "req": 234
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 234,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "start.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "start",
+    "prompt": {},
+    "req": 235
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 235,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "start.prompt: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "stop",
+    "zz_not_a_field": 1,
+    "req": 236
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 236,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "stop.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "stop",
+    "session": {},
+    "req": 237
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 237,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "stop.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "stop",
+    "req": 238
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 238,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "stop.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subagents",
+    "zz_not_a_field": 1,
+    "req": 239
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 239,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "subagents.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subagents",
+    "session": {},
+    "req": 240
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 240,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "subagents.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subagents",
+    "req": 241
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 241,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "subagents.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subscribe",
+    "zz_not_a_field": 1,
+    "req": 242
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 242,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "subscribe.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subscribe",
+    "archived": "x",
+    "req": 243
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 243,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "subscribe.archived: str where it's boolean"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_ask",
+    "zz_not_a_field": 1,
+    "req": 244
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 244,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_ask.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_ask",
+    "run": {},
+    "req": 245
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 245,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_ask.token: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_ask",
+    "req": 246
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 246,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_ask.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_bind",
+    "zz_not_a_field": 1,
+    "req": 247
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 247,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_bind.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_bind",
+    "session": {},
+    "req": 248
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 248,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_bind.id: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_bind",
+    "req": 249
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 249,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_bind.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_choices",
+    "zz_not_a_field": 1,
+    "req": 250
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 250,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_choices.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_choices",
+    "session": {},
+    "req": 251
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 251,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_choices.type: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_choices",
+    "req": 252
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 252,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_choices.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task",
+    "zz_not_a_field": 1,
+    "req": 253
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 253,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task",
+    "session": {},
+    "req": 254
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 254,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task.id: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task",
+    "req": 255
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 255,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_output",
+    "zz_not_a_field": 1,
+    "req": 256
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 256,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_output.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_output",
+    "session": {},
+    "req": 257
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 257,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_output.path: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_output",
+    "req": 258
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 258,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_output.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_report",
+    "zz_not_a_field": 1,
+    "req": 259
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 259,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_report.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_report",
+    "pictures": "x",
+    "req": 260
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 260,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_report.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_report",
+    "req": 261
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 261,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_report.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_run",
+    "zz_not_a_field": 1,
+    "req": 262
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 262,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_run.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_run",
+    "pictures": "x",
+    "req": 263
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 263,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_run.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_run",
+    "req": 264
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 264,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_run.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_stop",
+    "zz_not_a_field": 1,
+    "req": 265
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 265,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_stop.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_stop",
+    "session": {},
+    "req": 266
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 266,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_stop.run: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_stop",
+    "req": 267
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 267,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "task_stop.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "tasks",
+    "zz_not_a_field": 1,
+    "req": 268
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 268,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "tasks.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "tasks",
+    "session": {},
+    "req": 269
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 269,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "tasks.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "tasks",
+    "req": 270
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 270,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "tasks.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry",
+    "zz_not_a_field": 1,
+    "req": 271
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 271,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry.app: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry",
+    "app": {},
+    "req": 272
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 272,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry.pid: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry",
+    "req": 273
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 273,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry.app: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_read",
+    "zz_not_a_field": 1,
+    "req": 274
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 274,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry_read.from: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_read",
+    "from": {},
+    "req": 275
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 275,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry_read.from: dict where it's number"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_read",
+    "req": 276
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 276,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry_read.from: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_set",
+    "zz_not_a_field": 1,
+    "req": 277
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 277,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry_set.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_set",
+    "on": "x",
+    "req": 278
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 278,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "telemetry_set.on: str where it's boolean/null"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal",
+    "zz_not_a_field": 1,
+    "req": 279
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 279,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal",
+    "argv": "x",
+    "req": 280
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 280,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal.argv: str where it's array"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal_close",
+    "zz_not_a_field": 1,
+    "req": 281
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 281,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal_close.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal_in",
+    "zz_not_a_field": 1,
+    "req": 282
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 282,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal_in.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal_in",
+    "data": {},
+    "req": 283
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 283,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal_in.data: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal_resize",
+    "zz_not_a_field": 1,
+    "req": 284
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 284,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal_resize.columns: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal_resize",
+    "columns": {},
+    "req": 285
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 285,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal_resize.rows: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminal_resize",
+    "req": 286
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 286,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminal_resize.columns: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminals",
+    "zz_not_a_field": 1,
+    "req": 287
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 287,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "terminals.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "zz_not_a_field": 1,
+    "req": 288
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 288,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_file.name: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "name": {},
+    "req": 289
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 289,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_file.name: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_file",
+    "req": 290
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 290,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_file.name: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "zz_not_a_field": 1,
+    "req": 291
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 291,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_remove.name: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "name": {},
+    "req": 292
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 292,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_remove.name: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_remove",
+    "req": 293
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 293,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_remove.name: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "zz_not_a_field": 1,
+    "req": 294
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 294,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_save.name: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "name": {},
+    "req": 295
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 295,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_save.name: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "theme_save",
+    "req": 296
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 296,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "theme_save.name: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "themes",
+    "zz_not_a_field": 1,
+    "req": 297
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 297,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "themes.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "transcript",
+    "zz_not_a_field": 1,
+    "req": 298
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 298,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "transcript.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "transcript",
+    "session": {},
+    "req": 299
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 299,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "transcript.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "transcript",
+    "req": 300
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 300,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "transcript.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "trust_folder",
+    "zz_not_a_field": 1,
+    "req": 301
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 301,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "trust_folder.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "trust_folder",
+    "session": {},
+    "req": 302
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 302,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "trust_folder.folder: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "trust_folder",
+    "req": 303
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 303,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "trust_folder.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "unarchive",
+    "zz_not_a_field": 1,
+    "req": 304
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 304,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "unarchive.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "unarchive",
+    "session": {},
+    "req": 305
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 305,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "unarchive.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "unarchive",
+    "req": 306
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 306,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "unarchive.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "unlink",
+    "zz_not_a_field": 1,
+    "req": 307
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 307,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "unlink.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "unlink",
+    "where": "x",
+    "req": 308
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 308,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "unlink.where: str where it's object"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "update",
+    "zz_not_a_field": 1,
+    "req": 309
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 309,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "update.zz_not_a_field: no such field"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "usage_alert_dismiss",
+    "zz_not_a_field": 1,
+    "req": 310
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 310,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "usage_alert_dismiss.key: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "usage_alert_dismiss",
+    "key": {},
+    "req": 311
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 311,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "usage_alert_dismiss.window: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "usage_alert_dismiss",
+    "req": 312
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 312,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "usage_alert_dismiss.key: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "waits_on",
+    "zz_not_a_field": 1,
+    "req": 313
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 313,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "waits_on.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "waits_on",
+    "session": {},
+    "req": 314
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 314,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "waits_on.session: dict where it's string"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "waits_on",
+    "req": 315
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 315,
+     "error": "invalid data type",
+     "code": "invalid_data_type",
+     "detail": "waits_on.session: missing"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.05,
+    "timeout": 5
+   }
+  }
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/counters/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "counts",
+    "from",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": []
+}

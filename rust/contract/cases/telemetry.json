@@ -1,0 +1,468 @@
+{
+ "name": "telemetry",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "ping"
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry",
+    "app": "baude",
+    "pid": 4242,
+    "commit": "abcdef123456",
+    "wire": 57,
+    "events": [],
+    "errors": [],
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "telemetry_kept",
+     "req": 2
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_set",
+    "on": true,
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "telemetry_set",
+     "req": 3,
+     "state": {
+      "on": true,
+      "line_profiler": false,
+      "line_profiling": false,
+      "profiling": [
+       {
+        "app": "host",
+        "functions": [
+         "baudelib.serverrun.ServerRunning.handle"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "baude",
+        "functions": [
+         "windowview.WindowView.load_history",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "record",
+        "functions": [
+         "recordstore.Store.take",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       }
+      ],
+      "trace_memory": false,
+      "machine": true
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_read",
+    "from": 0,
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "telemetry_read",
+     "req": 4,
+     "host": "$uuid_1",
+     "state": {
+      "on": true,
+      "line_profiler": false,
+      "line_profiling": false,
+      "profiling": [
+       {
+        "app": "host",
+        "functions": [
+         "baudelib.serverrun.ServerRunning.handle"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "baude",
+        "functions": [
+         "windowview.WindowView.load_history",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "record",
+        "functions": [
+         "recordstore.Store.take",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       }
+      ],
+      "trace_memory": false,
+      "machine": true
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_read",
+    "from": 0,
+    "what": [
+     "events",
+     "errors",
+     "usage"
+    ],
+    "limit": 10,
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "telemetry_read",
+     "req": 5,
+     "host": "$uuid_1",
+     "state": {
+      "on": true,
+      "line_profiler": false,
+      "line_profiling": false,
+      "profiling": [
+       {
+        "app": "host",
+        "functions": [
+         "baudelib.serverrun.ServerRunning.handle"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "baude",
+        "functions": [
+         "windowview.WindowView.load_history",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "record",
+        "functions": [
+         "recordstore.Store.take",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       }
+      ],
+      "trace_memory": false,
+      "machine": true
+     },
+     "events": [],
+     "usage": {
+      "days": [],
+      "models": [],
+      "combos": []
+     },
+     "errors": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "telemetry_set",
+    "line_profiling": false,
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "telemetry_set",
+     "req": 6,
+     "state": {
+      "on": true,
+      "line_profiler": false,
+      "line_profiling": false,
+      "profiling": [
+       {
+        "app": "host",
+        "functions": [
+         "baudelib.serverrun.ServerRunning.handle"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "baude",
+        "functions": [
+         "windowview.WindowView.load_history",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       },
+       {
+        "app": "record",
+        "functions": [
+         "recordstore.Store.take",
+         "markdownview.markdown_parse"
+        ],
+        "default": true,
+        "picked": [],
+        "error": null
+       }
+      ],
+      "trace_memory": false,
+      "machine": true
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  }
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/state.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "line_profiling",
+    "machine",
+    "named",
+    "on",
+    "trace_memory"
+   ]
+  }
+ },
+ "late": []
+}

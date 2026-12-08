@@ -1,0 +1,315 @@
+{
+ "name": "terminal",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": "$string",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminals",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "terminals",
+     "req": 2,
+     "terminals": []
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "term",
+   "send": {
+    "op": "terminal",
+    "argv": [
+     "/bin/sh",
+     "-c",
+     "echo fixture-out; read x; echo got $x"
+    ],
+    "cwd": "$SB/home/proj",
+    "columns": 80,
+    "rows": 24,
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "terminal_opened",
+     "req": 3,
+     "id": "$hex12_2",
+     "title": "sh",
+     "argv": [
+      "/bin/sh",
+      "-c",
+      "echo fixture-out; read x; echo got $x"
+     ],
+     "cwd": "$SB/home/proj"
+    },
+    {
+     "op": "terminal_out",
+     "req": 3,
+     "data": "Zml4dHVyZS1vdXQNCg=="
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 2,
+    "quiet": 1.0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "term",
+   "send": {
+    "op": "terminal_resize",
+    "columns": 100,
+    "rows": 30,
+    "req": 4
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "term",
+   "send": {
+    "op": "terminal_in",
+    "data": "eWVzCg==",
+    "req": 5
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 1.0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "terminals",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "terminals",
+     "req": 6,
+     "terminals": [
+      {
+       "id": "$hex12_2",
+       "title": "sh",
+       "argv": [
+        "/bin/sh",
+        "-c",
+        "echo fixture-out; read x; echo got $x"
+       ],
+       "cwd": "$SB/home/proj",
+       "columns": 100,
+       "rows": 30,
+       "viewers": 1,
+       "running": false
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "term",
+   "send": {
+    "op": "terminal_close",
+    "req": 7
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 0.6
+   }
+  }
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  }
+ },
+ "late": [
+  "{\"op\": \"terminal_end\", \"req\": 3}",
+  "{\"op\": \"terminal_out\", \"req\": 3}"
+ ]
+}

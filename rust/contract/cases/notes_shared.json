@@ -1,0 +1,649 @@
+{
+ "name": "notes_shared",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": "",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "notes",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "notes",
+     "req": 2,
+     "notebooks": [
+      {
+       "id": "$id_2",
+       "name": "Shared",
+       "pages": {
+        "Home": ""
+       }
+      }
+     ],
+     "ids": [
+      "$id_2"
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "notes",
+    "action": "write",
+    "changes": [
+     {
+      "id": "nb1",
+      "name": "Fixture",
+      "new": true,
+      "pages": {
+       "Intro": "Hello\n"
+      }
+     }
+    ],
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "notes",
+     "req": 3,
+     "done": [
+      "nb1"
+     ],
+     "by": "file"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "notes",
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "notes",
+     "req": 4,
+     "notebooks": [
+      {
+       "id": "$id_3",
+       "name": "Fixture",
+       "pages": {
+        "Intro": "Hello\n"
+       }
+      },
+      {
+       "id": "$id_2",
+       "name": "Shared",
+       "pages": {
+        "Home": ""
+       }
+      }
+     ],
+     "ids": [
+      "$id_3",
+      "$id_2"
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edits",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "edits",
+     "req": 5,
+     "edits": [],
+     "stamp": "$id_4"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_propose",
+    "notebook": "Fixture",
+    "page": "Intro",
+    "new_text": "More\n",
+    "by": "Meta",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "edit",
+     "req": 6,
+     "edit": {
+      "id": "$hex10_5",
+      "notebook": "$id_3",
+      "page": "Intro",
+      "old": "",
+      "new": "More\n",
+      "start": 6,
+      "status": "pending",
+      "t": "$time",
+      "by": "Meta"
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edits",
+    "notebook": "Fixture",
+    "all": true,
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "edits",
+     "req": 7,
+     "edits": [
+      {
+       "id": "$hex10_5",
+       "notebook": "$id_3",
+       "page": "Intro",
+       "old": "",
+       "new": "More\n",
+       "start": 6,
+       "status": "pending",
+       "t": "$time",
+       "by": "Meta"
+      }
+     ],
+     "decided": [],
+     "stamp": "$id_6"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_revise",
+    "notebook": "Fixture",
+    "id": "$hex10_5",
+    "new_text": "Even more\n",
+    "by": "Meta",
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "edit",
+     "req": 8,
+     "edit": {
+      "id": "$hex10_5",
+      "notebook": "$id_3",
+      "page": "Intro",
+      "old": "",
+      "new": "Even more\n",
+      "start": 6,
+      "status": "pending",
+      "t": "$time",
+      "by": "Meta"
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_decide",
+    "notebook": "Fixture",
+    "id": "$hex10_5",
+    "accept": true,
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "edit",
+     "req": 9,
+     "edit": {
+      "id": "$hex10_5",
+      "notebook": "$id_3",
+      "page": "Intro",
+      "old": "",
+      "new": "Even more\n",
+      "start": 6,
+      "status": "accepted",
+      "t": "$time",
+      "by": "Meta"
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_propose",
+    "notebook": "Fixture",
+    "page": "Intro",
+    "new_text": "Gone\n",
+    "by": "Meta",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "edit",
+     "req": 10,
+     "edit": {
+      "id": "$hex10_7",
+      "notebook": "$id_3",
+      "page": "Intro",
+      "old": "",
+      "new": "Gone\n",
+      "start": 6,
+      "status": "pending",
+      "t": "$time",
+      "by": "Meta"
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edits",
+    "all": true,
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "edits",
+     "req": 11,
+     "edits": [
+      {
+       "id": "$hex10_7",
+       "notebook": "$id_3",
+       "page": "Intro",
+       "old": "",
+       "new": "Gone\n",
+       "start": 6,
+       "status": "pending",
+       "t": "$time",
+       "by": "Meta"
+      }
+     ],
+     "decided": [
+      {
+       "id": "$hex10_5",
+       "notebook": "$id_3",
+       "page": "Intro",
+       "old": "",
+       "new": "Even more\n",
+       "start": 6,
+       "status": "accepted",
+       "t": "$time",
+       "by": "Meta"
+      }
+     ],
+     "stamp": "$id_8"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_withdraw",
+    "notebook": "Fixture",
+    "id": "$hex10_7",
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "edit",
+     "req": 12,
+     "edit": {
+      "id": "$hex10_7",
+      "notebook": "$id_3",
+      "page": "Intro",
+      "old": "",
+      "new": "Gone\n",
+      "start": 6,
+      "status": "withdrawn",
+      "t": "$time",
+      "by": "Meta"
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "edit_adopt",
+    "edits": [],
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "edits",
+     "req": 13,
+     "edits": [],
+     "stamp": "$id_9"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "session": "shared",
+    "action": "list",
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "bot_docs",
+     "req": 14,
+     "session": "$id_10",
+     "entries": [
+      {
+       "path": "Home.md",
+       "directory": false
+      }
+     ]
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "session": "$id_10",
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "memory",
+     "req": 15,
+     "session": "$id_10",
+     "text": "",
+     "seen": "",
+     "mtime": "$int_11",
+     "path": "$SB/xdg/data/baude/alpha/shared/docs/Home.md"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  }
+ ],
+ "files": {
+  "$HOME/Library/Application Support/Record/edits.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "edits"
+   ]
+  },
+  "$HOME/Library/Application Support/Record/records.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "notes",
+    "records"
+   ]
+  },
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/shared/.git": {
+   "format": "git repository",
+   "required": true
+  },
+  "$STATE/shared/docs/Home.md": {
+   "format": "empty",
+   "required": true
+  },
+  "$STATE/shared/memory.seen.md": {
+   "format": "empty",
+   "required": true
+  }
+ },
+ "late": []
+}

@@ -1,0 +1,554 @@
+{
+ "name": "infer_ollama",
+ "setup": [
+  "ollama"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [
+       {
+        "id": "$id_2",
+        "kind": "$id_2",
+        "name": "Ollama",
+        "http": true,
+        "models": [
+         {
+          "value": "ollama/$id_3",
+          "displayName": "$id_3",
+          "id": "$id_3",
+          "tools": false,
+          "thinking": false,
+          "window": 4096,
+          "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "input": [
+           "text"
+          ]
+         }
+        ],
+        "base_url": "http://$OLLAMA/v1"
+       }
+      ],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [
+        {
+         "kind": "memory",
+         "level": "warning"
+        }
+       ],
+       "memory": {
+        "total": 51539607552,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "GET",
+    "path": "/models",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "infer_head",
+     "req": 2,
+     "status": 200,
+     "headers": {
+      "Content-Type": "application/json"
+     }
+    },
+    {
+     "op": "infer_data",
+     "req": 2,
+     "data": "eyJvYmplY3QiOiAibGlzdCIsICJkYXRhIjogW3siaWQiOiAiZml4dHVyZToxYiIsICJvYmplY3QiOiAibW9kZWwiLCAib3duZWRfYnkiOiAieCJ9XX0="
+    },
+    {
+     "op": "infer_end",
+     "req": 2
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 3,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "POST",
+    "path": "/chat/completions",
+    "headers": {
+     "Content-Type": "application/json",
+     "X-Dropped": "1"
+    },
+    "body": "eyJtb2RlbCI6ICJmaXh0dXJlOjFiIiwgIm1lc3NhZ2VzIjogW119",
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "infer_head",
+     "req": 3,
+     "status": 200,
+     "headers": {
+      "Content-Type": "application/json"
+     }
+    },
+    {
+     "op": "infer_data",
+     "req": 3,
+     "data": "eyJpZCI6ICJjaGF0Y21wbC1maXh0dXJlIiwgIm9iamVjdCI6ICJjaGF0LmNvbXBsZXRpb24iLCAibW9kZWwiOiAiZml4dHVyZToxYiIsICJjaG9pY2VzIjogW3siaW5kZXgiOiAwLCAiZmluaXNoX3JlYXNvbiI6ICJzdG9wIiwgIm1lc3NhZ2UiOiB7InJvbGUiOiAiYXNzaXN0YW50IiwgImNvbnRlbnQiOiAiT0sifX1dfQ=="
+    },
+    {
+     "op": "infer_end",
+     "req": 3
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 3,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "GET",
+    "path": "/nothing",
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "infer_head",
+     "req": 4,
+     "status": 404,
+     "headers": {
+      "Content-Type": "application/json"
+     }
+    },
+    {
+     "op": "infer_data",
+     "req": 4,
+     "data": "eyJlcnJvciI6ICJub3QgZm91bmQifQ=="
+    },
+    {
+     "op": "infer_end",
+     "req": 4
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 3,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "GET",
+    "path": "/../etc",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 5,
+     "error": "not a request for a provider"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "DELETE",
+    "path": "/models",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 6,
+     "error": "not a request for a provider"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "GET",
+    "path": "http://elsewhere/",
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 7,
+     "error": "not a request for a provider"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "$id_2",
+    "method": "POST",
+    "path": "/chat/completions",
+    "body": "not base64!",
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 8,
+     "error": "its body isn't base64"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "nothing",
+    "method": "GET",
+    "path": "/models",
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 9,
+     "error": "no provider 'nothing' on alpha"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "agent",
+   "send": {
+    "op": "agent",
+    "model": "opus",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 10,
+     "error": "ValueError: not a model run as an agent here: opus"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "agent",
+   "send": {
+    "op": "agent",
+    "model": "claude-sonnet-5-5",
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 11,
+     "error": "ValueError: not a model run as an agent here: claude-sonnet-5-5"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "agent",
+   "send": {
+    "op": "agent",
+    "model": "ollama/$id_3",
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 12,
+     "error": "ValueError: alpha can't run ollama/$id_3: it, or its program, isn't here"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1.5
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "agent",
+   "send": {
+    "op": "agent",
+    "model": "mlx-community/nothing",
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 13,
+     "error": "ValueError: alpha can't run mlx-community/nothing: it, or its program, isn't here"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 1.5
+   }
+  }
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/errors.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "errors"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": []
+}

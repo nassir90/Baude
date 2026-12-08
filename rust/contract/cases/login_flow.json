@@ -1,0 +1,365 @@
+{
+ "name": "login_flow",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$uuid_1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$int",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$COMMIT",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$COMMIT"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [
+        {
+         "kind": "memory",
+         "level": "warning"
+        }
+       ],
+       "memory": {
+        "total": 51539607552,
+        "host": "$int",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 1,
+    "quiet": 0.6
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "login",
+   "send": {
+    "op": "login",
+    "args": [
+     "auth",
+     "login"
+    ],
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "login_said",
+     "req": 2,
+     "line": "Opening browser to sign in\u2026"
+    },
+    {
+     "op": "login_said",
+     "req": 2,
+     "line": "If the browser didn't open, visit: \u001b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u0007https://claude.ai/oauth/authorize?code=true&state=abc\u001b]8;;\u0007"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 2,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "login",
+   "send": {
+    "op": "login_code",
+    "code": "good#fixture",
+    "req": 3
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "status",
+   "send": {
+    "op": "login",
+    "args": [
+     "auth",
+     "status",
+     "--json"
+    ],
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "login_said",
+     "req": 4,
+     "line": "Opening browser to sign in\u2026"
+    },
+    {
+     "op": "login_said",
+     "req": 4,
+     "line": "If the browser didn't open, visit: \u001b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u0007https://claude.ai/oauth/authorize?code=true&state=abc\u001b]8;;\u0007"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 2,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "again",
+   "send": {
+    "op": "login",
+    "args": [
+     "auth",
+     "login"
+    ],
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "login_said",
+     "req": 5,
+     "line": "Opening browser to sign in\u2026"
+    },
+    {
+     "op": "login_said",
+     "req": 5,
+     "line": "If the browser didn't open, visit: \u001b]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u0007https://claude.ai/oauth/authorize?code=true&state=abc\u001b]8;;\u0007"
+    }
+   ],
+   "events": {},
+   "wait": {
+    "answers": 2,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "again",
+   "send": {
+    "op": "login_code",
+    "code": "no-hash",
+    "req": 6
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 2
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "login_code",
+    "code": "good#late",
+    "req": 7
+   },
+   "answers": [],
+   "events": {},
+   "wait": {
+    "answers": 0,
+    "quiet": 1
+   }
+  }
+ ],
+ "files": {
+  "$RUN/<name>.sock": {
+   "format": "unix socket",
+   "required": true
+  },
+  "$STATE/heartbeat.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "at",
+    "pid"
+   ]
+  },
+  "$STATE/host-<hostname>.lock": {
+   "format": "json",
+   "required": true,
+   "keys": "json int"
+  },
+  "$STATE/mesh-key": {
+   "format": "text",
+   "required": true
+  },
+  "$STATE/server.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "group",
+    "id",
+    "name"
+   ]
+  },
+  "$STATE/shared-skills.json": {
+   "format": "json",
+   "required": true,
+   "keys": [
+    "<path>"
+   ]
+  },
+  "$STATE/telemetry/counters/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "counts",
+    "from",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/memory/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ]
+  },
+  "$STATE/telemetry/metrics/<date>.jsonl": {
+   "format": "jsonl",
+   "required": true,
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ]
+  }
+ },
+ "late": [
+  "{\"op\": \"login_end\", \"req\": 2}",
+  "{\"op\": \"login_end\", \"req\": 5}",
+  "{\"op\": \"login_said\", \"req\": 2}",
+  "{\"op\": \"login_said\", \"req\": 5}"
+ ]
+}

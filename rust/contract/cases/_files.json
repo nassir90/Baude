@@ -1,0 +1,737 @@
+{
+ "$CONFIG/baude/accounts/profiles.sqlite": {
+  "format": "sqlite",
+  "by": [
+   "access_accounts"
+  ]
+ },
+ "$DATA/Trash/files/fake-session-0001.jsonl": {
+  "format": "jsonl",
+  "by": [
+   "core_chat"
+  ],
+  "keys": [
+   "customTitle",
+   "cwd",
+   "entrypoint",
+   "isSidechain",
+   "message",
+   "parentUuid",
+   "sessionId",
+   "timestamp",
+   "type",
+   "uuid"
+  ]
+ },
+ "$DATA/Trash/info/fake-session-0001.jsonl.trashinfo": {
+  "format": "text",
+  "by": [
+   "core_chat"
+  ]
+ },
+ "$DATA/baude/fixes/issues.json": {
+  "format": "json",
+  "by": [
+   "host_reads"
+  ],
+  "keys": [
+   "can_write",
+   "items",
+   "locations",
+   "read",
+   "repo"
+  ]
+ },
+ "$DATA/baude/themes/Second one/theme.css": {
+  "format": "empty",
+  "by": [
+   "themes_files"
+  ]
+ },
+ "$HOME/.claude/projects/<project>/fake-session-0001.jsonl": {
+  "format": "jsonl",
+  "by": [
+   "bot_tasks",
+   "inbox_chat_asks",
+   "interrupt_and_held",
+   "mesh_mixed",
+   "question_ask",
+   "resume_after_restart"
+  ],
+  "keys": [
+   "cwd",
+   "entrypoint",
+   "isSidechain",
+   "message",
+   "parentUuid",
+   "sessionId",
+   "timestamp",
+   "type",
+   "uuid"
+  ]
+ },
+ "$HOME/Library/Application Support/Record/edits.json": {
+  "format": "json",
+  "by": [
+   "notes_shared"
+  ],
+  "keys": [
+   "edits"
+  ]
+ },
+ "$HOME/Library/Application Support/Record/records.json": {
+  "format": "json",
+  "by": [
+   "notes_shared"
+  ],
+  "keys": [
+   "notes",
+   "records"
+  ]
+ },
+ "$HOME/plain/docs/a.md": {
+  "format": "markdown",
+  "by": [
+   "catalogue_folders"
+  ]
+ },
+ "$RUN/<name>.sock": {
+  "format": "unix socket",
+  "by": [
+   "access_accounts",
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "catalogue_folders",
+   "core_chat",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "join_as_host",
+   "login_flow",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "notes_shared",
+   "question_ask",
+   "refusals",
+   "resume_after_restart",
+   "telemetry",
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
+  ]
+ },
+ "$RUN/mesh-endpoints.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "core_chat",
+   "inbox_chat_asks",
+   "interrupt_and_held",
+   "join_as_host",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "question_ask",
+   "resume_after_restart"
+  ],
+  "keys": [
+   "agents",
+   "endpoints",
+   "me",
+   "pid",
+   "proxy"
+  ]
+ },
+ "$STATE/.stopping": {
+  "format": "empty",
+  "by": [
+   "quit_restart"
+  ]
+ },
+ "$STATE/access.json": {
+  "format": "json",
+  "by": [
+   "access_accounts"
+  ],
+  "keys": [
+   "groups",
+   "rules"
+  ]
+ },
+ "$STATE/bots/<bot>/.git": {
+  "format": "git repository",
+  "by": [
+   "bot_tasks"
+  ]
+ },
+ "$STATE/bots/<bot>/docs.seen.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks",
+   "bots_nest_and_tools"
+  ],
+  "keys": []
+ },
+ "$STATE/bots/<bot>/docs/Home.md": {
+  "format": "markdown or empty",
+  "by": [
+   "bot_tasks",
+   "bots_nest_and_tools"
+  ]
+ },
+ "$STATE/bots/<bot>/memory.seen.md": {
+  "format": "empty",
+  "by": [
+   "bot_tasks",
+   "bots_nest_and_tools"
+  ]
+ },
+ "$STATE/bots/<bot>/tasks/runs/<id>.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks"
+  ],
+  "keys": [
+   "asks",
+   "command",
+   "ended",
+   "error",
+   "exit",
+   "id",
+   "inputs",
+   "kind",
+   "name",
+   "offset",
+   "payload",
+   "pgid",
+   "pid",
+   "seconds",
+   "started",
+   "status",
+   "task",
+   "trigger",
+   "version"
+  ]
+ },
+ "$STATE/bots/<bot>/tasks/runs/<id>.log": {
+  "format": "jsonl",
+  "by": [
+   "bot_tasks"
+  ],
+  "keys": [
+   "at",
+   "kind",
+   "text",
+   "values"
+  ]
+ },
+ "$STATE/bots/<bot>/tasks/scripts/<version>.py": {
+  "format": "python script",
+  "by": [
+   "bot_tasks"
+  ]
+ },
+ "$STATE/bots/<bot>/tasks/tasks.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks"
+  ],
+  "keys": [
+   "tasks"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/.git": {
+  "format": "git repository",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/docs.seen.json": {
+  "format": "json",
+  "by": [
+   "mesh_mixed"
+  ],
+  "keys": []
+ },
+ "$STATE/bots/Mesh Bot/docs/Home.md": {
+  "format": "empty",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/memory.seen.md": {
+  "format": "empty",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/tasks/runs/<id>.json": {
+  "format": "json",
+  "by": [
+   "mesh_mixed"
+  ],
+  "keys": [
+   "asks",
+   "command",
+   "ended",
+   "exit",
+   "id",
+   "inputs",
+   "kind",
+   "name",
+   "offset",
+   "payload",
+   "pgid",
+   "pid",
+   "seconds",
+   "started",
+   "status",
+   "task",
+   "trigger",
+   "version"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/tasks/runs/<id>.log": {
+  "format": "jsonl",
+  "by": [
+   "mesh_mixed"
+  ],
+  "keys": [
+   "at",
+   "kind",
+   "text"
+  ]
+ },
+ "$STATE/bots/Mesh Bot/tasks/scripts/<version>.py": {
+  "format": "python script",
+  "by": [
+   "mesh_mixed"
+  ]
+ },
+ "$STATE/heartbeat.json": {
+  "format": "json",
+  "by": [
+   "access_accounts",
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "catalogue_folders",
+   "core_chat",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "join_as_host",
+   "login_flow",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "notes_shared",
+   "question_ask",
+   "refusals",
+   "resume_after_restart",
+   "telemetry",
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
+  ],
+  "keys": [
+   "at",
+   "pid"
+  ]
+ },
+ "$STATE/host-<hostname>.lock": {
+  "format": "json",
+  "by": [
+   "access_accounts",
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "catalogue_folders",
+   "core_chat",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "join_as_host",
+   "login_flow",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "notes_shared",
+   "question_ask",
+   "quit_restart",
+   "refusals",
+   "resume_after_restart",
+   "telemetry",
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
+  ],
+  "keys": "json int"
+ },
+ "$STATE/inbox/asks.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks",
+   "inbox_chat_asks",
+   "question_ask"
+  ],
+  "keys": [
+   "asks"
+  ]
+ },
+ "$STATE/links.json": {
+  "format": "json",
+  "by": [
+   "mesh_mixed",
+   "mesh_two_hosts"
+  ],
+  "keys": [
+   "found",
+   "inactive",
+   "links",
+   "unlinked"
+  ]
+ },
+ "$STATE/mesh-key": {
+  "format": "text",
+  "by": [
+   "access_accounts",
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "catalogue_folders",
+   "core_chat",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "join_as_host",
+   "login_flow",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "notes_shared",
+   "question_ask",
+   "quit_restart",
+   "refusals",
+   "resume_after_restart",
+   "telemetry",
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
+  ]
+ },
+ "$STATE/mesh-pins.json": {
+  "format": "json",
+  "by": [
+   "mesh_mixed",
+   "mesh_two_hosts"
+  ],
+  "keys": [
+   "<uuid>"
+  ]
+ },
+ "$STATE/senders/<uuid>.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks",
+   "inbox_chat_asks",
+   "mesh_mixed"
+  ],
+  "keys": [
+   "<uuid>"
+  ]
+ },
+ "$STATE/server.json": {
+  "format": "json",
+  "by": [
+   "access_accounts",
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "catalogue_folders",
+   "core_chat",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "join_as_host",
+   "login_flow",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "notes_shared",
+   "question_ask",
+   "quit_restart",
+   "refusals",
+   "resume_after_restart",
+   "telemetry",
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
+  ],
+  "keys": [
+   "claude_models",
+   "group",
+   "id",
+   "init",
+   "name"
+  ]
+ },
+ "$STATE/sessions/<uuid>.json": {
+  "format": "json",
+  "by": [
+   "access_accounts",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "host_reads",
+   "inbox_chat_asks",
+   "interrupt_and_held",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "question_ask",
+   "resume_after_restart"
+  ],
+  "keys": [
+   "account_picked",
+   "ask_default",
+   "ask_timeout",
+   "bot_child_reused",
+   "bot_folder",
+   "bot_of",
+   "cli_id",
+   "composer",
+   "context_usage",
+   "created",
+   "cwd",
+   "draft",
+   "effort",
+   "ended",
+   "ephemeral",
+   "fork_from",
+   "grace",
+   "group",
+   "id",
+   "init",
+   "mode",
+   "model",
+   "options",
+   "path",
+   "profiles",
+   "prompt",
+   "queue",
+   "reports",
+   "said",
+   "seen",
+   "senders",
+   "spawned_by",
+   "start_key",
+   "started_by",
+   "taken",
+   "title",
+   "waits_on",
+   "written"
+  ]
+ },
+ "$STATE/shared-skills.json": {
+  "format": "json",
+  "by": [
+   "access_accounts",
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "catalogue_folders",
+   "core_chat",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "join_as_host",
+   "login_flow",
+   "mesh_mixed",
+   "mesh_two_hosts",
+   "notes_shared",
+   "question_ask",
+   "quit_restart",
+   "refusals",
+   "resume_after_restart",
+   "telemetry",
+   "terminal",
+   "themes_files",
+   "update_sandboxed"
+  ],
+  "keys": [
+   "<path>"
+  ]
+ },
+ "$STATE/shared/.git": {
+  "format": "git repository",
+  "by": [
+   "notes_shared"
+  ]
+ },
+ "$STATE/shared/docs/Home.md": {
+  "format": "empty",
+  "by": [
+   "notes_shared"
+  ]
+ },
+ "$STATE/shared/memory.seen.md": {
+  "format": "empty",
+  "by": [
+   "notes_shared"
+  ]
+ },
+ "$STATE/telemetry/counters/<date>.jsonl": {
+  "format": "jsonl",
+  "by": [
+   "login_flow",
+   "quit_restart",
+   "refusals",
+   "resume_after_restart"
+  ],
+  "keys": [
+   "app",
+   "at",
+   "commit",
+   "counts",
+   "from",
+   "wire"
+  ]
+ },
+ "$STATE/telemetry/errors.json": {
+  "format": "json",
+  "by": [
+   "agent_relays",
+   "bot_tasks",
+   "bots_nest_and_tools",
+   "host_reads",
+   "inbox_chat_asks",
+   "infer_ollama",
+   "interrupt_and_held",
+   "refusals",
+   "themes_files",
+   "update_sandboxed"
+  ],
+  "keys": [
+   "errors"
+  ]
+ },
+ "$STATE/telemetry/events/<date>.jsonl": {
+  "format": "jsonl",
+  "by": [
+   "bot_tasks",
+   "core_chat",
+   "inbox_chat_asks",
+   "interrupt_and_held",
+   "mesh_mixed",
+   "question_ask",
+   "resume_after_restart"
+  ],
+  "keys": [
+   "app",
+   "at",
+   "commit",
+   "host",
+   "kind",
+   "seconds",
+   "session",
+   "tokens_cache_read",
+   "tokens_cache_write",
+   "tokens_input",
+   "tokens_out",
+   "wire"
+  ]
+ },
+ "$STATE/telemetry/memory/<date>.jsonl": {
+  "format": "jsonl",
+  "by": [
+   "access_accounts",
+   "bot_tasks",
+   "host_reads",
+   "infer_ollama",
+   "login_flow",
+   "mesh_mixed",
+   "refusals",
+   "themes_files"
+  ],
+  "keys": [
+   "app",
+   "at",
+   "commit",
+   "held",
+   "objects",
+   "pid",
+   "took",
+   "totals",
+   "wire"
+  ]
+ },
+ "$STATE/telemetry/metrics/<date>.jsonl": {
+  "format": "jsonl",
+  "by": [
+   "access_accounts",
+   "bot_tasks",
+   "host_reads",
+   "infer_ollama",
+   "login_flow",
+   "mesh_mixed",
+   "refusals",
+   "themes_files"
+  ],
+  "keys": [
+   "at",
+   "battery",
+   "battery_charging",
+   "commit",
+   "disk_read",
+   "disk_total",
+   "disk_used",
+   "disk_write",
+   "load",
+   "memory_pressure",
+   "memory_stall",
+   "memory_total",
+   "memory_used",
+   "procs",
+   "swap_total",
+   "swap_used",
+   "wire"
+  ]
+ },
+ "$STATE/telemetry/state.json": {
+  "format": "json",
+  "by": [
+   "telemetry"
+  ],
+  "keys": [
+   "line_profiling",
+   "machine",
+   "named",
+   "on",
+   "trace_memory"
+  ]
+ },
+ "$STATE/usage_alerts_dismissed.json": {
+  "format": "json",
+  "by": [
+   "host_reads"
+  ],
+  "keys": "json list"
+ },
+ "$STATE/usage_seen.json": {
+  "format": "json",
+  "by": [
+   "bot_tasks",
+   "core_chat",
+   "inbox_chat_asks",
+   "interrupt_and_held",
+   "mesh_mixed",
+   "question_ask",
+   "resume_after_restart"
+  ],
+  "keys": [
+   ""
+  ]
+ }
+}

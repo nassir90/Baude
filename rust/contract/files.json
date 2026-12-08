@@ -1,0 +1,1235 @@
+{
+ "about": "Made by rust/contract/inventory.py: the files a daemon reads and writes. path is relative to the sandbox's folders ($STATE: --state; $DATA, $CONFIG, $CACHE: the XDG folders; $RUN: the runtime folder; $HOME), <placeholders> for what differs (a session's id, a run's, a date); format and keys are as the recordings saw them, by: the cases that wrote it. Names the code joins onto a folder that no recording wrote are listed by their code, format \"not seen in the recordings\".",
+ "files": [
+  {
+   "path": "$CONFIG/baude/accounts/profiles.sqlite",
+   "format": "sqlite",
+   "by": [
+    "access_accounts"
+   ],
+   "named_at": [
+    "baudelib/emissionlink.py:27",
+    "baudelib/models.py:250",
+    "baudelib/models.py:555",
+    "baudelib/paths.py:29",
+    "baudelib/serverrun.py:728",
+    "baudelib/serverstate.py:159"
+   ]
+  },
+  {
+   "path": "$DATA/Trash/files/fake-session-0001.jsonl",
+   "format": "jsonl",
+   "by": [
+    "core_chat"
+   ],
+   "keys": [
+    "customTitle",
+    "cwd",
+    "entrypoint",
+    "isSidechain",
+    "message",
+    "parentUuid",
+    "sessionId",
+    "timestamp",
+    "type",
+    "uuid"
+   ],
+   "named_at": [
+    "baudelib/serverstate.py:158",
+    "baudelib/serverstate.py:159"
+   ]
+  },
+  {
+   "path": "$DATA/Trash/info/fake-session-0001.jsonl.trashinfo",
+   "format": "text",
+   "by": [
+    "core_chat"
+   ],
+   "named_at": [
+    "baudelib/serverstate.py:158",
+    "baudelib/serverstate.py:159"
+   ]
+  },
+  {
+   "path": "$DATA/baude/fixes/issues.json",
+   "format": "json",
+   "by": [
+    "host_reads"
+   ],
+   "keys": [
+    "can_write",
+    "items",
+    "locations",
+    "read",
+    "repo"
+   ],
+   "named_at": [
+    "baudelib/emissionlink.py:27",
+    "baudelib/models.py:250",
+    "baudelib/models.py:555",
+    "baudelib/paths.py:29",
+    "baudelib/serverrun.py:728",
+    "baudelib/serverstate.py:72"
+   ]
+  },
+  {
+   "path": "$DATA/baude/themes/Second one/theme.css",
+   "format": "empty",
+   "by": [
+    "themes_files"
+   ],
+   "named_at": [
+    "baudelib/emissionlink.py:27",
+    "baudelib/models.py:250",
+    "baudelib/models.py:555",
+    "baudelib/paths.py:29",
+    "baudelib/serverrun.py:728",
+    "baudelib/serverstate.py:72"
+   ]
+  },
+  {
+   "path": "$HOME/.claude/projects/<project>/fake-session-0001.jsonl",
+   "format": "jsonl",
+   "by": [
+    "bot_tasks",
+    "inbox_chat_asks",
+    "interrupt_and_held",
+    "mesh_mixed",
+    "question_ask",
+    "resume_after_restart"
+   ],
+   "keys": [
+    "cwd",
+    "entrypoint",
+    "isSidechain",
+    "message",
+    "parentUuid",
+    "sessionId",
+    "timestamp",
+    "type",
+    "uuid"
+   ],
+   "named_at": [
+    "baudelib/accounts.py:909",
+    "baudelib/claude.py:96"
+   ]
+  },
+  {
+   "path": "$HOME/Library/Application Support/Record/edits.json",
+   "format": "json",
+   "by": [
+    "notes_shared"
+   ],
+   "keys": [
+    "edits"
+   ],
+   "named_at": [
+    "baudelib/notes.py:30",
+    "baudelib/notes.py:346",
+    "baudelib/notes.py:41"
+   ]
+  },
+  {
+   "path": "$HOME/Library/Application Support/Record/records.json",
+   "format": "json",
+   "by": [
+    "notes_shared"
+   ],
+   "keys": [
+    "notes",
+    "records"
+   ],
+   "named_at": [
+    "baudelib/notes.py:30",
+    "baudelib/notes.py:346",
+    "baudelib/notes.py:41"
+   ]
+  },
+  {
+   "path": "$HOME/plain/docs/a.md",
+   "format": "markdown",
+   "by": [
+    "catalogue_folders"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$RUN/<name>.sock",
+   "format": "unix socket",
+   "by": [
+    "access_accounts",
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "catalogue_folders",
+    "core_chat",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "join_as_host",
+    "login_flow",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "notes_shared",
+    "question_ask",
+    "refusals",
+    "resume_after_restart",
+    "telemetry",
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "named_at": []
+  },
+  {
+   "path": "$RUN/mesh-endpoints.json",
+   "format": "json",
+   "by": [
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "core_chat",
+    "inbox_chat_asks",
+    "interrupt_and_held",
+    "join_as_host",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "question_ask",
+    "resume_after_restart"
+   ],
+   "keys": [
+    "agents",
+    "endpoints",
+    "me",
+    "pid",
+    "proxy"
+   ],
+   "named_at": []
+  },
+  {
+   "path": "$STATE/.stopping",
+   "format": "empty",
+   "by": [
+    "quit_restart"
+   ],
+   "named_at": [
+    "baudelib/hosts.py:54",
+    "baudelib/models.py:250"
+   ]
+  },
+  {
+   "path": "$STATE/access.json",
+   "format": "json",
+   "by": [
+    "access_accounts"
+   ],
+   "keys": [
+    "groups",
+    "rules"
+   ],
+   "named_at": []
+  },
+  {
+   "path": "$STATE/bots/<bot>/.git",
+   "format": "git repository",
+   "by": [
+    "bot_tasks"
+   ],
+   "named_at": [
+    "baudelib/bins.py:81",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2050",
+    "baudelib/serverrun.py:2054",
+    "baudelib/serverstate.py:658"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/docs.seen.json",
+   "format": "json",
+   "by": [
+    "bot_tasks",
+    "bots_nest_and_tools"
+   ],
+   "keys": [],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/docs/Home.md",
+   "format": "markdown or empty",
+   "by": [
+    "bot_tasks",
+    "bots_nest_and_tools"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/memory.seen.md",
+   "format": "empty",
+   "by": [
+    "bot_tasks",
+    "bots_nest_and_tools"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1690",
+    "baudelib/serverrun.py:1691",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2017",
+    "baudelib/serverstate.py:658"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/tasks/runs/<id>.json",
+   "format": "json",
+   "by": [
+    "bot_tasks"
+   ],
+   "keys": [
+    "asks",
+    "command",
+    "ended",
+    "error",
+    "exit",
+    "id",
+    "inputs",
+    "kind",
+    "name",
+    "offset",
+    "payload",
+    "pgid",
+    "pid",
+    "seconds",
+    "started",
+    "status",
+    "task",
+    "trigger",
+    "version"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:469",
+    "baudelib/tasks.py:510",
+    "baudelib/tasks.py:524"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/tasks/runs/<id>.log",
+   "format": "jsonl",
+   "by": [
+    "bot_tasks"
+   ],
+   "keys": [
+    "at",
+    "kind",
+    "text",
+    "values"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:469",
+    "baudelib/tasks.py:510",
+    "baudelib/tasks.py:524"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/tasks/scripts/<version>.py",
+   "format": "python script",
+   "by": [
+    "bot_tasks"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:440",
+    "baudelib/tasks.py:486",
+    "baudelib/tasks.py:582"
+   ]
+  },
+  {
+   "path": "$STATE/bots/<bot>/tasks/tasks.json",
+   "format": "json",
+   "by": [
+    "bot_tasks"
+   ],
+   "keys": [
+    "tasks"
+   ],
+   "named_at": [
+    "baudelib/inbox.py:260",
+    "baudelib/inbox.py:283",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:460"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/.git",
+   "format": "git repository",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/bins.py:81",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2050",
+    "baudelib/serverrun.py:2054",
+    "baudelib/serverstate.py:658"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/docs.seen.json",
+   "format": "json",
+   "by": [
+    "mesh_mixed"
+   ],
+   "keys": [],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/docs/Home.md",
+   "format": "empty",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/memory.seen.md",
+   "format": "empty",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1690",
+    "baudelib/serverrun.py:1691",
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverrun.py:2017",
+    "baudelib/serverstate.py:658"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/tasks/runs/<id>.json",
+   "format": "json",
+   "by": [
+    "mesh_mixed"
+   ],
+   "keys": [
+    "asks",
+    "command",
+    "ended",
+    "exit",
+    "id",
+    "inputs",
+    "kind",
+    "name",
+    "offset",
+    "payload",
+    "pgid",
+    "pid",
+    "seconds",
+    "started",
+    "status",
+    "task",
+    "trigger",
+    "version"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:469",
+    "baudelib/tasks.py:510",
+    "baudelib/tasks.py:524"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/tasks/runs/<id>.log",
+   "format": "jsonl",
+   "by": [
+    "mesh_mixed"
+   ],
+   "keys": [
+    "at",
+    "kind",
+    "text"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:469",
+    "baudelib/tasks.py:510",
+    "baudelib/tasks.py:524"
+   ]
+  },
+  {
+   "path": "$STATE/bots/Mesh Bot/tasks/scripts/<version>.py",
+   "format": "python script",
+   "by": [
+    "mesh_mixed"
+   ],
+   "named_at": [
+    "baudelib/serverrun.py:1714",
+    "baudelib/serverrun.py:1762",
+    "baudelib/serverstate.py:658",
+    "baudelib/tasks.py:440",
+    "baudelib/tasks.py:486",
+    "baudelib/tasks.py:582"
+   ]
+  },
+  {
+   "path": "$STATE/heartbeat.json",
+   "format": "json",
+   "by": [
+    "access_accounts",
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "catalogue_folders",
+    "core_chat",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "join_as_host",
+    "login_flow",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "notes_shared",
+    "question_ask",
+    "refusals",
+    "resume_after_restart",
+    "telemetry",
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "keys": [
+    "at",
+    "pid"
+   ],
+   "named_at": []
+  },
+  {
+   "path": "$STATE/host-<hostname>.lock",
+   "format": "json",
+   "by": [
+    "access_accounts",
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "catalogue_folders",
+    "core_chat",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "join_as_host",
+    "login_flow",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "notes_shared",
+    "question_ask",
+    "quit_restart",
+    "refusals",
+    "resume_after_restart",
+    "telemetry",
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "keys": "json int",
+   "named_at": [
+    "baudelib/emissionlink.py:187"
+   ]
+  },
+  {
+   "path": "$STATE/inbox/asks.json",
+   "format": "json",
+   "by": [
+    "bot_tasks",
+    "inbox_chat_asks",
+    "question_ask"
+   ],
+   "keys": [
+    "asks"
+   ],
+   "named_at": [
+    "baudelib/inbox.py:260",
+    "baudelib/inbox.py:283"
+   ]
+  },
+  {
+   "path": "$STATE/links.json",
+   "format": "json",
+   "by": [
+    "mesh_mixed",
+    "mesh_two_hosts"
+   ],
+   "keys": [
+    "found",
+    "inactive",
+    "links",
+    "unlinked"
+   ],
+   "named_at": []
+  },
+  {
+   "path": "$STATE/mesh-key",
+   "format": "text",
+   "by": [
+    "access_accounts",
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "catalogue_folders",
+    "core_chat",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "join_as_host",
+    "login_flow",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "notes_shared",
+    "question_ask",
+    "quit_restart",
+    "refusals",
+    "resume_after_restart",
+    "telemetry",
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "named_at": []
+  },
+  {
+   "path": "$STATE/mesh-pins.json",
+   "format": "json",
+   "by": [
+    "mesh_mixed",
+    "mesh_two_hosts"
+   ],
+   "keys": [
+    "<uuid>"
+   ],
+   "named_at": [
+    "baudelib/models.py:250"
+   ]
+  },
+  {
+   "path": "$STATE/senders/<uuid>.json",
+   "format": "json",
+   "by": [
+    "bot_tasks",
+    "inbox_chat_asks",
+    "mesh_mixed"
+   ],
+   "keys": [
+    "<uuid>"
+   ],
+   "named_at": [
+    "baudelib/serversessions.py:1171"
+   ]
+  },
+  {
+   "path": "$STATE/server.json",
+   "format": "json",
+   "by": [
+    "access_accounts",
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "catalogue_folders",
+    "core_chat",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "join_as_host",
+    "login_flow",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "notes_shared",
+    "question_ask",
+    "quit_restart",
+    "refusals",
+    "resume_after_restart",
+    "telemetry",
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "keys": [
+    "claude_models",
+    "group",
+    "id",
+    "init",
+    "name"
+   ],
+   "named_at": [
+    "baudelib/server.py:218",
+    "baudelib/server.py:87",
+    "baudelib/serversessions.py:764",
+    "baudelib/serversessions.py:864",
+    "baudelib/serverstate.py:72"
+   ]
+  },
+  {
+   "path": "$STATE/sessions/<uuid>.json",
+   "format": "json",
+   "by": [
+    "access_accounts",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "host_reads",
+    "inbox_chat_asks",
+    "interrupt_and_held",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "question_ask",
+    "resume_after_restart"
+   ],
+   "keys": [
+    "account_picked",
+    "ask_default",
+    "ask_timeout",
+    "bot_child_reused",
+    "bot_folder",
+    "bot_of",
+    "cli_id",
+    "composer",
+    "context_usage",
+    "created",
+    "cwd",
+    "draft",
+    "effort",
+    "ended",
+    "ephemeral",
+    "fork_from",
+    "grace",
+    "group",
+    "id",
+    "init",
+    "mode",
+    "model",
+    "options",
+    "path",
+    "profiles",
+    "prompt",
+    "queue",
+    "reports",
+    "said",
+    "seen",
+    "senders",
+    "spawned_by",
+    "start_key",
+    "started_by",
+    "taken",
+    "title",
+    "waits_on",
+    "written"
+   ],
+   "named_at": [
+    "baudelib/agentproxy.py:555",
+    "baudelib/server.py:534",
+    "baudelib/server.py:578",
+    "baudelib/serverrun.py:1958",
+    "baudelib/serversessions.py:183"
+   ]
+  },
+  {
+   "path": "$STATE/shared-skills.json",
+   "format": "json",
+   "by": [
+    "access_accounts",
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "catalogue_folders",
+    "core_chat",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "join_as_host",
+    "login_flow",
+    "mesh_mixed",
+    "mesh_two_hosts",
+    "notes_shared",
+    "question_ask",
+    "quit_restart",
+    "refusals",
+    "resume_after_restart",
+    "telemetry",
+    "terminal",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "keys": [
+    "<path>"
+   ],
+   "named_at": [
+    "baudelib/inbox.py:1019",
+    "baudelib/inbox.py:741",
+    "baudelib/serverstate.py:657"
+   ]
+  },
+  {
+   "path": "$STATE/shared/.git",
+   "format": "git repository",
+   "by": [
+    "notes_shared"
+   ],
+   "named_at": [
+    "baudelib/bins.py:81",
+    "baudelib/inbox.py:1019",
+    "baudelib/inbox.py:741",
+    "baudelib/serverrun.py:2050",
+    "baudelib/serverrun.py:2054",
+    "baudelib/serverstate.py:657"
+   ]
+  },
+  {
+   "path": "$STATE/shared/docs/Home.md",
+   "format": "empty",
+   "by": [
+    "notes_shared"
+   ],
+   "named_at": [
+    "baudelib/inbox.py:1019",
+    "baudelib/inbox.py:741",
+    "baudelib/serverrun.py:2033",
+    "baudelib/serverrun.py:2081",
+    "baudelib/serverrun.py:40",
+    "baudelib/serversessions.py:1771"
+   ]
+  },
+  {
+   "path": "$STATE/shared/memory.seen.md",
+   "format": "empty",
+   "by": [
+    "notes_shared"
+   ],
+   "named_at": [
+    "baudelib/inbox.py:1019",
+    "baudelib/inbox.py:741",
+    "baudelib/serverrun.py:1690",
+    "baudelib/serverrun.py:1691",
+    "baudelib/serverrun.py:2017",
+    "baudelib/serverstate.py:657"
+   ]
+  },
+  {
+   "path": "$STATE/telemetry/counters/<date>.jsonl",
+   "format": "jsonl",
+   "by": [
+    "login_flow",
+    "quit_restart",
+    "refusals",
+    "resume_after_restart"
+   ],
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "counts",
+    "from",
+    "wire"
+   ],
+   "named_at": [
+    "baudelib/telemetry.py:81"
+   ]
+  },
+  {
+   "path": "$STATE/telemetry/errors.json",
+   "format": "json",
+   "by": [
+    "agent_relays",
+    "bot_tasks",
+    "bots_nest_and_tools",
+    "host_reads",
+    "inbox_chat_asks",
+    "infer_ollama",
+    "interrupt_and_held",
+    "refusals",
+    "themes_files",
+    "update_sandboxed"
+   ],
+   "keys": [
+    "errors"
+   ],
+   "named_at": [
+    "baudelib/telemetry.py:81",
+    "baudelib/telemetry.py:848",
+    "baudelib/telemetry.py:876"
+   ]
+  },
+  {
+   "path": "$STATE/telemetry/events/<date>.jsonl",
+   "format": "jsonl",
+   "by": [
+    "bot_tasks",
+    "core_chat",
+    "inbox_chat_asks",
+    "interrupt_and_held",
+    "mesh_mixed",
+    "question_ask",
+    "resume_after_restart"
+   ],
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "host",
+    "kind",
+    "seconds",
+    "session",
+    "tokens_cache_read",
+    "tokens_cache_write",
+    "tokens_input",
+    "tokens_out",
+    "wire"
+   ],
+   "named_at": [
+    "baudelib/telemetry.py:81"
+   ]
+  },
+  {
+   "path": "$STATE/telemetry/memory/<date>.jsonl",
+   "format": "jsonl",
+   "by": [
+    "access_accounts",
+    "bot_tasks",
+    "host_reads",
+    "infer_ollama",
+    "login_flow",
+    "mesh_mixed",
+    "refusals",
+    "themes_files"
+   ],
+   "keys": [
+    "app",
+    "at",
+    "commit",
+    "held",
+    "objects",
+    "pid",
+    "took",
+    "totals",
+    "wire"
+   ],
+   "named_at": [
+    "baudelib/telemetry.py:81"
+   ]
+  },
+  {
+   "path": "$STATE/telemetry/metrics/<date>.jsonl",
+   "format": "jsonl",
+   "by": [
+    "access_accounts",
+    "bot_tasks",
+    "host_reads",
+    "infer_ollama",
+    "login_flow",
+    "mesh_mixed",
+    "refusals",
+    "themes_files"
+   ],
+   "keys": [
+    "at",
+    "battery",
+    "battery_charging",
+    "commit",
+    "disk_read",
+    "disk_total",
+    "disk_used",
+    "disk_write",
+    "load",
+    "memory_pressure",
+    "memory_stall",
+    "memory_total",
+    "memory_used",
+    "procs",
+    "swap_total",
+    "swap_used",
+    "wire"
+   ],
+   "named_at": [
+    "baudelib/telemetry.py:81"
+   ]
+  },
+  {
+   "path": "$STATE/telemetry/state.json",
+   "format": "json",
+   "by": [
+    "telemetry"
+   ],
+   "keys": [
+    "line_profiling",
+    "machine",
+    "named",
+    "on",
+    "trace_memory"
+   ],
+   "named_at": [
+    "baudelib/telemetry.py:604",
+    "baudelib/telemetry.py:729",
+    "baudelib/telemetry.py:81"
+   ]
+  },
+  {
+   "path": "$STATE/usage_alerts_dismissed.json",
+   "format": "json",
+   "by": [
+    "host_reads"
+   ],
+   "keys": "json list",
+   "named_at": []
+  },
+  {
+   "path": "$STATE/usage_seen.json",
+   "format": "json",
+   "by": [
+    "bot_tasks",
+    "core_chat",
+    "inbox_chat_asks",
+    "interrupt_and_held",
+    "mesh_mixed",
+    "question_ask",
+    "resume_after_restart"
+   ],
+   "keys": [
+    ""
+   ],
+   "named_at": []
+  },
+  {
+   "path": ".claude.json",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/accounts.py:474",
+    "baudelib/accounts.py:491",
+    "baudelib/claudetrust.py:26"
+   ]
+  },
+  {
+   "path": "4194304.sock",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/multiplexlink.py:28"
+   ]
+  },
+  {
+   "path": "Claude",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/desktopchats.py:70"
+   ]
+  },
+  {
+   "path": "capacity",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/telemetry.py:564"
+   ]
+  },
+  {
+   "path": "capture-{n}.png",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:734"
+   ]
+  },
+  {
+   "path": "captures.json",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:738"
+   ]
+  },
+  {
+   "path": "feedback-filed.json",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/server.py:138",
+    "baudelib/serverrun.py:764"
+   ]
+  },
+  {
+   "path": "feedback.md",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:737"
+   ]
+  },
+  {
+   "path": "huggingface",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/models.py:86"
+   ]
+  },
+  {
+   "path": "issue.json",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:765"
+   ]
+  },
+  {
+   "path": "picture",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:1692"
+   ]
+  },
+  {
+   "path": "pictures",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/inbox.py:288",
+    "baudelib/inbox.py:299"
+   ]
+  },
+  {
+   "path": "records-%Y%m%d-%H%M%S.json",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/notes.py:273"
+   ]
+  },
+  {
+   "path": "refs",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/modelfiles.py:371"
+   ]
+  },
+  {
+   "path": "refs / main",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/modelfiles.py:372",
+    "baudelib/modelfiles.py:373"
+   ]
+  },
+  {
+   "path": "settings.json",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/accounts.py:482",
+    "baudelib/accounts.py:522"
+   ]
+  },
+  {
+   "path": "snapshots",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/modelfiles.py:340"
+   ]
+  },
+  {
+   "path": "status",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/telemetry.py:566"
+   ]
+  },
+  {
+   "path": "transcripts / {bot}.jsonl",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:1947"
+   ]
+  },
+  {
+   "path": "transcripts / {s.id}.jsonl",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/server.py:505",
+    "baudelib/serversessions.py:1133",
+    "baudelib/serversessions.py:1238",
+    "baudelib/serversessions.py:732"
+   ]
+  },
+  {
+   "path": "transcripts / {thread}.jsonl",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverrun.py:1948"
+   ]
+  },
+  {
+   "path": "type",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/telemetry.py:561"
+   ]
+  },
+  {
+   "path": "{session_id}.jsonl",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/transcripts.py:366"
+   ]
+  },
+  {
+   "path": "{stem} {n}{ext}",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/serverstate.py:166"
+   ]
+  },
+  {
+   "path": "{when}_{self.sid}.jsonl",
+   "format": "not seen in the recordings",
+   "named_at": [
+    "baudelib/agentproxy.py:257"
+   ]
+  }
+ ]
+}

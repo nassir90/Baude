@@ -100,7 +100,7 @@ pub(crate) fn handle(
             baude_wire::Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
             _ => None,
         },
-        "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),
+        "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(request)),
         "catalogue" => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
             if server.connections[&conn].origin.is_some()
@@ -153,7 +153,10 @@ pub(crate) fn handle(
             Some(match telemetry.keep(told) {
                 Ok(changed) => {
                     server.info_dirty |= changed;
-                    reply(msg, "telemetry_kept", serde_json::json!({}))
+                    crate::state::encode(baude_wire::types::TelemetryKept {
+                        req: Some(told.req.clone().flatten()),
+                        ..Default::default()
+                    })
                 }
                 Err(e) => crate::server::error(msg, crate::state::os_text(&e, None)),
             })
@@ -219,7 +222,7 @@ pub(crate) struct Setup {
     pub restart_owners: std::collections::BTreeSet<&'static str>,
     pub restart_to: Option<String>,
     /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
-    pub update: Value,
+    pub update: Option<baude_wire::types::Update>,
     /// The host's socket (what an agent's MCP relays connect to).
     pub socket: std::path::PathBuf,
     /// This machine's providers that run models, as last looked at (providers.local_providers: the mesh's local).

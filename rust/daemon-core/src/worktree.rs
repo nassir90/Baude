@@ -277,9 +277,15 @@ pub(crate) fn note(path: &str, branch: &str) -> Value {
 
 /// The error a request whose chat's folder is gone is answered with: what to do, said as it is, and why and where.
 pub(crate) fn refused(msg: &Value, gone: &Gone) -> Value {
-    crate::server::reply(
-        msg,
-        "error",
-        json!({"error": gone.said, "plain": true, "gone": {"why": gone.why, "folder": gone.folder}}),
-    )
+    use baude_wire::types as wire;
+    crate::state::encode(wire::Error {
+        req: crate::server::req_of(msg),
+        error: gone.said.clone(),
+        plain: Some(true),
+        gone: Some(wire::GoneFolder {
+            why: Some(gone.why.to_owned()),
+            folder: Some(gone.folder.clone()),
+        }),
+        ..Default::default()
+    })
 }

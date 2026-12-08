@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    server::{Host, Server, reply},
+    server::{Host, Server},
     state::{Session, encode, now, text},
     wording::say,
 };
@@ -788,13 +788,17 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
     let sid = a.session.clone();
     let on = a.on;
     let req = Some(a.req.clone().flatten());
-    let asked = json!({"req": a.req});
-    let fail = move |e: String, missing: Option<Value>| {
-        let mut out = json!({"error": e, "plain": true});
-        if let Some(m) = missing {
-            out["missing"] = m;
+    let fail = {
+        let req = req.clone();
+        move |e: String, missing: Option<Value>| {
+            encode(wire::Error {
+                req: req.clone(),
+                error: e,
+                plain: Some(true),
+                missing: missing.and_then(|m| serde_json::from_value(m).ok()),
+                ..Default::default()
+            })
         }
-        reply(&asked, "error", out)
     };
     let Some(session) = server.sessions.get(&sid) else {
         return Some(fail(format!("no session {sid}"), None));

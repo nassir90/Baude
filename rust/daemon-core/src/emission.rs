@@ -22,7 +22,7 @@ use tokio::{
 
 use crate::{
     multiplex::{Failed, line_call},
-    server::{Host, Server, error, refused, reply},
+    server::{Host, Server, error, refused},
     state::{own_dir, read_json, runtime_dir, text, truthy, uid, write_json_indented, xdg},
     wording::say,
 };
@@ -726,7 +726,13 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
                 tokio::spawn(async move {
                     let got = crate::phones::call(&host, &bot, &msg["call"]).await;
                     let answer = match got {
-                        Ok(result) => reply(&msg, "emission", json!({"result": result})),
+                        Ok(result) => crate::state::encode(baude_wire::types::EmissionReply {
+                            req: crate::server::req_of(&msg),
+                            result: result
+                                .as_object()
+                                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                            ..Default::default()
+                        }),
                         Err(e) => error(&msg, e),
                     };
                     host.lock().unwrap().send(conn, answer);
@@ -750,7 +756,13 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
                 let answer = match got {
-                    Ok(result) => reply(&msg, "emission", json!({"result": result})),
+                    Ok(result) => crate::state::encode(baude_wire::types::EmissionReply {
+                        req: crate::server::req_of(&msg),
+                        result: result
+                            .as_object()
+                            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                        ..Default::default()
+                    }),
                     Err(e) => error(&msg, e),
                 };
                 host.lock().unwrap().send(conn, answer);
@@ -765,7 +777,11 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value>
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
                 let answer = match got {
-                    Ok(fields) => reply(&msg, "browser_opened", fields),
+                    Ok(fields) => crate::state::encode(baude_wire::types::BrowserOpened {
+                        req: crate::server::req_of(&msg),
+                        started: fields["started"].as_bool(),
+                        ..Default::default()
+                    }),
                     Err(e) => error(&msg, e),
                 };
                 host.lock().unwrap().send(conn, answer);
@@ -958,7 +974,7 @@ pub(crate) fn gone(server: &mut Server, conn: u64) {
 pub(crate) fn task_default(msg: &Value) -> Value {
     refused(
         msg,
-        "access_denied",
+        baude_wire::types::ErrorCode::AccessDenied,
         "access denied",
         say("host_errors.task_default_browser", &[]),
     )

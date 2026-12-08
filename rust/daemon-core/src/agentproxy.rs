@@ -17,12 +17,13 @@ use std::{
 };
 
 use base64::Engine;
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::{
     models,
-    server::{Host, Sender, Server, error, reply},
-    state::id as is_id,
+    server::{Host, Sender, Server, error, req_of},
+    state::{encode, id as is_id},
 };
 
 /// Every relay's number, none the same as another's, whichever connection it's on.
@@ -316,7 +317,11 @@ pub(crate) fn start(
             relays: BTreeMap::new(),
         },
     );
-    reply(msg, "agent_started", json!({"run": id}))
+    encode(wire::AgentStarted {
+        req: req_of(msg),
+        run: Some(id),
+        ..Default::default()
+    })
 }
 
 fn tempfile_dir() -> std::io::Result<PathBuf> {
@@ -495,28 +500,27 @@ pub(crate) fn end_all(server: &mut Server) {
 }
 
 /// What a restart waits for of these: each agent run here for a chat on another host (RestartBlocker).
-pub(crate) fn blockers(server: &Server) -> Vec<Value> {
+pub(crate) fn blockers(server: &Server) -> Vec<wire::RestartBlocker> {
     server
         .setup
         .agents
         .runs
         .values()
         .map(|run| {
-            let mut b = json!({"kind": "agent", "name": run.model});
-            if let Some(chat) = &run.chat {
-                b["session"] = json!(chat);
-            }
             let host = run.member.as_deref().map_or("?".to_owned(), |m| {
                 server.mesh.name(server.id(), server.name(), m)
             });
-            if let Some(m) = &run.member {
-                b["host"] = json!(m);
+            wire::RestartBlocker {
+                kind: wire::RestartBlockerKind::Agent,
+                name: run.model.clone(),
+                session: run.chat.clone(),
+                host: run.member.clone(),
+                what: Some(crate::wording::say(
+                    "hosts.restart_agent",
+                    &[("model", json!(run.model)), ("host", json!(host))],
+                )),
+                ..Default::default()
             }
-            b["what"] = json!(crate::wording::say(
-                "hosts.restart_agent",
-                &[("model", json!(run.model)), ("host", json!(host))]
-            ));
-            b
         })
         .collect()
 }

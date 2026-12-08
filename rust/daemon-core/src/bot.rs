@@ -8,8 +8,8 @@ use baude_wire::{
 use serde_json::{Value, json};
 
 use crate::{
-    server::{Server, error, reply},
-    state::{Session, bot_dir, mkdir, now, shorten, tidy, truthy, write_atomic, write_strict},
+    server::{Server, error, req_of},
+    state::{Session, bot_dir, encode, mkdir, now, shorten, tidy, truthy, write_atomic, write_strict},
 };
 
 pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result<Value, String> {
@@ -60,11 +60,11 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
         }
     }
     session.save(&server.dir).map_err(|e| e.to_string())?;
-    Ok(reply(
-        msg,
-        "bot_set",
-        json!({"session":listing(server, session)}),
-    ))
+    Ok(encode(wire::BotSetReply {
+        req: req_of(msg),
+        session: Some(listing(server, session)),
+        ..Default::default()
+    }))
 }
 
 /// A Bot's folder (bot_dir) named after it (bots/<Name>, a number after it if another Bot's has it), as it's named:
@@ -184,11 +184,12 @@ pub(crate) fn picture(server: &Server, session: &Session, msg: &Value) -> io::Re
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    Ok(reply(
-        msg,
-        "bot_picture",
-        json!({"session":session.session_id(),"picture":picture}),
-    ))
+    Ok(encode(wire::BotPictureReply {
+        req: req_of(msg),
+        session: session.session_id().to_owned(),
+        picture: Some(picture),
+        ..Default::default()
+    }))
 }
 
 pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {

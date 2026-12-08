@@ -310,8 +310,8 @@ impl Server {
             made: Some(self.made.map(Into::into)),
             behind: behind_by(self.commit.as_deref()),
             heads: Some(heads),
-            update: Some(retype("update", crate::selfupdate::update_state(self))),
-            restart: Some(retype("restart", self.restart_state())),
+            update: Some(crate::selfupdate::update_state(self)),
+            restart: Some(self.restart_state()),
             providers: retype("providers", crate::hostsetup::providers_here(self)),
             mesh: Some(mesh),
             notes: Some(self.notes.seen.clone()),
@@ -475,10 +475,20 @@ impl Server {
                             .collect();
                         self.send(
                             id,
-                            json!({"op":"sessions","server":info,"sessions":visible}),
+                            encode(wire::Sessions {
+                                sessions: Some(visible),
+                                server: Some(info.clone()),
+                                ..Default::default()
+                            }),
                         );
                     } else if Some(&info) != self.last_info.as_ref() {
-                        self.send(id, json!({"op":"sessions","server":info}));
+                        self.send(
+                            id,
+                            encode(wire::Sessions {
+                                server: Some(info.clone()),
+                                ..Default::default()
+                            }),
+                        );
                     }
                 }
                 self.last_info = Some(info);
@@ -501,7 +511,7 @@ impl Server {
         if self.last_ping.elapsed() >= PING {
             self.last_ping = Instant::now();
             for conn in self.connections.values() {
-                let _ = conn.tx.send(json!({"op":"ping"}));
+                let _ = conn.tx.send(encode(wire::Ping::default()));
             }
         }
         let running = self.sessions.values().any(|s| s.process.is_some());
@@ -522,7 +532,7 @@ impl Server {
         self.info_dirty = false;
     }
 
-    fn restart_state(&self) -> Value {
+    fn restart_state(&self) -> Option<wire::RestartState> {
         // (its owners and the commit an update's onto: selfupdate.rs)
         crate::selfupdate::restart_state(self)
     }
@@ -545,17 +555,32 @@ impl Server {
         !self.restart_holds.is_empty()
     }
 
-    pub(crate) fn restart_blockers(&self) -> Vec<Value> {
+    pub(crate) fn restart_blockers(&self) -> Vec<wire::RestartBlocker> {
         self.blockers()
     }
 
-    fn blockers(&self) -> Vec<Value> {
-        let mut out: Vec<Value> = self.sessions.values().filter_map(|session| {
-            let command = session.running_commands().into_iter().next()?;
-            Some(json!({"kind":"chat","session":session.session_id(),
-                "name":session.meta.bot_name().filter(|n| !n.is_empty()).or_else(||session.meta.title.as_deref().filter(|s| !s.is_empty())).unwrap_or_default(),
-                "what":command["what"]}))
-        }).collect();
+    fn blockers(&self) -> Vec<wire::RestartBlocker> {
+        let mut out: Vec<wire::RestartBlocker> = self
+            .sessions
+            .values()
+            .filter_map(|session| {
+                let command = session.running_commands().into_iter().next()?;
+                let name = session
+                    .meta
+                    .bot_name()
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| session.meta.title.as_deref().filter(|s| !s.is_empty()))
+                    .unwrap_or_default()
+                    .to_owned();
+                Some(wire::RestartBlocker {
+                    kind: wire::RestartBlockerKind::Chat,
+                    session: Some(session.session_id().to_owned()),
+                    name,
+                    what: command["what"].as_str().map(str::to_owned),
+                    ..Default::default()
+                })
+            })
+            .collect();
         out.extend(crate::tasks::blocking(self));
         // (each agent run here for a chat on another host: agentproxy.rs)
         out.extend(crate::agentproxy::blockers(self));
@@ -587,10 +612,14 @@ impl Server {
     }
 
     pub fn quitting(&self, left: usize, total: usize) {
+        let msg = encode(wire::Stopping {
+            left: Some((left as i64).into()),
+            procs: Some((total as i64).into()),
+            restart: Some(self.restart),
+            ..Default::default()
+        });
         for conn in self.connections.values() {
-            let _ = conn
-                .tx
-                .send(json!({"op":"stopping","left":left,"procs":total,"restart":self.restart}));
+            let _ = conn.tx.send(msg.clone());
         }
     }
 }
@@ -674,28 +703,44 @@ fn not_a_request(message: &Value, not: &NotARequest) -> Value {
     serde_json::to_value(refusal).expect("a wire type encodes")
 }
 
+pub(crate) fn req_of(message: &Value) -> Option<Option<baude_wire::Integer>> {
+    serde_json::from_value(message["req"].clone()).ok()
+}
+
 pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
-    reply(message, "error", json!({"error": detail.into()}))
+    encode(wire::Error {
+        req: req_of(message),
+        error: detail.into(),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn refused(
     message: &Value,
-    code: &str,
+    code: ErrorCode,
     description: &str,
     detail: impl Into<String>,
 ) -> Value {
-    reply(
-        message,
-        "error",
-        json!({"error":description,"code":code,"detail":detail.into()}),
-    )
+    encode(wire::Error {
+        req: req_of(message),
+        error: description.into(),
+        code: Some(code),
+        detail: Some(detail.into()),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn deny(message: &Value, capability: &str) -> Value {
     let title = access::label(capability);
-    let mut reply = refused(message, "access_denied", "access denied", title);
-    reply["denied"] = json!(capability);
-    reply
+    let denied = serde_json::from_value(Value::String(capability.to_owned())).ok();
+    encode(wire::Error {
+        req: req_of(message),
+        error: "access denied".into(),
+        code: Some(ErrorCode::AccessDenied),
+        detail: Some(title.into()),
+        denied,
+        ..Default::default()
+    })
 }
 
 enum Dispatch {
@@ -873,8 +918,11 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
                 server.connections.get_mut(&conn).unwrap().head = Some((client.to_owned(), commit.map(str::to_owned)));
             }
-            // (its server: Info, as JSON till info() builds the wire's Info: BaudeInternal#618)
-            Some(reply(&msg, "hello", json!({"server":server.info()})))
+            Some(encode(wire::HelloReply {
+                req,
+                server: Some(server.info()),
+                ..Default::default()
+            }))
         }
         Request::Subscribe(subscribe) => {
             let archived = subscribe.archived == Some(true);
@@ -893,11 +941,12 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock)
             let listing = server.listing(archived);
             server.last_sessions = server.listing(true);
-            Some(reply(
-                &msg,
-                "sessions",
-                json!({"sessions":server.listing_for(conn, &listing),"server":server.info()}),
-            ))
+            Some(encode(wire::Sessions {
+                req,
+                sessions: Some(server.listing_for(conn, &listing)),
+                server: Some(server.info()),
+                ..Default::default()
+            }))
         }
         Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request, &msg)),
         Request::HealthSeen(seen) => {
@@ -905,7 +954,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             if server.health.seen(seen.kind) {
                 server.info_dirty = true;
             }
-            Some(reply(&msg, "accepted", json!({})))
+            Some(encode(wire::Accepted {
+                req,
+                ..Default::default()
+            }))
         }
         Request::Restart(restart) if restart.r#do != wire::RestartDo::Now => {
             if restart.r#do == wire::RestartDo::Free {
@@ -915,26 +967,41 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 server.restart_holds.insert(conn);
             }
             server.info_dirty = true;
-            Some(reply(&msg, "restart_pending", json!({"restart":server.restart_state()})))
+            Some(encode(wire::RestartPending {
+                req,
+                restart: Some(server.restart_state()),
+                ..Default::default()
+            }))
         }
         Request::Quit(_) | Request::Restart(_) => {
             let (if_idle, restart) = match &request {
                 Request::Quit(q) => (q.if_idle == Some(true), q.restart == Some(true)),
                 _ => (false, true),
             };
-            let commands = server.blockers();
-            if if_idle && !commands.is_empty() {
-                let sessions: BTreeSet<_> = commands
+            let blockers = server.blockers();
+            if if_idle && !blockers.is_empty() {
+                let sessions: Vec<String> = blockers
                     .iter()
-                    .filter_map(|cmd| id(&cmd["session"]))
+                    .filter_map(|b| b.session.clone())
+                    .filter(|s| crate::state::is_id(s))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                let commands: Vec<wire::Running> = blockers
+                    .into_iter()
+                    .map(|b| wire::Running {
+                        session: b.session.unwrap_or_default(),
+                        what: b.what,
+                    })
                     .collect();
                 server.send(
                     conn,
-                    reply(
-                        &msg,
-                        "busy",
-                        json!({"sessions":sessions,"commands":commands}),
-                    ),
+                    encode(wire::Busy {
+                        req,
+                        sessions: Some(sessions),
+                        commands: Some(commands),
+                        ..Default::default()
+                    }),
                 );
                 return Dispatch::Continue;
             }
@@ -951,7 +1018,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             };
         }
         Request::UsageAlertDismiss(d) => Some(crate::usagealerts::dismiss(&mut server, d, req.clone())),
-        Request::SearchChats(_) => crate::search::op(host, &server, conn, &msg),
+        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
             let cap = if autofix.on.is_none() {
@@ -1047,7 +1114,13 @@ fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
         let answer = match got {
-            Ok(result) => reply(&msg, "multiplex", json!({"result": result})),
+            Ok(result) => encode(wire::MultiplexReply {
+                req: req_of(&msg),
+                result: result
+                    .as_object()
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
+                ..Default::default()
+            }),
             Err(e) => error(&msg, e),
         };
         host.lock().unwrap().send(conn, answer);

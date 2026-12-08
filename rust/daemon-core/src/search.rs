@@ -3,28 +3,36 @@
 
 use std::{fs, io::BufRead, path::PathBuf};
 
-use serde_json::{Value, json};
+use baude_wire::types as wire;
+use serde_json::Value;
 
 use crate::{
-    server::{Host, Server, error, reply},
-    state::{text, truthy},
+    server::{Host, Server},
+    state::encode,
     wording::say,
 };
 
 const SNIPPET: usize = 160;
 
 /// An ISO time as an epoch (transcripts.ref_epoch), None if it isn't one.
-pub(crate) fn ref_epoch(iso: &Value) -> Option<f64> {
-    let iso = iso.as_str().filter(|s| !s.is_empty())?;
+pub(crate) fn ref_epoch_str(iso: Option<&str>) -> Option<f64> {
+    let iso = iso.filter(|s| !s.is_empty())?;
     let at: jiff::Timestamp = iso.parse().ok()?;
     Some(at.as_microsecond() as f64 / 1e6)
 }
 
+/// An ISO time as an epoch (transcripts.ref_epoch), None if it isn't one.
+pub(crate) fn ref_epoch(iso: &Value) -> Option<f64> {
+    ref_epoch_str(iso.as_str())
+}
+
 /// What a transcript record says: (who, its text, its ISO time); None for one that isn't a message.
-fn said(rec: &Value) -> Option<(String, String, Value)> {
-    let who = rec["type"]
-        .as_str()
-        .filter(|t| matches!(*t, "user" | "assistant"))?;
+fn said(rec: &Value) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Option<String>)> {
+    let who = match rec["type"].as_str()? {
+        "user" => wire::SearchChatsReplyHitsItemWho::User,
+        "assistant" => wire::SearchChatsReplyHitsItemWho::Assistant,
+        _ => return None,
+    };
     let content = &rec["message"]["content"];
     let text = match content {
         Value::String(s) => s.clone(),
@@ -36,10 +44,17 @@ fn said(rec: &Value) -> Option<(String, String, Value)> {
             .join("\n"),
         _ => String::new(),
     };
-    Some((who.to_owned(), text, rec["timestamp"].clone()))
+    Some((who, text, rec["timestamp"].as_str().map(str::to_owned)))
 }
 
-fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f64>) -> Vec<Value> {
+struct Hit {
+    offset: usize,
+    at: Option<String>,
+    who: wire::SearchChatsReplyHitsItemWho,
+    text: String,
+}
+
+fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f64>) -> Vec<Hit> {
     let mut hits = Vec::new();
     let Ok(file) = fs::File::open(path) else {
         return hits;
@@ -67,9 +82,9 @@ fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f6
                 if str::trim(&text).is_empty() {
                     continue;
                 }
-                if since
-                    .is_some_and(|since| since != 0.0 && ref_epoch(&when).unwrap_or(0.0) < since)
-                {
+                if since.is_some_and(|since| {
+                    since != 0.0 && ref_epoch_str(when.as_deref()).unwrap_or(0.0) < since
+                }) {
                     continue;
                 }
                 let Some(m) = pattern.find(&text) else {
@@ -88,7 +103,12 @@ fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f6
                     if start > 0 { "…" } else { "" },
                     if end < chars.len() { "…" } else { "" }
                 );
-                hits.push(json!({"offset": offset, "at": when, "who": who, "text": text}));
+                hits.push(Hit {
+                    offset,
+                    at: when,
+                    who,
+                    text,
+                });
             }
         }
     }
@@ -107,21 +127,31 @@ fn mtime_ns(path: &PathBuf) -> Option<u128> {
         .map(|d| d.as_nanos())
 }
 
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option<Value> {
-    let query = text(&msg["query"]).unwrap_or_default().to_owned();
-    let limit = msg["limit"]
-        .as_i64()
+pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<Value> {
+    let req = asked.req.clone();
+    let fail = |e: String| {
+        encode(wire::Error {
+            req: req.clone(),
+            error: e,
+            ..Default::default()
+        })
+    };
+    let query = asked.query.clone();
+    let limit = asked
+        .limit
+        .as_ref()
+        .and_then(|n| n.as_i64())
         .filter(|n| *n != 0)
         .unwrap_or(20)
         .clamp(1, 200) as usize;
-    let regex = truthy(&msg["regex"]);
+    let regex = asked.regex == Some(true);
     if regex
         && server
             .connections
             .get(&conn)
             .is_some_and(|c| c.origin.is_some())
     {
-        return Some(error(msg, &say("host_errors.search_regex_here", &[])));
+        return Some(fail(say("host_errors.search_regex_here", &[])));
     }
     let source = if regex {
         query.clone()
@@ -133,9 +163,9 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
         .build()
     {
         Ok(pattern) => pattern,
-        Err(e) => return Some(error(msg, &format!("query: {e}"))),
+        Err(e) => return Some(fail(format!("query: {e}"))),
     };
-    let bots = truthy(&msg["bots"]);
+    let bots = asked.bots == Some(true);
     let found: Vec<_> = server
         .sessions
         .values()
@@ -143,8 +173,10 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
             server.allowed(conn, "manage_read", Some(s)) && (s.meta.bot.is_some() || !bots)
         })
         .map(|s| {
-            let bot = s.meta.bot_name().filter(|n| !n.is_empty())
-                .filter(|b| !b.is_empty())
+            let bot = s
+                .meta
+                .bot_name()
+                .filter(|n| !n.is_empty())
                 .map(str::to_owned);
             (
                 s.session_id().to_owned(),
@@ -154,8 +186,12 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
             )
         })
         .collect();
-    let since = msg["since"].as_f64().filter(|s| *s != 0.0);
-    let (host, msg) = (host.clone(), msg.clone());
+    let since = asked
+        .since
+        .as_ref()
+        .and_then(|n| n.as_f64())
+        .filter(|s| *s != 0.0);
+    let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let mut chats: Vec<(String, Option<String>, Option<String>, PathBuf, u128)> = found
             .into_iter()
@@ -166,31 +202,37 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, msg: &Value) -> Option
             })
             .collect();
         chats.sort_by(|a, b| b.4.cmp(&a.4));
-        let mut hits = Vec::new();
+        let mut hits: Vec<wire::SearchChatsReplyHitsItem> = Vec::new();
         for (sid, title, bot, path, mtime) in &chats {
             if since.is_some_and(|since| (*mtime as f64) / 1e9 < since) {
                 break;
             }
             for h in search(path, &pattern, limit, since) {
-                let mut hit = json!({"session": sid, "title": title});
-                if let Some(bot) = bot {
-                    hit["bot"] = json!(bot);
-                }
-                for (k, v) in h.as_object().into_iter().flatten() {
-                    hit[k] = v.clone();
-                }
-                hits.push(hit);
+                hits.push(wire::SearchChatsReplyHitsItem {
+                    session: sid.clone(),
+                    title: Some(title.clone()),
+                    bot: bot.clone(),
+                    offset: (h.offset as i64).into(),
+                    at: Some(h.at),
+                    who: h.who,
+                    text: h.text,
+                });
             }
         }
         hits.sort_by(|a, b| {
-            ref_epoch(&b["at"])
-                .unwrap_or(0.0)
-                .total_cmp(&ref_epoch(&a["at"]).unwrap_or(0.0))
+            let ea = ref_epoch_str(a.at.as_ref().and_then(|o| o.as_deref())).unwrap_or(0.0);
+            let eb = ref_epoch_str(b.at.as_ref().and_then(|o| o.as_deref())).unwrap_or(0.0);
+            eb.total_cmp(&ea)
         });
         hits.truncate(limit);
-        host.lock()
-            .unwrap()
-            .send(conn, reply(&msg, "search_chats", json!({"hits": hits})));
+        host.lock().unwrap().send(
+            conn,
+            encode(wire::SearchChatsReply {
+                req,
+                hits,
+                ..Default::default()
+            }),
+        );
     });
     None
 }

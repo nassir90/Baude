@@ -1,0 +1,1713 @@
+//! Settings' host pages in GPUI: Subscriptions (the ledger, Group By, Sort By, Add Subscription, the Hosts filter,
+//! each card's ⋮), Dependencies (with Deciders), Telemetry (every group, its year grid, the processes' table) and
+//! Access (each capability's email-To fields, Host Groups), drawn from client-core's models as the Python pages are.
+
+use client_core::{
+    access_rules as ar,
+    copy::say,
+    deps_page::{self, DepEnd},
+    host_filter::{self, HostChoice, Picked},
+    subscriptions::{self as subs, Card, CardAction, Heading, HostSubs, Lines, View},
+    telemetry_page::{self as tp, Row},
+};
+use gpui::{
+    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder,
+    px,
+};
+use gpui_component::input::Input;
+use serde_json::{Value, json};
+
+use super::{
+    Shell,
+    area::{AccessHost, DepsHost, Overlay},
+    prefs_kit::{self as kit, Look},
+};
+
+impl Shell {
+    // ---- the Hosts filter
+
+    fn filter_picked(&self, setting: &str) -> Picked {
+        host_filter::picked(&self.area.settings, setting, &self.picked_host_key(), false)
+    }
+
+    fn filter_shown(&self, setting: &str) -> Vec<HostChoice> {
+        host_filter::shown(&self.hosts_here(), &self.filter_picked(setting))
+    }
+
+    /// The Hosts filter's button and, open, its list: a click picks one alone, Shift/Ctrl/⌘ adds or takes out.
+    fn hosts_filter(
+        &mut self,
+        setting: &'static str,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hosts = self.hosts_here();
+        let picked = self.filter_picked(setting);
+        let label = host_filter::label(&hosts, &picked);
+        let id = format!("filter-{setting}");
+        let open = self.area.drop.as_deref() == Some(id.as_str());
+        let open_id: String = id.clone();
+        let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
+                    None
+                } else {
+                    Some(open_id.clone())
+                };
+                cx.notify();
+            }));
+        let list = open.then(|| {
+            let (order, rule) = host_filter::menu_order(&hosts, &picked);
+            let mut rows: Vec<AnyElement> = vec![];
+            for (i, h) in order.iter().enumerate() {
+                if rule == Some(i) {
+                    rows.push(
+                        div()
+                            .h(px(1.))
+                            .my(px(4.))
+                            .bg(look.border)
+                            .into_any_element(),
+                    );
+                }
+                let on = matches!(picked, Picked::Keys(_)) && picked.has(&h.key);
+                let key = h.key.clone();
+                rows.push(
+                    kit::option_row(
+                        SharedString::from(format!("{id}-{}", h.key)),
+                        h.name.clone(),
+                        Some(
+                            kit::icon(kit::icon_path(h.icon()), 16.)
+                                .text_color(look.fg)
+                                .into_any_element(),
+                        ),
+                        on,
+                        look,
+                    )
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        let m = ev.modifiers();
+                        let additive = m.shift || m.control || m.platform;
+                        let keep = host_filter::click(
+                            &this.hosts_here(),
+                            &this.filter_picked(setting),
+                            &key,
+                            additive,
+                        );
+                        this.save_setting(setting, keep);
+                        if !additive {
+                            this.area.drop = None;
+                        }
+                        this.page_shown(window, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+            deferred(
+                anchored()
+                    .snap_to_window_with_margin(px(8.))
+                    .child(kit::drop_list(rows, look, 240.)),
+            )
+            .with_priority(2)
+        });
+        div()
+            .relative()
+            .child(face)
+            .children(list)
+            .into_any_element()
+    }
+
+    // ---- Subscriptions
+
+    pub(super) fn subs_shown(&mut self, cx: &mut Context<Self>) {
+        let shown = self.filter_shown("subscription_hosts");
+        let same: Vec<_> = self
+            .area
+            .subs
+            .iter()
+            .filter_map(|s| s.host.clone())
+            .collect();
+        if same != shown {
+            self.area.subs = shown.iter().cloned().map(HostSubs::new).collect();
+        }
+        let recent = self
+            .area
+            .subs_listed
+            .is_some_and(|at| at.elapsed().as_secs() < 2);
+        self.area.subs_listed = Some(std::time::Instant::now());
+        for host in shown {
+            if !recent {
+                self.subs_list(&host, cx);
+            }
+        }
+        self.read_all_usage(cx);
+    }
+
+    fn subs_list(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
+        let h = host.clone();
+        self.ask_host(
+            &host.remote,
+            subs::list_msg(),
+            cx,
+            move |this, reply, cx| {
+                let unread = match this
+                    .area
+                    .subs
+                    .iter_mut()
+                    .find(|s| s.host.as_ref() == Some(&h))
+                {
+                    Some(section) => section.took(&reply),
+                    None => return,
+                };
+                this.read_usage(&h, unread, cx);
+            },
+        );
+    }
+
+    pub(super) fn read_all_usage(&mut self, cx: &mut Context<Self>) {
+        let hosts: Vec<HostChoice> = self
+            .area
+            .subs
+            .iter()
+            .filter_map(|s| s.host.clone())
+            .collect();
+        for host in hosts {
+            let ids = self
+                .area
+                .subs
+                .iter()
+                .find(|s| s.host.as_ref() == Some(&host))
+                .map(HostSubs::usage_ids)
+                .unwrap_or_default();
+            self.read_usage(&host, ids, cx);
+        }
+    }
+
+    fn read_usage(&mut self, host: &HostChoice, keys: Vec<String>, cx: &mut Context<Self>) {
+        let keys = match self
+            .area
+            .subs
+            .iter_mut()
+            .find(|s| s.host.as_ref() == Some(host))
+        {
+            Some(section) => section.to_read(keys),
+            None => return,
+        };
+        for key in keys {
+            let h = host.clone();
+            let k = key.clone();
+            self.ask_host(
+                &host.remote,
+                subs::usage_msg(&key),
+                cx,
+                move |this, reply, _| {
+                    if let Some(section) = this
+                        .area
+                        .subs
+                        .iter_mut()
+                        .find(|s| s.host.as_ref() == Some(&h))
+                    {
+                        section.read(&k, &reply);
+                    }
+                },
+            );
+        }
+    }
+
+    pub(super) fn subs_page(
+        &mut self,
+        look: Look,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let settings = self.area.settings.clone();
+        let view = subs::view(&settings);
+        let pill = |label: String, on: bool| {
+            div()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(if on {
+                    look.fg.opacity(0.15)
+                } else {
+                    look.fg.opacity(0.07)
+                })
+                .child(label)
+        };
+        let by_host = div()
+            .id("by-host")
+            .cursor_pointer()
+            .child(pill(say("new_session.host", &[]), view == View::Host))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let v = subs::set_view(&this.area.settings, View::Host);
+                this.save_setting("subscription_view", v);
+                cx.notify();
+            }));
+        let by_provider = div()
+            .id("by-provider")
+            .cursor_pointer()
+            .child(pill(
+                say("meta_settings.provider", &[]),
+                view == View::Provider,
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let v = subs::set_view(&this.area.settings, View::Provider);
+                this.save_setting("subscription_view", v);
+                cx.notify();
+            }));
+        let mut sorts = kit::row().gap(px(1.));
+        for (key, _) in subs::SORTS {
+            let (label, on) = subs::sort_label(&settings, key);
+            sorts = sorts.child(
+                div()
+                    .id(SharedString::from(format!("sort-{key}")))
+                    .cursor_pointer()
+                    .child(pill(label, on))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let v = subs::set_sort(&this.area.settings, key);
+                        this.save_setting("subscription_sort", v);
+                        cx.notify();
+                    })),
+            );
+        }
+        let add = kit::suggested(
+            "add-subscription",
+            say("subscriptions.add_subscription", &[]),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let hosts = this.hosts_here();
+            let first = this.filter_shown("subscription_hosts").first().cloned();
+            let at = first
+                .and_then(|f| hosts.iter().position(|h| *h == f))
+                .unwrap_or(0);
+            this.area.overlays.push(Overlay::AddKind { host: at });
+            cx.notify();
+        }));
+        let filter = self.hosts_filter("subscription_hosts", look, cx);
+        let bar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(18.))
+            .child(
+                kit::row()
+                    .gap(px(8.))
+                    .child(kit::dim(say("subscriptions.group_by", &[]), look))
+                    .child(kit::row().gap(px(1.)).child(by_host).child(by_provider)),
+            )
+            .child(
+                kit::row()
+                    .gap(px(8.))
+                    .child(kit::dim(say("subscriptions.sort_by", &[]), look))
+                    .child(sorts),
+            )
+            .child(kit::row().gap(px(8.)).child(add).child(filter));
+        let mut out = vec![bar.into_any_element()];
+        let groups = subs::arrange(&self.area.subs, view, subs::sort(&settings));
+        let shown = self.area.subs.len();
+        let mut body = kit::column().gap(px(24.));
+        for group in groups {
+            let mut col = kit::column().gap(px(8.));
+            if subs::heading_shown(&group.heading, shown) {
+                col = col.child(match &group.heading {
+                    Heading::Exhausted => {
+                        kit::heading(say("subscriptions.exhausted", &[])).into_any_element()
+                    }
+                    Heading::Host(n) | Heading::Error(n) => div()
+                        .text_size(px(18.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(n.clone())
+                        .into_any_element(),
+                    Heading::Provider { title, logo, .. } => kit::row()
+                        .gap(px(8.))
+                        .child(
+                            kit::icon(kit::icon_path(&format!("baude-model-{logo}-symbolic")), 16.)
+                                .text_color(look.fg),
+                        )
+                        .child(kit::heading(title.clone()))
+                        .into_any_element(),
+                    Heading::All => div().into_any_element(),
+                });
+            }
+            let mut rows: Vec<AnyElement> = vec![];
+            if let Some(error) = &group.error {
+                rows.push(
+                    kit::greyed(
+                        kit::action_row(error.clone(), None, vec![], vec![], look),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+            }
+            for (card, tag) in &group.cards {
+                rows.push(self.card_row(card, *tag, look, cx));
+            }
+            col = col.child(kit::boxed(rows, look));
+            body = body.child(col);
+        }
+        out.push(body.into_any_element());
+        out
+    }
+
+    fn card_row(
+        &mut self,
+        card: &Card,
+        tag: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut who = kit::row().gap(px(8.)).items_start().pt(px(4.)).child(
+            kit::icon(
+                kit::icon_path(&format!(
+                    "baude-model-{}-symbolic",
+                    subs::logo_of(&card.provider)
+                )),
+                16.,
+            )
+            .text_color(look.fg),
+        );
+        who = who.child(div().truncate().child(card.name.clone()));
+        if tag {
+            who = who.child(kit::host_tag(card.host.clone(), look));
+        }
+        if card.disabled {
+            who = who.child(kit::dim(say("subscriptions.disabled", &[]), look));
+        }
+        let bars = card.lines.as_ref().map(|lines| {
+            div()
+                .w(px(subs::LEDGER_W as f32))
+                .flex_shrink()
+                .when(card.stale, |d| d.opacity(subs::stale_opacity() as f32))
+                .child(limit_grid(lines, 2, look))
+        });
+        let id = format!("card-{}-{}", card.host_key, card.key);
+        let open = self.area.drop.as_deref() == Some(id.as_str());
+        let open_id: String = id.clone();
+        let more = div()
+            .id(SharedString::from(format!("more-{id}")))
+            .p(px(6.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(look.fg.opacity(0.08)))
+            .child(kit::icon("adwaita/view-more-symbolic.svg", 16.).text_color(look.fg))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
+                    None
+                } else {
+                    Some(open_id.clone())
+                };
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let mut rows: Vec<AnyElement> = vec![];
+            for (si, section) in card.menu().into_iter().enumerate() {
+                if si > 0 {
+                    rows.push(
+                        div()
+                            .h(px(1.))
+                            .my(px(4.))
+                            .bg(look.border)
+                            .into_any_element(),
+                    );
+                }
+                for item in section {
+                    let (c, action) = (card.clone(), item.action);
+                    rows.push(
+                        kit::option_row(
+                            SharedString::from(format!("{id}-{:?}", item.action)),
+                            item.label.clone(),
+                            None,
+                            item.check == Some(true),
+                            look,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.area.drop = None;
+                            this.card_action(&c, action, window, cx);
+                        }))
+                        .into_any_element(),
+                    );
+                }
+            }
+            deferred(
+                anchored()
+                    .snap_to_window_with_margin(px(8.))
+                    .child(kit::drop_list(rows, look, 250.)),
+            )
+            .with_priority(2)
+        });
+        let more = div().relative().child(more).children(menu);
+        kit::row()
+            .w_full()
+            .items_start()
+            .px(px(12.))
+            .py(px(10.))
+            .gap(px(12.))
+            .child(who.flex_1().min_w_0())
+            .children(bars)
+            .child(more)
+            .into_any_element()
+    }
+
+    fn card_action(
+        &mut self,
+        card: &Card,
+        action: CardAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self
+            .area
+            .subs
+            .iter()
+            .filter_map(|s| s.host.clone())
+            .find(|h| h.key == card.host_key)
+        else {
+            return;
+        };
+        match action {
+            CardAction::Disable | CardAction::AutoDisable | CardAction::AutoResume => {
+                let Some(msg) = card.switch(action) else {
+                    return;
+                };
+                let h = host.clone();
+                self.ask_host(&host.remote, msg, cx, move |this, reply, cx| {
+                    if let Some(e) = client_core::host_ask::failed(&reply) {
+                        let e = e.to_owned();
+                        this.toast(e, cx);
+                    }
+                    if let Some(section) = this
+                        .area
+                        .subs
+                        .iter_mut()
+                        .find(|s| s.host.as_ref() == Some(&h))
+                    {
+                        section.took(&reply);
+                    }
+                });
+            }
+            CardAction::Rename => self.account_form(
+                &host,
+                super::area::FormKind::Rename,
+                &card.provider,
+                card.account.clone(),
+                window,
+                cx,
+            ),
+            CardAction::SignInAgain => {
+                let kind = if card.account.as_ref().is_some_and(|a| a["kind"] == "token") {
+                    super::area::FormKind::Token
+                } else {
+                    super::area::FormKind::SignInAgain
+                };
+                self.account_form(
+                    &host,
+                    kind,
+                    &card.provider,
+                    card.account.clone(),
+                    window,
+                    cx,
+                );
+            }
+            CardAction::Remove => {
+                self.area.overlays.push(Overlay::Alert {
+                    id: "remove-account",
+                    heading: say(
+                        "subscriptions.remove_heading",
+                        &[("name", card.name.clone().into())],
+                    ),
+                    body: None,
+                    choices: vec![
+                        super::area::Choice {
+                            id: "cancel",
+                            label: say("common.cancel", &[]),
+                            kind: kit::Response::Plain,
+                        },
+                        super::area::Choice {
+                            id: "remove",
+                            label: say("common.remove", &[]),
+                            kind: kit::Response::Destructive,
+                        },
+                    ],
+                    data: json!({"host": host.key, "remote": host.remote, "id": card.account_id()}),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// A subscriptions section's answer taken (from a dialog's request).
+    pub(super) fn subs_took(&mut self, host_key: &str, reply: &Value) {
+        if let Some(section) = self
+            .area
+            .subs
+            .iter_mut()
+            .find(|s| s.host.as_ref().is_some_and(|h| h.key == host_key))
+        {
+            section.took(reply);
+        }
+    }
+
+    // ---- Dependencies
+
+    pub(super) fn deps_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.filter_shown("deps_hosts");
+        let same: Vec<_> = self.area.deps.iter().map(|d| d.host.clone()).collect();
+        if same != shown {
+            self.area.deps = shown
+                .iter()
+                .cloned()
+                .map(|host| DepsHost { host, reply: None })
+                .collect();
+            self.area.deciders = None;
+            self.area.deps_asked = None;
+        }
+        if self.area.decider_name.is_none() {
+            self.area.decider_name = Some(self.input(&say("common.name", &[]), "", window, cx));
+            self.area.decider_url = Some(self.input(
+                &say("deciders.url", &[]),
+                deps_page::DECIDER_URL,
+                window,
+                cx,
+            ));
+        }
+        if self
+            .area
+            .deps_asked
+            .is_some_and(|at| at.elapsed().as_secs() < deps_page::ASKED_S)
+        {
+            return;
+        }
+        self.area.deps_asked = Some(std::time::Instant::now());
+        for host in shown.iter() {
+            let key = host.key.clone();
+            self.ask_host(
+                &host.remote,
+                deps_page::deps_msg(),
+                cx,
+                move |this, reply, _| {
+                    if let Some(d) = this.area.deps.iter_mut().find(|d| d.host.key == key) {
+                        d.reply = Some(reply);
+                    }
+                },
+            );
+        }
+        if let Some(first) = shown.first() {
+            self.ask_host(
+                &first.remote,
+                deps_page::deciders_msg(),
+                cx,
+                |this, reply, _| this.area.deciders = Some(reply),
+            );
+        }
+    }
+
+    fn decider_ask(&mut self, msg: Value, cx: &mut Context<Self>) {
+        let Some(first) = self.area.deps.first().map(|d| d.host.clone()) else {
+            return;
+        };
+        self.ask_host(&first.remote, msg, cx, |this, reply, cx| {
+            let loaded = this
+                .area
+                .deciders
+                .as_ref()
+                .is_some_and(|d| d["op"] == "deciders");
+            if reply["op"] != "deciders" && loaded {
+                let e = reply["error"].as_str().unwrap_or_default().to_owned();
+                this.toast(e, cx);
+                return;
+            }
+            if let Some(e) = reply["error"]
+                .as_str()
+                .filter(|_| reply["op"] == "deciders")
+            {
+                let e = e.to_owned();
+                this.toast(e, cx);
+            }
+            this.area.deciders = Some(reply);
+        });
+    }
+
+    pub(super) fn deps_page(
+        &mut self,
+        look: Look,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let filter = self.hosts_filter("deps_hosts", look, cx);
+        let mut out = vec![
+            kit::row()
+                .w_full()
+                .justify_end()
+                .child(filter)
+                .into_any_element(),
+        ];
+        let many = self.area.deps.len() > 1;
+        for d in &self.area.deps {
+            if many {
+                out.push(kit::heading(d.host.name.clone()).into_any_element());
+            }
+            let Some(reply) = &d.reply else { continue };
+            if let Some(e) = client_core::host_ask::failed(reply) {
+                out.push(
+                    kit::group(
+                        None,
+                        None,
+                        vec![
+                            kit::greyed(
+                                kit::action_row(e.to_owned(), None, vec![], vec![], look),
+                                true,
+                            )
+                            .into_any_element(),
+                        ],
+                        look,
+                    )
+                    .into_any_element(),
+                );
+            }
+            for (title, deps) in deps_page::grouped(reply, d.host.local()) {
+                let rows = deps
+                    .iter()
+                    .map(|dep| dep_row(dep, None, look, cx))
+                    .collect();
+                out.push(kit::group(Some(title.into()), None, rows, look).into_any_element());
+            }
+        }
+        // Deciders
+        let mut rows: Vec<AnyElement> = vec![];
+        if let Some(reply) = self.area.deciders.clone() {
+            if reply["op"] != "deciders" {
+                rows.push(
+                    kit::greyed(
+                        kit::action_row(
+                            reply["error"].as_str().unwrap_or_default().to_owned(),
+                            None,
+                            vec![],
+                            vec![],
+                            look,
+                        ),
+                        true,
+                    )
+                    .into_any_element(),
+                );
+            }
+            for dec in deps_page::deciders(&reply) {
+                let id = dec["id"].as_str().unwrap_or_default().to_owned();
+                let (t, r) = (id.clone(), id.clone());
+                let test = kit::round_button(SharedString::from(format!("test-{id}")), "⟳")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.decider_ask(deps_page::decider_test(&t), cx)
+                    }));
+                let remove = kit::round_button(SharedString::from(format!("rm-{id}")), "🗑")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.decider_ask(deps_page::decider_remove(&r), cx)
+                    }));
+                rows.push(
+                    kit::action_row(
+                        dec["name"].as_str().unwrap_or(&id).to_owned(),
+                        None,
+                        vec![],
+                        vec![
+                            kit::dim(deps_page::decider_status(&dec), look).into_any_element(),
+                            test.into_any_element(),
+                            remove.into_any_element(),
+                        ],
+                        look,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        if let (Some(name), Some(url)) = (
+            self.area.decider_name.clone(),
+            self.area.decider_url.clone(),
+        ) {
+            rows.push(
+                kit::action_row(
+                    "",
+                    None,
+                    vec![],
+                    vec![div().flex_1().child(Input::new(&name)).into_any_element()],
+                    look,
+                )
+                .into_any_element(),
+            );
+            rows.push(
+                kit::action_row(
+                    "",
+                    None,
+                    vec![],
+                    vec![div().flex_1().child(Input::new(&url)).into_any_element()],
+                    look,
+                )
+                .into_any_element(),
+            );
+            let add = kit::row()
+                .id("decider-add")
+                .w_full()
+                .min_h(px(kit::ROW_MIN_H))
+                .justify_center()
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg))
+                .child(say("deciders.add", &[]))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let n = name.read(cx).value().trim().to_owned();
+                    let u = url.read(cx).value().trim().to_owned();
+                    this.decider_ask(deps_page::decider_add(&n, &u), cx);
+                }));
+            rows.push(add.into_any_element());
+        }
+        let _ = window;
+        out.push(
+            kit::group(Some(say("deciders.title", &[]).into()), None, rows, look)
+                .into_any_element(),
+        );
+        out
+    }
+
+    // ---- Telemetry
+
+    pub(super) fn telemetry_shown(&mut self, cx: &mut Context<Self>) {
+        let host = self.picked_host();
+        if self.area.telemetry_host.as_ref() != Some(&host) {
+            self.area.telemetry = tp::Telemetry::new();
+            self.area.telemetry.host_models = self.network.read(|app| {
+                app.hosts
+                    .remotes
+                    .get(&host.remote)
+                    .and_then(|r| r.info.as_ref())
+                    .and_then(|i| serde_json::to_value(&i.models).ok())
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+            });
+            self.area.telemetry_host = Some(host);
+            for msg in tp::Telemetry::first_reads() {
+                self.telemetry_read(msg, cx);
+            }
+        }
+    }
+
+    pub(super) fn telemetry_tick(&mut self, cx: &mut Context<Self>) {
+        let reads = self.area.telemetry.tick_reads();
+        for msg in reads {
+            self.telemetry_read(msg, cx);
+        }
+    }
+
+    fn telemetry_read(&mut self, msg: Value, cx: &mut Context<Self>) {
+        let Some(host) = self.area.telemetry_host.clone() else {
+            return;
+        };
+        let m = msg.clone();
+        let remote = host.remote.clone();
+        self.ask_host(&host.remote, msg, cx, move |this, reply, cx| {
+            if this.area.telemetry.took(&m, &reply) {
+                this.ask_host(&remote, deps_page::deps_msg(), cx, |this, reply, _| {
+                    this.area.telemetry.took_deps(&reply)
+                });
+            }
+        });
+    }
+
+    pub(super) fn telemetry_page(&mut self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let host = self
+            .area
+            .telemetry_host
+            .clone()
+            .unwrap_or_else(|| self.picked_host());
+        let mut top = vec![
+            kit::action_row(
+                say("new_session.host", &[]),
+                None,
+                vec![],
+                vec![kit::dim(host.name.clone(), look).into_any_element()],
+                look,
+            )
+            .into_any_element(),
+        ];
+        for r in self.area.telemetry.switches() {
+            if let Some(el) = self.tp_row(&r, look, cx) {
+                top.push(el);
+            }
+        }
+        let mut out = vec![kit::group(None, None, top, look).into_any_element()];
+        for (key, title, rows) in self.area.telemetry.shown() {
+            let boxed = rows.len() == 1 && matches!(rows[0], Row::Boxed(_) | Row::Procs(_));
+            let els: Vec<AnyElement> = rows
+                .iter()
+                .filter_map(|r| self.tp_row(r, look, cx))
+                .collect();
+            let _ = key;
+            if boxed {
+                let mut g = kit::column().gap(px(12.));
+                if let Some(t) = title {
+                    g = g.child(kit::heading(t));
+                }
+                out.push(g.children(els).into_any_element());
+            } else {
+                out.push(kit::group(title.map(Into::into), None, els, look).into_any_element());
+            }
+        }
+        out
+    }
+
+    fn tp_row(&mut self, row: &Row, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match row {
+            Row::Plain {
+                title,
+                values,
+                sensitive,
+                mono,
+                logo,
+                tip: _,
+                fit: _,
+                subtitle,
+            } => {
+                let prefix = logo
+                    .iter()
+                    .map(|l| {
+                        kit::icon(kit::icon_path(l), tp::LOGO_PX as f32)
+                            .text_color(look.fg)
+                            .into_any_element()
+                    })
+                    .collect();
+                let suffix = values
+                    .iter()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| kit::dim(v.clone(), look).into_any_element())
+                    .collect();
+                let r = kit::action_row(
+                    title.clone(),
+                    subtitle.clone().map(Into::into),
+                    prefix,
+                    suffix,
+                    look,
+                )
+                .when(*mono, |r| r.font_family("monospace"));
+                kit::greyed(r, !sensitive).into_any_element()
+            }
+            Row::Expander {
+                title,
+                subtitle,
+                logo,
+                suffix,
+                children,
+                expanded,
+                key,
+                ..
+            } => {
+                let id = format!("exp-{key}");
+                let open = self.expanded.contains(&id) != *expanded;
+                let prefix = logo
+                    .iter()
+                    .map(|l| {
+                        kit::icon(kit::icon_path(l), tp::LOGO_PX as f32)
+                            .text_color(look.fg)
+                            .into_any_element()
+                    })
+                    .collect();
+                let mut sfx: Vec<AnyElement> = suffix
+                    .iter()
+                    .map(|s| kit::dim(s.clone(), look).into_any_element())
+                    .collect();
+                sfx.push(
+                    kit::icon("adwaita/pan-down-symbolic.svg", 14.)
+                        .text_color(look.fg)
+                        .when(!open, |i| i.opacity(0.7))
+                        .into_any_element(),
+                );
+                let id2 = id.clone();
+                let head = kit::action_row(
+                    title.clone(),
+                    subtitle.clone().map(Into::into),
+                    prefix,
+                    sfx,
+                    look,
+                )
+                .id(SharedString::from(id.clone()))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.expanded.remove(&id2) {
+                        this.expanded.insert(id2.clone());
+                    }
+                    cx.notify();
+                }));
+                let mut col = kit::column().w_full().child(head);
+                if open {
+                    for c in children {
+                        if let Some(el) = self.tp_row(c, look, cx) {
+                            col = col
+                                .child(div().h(px(1.)).bg(look.border.opacity(0.6)))
+                                .child(div().pl(px(24.)).child(el));
+                        }
+                    }
+                }
+                col.into_any_element()
+            }
+            Row::Switch {
+                title,
+                key,
+                on,
+                sensitive,
+                visible,
+                tip: _,
+            } => {
+                if !visible {
+                    return None;
+                }
+                let (k, now) = (*key, *on);
+                let sw = kit::switch(SharedString::from(format!("tsw-{key}")), now, look).when(
+                    *sensitive,
+                    |s| {
+                        s.on_click(cx.listener(move |this, _, _, cx| {
+                            this.telemetry_read(tp::set_msg(k, !now), cx)
+                        }))
+                    },
+                );
+                kit::greyed(
+                    kit::action_row(
+                        title.clone(),
+                        None,
+                        vec![],
+                        vec![sw.into_any_element()],
+                        look,
+                    ),
+                    !sensitive,
+                )
+                .into_any_element()
+            }
+            Row::Boxed(rows) => {
+                let els = rows
+                    .iter()
+                    .filter_map(|r| self.tp_row(r, look, cx))
+                    .collect();
+                kit::boxed(els, look).into_any_element()
+            }
+            Row::Grid { days } => token_grid(days, look).into_any_element(),
+            Row::Procs(table) => self.proc_table(table, look, cx),
+            Row::Missing(dep) => kit::column()
+                .items_center()
+                .gap(px(10.))
+                .p(px(24.))
+                .child(
+                    kit::icon("adwaita/package-x-generic-symbolic.svg", 32.).text_color(look.dim),
+                )
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(deps_page::title(dep, "telemetry.line_profiling")),
+                )
+                .children(
+                    dep["fix"]
+                        .as_str()
+                        .map(|f| div().font_family("monospace").child(f.to_owned())),
+                )
+                .into_any_element(),
+        })
+    }
+
+    fn proc_table(
+        &mut self,
+        table: &tp::ProcTable,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let head = |key: &'static str, title: String, sort: &str| {
+            kit::row()
+                .id(SharedString::from(format!("proc-sort-{key}")))
+                .gap(px(2.))
+                .cursor_pointer()
+                .text_color(look.dim)
+                .child(title)
+                .when(sort == key, |r| {
+                    r.child(kit::icon("adwaita/pan-down-symbolic.svg", 12.).text_color(look.dim))
+                })
+        };
+        let cpu = head("cpu", say("telemetry.cpu_history", &[]), &table.sort).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.area.telemetry.resort("cpu");
+                cx.notify();
+            }),
+        );
+        let rss = head("rss", say("telemetry.memory_history", &[]), &table.sort).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.area.telemetry.resort("rss");
+                cx.notify();
+            }),
+        );
+        let mut grid = kit::column().gap(px(4.)).px(px(12.)).py(px(8.)).child(
+            kit::row()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(look.dim)
+                        .child(say("telemetry.process", &[])),
+                )
+                .child(div().w(px(tp::SPARK_W as f32 + 70.)).child(cpu))
+                .child(div().w(px(tp::SPARK_W as f32 + 70.)).child(rss)),
+        );
+        for line in &table.lines {
+            grid = grid.child(
+                kit::row()
+                    .gap(px(12.))
+                    .py(px(4.))
+                    .child(
+                        kit::row()
+                            .flex_1()
+                            .gap(px(10.))
+                            .child(kit::icon(kit::icon_path(&line.logo), 16.).text_color(look.fg))
+                            .child(div().truncate().child(line.name.clone())),
+                    )
+                    .child(
+                        kit::row()
+                            .w(px(tp::SPARK_W as f32 + 70.))
+                            .gap(px(6.))
+                            .child(spark(&line.cpu_points, look))
+                            .child(div().flex_1().text_right().child(line.cpu.clone())),
+                    )
+                    .child(
+                        kit::row()
+                            .w(px(tp::SPARK_W as f32 + 70.))
+                            .gap(px(6.))
+                            .child(spark(&line.rss_points, look))
+                            .child(div().flex_1().text_right().child(line.rss.clone())),
+                    ),
+            );
+        }
+        grid = grid
+            .child(div().h(px(1.)).my(px(4.)).bg(look.border))
+            .child(
+                kit::row()
+                    .gap(px(12.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(div().flex_1().child(say("telemetry.total", &[])))
+                    .child(
+                        div()
+                            .w(px(tp::SPARK_W as f32 + 70.))
+                            .text_right()
+                            .child(table.total_cpu.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(tp::SPARK_W as f32 + 70.))
+                            .text_right()
+                            .child(table.total_rss.clone()),
+                    ),
+            );
+        kit::boxed(vec![grid.into_any_element()], look).into_any_element()
+    }
+
+    // ---- Access
+
+    pub(super) fn access_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.filter_shown("access_hosts");
+        let same: Vec<_> = self.area.access.iter().map(|a| a.host.clone()).collect();
+        if same != shown {
+            self.area.access = shown
+                .iter()
+                .cloned()
+                .map(|host| AccessHost {
+                    host,
+                    state: None,
+                    error: None,
+                    keys: Default::default(),
+                })
+                .collect();
+        }
+        if self.area.access_text.is_none() {
+            self.area.access_text = Some(self.input("", "", window, cx));
+        }
+        for host in shown {
+            self.access_ask(&host, ar::access_msg(), cx);
+        }
+    }
+
+    fn access_ask(&mut self, host: &HostChoice, msg: Value, cx: &mut Context<Self>) {
+        let key = host.key.clone();
+        self.ask_host(&host.remote, msg, cx, move |this, reply, cx| {
+            let Some(a) = this.area.access.iter_mut().find(|a| a.host.key == key) else {
+                return;
+            };
+            match ar::state_of(&reply) {
+                Ok(state) => {
+                    a.keys = ar::RULES
+                        .iter()
+                        .map(|r| (r.to_string(), state.keys(r, false)))
+                        .collect();
+                    a.state = Some(state);
+                    a.error = None;
+                }
+                Err(why) if a.state.is_some() => this.toast(ar::failed(&why), cx),
+                Err(why) => a.error = Some(why),
+            }
+        });
+    }
+
+    pub(super) fn access_page(
+        &mut self,
+        look: Look,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let filter = self.hosts_filter("access_hosts", look, cx);
+        let mut out = vec![
+            kit::row()
+                .w_full()
+                .justify_end()
+                .child(filter)
+                .into_any_element(),
+        ];
+        let many = self.area.access.len() > 1;
+        let hosts: Vec<(
+            HostChoice,
+            Option<ar::State>,
+            Option<String>,
+            std::collections::BTreeMap<String, Vec<String>>,
+        )> = self
+            .area
+            .access
+            .iter()
+            .map(|a| {
+                (
+                    a.host.clone(),
+                    a.state.clone(),
+                    a.error.clone(),
+                    a.keys.clone(),
+                )
+            })
+            .collect();
+        for (host, state, error, keys) in hosts {
+            if many {
+                out.push(kit::heading(host.name.clone()).into_any_element());
+            }
+            let mut rows: Vec<AnyElement> = vec![];
+            if let Some(e) = error {
+                rows.push(
+                    kit::greyed(kit::action_row(e, None, vec![], vec![], look), true)
+                        .into_any_element(),
+                );
+            }
+            if let Some(state) = &state {
+                for cap in ar::capabilities() {
+                    if !state.has(cap) {
+                        continue;
+                    }
+                    let mut lines = kit::column().flex_1().gap(px(4.));
+                    for rule in ar::rules_of(cap) {
+                        let pills = keys.get(&rule).cloned().unwrap_or_default();
+                        let field = self.access_field(&host, &rule, &pills, state, false, look, cx);
+                        lines = lines.child(
+                            kit::row()
+                                .gap(px(8.))
+                                .child(div().w(px(48.)).text_color(look.dim).child(ar::side(&rule)))
+                                .child(field),
+                        );
+                    }
+                    rows.push(
+                        kit::row()
+                            .items_start()
+                            .px(px(12.))
+                            .py(px(6.))
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .w(px(150.))
+                                    .pt(px(8.))
+                                    .truncate()
+                                    .child(ar::named(cap)),
+                            )
+                            .child(lines)
+                            .into_any_element(),
+                    );
+                }
+            }
+            out.push(kit::group(None, None, rows, look).into_any_element());
+            if let Some(state) = state {
+                let mut grows: Vec<AnyElement> = vec![];
+                for name in state.groups.keys() {
+                    let (n, h) = (name.clone(), host.clone());
+                    let row = kit::action_row(
+                        name.clone(),
+                        Some(state.group_line(name).into()),
+                        vec![],
+                        vec![
+                            kit::icon("adwaita/go-next-symbolic.svg", 16.)
+                                .text_color(look.fg)
+                                .into_any_element(),
+                        ],
+                        look,
+                    )
+                    .id(SharedString::from(format!("group-{}-{name}", host.key)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_group(&h, Some(&n), window, cx)
+                    }));
+                    grows.push(row.into_any_element());
+                }
+                if state.editable {
+                    let h = host.clone();
+                    grows.push(
+                        kit::row()
+                            .id(SharedString::from(format!("new-group-{}", host.key)))
+                            .w_full()
+                            .min_h(px(kit::ROW_MIN_H))
+                            .justify_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .child(say("access.new_group", &[]))
+                            .child(
+                                kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_group(&h, None, window, cx)
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                out.push(
+                    kit::group(Some(say("access.groups", &[]).into()), None, grows, look)
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
+    /// A rule's email-To field: its pills with ×, Everybody accent, none Nobody; clicked, typing lists who may be added.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn access_field(
+        &mut self,
+        host: &HostChoice,
+        rule: &str,
+        keys: &[String],
+        state: &ar::State,
+        chat: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let typing = self.area.access_typing.as_ref() == Some(&(host.key.clone(), rule.to_owned()));
+        let mut field = div()
+            .id(SharedString::from(format!("field-{}-{rule}", host.key)))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .flex_1()
+            // (theming.py's .access-field: an entry's fill, accent_color's ring while typed in, faded when locked)
+            .min_h(px(28.))
+            .px(px(4.))
+            .py(px(3.))
+            .rounded(px(6.))
+            .bg(look.fg.opacity(0.1))
+            .border_2()
+            .border_color(if typing {
+                look.ring.opacity(0.5)
+            } else {
+                look.border.opacity(0.0)
+            })
+            .when(!state.editable, |f| f.opacity(0.55));
+        for key in keys {
+            let name = ar::pill_name(key, &state.members);
+            let everybody = key == ar::EVERYBODY;
+            // (.access-pill; Everybody and Same as Host .access-all: accent_bg_color's tint under accent_color's
+            // words and icon, which a theme can set apart, as Christmas's red and gold)
+            let all = everybody || key == ar::SAME;
+            let mut pill = kit::row()
+                .gap(px(4.))
+                .pl(px(if all { 7. } else { 3. }))
+                .pr(px(if state.editable { 1. } else { 10. }))
+                .py(px(1.))
+                .min_h(px(22.))
+                .rounded_full()
+                .bg(if all {
+                    look.accent.opacity(0.22)
+                } else {
+                    look.fg.opacity(0.1)
+                })
+                .text_color(if all { look.ring } else { look.fg });
+            pill = if all {
+                pill.child(
+                    kit::icon(
+                        if everybody {
+                            "adwaita/system-users-symbolic.svg"
+                        } else {
+                            "adwaita/network-server-symbolic.svg"
+                        },
+                        16.,
+                    )
+                    .text_color(look.ring),
+                )
+            } else {
+                pill.child(kit::avatar(&name, 18., look))
+            };
+            pill = pill.child(name.clone());
+            if state.editable {
+                let (h, r, k, keys2, chat2) = (
+                    host.clone(),
+                    rule.to_owned(),
+                    key.clone(),
+                    keys.to_vec(),
+                    chat,
+                );
+                pill = pill.child(
+                    div()
+                        .id(SharedString::from(format!("x-{}-{rule}-{key}", host.key)))
+                        .cursor_pointer()
+                        // (a flat round button in the window's ink, 20 px)
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .text_color(look.fg)
+                        .hover(|st| st.bg(look.fg.opacity(0.1)))
+                        .child("×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.access_change(&h, &r, ar::remove(&keys2, &k), chat2, cx);
+                        })),
+                );
+            }
+            field = field.child(pill);
+        }
+        if keys.is_empty() && !typing {
+            field = field.child(kit::dim(say("access.nobody", &[]), look));
+        }
+        if typing && let Some(input) = self.area.access_text.clone() {
+            field = field.child(
+                div()
+                    .min_w(px(80.))
+                    .flex_1()
+                    .child(Input::new(&input).appearance(false)),
+            );
+        }
+        let (h, r) = (host.key.clone(), rule.to_owned());
+        let editable = state.editable;
+        field = field.on_click(cx.listener(move |this, _, _, cx| {
+            if editable {
+                this.area.access_typing = Some((h.clone(), r.clone()));
+                cx.notify();
+            }
+        }));
+        let list = typing.then(|| {
+            let typed = self
+                .area
+                .access_text
+                .as_ref()
+                .map(|i| i.read(cx).value().to_string())
+                .unwrap_or_default();
+            let found = ar::offered(keys, &state.members, chat, &typed);
+            let mut rows: Vec<AnyElement> = vec![];
+            for (key, name) in found {
+                let (h, r, keys2) = (host.clone(), rule.to_owned(), keys.to_vec());
+                let k = key.clone();
+                let prefix = if key == ar::EVERYBODY || key == ar::SAME {
+                    kit::icon(
+                        if key == ar::EVERYBODY {
+                            "adwaita/system-users-symbolic.svg"
+                        } else {
+                            "adwaita/network-server-symbolic.svg"
+                        },
+                        16.,
+                    )
+                    .text_color(look.fg)
+                    .into_any_element()
+                } else {
+                    kit::avatar(&name, 24., look).into_any_element()
+                };
+                rows.push(
+                    kit::option_row(
+                        SharedString::from(format!("offer-{}-{rule}-{key}", host.key)),
+                        name,
+                        Some(prefix),
+                        false,
+                        look,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(input) = this.area.access_text.clone() {
+                            input.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                        this.area.access_typing = None;
+                        this.access_change(&h, &r, ar::add(&keys2, &k), chat, cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+            if rows.is_empty() && state.members.is_empty() {
+                rows.push(
+                    kit::dim(say("access.no_members", &[]), look)
+                        .px(px(8.))
+                        .py(px(4.))
+                        .into_any_element(),
+                );
+            }
+            deferred(
+                anchored()
+                    .snap_to_window_with_margin(px(8.))
+                    .child(kit::drop_list(rows, look, 300.)),
+            )
+            .with_priority(2)
+        });
+        div()
+            .relative()
+            .flex_1()
+            .child(field)
+            .children(list)
+            .into_any_element()
+    }
+
+    /// A field's pills changed: drawn at once, sent (access_set; a chat's own for a chat's dialog).
+    fn access_change(
+        &mut self,
+        host: &HostChoice,
+        rule: &str,
+        keys: Vec<String>,
+        chat: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let value = ar::rule_of(&keys);
+        if chat {
+            if let Some(Overlay::ChatAccess {
+                host: h, session, ..
+            }) = self.area.overlays.last()
+            {
+                let (h, session) = (h.clone(), session.clone());
+                let msg = ar::chat_set_msg(&session, rule, value);
+                self.ask_host(&h, msg, cx, |this, reply, cx| {
+                    this.chat_access_took(reply, cx)
+                });
+            }
+            return;
+        }
+        if let Some(a) = self.area.access.iter_mut().find(|a| a.host.key == host.key) {
+            a.keys.insert(rule.to_owned(), keys);
+        }
+        self.access_ask(host, ar::set_msg(rule, value), cx);
+        cx.notify();
+    }
+
+    pub(super) fn chat_access_took(&mut self, reply: Value, cx: &mut Context<Self>) {
+        match ar::state_of(&reply) {
+            Ok(state) => {
+                if let Some(Overlay::ChatAccess { state: s, .. }) = self.area.overlays.last_mut() {
+                    *s = Some(state);
+                }
+            }
+            Err(why) => self.toast(ar::failed(&why), cx),
+        }
+    }
+
+    fn edit_group(
+        &mut self,
+        host: &HostChoice,
+        name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self
+            .area
+            .access
+            .iter()
+            .find(|a| a.host.key == host.key)
+            .and_then(|a| a.state.clone())
+        else {
+            return;
+        };
+        let picked = name
+            .and_then(|n| state.groups.get(n))
+            .and_then(Value::as_array)
+            .map(|m| {
+                m.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let entry = self.input(
+            &say("access.group_name", &[]),
+            name.unwrap_or_default(),
+            window,
+            cx,
+        );
+        self.area.overlays.push(Overlay::GroupEditor {
+            host: host.clone(),
+            old: name.map(str::to_owned),
+            name: entry,
+            picked,
+        });
+        cx.notify();
+    }
+
+    /// The group editor answered: the groups sent.
+    pub(super) fn group_saved(&mut self, remove: bool, cx: &mut Context<Self>) {
+        let Some(Overlay::GroupEditor {
+            host,
+            old,
+            name,
+            picked,
+        }) = self.area.overlays.pop()
+        else {
+            return;
+        };
+        let Some(state) = self
+            .area
+            .access
+            .iter()
+            .find(|a| a.host.key == host.key)
+            .and_then(|a| a.state.clone())
+        else {
+            return;
+        };
+        let text = name.read(cx).value().trim().to_owned();
+        let save = (!remove).then(|| (text.as_str(), picked.clone()));
+        let groups = ar::edited_groups(&state.groups, old.as_deref(), save);
+        self.access_ask(&host, ar::groups_msg(&groups), cx);
+        cx.notify();
+    }
+}
+
+/// A dependency's row: its name, then Installed / what's said, or its fix (Copy), or its install page.
+pub(super) fn dep_row(
+    dep: &Value,
+    title: Option<String>,
+    look: Look,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let name = title.unwrap_or_else(|| dep["name"].as_str().unwrap_or_default().to_owned());
+    let suffix: Vec<AnyElement> = match deps_page::dep_end(dep) {
+        DepEnd::Said(t) => vec![kit::dim(t, look).into_any_element()],
+        DepEnd::Fix(fix) => {
+            let copied = deps_page::copied(dep);
+            let f2 = fix.clone();
+            vec![
+                div()
+                    .max_w(px(320.))
+                    .truncate()
+                    .font_family("monospace")
+                    .child(fix)
+                    .into_any_element(),
+                kit::round_button(
+                    SharedString::from(format!("copy-{}", dep["dep"].as_str().unwrap_or(&name))),
+                    "⧉",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(f2.clone()));
+                    this.toast(copied.clone(), cx);
+                }))
+                .into_any_element(),
+            ]
+        }
+        DepEnd::Link(link) => vec![
+            div()
+                .id(SharedString::from(format!("link-{name}")))
+                .text_color(look.accent)
+                .cursor_pointer()
+                .child(say("deps.install_page", &[]))
+                .on_click(move |_, _, cx| cx.open_url(&link))
+                .into_any_element(),
+        ],
+        DepEnd::Nothing => vec![],
+    };
+    kit::action_row(name, None, vec![], suffix, look).into_any_element()
+}
+
+/// A card's usage: cells two (or one) to a line, headings, notes; or one line said.
+pub(super) fn limit_grid(lines: &Lines, columns: usize, look: Look) -> AnyElement {
+    match lines {
+        Lines::Said(text) => kit::dim(text.clone(), look).truncate().into_any_element(),
+        Lines::Bars { groups, notes } => {
+            let mut col = kit::column().gap(px(8.)).w_full();
+            for (heading, cells) in groups {
+                if let Some(h) = heading {
+                    col = col.child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(h.clone()),
+                    );
+                }
+                for chunk in cells.chunks(columns) {
+                    let mut line = kit::row().gap(px(20.)).w_full();
+                    for cell in chunk {
+                        let mut top = kit::row().gap(px(6.)).child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(cell.name.clone()),
+                        );
+                        if let Some(r) = &cell.resets {
+                            top = top.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(look.dim)
+                                    .child(r.clone()),
+                            );
+                        }
+                        line = line.child(
+                            kit::column()
+                                .flex_1()
+                                .gap(px(4.))
+                                .child(top)
+                                .child(kit::meter(cell.fraction, cell.percent.clone(), look)),
+                        );
+                    }
+                    if chunk.len() < columns && !chunk.last().is_some_and(|c| c.lone) {
+                        line = line.child(div().flex_1());
+                    }
+                    col = col.child(line);
+                }
+            }
+            for note in notes {
+                col = col.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(look.dim)
+                        .child(note.clone()),
+                );
+            }
+            col.into_any_element()
+        }
+    }
+}
+
+fn token_grid(days: &[tp::Day], look: Look) -> impl IntoElement {
+    let most = days.iter().map(|d| d.tokens).fold(0.0, f64::max);
+    let mut weeks = kit::row().gap(px(3.)).items_start();
+    for week in days.chunks(7) {
+        let mut col = kit::column().gap(px(3.));
+        for d in week {
+            let level = tp::level(d.tokens, most);
+            let colour = if level > 0 {
+                look.accent.opacity(tp::level_alpha(level) as f32)
+            } else {
+                look.fg.opacity(0.08)
+            };
+            col = col.child(div().size(px(11.)).bg(colour));
+        }
+        weeks = weeks.child(col);
+    }
+    kit::row().w_full().justify_center().p(px(12.)).child(weeks)
+}
+
+fn spark(points: &[Option<(f64, f64)>], look: Look) -> impl IntoElement {
+    let w = tp::SPARK_W as f32;
+    let h = tp::SPARK_H as f32;
+    let mut d = div().relative().w(px(w)).h(px(h));
+    for p in points.iter().flatten() {
+        let (x, y) = (1. + (w - 2.) * p.0 as f32, h - 2. - (h - 4.) * p.1 as f32);
+        d = d.child(
+            div()
+                .absolute()
+                .left(px(x - 1.))
+                .top(px(y - 1.))
+                .size(px(2.))
+                .rounded_full()
+                .bg(look.fg.opacity(0.9)),
+        );
+    }
+    d
+}

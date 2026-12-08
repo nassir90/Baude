@@ -152,7 +152,8 @@ fn published_packages_dress_their_surfaces() {
         if !name.ends_with(".baudetheme") {
             continue;
         }
-        let look = Theme::load(&file, 60).unwrap().look();
+        let theme = Theme::load(&file, 60).unwrap();
+        let look = theme.look();
         if name.starts_with("Christmas-") {
             assert_eq!(look.surface("inbox"), Some("foil"));
             assert_eq!(look.shelf.as_ref().unwrap().presents.len(), 8);
@@ -165,6 +166,16 @@ fn published_packages_dress_their_surfaces() {
             assert_eq!(look.card_for("any chat", 0, false), "blob");
             assert_eq!(look.blob.as_ref().unwrap().tints.len(), 3);
             assert!(look.orbs.is_some() && look.backdrop.is_some());
+            // (its own theme.css, as the GPUI frontend reads it: the sidebar's top on white glass)
+            use baude_theme::stylesheet::{Node, Paint, Stylesheet};
+            let sheet = Stylesheet::of_theme(&theme, baude_theme::Mode::Light);
+            let top = sheet.style(&[
+                Node::new("window", &["background", "scene-on"]),
+                Node::new("box", &["baude-sidebar"]),
+                Node::new("box", &["sidebar-top"]),
+            ]);
+            assert_eq!(top.radius, Some([20.; 4]));
+            assert!(matches!(top.background_image.as_deref(), Some([Paint::Linear { .. }, ..])));
         }
     }
 }

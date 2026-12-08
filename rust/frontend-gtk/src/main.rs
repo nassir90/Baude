@@ -5,6 +5,12 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod dialogs;
+#[cfg(feature = "gtk")]
+mod main_menu;
+#[cfg(feature = "gtk")]
+mod settings;
+#[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
 mod style;
@@ -32,6 +38,14 @@ mod tests {
             include_str!("chat.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
+            include_str!("dialogs.rs"),
+            include_str!("main_menu.rs"),
+            include_str!("settings/mod.rs"),
+            include_str!("settings/subscriptions.rs"),
+            include_str!("settings/deps.rs"),
+            include_str!("settings/telemetry.rs"),
+            include_str!("settings/access.rs"),
+            include_str!("settings/hosts_filter.rs"),
         ];
         let mut seen = 0;
         for source in sources {

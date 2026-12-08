@@ -22,6 +22,7 @@ ap.add_argument("--panel", action="store_true")
 ap.add_argument("--dark", action="store_true")
 ap.add_argument("--theme")
 ap.add_argument("--scroll", type=float)
+ap.add_argument("--open")  # (a dialog, page or menu over the window: as the Rust app's --open)
 args = ap.parse_args()
 width, height = map(int, args.size.split("x"))
 sys.path.insert(0, args.root)
@@ -46,6 +47,52 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 ticks = {"n": 0}
 
 
+def open_scene(win, what):
+    """What --open names, over the window (dialogs.open_scene in the Rust app)."""
+    from baudelib import wording
+    what, _, arg = what.partition(":")
+    if what == "settings":
+        dialog = win.open_settings()
+        titles = {"subscriptions": "subscriptions.title", "dependencies": "deps.title", "telemetry": "telemetry.title",
+                  "access": "access.title"}
+        if arg in titles:
+            import widgets as w
+            for page in w.walk(dialog):
+                if isinstance(page, Adw.PreferencesPage) and page.get_title() == wording.say(titles[arg]):
+                    dialog.set_visible_page(page)
+                    break
+    elif what == "changelog":
+        win.activate_action("win.changelog", None)
+    elif what == "mesh":
+        win.activate_action("win.mesh", None)
+    elif what == "feedback":
+        win.open_feedback()
+    elif what == "capture":
+        win.activate_action("win.feedback", None)
+        dialog = win.get_visible_dialog()
+        if dialog is not None:
+            dialog.close()
+        win.capture_bar.set_reveal_child(True)
+    elif what == "menu":
+        import widgets as w
+        for b in w.walk(win):
+            if isinstance(b, Gtk.MenuButton) and b.get_icon_name() == "open-menu-symbolic":
+                b.popup()
+                break
+    elif what in ("bot-settings", "chat-access"):
+        from sessionlist import local_host
+        r = local_host()
+        s = (r.sessions.get(arg) or {}) if r is not None else {}
+        info = {"id": arg, "remote": r, "bot": s.get("bot"), "title": s.get("title")}
+        (win.sidebar.ask_bot if what == "bot-settings" else win.sidebar.ask_access)(info)
+    elif what == "waiting-for":
+        import meshui
+        from sessionlist import local_host
+        meshui.restart_dialog(local_host(), win, lambda now: None)
+    elif what == "quit":
+        win.get_application().quit_everything(win)
+
+
 def shoot():
     ticks["n"] += 1
     if ticks["n"] == 1:
@@ -55,12 +102,22 @@ def shoot():
     if not wins or ticks["n"] < 80:  # (8 s: listed, attached, its transcript read and drawn)
         return True
     win = wins[0]
+    if args.open and ticks["n"] == 80:
+        open_scene(win, args.open)
+        return True
+    if args.open and ticks["n"] < 120:  # (4 s: its host's answers in, drawn)
+        return True
     if args.scroll is not None and ticks["n"] == 80:
         adj = win.chat.scroller.get_vadjustment()
         adj.set_value((adj.get_upper() - adj.get_page_size()) * args.scroll)
         return True
     if args.scroll is not None and ticks["n"] < 95:
         return True
+    if os.environ.get("BAUDE_GRAB_SCREEN"):  # (a menu's popover is a surface of its own: the screen grabbed)
+        from PIL import ImageGrab
+        ImageGrab.grab(bbox=(0, 0, width, height)).save(args.out)
+        win.get_application().quit()
+        return False
     paintable = Gtk.WidgetPaintable.new(win)
     snap = Gtk.Snapshot()
     paintable.snapshot(snap, win.get_width(), win.get_height())

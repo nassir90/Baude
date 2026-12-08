@@ -44,19 +44,6 @@ const REPLY_MAX: usize = 4000;
 const WAIT_MAX_S: f64 = 600.0;
 const DONE_KEEP_S: f64 = 7.0 * 86400.0;
 const DISMISSED_S: f64 = 2.0 * 86400.0;
-const STYLES: &[&str] = &[
-    "primary",
-    "secondary",
-    "blue",
-    "teal",
-    "green",
-    "yellow",
-    "orange",
-    "red",
-    "pink",
-    "purple",
-    "slate",
-];
 
 type Asks = BTreeMap<String, KeptAsk>;
 

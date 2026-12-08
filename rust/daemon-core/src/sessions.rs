@@ -644,14 +644,14 @@ fn session_request(
         | Request::Peek(_)
         | Request::ChatSize(_)
         | Request::BotPicture(_) => true,
-        _ => crate::tasks::takes(op) && crate::tasks::reads(msg),
+        _ => crate::tasks::takes(request) && crate::tasks::reads(request),
     };
     let capability = if read { "manage_read" } else { "manage_write" };
     if !server.allowed(conn, capability, Some(session)) {
         return Ok(Some(deny(msg, capability)));
     }
-    if crate::tasks::takes(op) {
-        return Ok(Some(crate::tasks::session_op(server, conn, msg, session)));
+    if crate::tasks::takes(request) {
+        return Ok(Some(crate::tasks::session_op(server, conn, request, msg, session)));
     }
     let bad = |detail: &str| Ok(Some(error(msg, detail)));
     let mut changed = false;
@@ -1135,17 +1135,6 @@ fn session_request(
         server.dirty = true;
     }
     Ok(Some(result))
-}
-
-fn add_tools(tools: &mut BTreeSet<String>, names: &Value) {
-    tools.extend(
-        names
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
 }
 
 fn reuse(session: &mut Session) {

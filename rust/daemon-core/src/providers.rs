@@ -74,9 +74,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+use baude_wire::types as wire;
 use serde_json::{Map, json};
 
-use crate::{models, wording::say};
+use crate::{
+    models::{self, ModelEntry},
+    wording::say,
+};
+
+/// An OpenAI-compatible endpoint configured in settings.json.
+#[derive(Clone, Debug)]
+pub(crate) struct EndpointConfig {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub key: Option<String>,
+    pub window: Option<i64>,
+}
+
+/// One inference provider found on this machine (Apple, MLX, Ollama, or an endpoint).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FoundProvider {
+    pub id: String,
+    pub name: String,
+    pub url: Option<String>,
+    pub version: Option<String>,
+    pub models: Vec<ModelEntry>,
+    pub error: Option<String>,
+}
 
 pub(crate) const OLLAMA_PORT: u16 = 11434;
 const MAX_AGE: Duration = Duration::from_secs(15);
@@ -98,29 +123,39 @@ fn settings() -> Value {
         .unwrap_or_else(|| json!({}))
 }
 
-/// settings.json's endpoints, those with an id and a url: [{"id", "name", "url", "key", "window"}].
-pub(crate) fn endpoints(st: &Value) -> Vec<Value> {
+/// settings.json's endpoints, those with an id and a url.
+pub(crate) fn endpoints(st: &Value) -> Vec<EndpointConfig> {
     let id_re = re(r"^[a-z0-9][a-z0-9_-]{0,30}$");
     st["endpoints"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|e| {
-            e["id"].as_str().is_some_and(|i| id_re.is_match(i))
-                && e["url"].as_str().is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
-        })
-        .map(|e| {
-            let name = if models::truthy(&e["name"]) { crate::text::str_of(&e["name"]) } else { e["id"].as_str().unwrap().to_owned() };
-            json!({"id": e["id"], "name": name, "url": e["url"].as_str().unwrap().trim_end_matches('/'),
-                   "key": if e["key"].is_string() { e["key"].clone() } else { Value::Null },
-                   "window": if e["window"].as_i64().is_some_and(|w| w > 0) && !e["window"].is_boolean() { e["window"].clone() } else { Value::Null }})
+        .filter_map(|e| {
+            let id = e["id"].as_str().filter(|i| id_re.is_match(i))?;
+            let url = e["url"]
+                .as_str()
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))?;
+            let name = if models::truthy(&e["name"]) {
+                crate::text::str_of(&e["name"])
+            } else {
+                id.to_owned()
+            };
+            Some(EndpointConfig {
+                id: id.to_owned(),
+                name,
+                url: url.trim_end_matches('/').to_owned(),
+                key: e["key"].as_str().map(str::to_owned),
+                window: e["window"]
+                    .as_i64()
+                    .filter(|w| *w > 0 && !e["window"].is_boolean()),
+            })
         })
         .collect()
 }
 
 /// An endpoint's key: "$NAME" or "${NAME}", that environment variable's; else as written; None for none.
-pub(crate) fn key_of(ep: &Value) -> Option<String> {
-    let k = ep["key"].as_str().filter(|k| !k.is_empty())?;
+pub(crate) fn key_of(ep: &EndpointConfig) -> Option<String> {
+    let k = ep.key.as_deref().filter(|k| !k.is_empty())?;
     match re(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$").captures(k) {
         Some(c) => std::env::var(&c[1]).ok(),
         None => Some(k.to_owned()),
@@ -132,7 +167,7 @@ pub(crate) fn endpoint_key(pid: &str) -> Option<String> {
     let eid = pid.strip_prefix("openai/")?;
     endpoints(&settings())
         .iter()
-        .find(|e| e["id"] == eid)
+        .find(|e| e.id == eid)
         .and_then(key_of)
 }
 
@@ -385,8 +420,8 @@ pub(crate) fn ollama_entry(
     name: &str,
     shown: &Value,
     loaded: &Value,
-    size: &Value,
-) -> Option<Value> {
+    size: Option<i64>,
+) -> Option<ModelEntry> {
     let caps: Vec<&str> = shown["capabilities"]
         .as_array()
         .filter(|c| !c.is_empty())
@@ -397,36 +432,46 @@ pub(crate) fn ollama_entry(
     if !caps.contains(&"completion") {
         return None;
     }
-    let mut entry = json!({"value": format!("ollama/{name}"), "resolvedModel": name, "displayName": name,
-        "provider": "ollama", "providerName": "Ollama", "tools": caps.contains(&"tools"),
-        "input": if caps.contains(&"vision") { json!(["text", "image"]) } else { json!(["text"]) },
-        "window": ollama_window(shown, loaded)});
+    let mut entry = ModelEntry {
+        value: format!("ollama/{name}"),
+        resolved_model: Some(name.to_owned()),
+        display_name: Some(name.to_owned()),
+        provider: Some("ollama".into()),
+        provider_name: Some("Ollama".into()),
+        tools: Some(caps.contains(&"tools")),
+        input: Some(if caps.contains(&"vision") {
+            vec!["text".into(), "image".into()]
+        } else {
+            vec!["text".into()]
+        }),
+        window: Some(ollama_window(shown, loaded)),
+        size: size.filter(|s| *s != 0),
+        ..Default::default()
+    };
     if caps.contains(&"thinking") {
-        entry["thinking"] = json!(true);
-        entry.as_object_mut().unwrap().extend(models::effort());
-    }
-    if models::truthy(size) {
-        entry["size"] = size.clone();
+        entry.thinking = Some(true);
+        entry = entry.with_effort();
     }
     Some(entry)
 }
 
-fn ollama(st: &Value, timeout: Duration) -> Value {
+fn ollama(st: &Value, timeout: Duration) -> FoundProvider {
     let url = ollama_url(st);
-    let mut out = json!({"id": "ollama", "name": "Ollama", "url": url, "version": null, "models": [], "error": null});
+    let mut out = FoundProvider {
+        id: "ollama".into(),
+        name: "Ollama".into(),
+        url: Some(url.clone()),
+        ..Default::default()
+    };
     let tags = fetch(&format!("{url}/api/version"), None, timeout, None, None)
         .map(|v| {
-            out["version"] = if v.is_null() {
-                Value::Null
-            } else {
-                v["version"].clone()
-            }
+            out.version = v["version"].as_str().map(str::to_owned);
         })
         .and_then(|()| fetch(&format!("{url}/api/tags"), None, timeout, None, None));
     let tags = match tags {
         Ok(t) => t,
         Err(e) => {
-            out["error"] = json!(unreachable(&url, &e));
+            out.error = Some(unreachable(&url, &e));
             return out;
         }
     };
@@ -445,22 +490,22 @@ fn ollama(st: &Value, timeout: Duration) -> Value {
             name,
             &shown,
             loaded.get(name).unwrap_or(&Value::Null),
-            &m["size"],
+            int(&m["size"]),
         ) else {
             continue;
         };
-        if m["digest"].is_string() {
-            entry["digest"] = m["digest"].clone();
+        if let Some(digest) = m["digest"].as_str() {
+            entry.digest = Some(digest.to_owned());
         }
-        out["models"].as_array_mut().unwrap().push(entry);
+        out.models.push(entry);
     }
     out
 }
 
 // ---- OpenAI-compatible servers
 
-fn endpoint_window(listed: &Value, ep: &Value, props: &Value) -> i64 {
-    if let Some(w) = int(&ep["window"]).filter(|w| *w != 0) {
+fn endpoint_window(listed: &Value, ep: &EndpointConfig, props: &Value) -> i64 {
+    if let Some(w) = ep.window.filter(|w| *w != 0) {
         return w;
     }
     for k in [
@@ -479,10 +524,15 @@ fn endpoint_window(listed: &Value, ep: &Value, props: &Value) -> i64 {
         .unwrap_or(DEFAULT_WINDOW)
 }
 
-pub(crate) fn endpoint(ep: &Value, timeout: Duration) -> Value {
-    let pid = format!("openai/{}", ep["id"].as_str().unwrap_or(""));
-    let url = ep["url"].as_str().unwrap_or("");
-    let mut out = json!({"id": pid, "name": ep["name"], "url": url, "models": [], "error": null});
+pub(crate) fn endpoint(ep: &EndpointConfig, timeout: Duration) -> FoundProvider {
+    let pid = format!("openai/{}", ep.id);
+    let url = ep.url.as_str();
+    let mut out = FoundProvider {
+        id: pid.clone(),
+        name: ep.name.clone(),
+        url: Some(ep.url.clone()),
+        ..Default::default()
+    };
     let listed = match fetch(
         &format!("{url}/models"),
         None,
@@ -498,15 +548,15 @@ pub(crate) fn endpoint(ep: &Value, timeout: Duration) -> Value {
             }
         }
         Err(e) => {
-            out["error"] = json!(unreachable(url, &e));
+            out.error = Some(unreachable(url, &e));
             return out;
         }
     };
     if !listed["data"].is_array() {
-        out["error"] = json!(say("model_providers.not_openai", &[("url", json!(url))]));
+        out.error = Some(say("model_providers.not_openai", &[("url", json!(url))]));
         return out;
     }
-    let props = if url.ends_with("/v1") && !models::truthy(&ep["window"]) {
+    let props = if url.ends_with("/v1") && ep.window.is_none() {
         fetch(
             &format!("{}/props", &url[..url.len() - 3]),
             None,
@@ -529,11 +579,17 @@ pub(crate) fn endpoint(ep: &Value, timeout: Duration) -> Value {
         else {
             continue;
         };
-        out["models"].as_array_mut().unwrap().push(
-            json!({"value": format!("openai/{}/{mid}", ep["id"].as_str().unwrap_or("")),
-            "resolvedModel": mid, "displayName": mid, "provider": pid, "providerName": ep["name"],
-            "tools": true, "input": ["text"], "window": endpoint_window(m, ep, &props)}),
-        );
+        out.models.push(ModelEntry {
+            value: format!("openai/{}/{mid}", ep.id),
+            resolved_model: Some(mid.to_owned()),
+            display_name: Some(mid.to_owned()),
+            provider: Some(pid.clone()),
+            provider_name: Some(ep.name.clone()),
+            tools: Some(true),
+            input: Some(vec!["text".into()]),
+            window: Some(endpoint_window(m, ep, &props)),
+            ..Default::default()
+        });
     }
     out
 }
@@ -541,31 +597,51 @@ pub(crate) fn endpoint(ep: &Value, timeout: Duration) -> Value {
 // ---- found
 
 /// The providers found on disk, at once: Apple's (macOS) and MLX's.
-fn look_here() -> Vec<Value> {
+fn look_here() -> Vec<FoundProvider> {
     let mut out = Vec::new();
     if cfg!(target_os = "macos") {
         let mut apple = models::apple_model();
-        apple["provider"] = json!("apple");
-        apple["providerName"] = json!("Apple");
-        out.push(json!({"id": "apple", "name": "Apple", "models": [apple],
-            "error": if models::apple_exe().is_some() { Value::Null } else { json!(say("model_providers.apple_not_built", &[])) }}));
+        apple.provider = Some("apple".into());
+        apple.provider_name = Some("Apple".into());
+        out.push(FoundProvider {
+            id: "apple".into(),
+            name: "Apple".into(),
+            models: vec![apple],
+            error: models::apple_exe()
+                .is_none()
+                .then(|| say("model_providers.apple_not_built", &[])),
+            ..Default::default()
+        });
     }
     let missing = models::mlx_missing();
-    let mlx: Vec<Value> = models::downloaded_models()
+    let mlx: Vec<ModelEntry> = models::downloaded_models()
         .into_iter()
         .map(|mut m| {
-            m["provider"] = json!("mlx");
-            m["providerName"] = json!("MLX");
+            m.provider = Some("mlx".into());
+            m.provider_name = Some("MLX".into());
             m
         })
         .collect();
-    out.push(json!({"id": "mlx", "name": "MLX", "models": mlx,
-        "error": if missing.is_empty() { Value::Null } else { json!(missing.join("; ")) }, "needs": missing}));
+    out.push(FoundProvider {
+        id: "mlx".into(),
+        name: "MLX".into(),
+        models: mlx,
+        error: (!missing.is_empty()).then(|| missing.join("; ")),
+        ..Default::default()
+    });
     out
 }
 
+fn spawn_bg(name: &str, f: impl FnOnce() + Send + 'static) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn_blocking(f);
+    } else {
+        let _ = std::thread::Builder::new().name(name.into()).spawn(f);
+    }
+}
+
 /// This machine's providers, looked for now, in ORDER, the endpoints last.
-fn look() -> Vec<Value> {
+fn look() -> Vec<FoundProvider> {
     let st = settings();
     let pi = models::pi_installed();
     let mut out = look_here();
@@ -574,15 +650,15 @@ fn look() -> Vec<Value> {
     let mut keys = vec!["ollama".to_owned()];
     {
         let (tx, st) = (tx.clone(), st.clone());
-        std::thread::spawn(move || {
+        spawn_bg("provider-ollama", move || {
             let _ = tx.send(("ollama".to_owned(), ollama(&st, TIMEOUT)));
         });
     }
     for e in &eps {
         let (tx, e) = (tx.clone(), e.clone());
-        let id = e["id"].as_str().unwrap().to_owned();
+        let id = e.id.clone();
         keys.push(id.clone());
-        std::thread::spawn(move || {
+        spawn_bg("provider-endpoint", move || {
             let _ = tx.send((id, endpoint(&e, TIMEOUT)));
         });
     }
@@ -602,8 +678,8 @@ fn look() -> Vec<Value> {
         let Some(mut p) = found.remove(&k) else {
             continue;
         };
-        if p["error"].is_null() && !pi && p["models"].as_array().is_some_and(|m| !m.is_empty()) {
-            p["error"] = json!(NO_PI);
+        if p.error.is_none() && !pi && !p.models.is_empty() {
+            p.error = Some(NO_PI.into());
         }
         out.push(p);
     }
@@ -613,7 +689,7 @@ fn look() -> Vec<Value> {
 #[derive(Default)]
 struct State {
     at: Option<Instant>,
-    providers: Option<Vec<Value>>,
+    providers: Option<Vec<FoundProvider>>,
     looking: bool,
     started: Option<Instant>,
 }
@@ -632,25 +708,26 @@ pub(crate) fn on_change(f: impl Fn() + Send + Sync + 'static) {
     let _ = CHANGED.set(Box::new(f));
 }
 
-fn shape(ps: &Option<Vec<Value>>) -> Vec<Value> {
+#[allow(clippy::type_complexity)]
+fn shape(
+    ps: &Option<Vec<FoundProvider>>,
+) -> Vec<(&str, Option<&str>, Vec<(&str, Option<bool>, Option<&str>)>)> {
     ps.iter()
         .flatten()
         .map(|p| {
-            json!([
-                p["id"],
-                p["error"],
-                p["models"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|m| json!([m["value"], m.get("tools"), m.get("digest")]))
-                    .collect::<Vec<_>>()
-            ])
+            (
+                p.id.as_str(),
+                p.error.as_deref(),
+                p.models
+                    .iter()
+                    .map(|m| (m.value.as_str(), m.tools, m.digest.as_deref()))
+                    .collect(),
+            )
         })
         .collect()
 }
 
-fn publish(now: Vec<Value>) {
+fn publish(now: Vec<FoundProvider>) {
     let changed = {
         let mut st = STATE.lock().unwrap();
         let was = st.providers.replace(now);
@@ -663,7 +740,7 @@ fn publish(now: Vec<Value>) {
 }
 
 /// What's on disk (look_here) published now if nothing has been yet: what can_run and the model lists read under
-/// the server's lock right after the host starts (its start: off the lock). The rest of the look on its thread.
+/// the server's lock right after the host starts (its start: off the lock). The rest of the look on its task.
 pub(crate) fn first_look() {
     if STATE.lock().unwrap().providers.is_none() {
         publish(look_here());
@@ -686,9 +763,9 @@ fn look_thread() {
     LOOKED.notify_all();
 }
 
-/// This machine's providers as last found, looked for again on a thread once they're max_age old (zero: now).
+/// This machine's providers as last found, looked for again off-thread once they're max_age old (zero: now).
 /// wait: for what's found, at most WAIT from when the look began (the whole look, asked to be now).
-pub(crate) fn found(wait: bool, max_age: Duration) -> Vec<Value> {
+pub(crate) fn found(wait: bool, max_age: Duration) -> Vec<FoundProvider> {
     let mut st = STATE.lock().unwrap();
     let stale = st
         .at
@@ -696,10 +773,7 @@ pub(crate) fn found(wait: bool, max_age: Duration) -> Vec<Value> {
     if stale && !st.looking {
         st.looking = true;
         st.started = Some(Instant::now());
-        std::thread::Builder::new()
-            .name("providers".into())
-            .spawn(look_thread)
-            .ok();
+        spawn_bg("providers", look_thread);
     }
     if wait && st.looking {
         let until = st.started.unwrap() + WAIT;
@@ -715,73 +789,106 @@ pub(crate) fn found(wait: bool, max_age: Duration) -> Vec<Value> {
 }
 
 /// The providers that run models now: with models and no error (tools: only those models that call tools).
-pub(crate) fn usable(providers: &[Value], tools: bool) -> Vec<Value> {
+pub(crate) fn usable(providers: &[FoundProvider], tools: bool) -> Vec<FoundProvider> {
     providers
         .iter()
         .filter_map(|p| {
-            let ms: Vec<Value> = p["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|m| !tools || m.get("tools").is_none_or(models::truthy))
+            let ms: Vec<ModelEntry> = p
+                .models
+                .iter()
+                .filter(|m| !tools || m.tools.unwrap_or(true))
                 .cloned()
                 .collect();
-            (!ms.is_empty() && !models::truthy(&p["error"])).then(|| {
-                let mut p = p.clone();
-                p["models"] = json!(ms);
-                p
+            (!ms.is_empty() && p.error.as_deref().is_none_or(str::is_empty)).then(|| {
+                FoundProvider {
+                    models: ms,
+                    ..p.clone()
+                }
             })
         })
         .collect()
 }
 
 /// The models besides Claude's this machine runs now (models.runnable_models), as last found.
-/// Never waits, nor looks under the caller's lock: what the last look found (a look begun on a thread when it's
+/// Never waits, nor looks under the caller's lock: what the last look found (a look begun off-lock when it's
 /// stale; the first one publishes what's on disk at once, and heads are told when it changes).
-pub(crate) fn runnable() -> Vec<Value> {
+pub(crate) fn runnable() -> Vec<ModelEntry> {
     usable(&found(false, MAX_AGE), false)
         .into_iter()
-        .flat_map(|p| p["models"].as_array().cloned().unwrap_or_default())
+        .flat_map(|p| p.models)
         .collect()
 }
 
-/// This machine's providers that run models now, as another host is told of them: [{"id", "kind", "name",
-/// "base_url", "models"}]. Waits for a look (blocking: off the server's lock).
-pub(crate) fn local_providers() -> Vec<Value> {
-    let found_now: Vec<Value> = found(true, MAX_AGE)
+/// This machine's providers that run models now, as another host is told of them. Waits for a look (blocking: off
+/// the server's lock).
+pub(crate) fn local_providers() -> Vec<wire::Provider> {
+    let found_now: Vec<FoundProvider> = found(true, MAX_AGE)
         .into_iter()
         .map(|mut p| {
-            if p["error"] == NO_PI {
-                p["error"] = Value::Null;
+            if p.error.as_deref() == Some(NO_PI) {
+                p.error = None;
             }
             p
         })
         .collect();
-    usable(&found_now, false).into_iter().map(|p| {
-        let id = p["id"].as_str().unwrap_or("").to_owned();
-        let kind = if id.starts_with("openai/") { "openai".to_owned() } else { id.clone() };
-        let base = match kind.as_str() {
-            "ollama" => json!(format!("{}/v1", crate::text::str_of(&p["url"]))),
-            "openai" => p["url"].clone(),
-            "mlx" => json!(crate::mlxserver::base_url()),
-            _ => Value::Null,
-        };
-        let ms: Vec<Value> = p["models"].as_array().into_iter().flatten().map(|m| {
-            let mut out = json!({"value": m["value"], "displayName": m["displayName"],
-                "id": if models::truthy(&m["resolvedModel"]) { &m["resolvedModel"] } else { &m["value"] },
-                "tools": m.get("tools").cloned().unwrap_or(json!(true)),
-                "input": if models::truthy(&m["input"]) { m["input"].clone() } else { json!(["text"]) },
-                "window": if models::truthy(&m["window"]) { m["window"].clone() } else if kind == "mlx" { json!(models::MLX_WINDOW) } else { Value::Null },
-                "thinking": models::truthy(&m["thinking"]) || models::truthy(&m["supportsEffort"])});
-            for k in ["version", "digest"] {
-                if m[k].is_string() {
-                    out[k] = m[k].clone();
-                }
+    usable(&found_now, false)
+        .into_iter()
+        .map(|p| {
+            let id = p.id.clone();
+            let kind = if id.starts_with("openai/") {
+                "openai".to_owned()
+            } else {
+                id.clone()
+            };
+            let base = match kind.as_str() {
+                "ollama" => p.url.as_deref().map(|u| format!("{u}/v1")),
+                "openai" => p.url.clone(),
+                "mlx" => Some(crate::mlxserver::base_url()),
+                _ => None,
+            };
+            let ms: Vec<wire::ProviderModel> = p
+                .models
+                .into_iter()
+                .map(|m| {
+                    let display = m.display_or_value().to_owned();
+                    let mid = m
+                        .resolved_model
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&m.value)
+                        .to_owned();
+                    let window = m
+                        .window
+                        .filter(|w| *w != 0)
+                        .or_else(|| (kind == "mlx").then_some(models::MLX_WINDOW));
+                    let thinking = m.thinking == Some(true) || m.supports_effort == Some(true);
+                    wire::ProviderModel {
+                        value: m.value,
+                        display_name: Some(display),
+                        id: Some(mid),
+                        tools: Some(m.tools.unwrap_or(true)),
+                        input: Some(
+                            m.input
+                                .filter(|i| !i.is_empty())
+                                .unwrap_or_else(|| vec!["text".into()]),
+                        ),
+                        window: window.map(Into::into),
+                        thinking: Some(thinking),
+                        version: m.version,
+                        digest: m.digest,
+                    }
+                })
+                .collect();
+            wire::Provider {
+                id,
+                kind: Some(kind),
+                name: Some(p.name),
+                http: Some(base.as_deref().is_some_and(|s| !s.is_empty())),
+                base_url: Some(base),
+                models: Some(ms),
             }
-            out
-        }).collect();
-        json!({"id": id, "kind": kind, "name": p["name"], "base_url": base, "models": ms})
-    }).collect()
+        })
+        .collect()
 }
 
 /// A deps probe's count (ollama: its models while it answers; mlx: the MLX models downloaded here), None: not ready.
@@ -982,8 +1089,8 @@ pub(crate) fn where_is(pid: &str) -> (Option<String>, String) {
         }
         let name = endpoints(&settings())
             .into_iter()
-            .find(|e| e["id"] == eid)
-            .map_or_else(|| eid.to_owned(), |e| crate::text::str_of(&e["name"]));
+            .find(|e| e.id == eid)
+            .map_or_else(|| eid.to_owned(), |e| e.name);
         return (None, name);
     }
     (None, provider_names(pid).to_owned())
@@ -1036,15 +1143,17 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
             name,
             &shown,
             loaded.get(name).unwrap_or(&Value::Null),
-            &Value::Null,
+            None,
         ) else {
             out.error = Some(say("model_providers.only_embeds", &[("name", json!(name))]));
             return Some(out);
         };
-        out.input = strings(&entry["input"]);
-        out.tools = entry["tools"].as_bool().unwrap_or(true);
-        out.window = entry["window"].as_i64().unwrap_or(OLLAMA_WINDOW);
-        out.thinking = models::truthy(&entry["thinking"]);
+        if let Some(input) = entry.input.filter(|i| !i.is_empty()) {
+            out.input = input;
+        }
+        out.tools = entry.tools.unwrap_or(true);
+        out.window = entry.window.unwrap_or(OLLAMA_WINDOW);
+        out.thinking = entry.thinking == Some(true) || entry.supports_effort == Some(true);
         return Some(out);
     }
     let rest = value.strip_prefix("openai/")?;
@@ -1065,34 +1174,35 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
         api_key: "none".into(),
         error: None,
     };
-    let local = endpoints(&settings()).into_iter().find(|e| e["id"] == eid);
+    let local = endpoints(&settings()).into_iter().find(|e| e.id == eid);
     let mesh = || mesh_endpoints().into_iter().find(|e| e.id == eid);
     if let Some(ep) = local {
         let there = endpoint(&ep, timeout);
-        let listed = there["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|m| m["resolvedModel"] == mid)
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let input = strings(&listed["input"]);
-        if !input.is_empty() {
-            out.input = input;
+        if let Some(listed) = there
+            .models
+            .iter()
+            .find(|m| m.resolved_model.as_deref() == Some(mid))
+        {
+            if let Some(input) = listed.input.clone().filter(|i| !i.is_empty()) {
+                out.input = input;
+            }
+            out.thinking = listed.thinking == Some(true);
+            out.tools = listed.tools.unwrap_or(true);
+            out.window = listed
+                .window
+                .filter(|w| *w != 0)
+                .or_else(|| ep.window.filter(|w| *w != 0))
+                .unwrap_or(DEFAULT_WINDOW);
+        } else {
+            out.window = ep.window.filter(|w| *w != 0).unwrap_or(DEFAULT_WINDOW);
         }
-        out.thinking = listed["thinking"] == json!(true);
-        out.tools = listed["tools"].as_bool().unwrap_or(true);
-        out.window = int(&listed["window"])
-            .filter(|w| *w != 0)
-            .or_else(|| int(&ep["window"]).filter(|w| *w != 0))
-            .unwrap_or(DEFAULT_WINDOW);
-        out.url = crate::text::str_of(&ep["url"]);
+        out.url = ep.url.clone();
         out.base_url = out.url.clone();
         out.api_key = key_of(&ep).unwrap_or_else(|| "none".into());
-        out.error = there["error"]
-            .as_str()
+        out.error = there
+            .error
             .filter(|e| !e.is_empty())
-            .map(|e| format!("{} {e}", crate::text::str_of(&ep["name"])));
+            .map(|e| format!("{} {e}", ep.name));
     } else if let Some(ep) = mesh() {
         // (another host's, in the mesh: what it said of the model, its server asked there)
         let listed = ep.models.iter().find(|m| m.id.as_deref() == Some(mid));
@@ -1119,10 +1229,4 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
     Some(out)
 }
 
-fn strings(v: &Value) -> Vec<String> {
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.as_str().map(str::to_owned))
-        .collect()
-}
+

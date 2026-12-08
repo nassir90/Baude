@@ -694,10 +694,13 @@ pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
     {
         c.refreshing.insert(profile.clone());
         let p = profile.clone();
-        std::thread::Builder::new()
-            .name("codex-models".into())
-            .spawn(move || refresh(&exe, &p))
-            .ok();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn_blocking(move || refresh(&exe, &p));
+        } else {
+            let _ = std::thread::Builder::new()
+                .name("codex-models".into())
+                .spawn(move || refresh(&exe, &p));
+        }
     }
     c.by_profile
         .get(&profile)

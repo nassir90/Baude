@@ -221,11 +221,18 @@ impl Outgoing {
     }
 
     fn view(&self) -> wire::OutLink {
+        let state = match self.state {
+            "linked" => Some(wire::OutLinkState::Linked),
+            "connecting" => Some(wire::OutLinkState::Connecting),
+            "dropped" => Some(wire::OutLinkState::Dropped),
+            "inactive" => Some(wire::OutLinkState::Inactive),
+            _ => None,
+        };
         wire::OutLink {
             r#where: Some(self.where_.clone()),
             id: Some(self.id.clone()),
             name: Some(self.name.clone()),
-            state: crate::state::from_json(self.state),
+            state,
             error: Some(self.error.clone()),
             active: Some(self.active),
         }
@@ -787,11 +794,20 @@ impl Mesh {
             .configured
             .values()
             .filter(|out| out.direct)
-            .map(|out| wire::FoundLink {
-                id: out.id.clone(),
-                name: Some(out.name.clone()),
-                state: crate::state::from_json(out.state),
-                error: Some(out.error.clone()),
+            .map(|out| {
+                let state = match out.state {
+                    "waiting" => Some(wire::FoundLinkState::Waiting),
+                    "connecting" => Some(wire::FoundLinkState::Connecting),
+                    "linked" => Some(wire::FoundLinkState::Linked),
+                    "dropped" => Some(wire::FoundLinkState::Dropped),
+                    _ => None,
+                };
+                wire::FoundLink {
+                    id: out.id.clone(),
+                    name: Some(out.name.clone()),
+                    state,
+                    error: Some(out.error.clone()),
+                }
             })
             .collect();
         let proxy = match &self.proxy {
@@ -941,7 +957,7 @@ impl Mesh {
         let local = server.id().to_owned();
         // (what this host says of itself: its hello, its providers, deciders and heads as the mesh passes them on)
         let mut info = server.hello();
-        info["providers"] = crate::hostsetup::providers_published(server);
+        info["providers"] = json!(crate::hostsetup::providers_published(server));
         info["deciders"] = json!(crate::deciders::published(server));
         info["commit"] = json!(server.commit);
         info["made"] = json!(server.made);

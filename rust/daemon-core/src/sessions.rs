@@ -14,7 +14,7 @@ use baude_wire::{Request, types as wire};
 
 use crate::{
     meta::SessionMeta,
-    state::{encode, from_json},
+    state::encode,
     agent::{self, Agent, Event},
     bot,
     mesh::{clean_sender, relay_sender},
@@ -632,7 +632,16 @@ fn session_request(
                 req,
                 session: Some(crate::bot::listing(server, session)),
                 // (each its agent's own permission request: any JSON its agent sends)
-                asks: Some(session.asks.values().map(from_json).collect()),
+                asks: Some(
+                    session
+                        .asks
+                        .values()
+                        .filter_map(|v| {
+                            v.as_object()
+                                .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                        })
+                        .collect(),
+                ),
                 writes: Some(writes),
                 login: Some(crate::accounts::attached(server, conn, session.session_id())),
                 draft: Some(session.meta.composer.clone().filter(|_| writes)),

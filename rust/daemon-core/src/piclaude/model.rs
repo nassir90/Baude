@@ -3,11 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
-
 use super::pi::{Cost, ModelCompat, PiModel, Provider, ProviderCompat};
 use crate::{
-    models,
+    models::{self, MlxEntry},
     providers::{self, Resolved, Served},
 };
 
@@ -39,19 +37,6 @@ pub(crate) struct Model {
     pub gone: bool,
     /// A served one's server, as last asked.
     pub served: Option<Resolved>,
-}
-
-/// An MLX model as models.json (and settings.json, and those found) have it.
-#[derive(Debug, Deserialize)]
-struct MlxEntry {
-    value: String,
-    repo: String,
-    #[serde(rename = "displayName", default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    input: Option<Vec<String>>,
-    #[serde(default)]
-    thinking: serde_json::Value,
 }
 
 impl Model {
@@ -94,10 +79,7 @@ impl Model {
         if let Some(r) = providers::resolve(asked, providers::TIMEOUT) {
             return Self::served(r);
         }
-        let mut all: Vec<MlxEntry> = models::mlx_list()
-            .into_iter()
-            .filter_map(|v| serde_json::from_value(v).ok())
-            .collect();
+        let mut all = models::mlx_list();
         if let Some(i) = all.iter().position(|e| e.value == asked) {
             return Self::mlx(all.swap_remove(i));
         }

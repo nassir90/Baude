@@ -27,9 +27,13 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         let _ = tx.send(v);
     };
     let local = providers::local_providers();
-    let p = local
-        .iter()
-        .find(|p| p["id"] == msg["provider"] && crate::models::truthy(&p["base_url"]));
+    let p = local.iter().find(|p| {
+        msg["provider"].as_str() == Some(p.id.as_str())
+            && p.base_url
+                .as_ref()
+                .and_then(|u| u.as_deref())
+                .is_some_and(|s| !s.is_empty())
+    });
     let path = match &msg["path"] {
         v if crate::models::truthy(v) => v.clone(),
         _ => json!("/"),
@@ -60,13 +64,8 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
         .filter(|(k, _)| matches!(k.to_lowercase().as_str(), "content-type" | "accept"))
         .map(|(k, v)| (k.clone(), crate::text::str_of(v)))
         .collect();
-    let pid = p["id"].as_str().unwrap_or("");
-    if let Some(key) = p["api_key"]
-        .as_str()
-        .filter(|k| !k.is_empty())
-        .map(str::to_owned)
-        .or_else(|| providers::endpoint_key(pid))
-    {
+    let pid = p.id.as_str();
+    if let Some(key) = providers::endpoint_key(pid) {
         headers.push(("Authorization".into(), format!("Bearer {key}")));
     }
     let body = if method == "POST" {
@@ -77,9 +76,9 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
     } else {
         None
     };
-    let name = crate::text::str_of(&p["name"]);
+    let name = p.name.clone().unwrap_or_default();
     let mut user = None;
-    if p["kind"] == "mlx" && method == "POST" {
+    if p.kind.as_deref() == Some("mlx") && method == "POST" {
         // (its one server, started for a request to it if no chat here has; a look, GET, doesn't start it)
         let want = serde_json::from_slice::<Value>(
             body.as_deref().filter(|b| !b.is_empty()).unwrap_or(b"{}"),
@@ -92,11 +91,11 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
                 Value::Null
             }
         });
-        let has = p["models"]
-            .as_array()
-            .into_iter()
+        let has = p
+            .models
+            .iter()
             .flatten()
-            .any(|m| m.get("id").unwrap_or(&Value::Null) == &want);
+            .any(|m| want.as_str().is_some() && m.id.as_deref() == want.as_str());
         if !has {
             return send(error(
                 msg,
@@ -129,7 +128,7 @@ fn rand_bytes() -> [u8; 6] {
 fn forward(
     tx: &Sender,
     msg: &Value,
-    p: &Value,
+    p: &wire::Provider,
     me: &str,
     name: &str,
     method: &str,
@@ -142,7 +141,11 @@ fn forward(
     };
     let url = format!(
         "{}{path}",
-        p["base_url"].as_str().unwrap_or("").trim_end_matches('/')
+        p.base_url
+            .as_ref()
+            .and_then(|u| u.as_deref())
+            .unwrap_or("")
+            .trim_end_matches('/')
     );
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(INFER_S)))

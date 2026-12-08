@@ -174,7 +174,7 @@ pub(crate) fn handle(
             later(tx, msg, move |msg| {
                 let failed = |e: std::io::Error| crate::state::os_text(&e, None);
                 if msg["op"] == "telemetry_set" {
-                    let state: wire::TelemetryState = from_json(telemetry.set(msg).map_err(failed)?);
+                    let state = telemetry.set(msg).map_err(failed)?;
                     Ok(encode(wire::TelemetrySetReply {
                         req: req_of(msg),
                         state,
@@ -234,7 +234,7 @@ pub(crate) struct Setup {
     /// The host's socket (what an agent's MCP relays connect to).
     pub socket: std::path::PathBuf,
     /// This machine's providers that run models, as last looked at (providers.local_providers: the mesh's local).
-    pub providers: Vec<Value>,
+    pub providers: Vec<wire::Provider>,
 }
 
 /// A connection gone: what it ran here with it.
@@ -290,7 +290,7 @@ fn refresh_providers(host: &Host) {
         let found = crate::providers::local_providers();
         let Some(host) = weak.upgrade() else { return };
         let mut server = host.lock().unwrap();
-        let published = |ps: &[Value]| ps.iter().map(|p| published(p)).collect::<Vec<_>>();
+        let published = |ps: &[wire::Provider]| ps.iter().map(published).collect::<Vec<_>>();
         if published(&found) != published(&server.setup.providers) {
             server.setup.providers = found;
             server.info_dirty = true;
@@ -302,73 +302,77 @@ fn refresh_providers(host: &Host) {
 }
 
 /// A provider as the mesh is told of it (mesh.py's published): what it is and its models, no address or key.
-pub(crate) fn published(p: &Value) -> Value {
-    let cut = |v: &Value, n: usize| -> Value {
-        serde_json::json!(v.as_str().unwrap_or("").chars().take(n).collect::<String>())
-    };
-    let text = |v: &Value| crate::text::str_of(v);
-    let models: Vec<Value> = p["models"]
-        .as_array()
-        .into_iter()
+pub(crate) fn published(p: &wire::Provider) -> wire::Provider {
+    let cut = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
+    let models: Vec<wire::ProviderModel> = p
+        .models
+        .iter()
         .flatten()
         .take(200)
-        .filter(|m| m["value"].is_string())
         .map(|m| {
-            let name = if crate::state::truthy(&m["displayName"]) { text(&m["displayName"]) } else { text(&m["value"]) };
-            let mut out = serde_json::json!({"value": cut(&m["value"], 200), "displayName": name.chars().take(200).collect::<String>()});
-            if m["id"].is_string() {
-                out["id"] = cut(&m["id"], 200);
+            let display = m
+                .display_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&m.value);
+            wire::ProviderModel {
+                value: cut(&m.value, 200),
+                display_name: Some(cut(display, 200)),
+                id: m.id.as_deref().map(|id| cut(id, 200)),
+                tools: m.tools,
+                thinking: m.thinking,
+                window: m.window.clone(),
+                version: m.version.as_deref().map(|v| cut(v, 32)),
+                digest: m.digest.as_deref().map(|d| cut(d, 80)),
+                input: m.input.as_ref().map(|inp| {
+                    inp.iter()
+                        .take(8)
+                        .map(|x| cut(x, 32))
+                        .collect()
+                }),
             }
-            for k in ["tools", "thinking"] {
-                if m[k].is_boolean() {
-                    out[k] = m[k].clone();
-                }
-            }
-            if m["window"].is_i64() || m["window"].is_u64() {
-                out["window"] = m["window"].clone();
-            }
-            if m["version"].is_string() {
-                out["version"] = cut(&m["version"], 32);
-            }
-            if m["digest"].is_string() {
-                out["digest"] = cut(&m["digest"], 80);
-            }
-            if let Some(input) = m["input"].as_array() {
-                out["input"] = input.iter().take(8).filter(|x| x.is_string()).map(|x| cut(x, 32)).collect();
-            }
-            out
         })
         .collect();
-    let kind = if crate::state::truthy(&p["kind"]) {
-        text(&p["kind"])
-    } else {
-        "openai".into()
-    };
-    let name = if crate::state::truthy(&p["name"]) {
-        text(&p["name"])
-    } else {
-        text(&p["id"])
-    };
-    serde_json::json!({"id": p["id"], "kind": kind.chars().take(32).collect::<String>(),
-        "name": name.chars().take(64).collect::<String>(), "http": crate::state::truthy(&p["base_url"]), "models": models})
+    let kind = p
+        .kind
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("openai");
+    let name = p
+        .name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&p.id);
+    let http = p
+        .base_url
+        .as_ref()
+        .and_then(|u| u.as_deref())
+        .is_some_and(|s| !s.is_empty());
+    wire::Provider {
+        id: p.id.clone(),
+        kind: Some(cut(kind, 32)),
+        name: Some(cut(name, 64)),
+        http: Some(http),
+        models: Some(models),
+        base_url: None,
+    }
 }
 
 /// This machine's providers for its info (mesh.providers_here): as published, with their base_url.
-pub(crate) fn providers_here(server: &Server) -> Value {
+pub(crate) fn providers_here(server: &Server) -> Vec<wire::Provider> {
     server
         .setup
         .providers
         .iter()
-        .map(|p| {
-            let mut out = published(p);
-            out["base_url"] = p["base_url"].clone();
-            out
+        .map(|p| wire::Provider {
+            base_url: p.base_url.clone(),
+            ..published(p)
         })
         .collect()
 }
 
 /// This machine's providers as the mesh is told of them.
-pub(crate) fn providers_published(server: &Server) -> Value {
+pub(crate) fn providers_published(server: &Server) -> Vec<wire::Provider> {
     server.setup.providers.iter().map(published).collect()
 }
 
@@ -387,7 +391,7 @@ pub(crate) fn stop(host: &Host) {
 }
 
 /// Info's telemetry and front: its state, and the chats in front on this machine.
-pub(crate) fn info(server: &Server) -> (Value, Value) {
+pub(crate) fn info(server: &Server) -> (wire::TelemetryState, Vec<wire::TelemetryFront>) {
     match &server.setup.telemetry {
         Some(t) => (t.state(), t.front()),
         None => {

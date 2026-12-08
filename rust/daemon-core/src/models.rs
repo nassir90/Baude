@@ -3,30 +3,107 @@
 //! besides Claude's are served: providers.rs.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Instant, SystemTime},
 };
 
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::state::{home, read_json, xdg};
 
-/// (beta) Apple's on-device model, run by apple-claude.
-pub(crate) fn apple_model() -> Value {
-    json!({"value": "apple", "resolvedModel": "apple-foundation-model", "displayName": "Apple Foundation Model"})
+/// An MLX model as pi-claude/models.json, settings.json, and scanned folders describe it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct MlxEntry {
+    pub value: String,
+    pub repo: String,
+    #[serde(rename = "displayName", default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub input: Option<Vec<String>>,
+    #[serde(default)]
+    pub thinking: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
 }
 
-/// A model that thinks, run in pi-claude: its thinking levels.
-pub(crate) fn effort() -> Map<String, Value> {
-    let Value::Object(m) =
-        json!({"supportsEffort": true, "supportedEffortLevels": ["off", "low", "medium", "high"]})
-    else {
-        unreachable!()
-    };
-    m
+/// A model catalog entry as the daemon lists it across Claude, Codex, Antigravity, Apple, MLX, Ollama, and endpoints.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ModelEntry {
+    pub value: String,
+    #[serde(rename = "resolvedModel", default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    #[serde(rename = "displayName", default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(rename = "providerName", default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<bool>,
+    #[serde(rename = "supportsEffort", default, skip_serializing_if = "Option::is_none")]
+    pub supports_effort: Option<bool>,
+    #[serde(rename = "supportedEffortLevels", default, skip_serializing_if = "Option::is_none")]
+    pub supported_effort_levels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl ModelEntry {
+    /// A model that thinks, run in pi-claude: its thinking levels.
+    pub(crate) fn with_effort(mut self) -> Self {
+        self.supports_effort = Some(true);
+        self.supported_effort_levels = Some(vec![
+            "off".into(),
+            "low".into(),
+            "medium".into(),
+            "high".into(),
+        ]);
+        self
+    }
+
+    pub(crate) fn display_or_value(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.value)
+    }
+
+    /// As Info.models lists non-catalog models: just value and displayName.
+    pub(crate) fn listed_pair(&self) -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("value".into(), Value::String(self.value.clone())),
+            (
+                "displayName".into(),
+                Value::String(self.display_or_value().to_owned()),
+            ),
+        ])
+    }
+}
+
+/// (beta) Apple's on-device model, run by apple-claude.
+pub(crate) fn apple_model() -> ModelEntry {
+    ModelEntry {
+        value: "apple".into(),
+        resolved_model: Some("apple-foundation-model".into()),
+        display_name: Some("Apple Foundation Model".into()),
+        ..Default::default()
+    }
 }
 
 pub(crate) const MLX_WINDOW: i64 = 32768;
@@ -62,11 +139,16 @@ pub(crate) fn settings_path() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("baude/settings.json")
 }
 
-fn entry(m: &Value) -> Value {
-    let mut out =
-        json!({"value": m["value"], "resolvedModel": m["repo"], "displayName": m["displayName"]});
-    if truthy(&m["thinking"]) {
-        out.as_object_mut().unwrap().extend(effort());
+fn entry(m: &MlxEntry) -> ModelEntry {
+    let mut out = ModelEntry {
+        value: m.value.clone(),
+        resolved_model: Some(m.repo.clone()),
+        display_name: m.display_name.clone(),
+        input: m.input.clone(),
+        ..Default::default()
+    };
+    if truthy(&m.thinking) {
+        out = out.with_effort();
     }
     out
 }
@@ -83,12 +165,13 @@ pub(crate) fn truthy(v: &Value) -> bool {
 }
 
 /// pi-claude/models.json's MLX models.
-fn mlx_own() -> Vec<Value> {
+fn mlx_own() -> Vec<MlxEntry> {
     read_json(&repo().join("pi-claude/models.json"))
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| m.is_object() && truthy(&m["value"]) && truthy(&m["repo"]))
+        .filter_map(|v| serde_json::from_value::<MlxEntry>(v).ok())
+        .filter(|m| !m.value.is_empty() && !m.repo.is_empty())
         .collect()
 }
 
@@ -99,54 +182,40 @@ fn settings() -> Value {
 }
 
 /// The MLX models settings.json adds (mlx_models), named as models.json's are.
-pub(crate) fn mlx_added() -> Vec<Value> {
-    let own: BTreeSet<String> = mlx_own()
-        .iter()
-        .filter_map(|m| m["value"].as_str().map(str::to_owned))
-        .collect();
+pub(crate) fn mlx_added() -> Vec<MlxEntry> {
+    let own: BTreeSet<String> = mlx_own().into_iter().map(|m| m.value).collect();
     let st = settings();
     st["mlx_models"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| {
-            m["value"].as_str().is_some_and(|v| !own.contains(v))
-                && m["repo"].is_string()
-                && m["displayName"].is_string()
-        })
-        .map(|m| {
-            let name = m["displayName"].as_str().unwrap();
+        .filter_map(|v| {
+            let mut m = serde_json::from_value::<MlxEntry>(v.clone()).ok()?;
+            let name = m.display_name.as_deref()?;
+            if m.value.is_empty() || own.contains(&m.value) || m.repo.is_empty() {
+                return None;
+            }
             let short = name.strip_suffix(" (MLX)").unwrap_or(name);
-            let mut m = m.clone();
-            m["displayName"] = json!(if short.is_empty() { name } else { short });
-            m
+            m.display_name = Some(if short.is_empty() { name } else { short }.to_owned());
+            if m.input.is_none() {
+                m.input = Some(vec!["text".into()]);
+            }
+            Some(m)
         })
         .collect()
 }
 
 /// Every MLX model pi-claude knows, as models.json has them: its own, settings.json's, then those found.
-pub(crate) fn mlx_list() -> Vec<Value> {
+pub(crate) fn mlx_list() -> Vec<MlxEntry> {
     let mut named = mlx_own();
-    for m in mlx_added() {
-        let mut with = json!({"input": ["text"]});
-        with.as_object_mut()
-            .unwrap()
-            .extend(m.as_object().unwrap().clone());
-        named.push(with);
-    }
-    let repos: BTreeSet<String> = named
-        .iter()
-        .filter_map(|m| m["repo"].as_str().map(str::to_owned))
-        .collect();
-    let values: BTreeSet<String> = named
-        .iter()
-        .filter_map(|m| m["value"].as_str().map(str::to_owned))
-        .collect();
+    named.extend(mlx_added());
+    let repos: BTreeSet<String> = named.iter().map(|m| m.repo.clone()).collect();
+    let values: BTreeSet<String> = named.iter().map(|m| m.value.clone()).collect();
     named.extend(mlx_found(&repos, values));
     named
 }
 
-pub(crate) fn mlx_models() -> Vec<Value> {
+pub(crate) fn mlx_models() -> Vec<ModelEntry> {
     mlx_list().iter().map(entry).collect()
 }
 
@@ -386,7 +455,7 @@ fn slug(s: &str) -> String {
 }
 
 /// The MLX models downloaded here that models.json and settings.json don't name, as models.json would have them.
-fn mlx_found(named: &BTreeSet<String>, mut taken: BTreeSet<String>) -> Vec<Value> {
+fn mlx_found(named: &BTreeSet<String>, mut taken: BTreeSet<String>) -> Vec<MlxEntry> {
     let mut all = downloaded();
     all.sort_by_key(|m| m.place != "Hugging Face");
     let mut out = Vec::new();
@@ -402,8 +471,18 @@ fn mlx_found(named: &BTreeSet<String>, mut taken: BTreeSet<String>) -> Vec<Value
             continue;
         }
         taken.insert(value.clone());
-        out.push(json!({"value": value, "repo": m.repo, "displayName": m.name,
-                        "input": if m.vision { json!(["text", "image"]) } else { json!(["text"]) }, "found": m.place}));
+        out.push(MlxEntry {
+            value,
+            repo: m.repo,
+            display_name: Some(m.name),
+            input: Some(if m.vision {
+                vec!["text".into(), "image".into()]
+            } else {
+                vec!["text".into()]
+            }),
+            thinking: Value::Null,
+            found: Some(m.place.to_owned()),
+        });
     }
     out
 }
@@ -498,10 +577,10 @@ pub(crate) fn mlx_missing() -> Vec<String> {
 }
 
 /// mlx_models whose weights are here.
-pub(crate) fn downloaded_models() -> Vec<Value> {
+pub(crate) fn downloaded_models() -> Vec<ModelEntry> {
     mlx_models()
         .into_iter()
-        .filter(|m| m["resolvedModel"].as_str().is_some_and(is_downloaded))
+        .filter(|m| m.resolved_model.as_deref().is_some_and(is_downloaded))
         .collect()
 }
 
@@ -515,7 +594,7 @@ pub(crate) fn proxied(model: Option<&str>) -> Option<(String, String)> {
 /// The program a model runs on (sessions::program), an MLX model in this machine's folder pi's too.
 pub(crate) fn model_program(model: Option<&str>) -> &'static str {
     match crate::sessions::program(model) {
-        "claude" if model.is_some_and(|v| mlx_models().iter().any(|m| m["value"] == v)) => "pi",
+        "claude" if model.is_some_and(|v| mlx_models().iter().any(|m| m.value == v)) => "pi",
         program => program,
     }
 }

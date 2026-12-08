@@ -13,14 +13,16 @@ use std::{
     time::Duration,
 };
 
+use baude_wire::{Integer, types as wire};
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
     gitread::{self, git as quiet_git},
-    hostops::{Answer, Failure},
+    hostops::Failure,
     server::Host,
-    state::{expand, real, text, truthy},
+    state::{expand, real, truthy},
     wording,
 };
 
@@ -109,19 +111,20 @@ fn git_text(cwd: &str, args: &[&str]) -> Option<String> {
 }
 
 /// path (absolute, ~ its home's) made real; a ValueError if it isn't absolute.
-fn real_of(path: &Value) -> Result<String, Failure> {
-    match text(path).map(expand).filter(|p| p.is_absolute()) {
+fn real_of(path: Option<&str>) -> Result<String, Failure> {
+    match path.map(expand).filter(|p| p.is_absolute()) {
         Some(p) => Ok(real(&p).to_string_lossy().into_owned()),
         None => Err(Failure::value(say("host_errors.not_absolute"))),
     }
 }
 
 /// path made real, if it's in one of the server's sessions' folders (or, checkout, its own code's).
-fn inside(host: &Host, path: &Value, checkout: bool) -> Result<String, Failure> {
+fn inside(host: &Host, path: Option<&str>, checkout: bool) -> Result<String, Failure> {
     let real_path = real_of(path)?;
     let server = host.lock().unwrap();
     let within = server.sessions.values().any(|s| {
-        Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty())
+        Some(s.meta.cwd.as_str())
+            .filter(|c| !c.is_empty())
             .is_some_and(|cwd| Path::new(&real_path).starts_with(real(Path::new(cwd))))
     });
     if within || checkout && real_path == real(&server.checkout).to_string_lossy() {
@@ -130,10 +133,10 @@ fn inside(host: &Host, path: &Value, checkout: bool) -> Result<String, Failure> 
     Err(Failure::value(say("host_errors.not_in_session_folder")))
 }
 
-/// list_dir {path}: any folder's entries, folders first then by name (.git left out), each {name, dir, size?, ignored}.
-pub(crate) fn list_dir(_host: &Host, msg: &Value) -> Answer {
-    let path = msg["path"].clone();
-    let real_path = real_of(&path)?;
+/// list_dir {path}: any folder's entries, folders first then by name (.git left out).
+pub(crate) fn list_dir(asked: &wire::ListDir) -> Result<wire::Dir, Failure> {
+    let path = asked.path.clone();
+    let real_path = real_of(path.as_deref())?;
     let mut entries: Vec<(String, PathBuf)> = match fs::read_dir(&real_path) {
         Ok(it) => it
             .filter_map(Result::ok)
@@ -142,12 +145,8 @@ pub(crate) fn list_dir(_host: &Host, msg: &Value) -> Answer {
             .collect(),
         Err(e) => {
             let said = e.to_string();
-            let said = said
-                .split(" (os error ")
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            return Ok(json!({"path": path, "entries": [], "error": said}));
+            let said = said.split(" (os error ").next().unwrap_or_default().to_owned();
+            return Ok(wire::Dir { path, entries: Some(Vec::new()), error: Some(said), ..Default::default() });
         }
     };
     entries.sort_by_cached_key(|(name, p)| (!p.is_dir(), str::to_lowercase(name)));
@@ -158,57 +157,50 @@ pub(crate) fn list_dir(_host: &Host, msg: &Value) -> Answer {
         Some(names.join("\0").as_bytes()),
         Some(Duration::from_secs(10)),
     )
-    .map(|o| {
-        String::from_utf8_lossy(&o.stdout)
-            .split('\0')
-            .filter(|n| !n.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
+    .map(|o| String::from_utf8_lossy(&o.stdout).split('\0').filter(|n| !n.is_empty()).map(str::to_owned).collect())
     .unwrap_or_default();
     let mut out = Vec::new();
     for (name, p) in &entries {
         let dir = p.is_dir();
-        let mut item = json!({"name": name, "dir": dir, "ignored": ignored.contains(name)});
-        if !dir {
+        let size = if dir {
+            None
+        } else {
             match fs::metadata(p) {
-                Ok(m) => item["size"] = json!(m.len()),
+                Ok(m) => Some(Integer::from(m.len() as i64)),
                 Err(_) => continue,
             }
-        }
-        out.push(item);
+        };
+        out.push(wire::DirEntry { name: Some(name.clone()), dir: Some(dir), size, ignored: Some(ignored.contains(name)) });
     }
-    Ok(json!({"path": path, "entries": out, "more": entries.len() == DIR_LIMIT}))
+    Ok(wire::Dir { path, entries: Some(out), more: Some(entries.len() == DIR_LIMIT), ..Default::default() })
 }
 
-fn commits(text: &str) -> Vec<Value> {
+fn commits(text: &str) -> Vec<wire::Commit> {
     crate::text::splitlines(text)
         .into_iter()
         .filter_map(|line| {
             let p: Vec<&str> = line.split('\x1f').collect();
-            (p.len() == 7).then(|| {
-                json!({"sha": p[0], "parents": crate::text::words(p[1]), "author": p[2], "email": p[3],
-                    "at": crate::text::parse_int(p[4]).unwrap_or(0),
-                    "refs": p[5].split(',').map(str::trim).filter(|r| !r.is_empty()).collect::<Vec<_>>(),
-                    "subject": p[6]})
+            (p.len() == 7).then(|| wire::Commit {
+                sha: Some(p[0].to_owned()),
+                parents: Some(crate::text::words(p[1]).into_iter().map(str::to_owned).collect()),
+                author: Some(p[2].to_owned()),
+                email: Some(p[3].to_owned()),
+                at: Some(crate::text::parse_int(p[4]).unwrap_or(0).into()),
+                refs: Some(p[5].split(',').map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned).collect()),
+                subject: Some(p[6].to_owned()),
+                ..Default::default()
             })
         })
         .collect()
 }
 
 fn ahead(cwd: &str, a: &str, b: &str) -> Option<(i64, i64)> {
-    let out = git_text(
-        cwd,
-        &["rev-list", "--left-right", "--count", &format!("{a}...{b}")],
-    )?;
+    let out = git_text(cwd, &["rev-list", "--left-right", "--count", &format!("{a}...{b}")])?;
     let parts = crate::text::words(&out);
     if parts.len() != 2 {
         return None;
     }
-    Some((
-        crate::text::parse_int(parts[0])?,
-        crate::text::parse_int(parts[1])?,
-    ))
+    Some((crate::text::parse_int(parts[0])?, crate::text::parse_int(parts[1])?))
 }
 
 fn repo_re() -> &'static Regex {
@@ -225,367 +217,340 @@ fn signed_in(fresh: bool) -> bool {
     gitread::gh_state(fresh).0 == "signed_in"
 }
 
-fn pulls(host: &Host, msg: &Value) -> Answer {
-    let cwd = inside(host, &msg["cwd"], false)?;
-    let mut repo = text(&msg["repo"])
-        .filter(|r| repo_re().is_match(r))
-        .map(str::to_owned);
+/// A git answer saying what was asked.
+fn said(what: &str) -> Said {
+    Said { what: Some(what.to_owned()), ..Default::default() }
+}
+
+type Said = wire::GitReply;
+
+fn pulls(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
+    let cwd = inside(host, g.cwd.as_deref(), false)?;
+    let mut repo = g.repo.as_deref().filter(|r| repo_re().is_match(r)).map(str::to_owned);
     if repo.is_none() {
         repo = git_text(&cwd, &["rev-parse", "--show-toplevel"])
             .filter(|t| !t.is_empty())
             .and_then(|top| gitread::github_repo(str::trim(&top)));
     }
     let Some(repo) = repo else {
-        return Ok(json!({"what": "pulls", "repo": null, "prs": null, "gh": false}));
+        return Ok(Said { repo: Some(None), prs: Some(None), gh: Some(false), ..said("pulls") });
     };
-    let fresh = truthy(&msg["fresh"]);
-    let prs = gitread::pulls_read(&repo, fresh);
-    let mut reply = json!({"what": "pulls", "repo": repo, "prs": prs,
-        "gh": gitread::gh_path().is_some() && !gitread::pulls_signed_out()});
-    let head = text(&msg["head"]).filter(|h| !h.starts_with('-') && !h.is_empty());
-    if head.is_some() || truthy(&msg["people"]) {
+    let fresh = g.fresh == Some(true);
+    let mut reply = Said {
+        prs: Some(gitread::pulls_read(&repo, fresh)),
+        gh: Some(gitread::gh_path().is_some() && !gitread::pulls_signed_out()),
+        repo: Some(Some(repo.clone())),
+        ..said("pulls")
+    };
+    let head = g.head.as_deref().filter(|h| !h.starts_with('-') && !h.is_empty());
+    let people = g.people == Some(true);
+    if head.is_some() || people {
         let signed = signed_in(fresh);
-        reply["signed_in"] = json!(signed);
+        reply.signed_in = Some(signed);
         if signed && let Some(head) = head {
-            let found = gitread::gh_json(&[
-                "pr",
-                "list",
-                "--repo",
-                &repo,
-                "--head",
-                head,
-                "--state",
-                "all",
-                "--limit",
-                "1",
-                "--json",
+            let found: Option<Vec<gitread::GhPull>> = gitread::gh_json(&[
+                "pr", "list", "--repo", &repo, "--head", head, "--state", "all", "--limit", "1", "--json",
                 "number,title,state,url",
             ]);
-            if let Some(p) = found
-                .as_ref()
-                .and_then(Value::as_array)
-                .and_then(|l| l.first())
-                .filter(|p| p.is_object())
-                && let Some(number) = p["number"]
-                    .as_i64()
-                    .or_else(|| p["number"].as_str().and_then(crate::text::parse_int))
+            if let Some(p) = found.and_then(|l| l.into_iter().next())
+                && let Some(number) = p.number
             {
-                reply["pr"] = json!({"number": number, "title": or_empty(&p["title"]),
-                    "state": or_empty(&p["state"]).to_lowercase(), "url": or_empty(&p["url"]), "head": null});
+                reply.pr = Some(Some(wire::PullInfo {
+                    number: Some(number.into()),
+                    title: Some(p.title.unwrap_or_default()),
+                    state: Some(p.state.unwrap_or_default().to_lowercase()),
+                    url: Some(p.url.unwrap_or_default()),
+                    head: Some(None),
+                }));
             }
         }
-        if signed && truthy(&msg["people"]) {
-            reply["avatars"] = gitread::avatar_list(&repo);
+        if signed && people {
+            reply.avatars = Some(gitread::avatar_list(&repo));
         }
     }
     Ok(reply)
 }
 
-fn page(host: &Host, msg: &Value, cwd: &str) -> Answer {
+fn page(host: &Host, g: &wire::Git, cwd: &str) -> Result<Said, Failure> {
     let transcript = {
         let server = host.lock().unwrap();
-        text(&msg["session"])
-            .and_then(|sid| server.sessions.get(sid))
-            .and_then(|s| s.transcript(&server.dir))
+        g.session.as_deref().and_then(|sid| server.sessions.get(sid)).and_then(|s| s.transcript(&server.dir))
     };
-    let then = text(&msg["then"]).filter(|t| hex_re().is_match(t));
-    let asked = msg["limit"].as_i64().unwrap_or(PAGE_STEP);
+    let then = g.then.as_deref().filter(|t| hex_re().is_match(t));
+    let asked = g.limit.as_ref().and_then(Integer::as_i64).unwrap_or(PAGE_STEP);
     let limit = ((asked.clamp(1, PAGE_LIMIT) + PAGE_STEP - 1) / PAGE_STEP * PAGE_STEP) as usize;
-    let follow = msg.get("follow").is_none_or(truthy);
-    let res = gitread::gather(
+    let follow = g.follow != Some(false);
+    let Some(res) = gitread::gather(
         cwd,
         transcript.as_deref(),
-        gitread::valid_revs(&msg["revs"]).unwrap_or_default(),
+        gitread::valid_revs(g.revs.as_ref()).unwrap_or_default(),
         follow,
-        truthy(&msg["every"]),
+        g.every == Some(true),
         then,
-        truthy(&msg["fetch"]),
+        g.fetch == Some(true),
         limit,
-    );
-    if res["top"].is_null() {
-        return Ok(json!({"what": "page", "folder": cwd, "error": say("host_errors.not_a_repo")}));
-    }
-    let repo = res["repo"].as_str().map(str::to_owned);
-    let events: Vec<Value> = res["chat"]["events"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let mine = res["mine"].clone();
-    let mut heads: Vec<Value> = if mine.is_null() {
-        vec![]
-    } else {
-        vec![mine.clone()]
+    ) else {
+        return Ok(Said { folder: Some(cwd.to_owned()), error: Some(say("host_errors.not_a_repo")), ..said("page") });
     };
-    for ev in &events {
-        if matches!(ev["kind"].as_str(), Some("commit" | "push"))
-            && truthy(&ev["branch"])
-            && !heads.contains(&ev["branch"])
+    let events = &res.chat.events;
+    let mut heads: Vec<String> = res.mine.iter().cloned().collect();
+    for ev in events {
+        if matches!(ev.kind, "commit" | "push")
+            && let Some(branch) = ev.branch.as_ref().filter(|b| !b.is_empty())
+            && !heads.contains(branch)
         {
-            heads.push(ev["branch"].clone());
+            heads.push(branch.clone());
         }
     }
     let mut opened: Vec<i64> = Vec::new();
-    for ev in &events {
-        if ev["kind"] != "pr" {
-            continue;
-        }
-        if let Some(m) = gitread::chat_pr_url().captures(ev["url"].as_str().unwrap_or_default())
-            && repo
-                .as_ref()
-                .is_some_and(|r| m[1].to_lowercase() == r.to_lowercase())
+    for ev in events.iter().filter(|e| e.kind == "pr") {
+        if let Some(m) = gitread::chat_pr_url().captures(ev.url.as_deref().unwrap_or_default())
+            && res.repo.as_ref().is_some_and(|r| m[1].to_lowercase() == r.to_lowercase())
             && let Some(n) = crate::text::parse_int(&m[2])
             && !opened.contains(&n)
         {
             opened.push(n);
         }
     }
-    let prs = repo.as_deref().and_then(gitread::pulls_states);
-    let branches: Vec<Value> = res["branches"]
-        .as_array()
+    let prs = res.repo.as_deref().and_then(gitread::pulls_states);
+    let branches = res
+        .branches
         .into_iter()
-        .flatten()
-        .map(|b| {
-            let mut b = b.clone();
-            b["remote"] = json!(truthy(&b["remote"]));
-            b["touched"] = json!(truthy(&b["touched"]));
-            b
+        .map(|b| wire::Branch { remote: Some(b.remote == Some(true)), touched: Some(b.touched == Some(true)), ..b })
+        .collect();
+    let made = events
+        .iter()
+        .filter(|e| e.kind == "commit")
+        .map(|e| wire::GitMade {
+            sha: e.sha.clone(),
+            subject: Some(e.subject.clone()),
+            tool_use_id: e.tool_use_id.clone(),
+            branch: Some(e.branch.clone()),
         })
         .collect();
-    let commits = res["commits"].as_array().cloned().unwrap_or_default();
-    let made: Vec<Value> = events
-        .iter()
-        .filter(|e| e["kind"] == "commit")
-        .map(|e| json!({"sha": e["sha"], "subject": e["subject"], "tool_use_id": e["tool_use_id"], "branch": e["branch"]}))
-        .collect();
-    let links: Vec<Value> = transcript
+    let links = transcript
         .as_deref()
         .map(gitread::chat_pr_links)
         .unwrap_or_default()
         .into_iter()
-        .map(|(r, n)| json!({"repo": r, "number": n}))
+        .map(|(r, n)| wire::PullLink { repo: Some(r), number: Some(n.into()) })
         .collect();
-    let set = |v: &Value| -> Value { if v.is_null() { json!([]) } else { v.clone() } };
-    let revs: Vec<Value> = res["revs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| !r.as_str().unwrap_or_default().starts_with("--"))
-        .cloned()
-        .collect();
-    Ok(
-        json!({"what": "page", "top": res["top"], "folder": cwd, "branches": branches, "picked": res["picked"],
-        "rev": res["rev"], "mine": mine, "branch": res["branch"], "parent": res["parent"], "commits": commits,
-        "own": set(&res["own"]), "theirs": set(&res["theirs"]), "revs": revs, "repo": res["repo"],
-        "every": res["every"], "fetched": res["fetched"], "found": res["found"], "more": commits.len() >= limit,
-        "made": made, "heads": heads, "opened": opened, "links": links, "prs": prs}),
-    )
+    let more = res.commits.len() >= limit;
+    Ok(Said {
+        top: Some(res.top),
+        folder: Some(cwd.to_owned()),
+        branches: Some(branches),
+        picked: Some(res.picked),
+        rev: Some(res.rev),
+        mine: Some(res.mine),
+        branch: res.branch,
+        parent: Some(res.parent),
+        commits: Some(res.commits),
+        own: Some(res.own.unwrap_or_default().into_iter().collect()),
+        theirs: Some(res.theirs.unwrap_or_default().into_iter().collect()),
+        revs: Some(res.revs.into_iter().filter(|r| !r.starts_with("--")).collect()),
+        repo: Some(res.repo),
+        every: Some(res.every),
+        fetched: Some(res.fetched),
+        found: Some(res.found),
+        more: Some(more),
+        made: Some(made),
+        heads: Some(heads),
+        opened: Some(opened.into_iter().map(Integer::from).collect()),
+        links: Some(links),
+        prs: Some(prs),
+        ..said("page")
+    })
 }
 
-fn card_github(top: &str, sha: &str) -> Answer {
-    let mut reply = json!({"what": "card", "sha": sha});
+fn card_github(top: &str, sha: &str) -> Result<Said, Failure> {
+    /// GitHub's commit, and the pull requests it's in (their fields read here).
+    #[derive(Deserialize)]
+    struct OnGithub {
+        author: Option<Login>,
+    }
+    #[derive(Deserialize)]
+    struct Login {
+        login: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct Pull {
+        number: Option<i64>,
+        title: Option<String>,
+        state: Option<String>,
+        merged_at: Option<String>,
+        html_url: Option<String>,
+    }
+    let mut reply = Said { sha: Some(sha.to_owned()), ..said("card") };
     let Some(repo) = gitread::github_repo(top) else {
         return Ok(reply);
     };
     if !hex_re().is_match(sha) || !signed_in(false) {
         return Ok(reply);
     }
-    let on_github = gitread::gh_json(&["api", &format!("repos/{repo}/commits/{sha}")]);
-    if let Some(login) = on_github
-        .as_ref()
-        .filter(|v| v.is_object())
-        .map(|v| &v["author"]["login"])
-        .filter(|l| truthy(l))
-    {
-        reply["login"] = login.clone();
+    let on_github: Option<OnGithub> = gitread::gh_json(&["api", &format!("repos/{repo}/commits/{sha}")]);
+    if let Some(login) = on_github.and_then(|c| c.author).and_then(|a| a.login).filter(|l| !l.is_empty()) {
+        reply.login = Some(Some(login));
     }
-    let found = gitread::gh_json(&["api", &format!("repos/{repo}/commits/{sha}/pulls")]);
-    reply["prs"] = match found.as_ref().and_then(Value::as_array) {
-        Some(list) => json!(list
-            .iter()
-            .take(CARD_PRS)
-            .filter(|p| p.is_object())
-            .map(|p| {
-                let state = if truthy(&p["merged_at"]) { json!("merged") } else { p.get("state").cloned().unwrap_or(json!("")) };
-                let url = if truthy(&p["html_url"]) { p["html_url"].clone() } else { json!("") };
-                json!({"number": p.get("number").cloned().unwrap_or(Value::Null),
-                    "title": p.get("title").cloned().unwrap_or(json!("")), "state": state, "url": url, "head": null})
-            })
-            .collect::<Vec<_>>()),
-        None => json!([]),
-    };
+    let found: Option<Vec<Value>> = gitread::gh_json(&["api", &format!("repos/{repo}/commits/{sha}/pulls")]);
+    let prs = found
+        .unwrap_or_default()
+        .into_iter()
+        .take(CARD_PRS)
+        .filter_map(|p| serde_json::from_value::<Pull>(p).ok())
+        .map(|p| wire::PullInfo {
+            number: p.number.map(Integer::from),
+            title: Some(p.title.unwrap_or_default()),
+            state: Some(if p.merged_at.is_some_and(|m| !m.is_empty()) {
+                "merged".into()
+            } else {
+                p.state.unwrap_or_default()
+            }),
+            url: Some(p.html_url.unwrap_or_default()),
+            head: Some(None),
+        })
+        .collect();
+    reply.prs = Some(Some(prs));
     Ok(reply)
 }
 
-fn card(top: &str, sha: &str) -> Answer {
+fn card(top: &str, sha: &str) -> Result<Said, Failure> {
     let Some(d) = gitread::git_commit_card(top, sha) else {
-        return Ok(
-            json!({"what": "card", "error": wording::say("git.no_commit", &[("sha", json!(sha))])}),
-        );
+        return Ok(Said { error: Some(wording::say("git.no_commit", &[("sha", json!(sha))])), ..said("card") });
     };
-    let full = d["sha"].as_str().unwrap_or_default().to_owned();
     let refs = host_git(
         top,
-        &[
-            "for-each-ref",
-            "--contains",
-            &full,
-            "--format=%(refname)",
-            "refs/heads",
-            "refs/remotes",
-        ],
+        &["for-each-ref", "--contains", &d.sha, "--format=%(refname)", "refs/heads", "refs/remotes"],
         20,
         20_000,
     )
     .unwrap_or_default();
     let refs = crate::text::words(&refs);
-    let remotes: Vec<&str> = refs
+    let remotes: Vec<String> = refs
         .iter()
         .filter(|r| r.starts_with("refs/remotes/") && !r.ends_with("/HEAD"))
-        .map(|r| r.trim_start_matches("refs/remotes/"))
+        .map(|r| r.trim_start_matches("refs/remotes/").to_owned())
         .collect();
-    let files = d["files"].as_array().cloned().unwrap_or_default();
-    let mut reply = json!({"what": "card", "sha": full, "parents": d["parents"], "author": d["author"],
-        "email": d["email"], "at": d["at"], "ct": d["ct"], "committer": d["committer"], "message": d["message"],
-        "files": files.iter().take(FILES_LIMIT).cloned().collect::<Vec<_>>(), "more_files": files.len() > FILES_LIMIT,
-        "on": refs.iter().filter_map(|r| r.strip_prefix("refs/heads/")).collect::<Vec<_>>(),
-        "remotes": remotes, "login": d["login"]});
-    if let Some(repo) = gitread::github_repo(top)
-        && !remotes.is_empty()
-    {
-        reply["url"] = json!(format!("https://github.com/{repo}/commit/{full}"));
-    }
-    Ok(reply)
-}
-
-/// int(msg.get(key) or default), as Python takes it.
-fn int_field(value: &Value, default: i64) -> Result<i64, Failure> {
-    if !truthy(value) {
-        return Ok(default);
-    }
-    match value {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
-            .ok_or_else(|| Failure::value("number")),
-        Value::Bool(b) => Ok(*b as i64),
-        Value::String(s) => crate::text::parse_int(s)
-            .ok_or_else(|| Failure::value(format!("invalid integer: {s:?}"))),
-        other => Err(Failure::value(format!("expected an integer, got {other}"))),
-    }
+    let url = gitread::github_repo(top)
+        .filter(|_| !remotes.is_empty())
+        .map(|repo| format!("https://github.com/{repo}/commit/{}", d.sha));
+    let more_files = d.files.len() > FILES_LIMIT;
+    Ok(Said {
+        on: Some(refs.iter().filter_map(|r| r.strip_prefix("refs/heads/")).map(str::to_owned).collect()),
+        remotes: Some(remotes),
+        url: url.map(Some),
+        parents: Some(d.parents),
+        author: Some(d.author),
+        email: Some(d.email),
+        at: Some(d.at.into()),
+        ct: Some(d.ct.into()),
+        committer: Some(d.committer),
+        message: Some(d.message),
+        files: Some(d.files.into_iter().take(FILES_LIMIT).collect()),
+        more_files: Some(more_files),
+        login: Some(d.login),
+        sha: Some(d.sha),
+        ..said("card")
+    })
 }
 
 /// git {cwd, what, ...}: log, card, diff, page or pulls.
-pub(crate) fn git(host: &Host, msg: &Value) -> Answer {
-    let what = msg["what"].clone();
-    if what == "pulls" {
-        return pulls(host, msg);
+pub(crate) fn git(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
+    use wire::GitWhat as W;
+    let Some(what) = g.what else {
+        return Ok(Said { error: Some("git takes log, card, diff, page or pulls".into()), ..Default::default() });
+    };
+    let name = serde_json::to_value(what).ok().and_then(|w| w.as_str().map(str::to_owned)).unwrap_or_default();
+    if what == W::Pulls {
+        return pulls(host, g);
     }
-    let cwd = inside(host, &msg["cwd"], what == "log")?;
+    let cwd = inside(host, g.cwd.as_deref(), what == W::Log)?;
     if let Some(missing) = crate::deps::missing("git") {
-        let mut out = json!({"what": what});
-        if what == "page" {
-            out["folder"] = json!(cwd);
-        }
-        out["missing"] = json!(missing);
-        return Ok(out);
+        let folder = (what == W::Page).then(|| cwd.clone());
+        return Ok(Said { folder, missing: Some(missing), ..said(&name) });
     }
-    if what == "page" {
-        return page(host, msg, &cwd);
+    if what == W::Page {
+        return page(host, g, &cwd);
     }
     let Ok(top) = host_git(&cwd, &["rev-parse", "--show-toplevel"], 20, OUT_LIMIT) else {
-        return Ok(json!({"what": what, "error": say("host_errors.not_a_repo")}));
+        return Ok(Said { error: Some(say("host_errors.not_a_repo")), ..said(&name) });
     };
     let top = str::trim(&top).to_owned();
-    if what == "log" {
-        let limit = int_field(&msg["limit"], 50)?.clamp(1, LOG_LIMIT);
-        let skip = int_field(&msg["skip"], 0)?.max(0);
-        let revs = gitread::valid_revs(&msg["revs"]);
-        if revs.is_some() || truthy(&msg["every"]) {
-            let revs = if truthy(&msg["every"]) {
+    let int = |n: &Option<Integer>, default: i64| n.as_ref().and_then(Integer::as_i64).filter(|n| *n != 0).unwrap_or(default);
+    if what == W::Log {
+        let limit = int(&g.limit, 50).clamp(1, LOG_LIMIT);
+        let skip = int(&g.skip, 0).max(0);
+        let every = g.every == Some(true);
+        let revs = gitread::valid_revs(g.revs.as_ref());
+        if revs.is_some() || every {
+            let revs = if every {
                 vec!["--branches".into(), "--remotes".into(), "--tags".into()]
             } else {
                 revs.unwrap_or_default()
             };
-            let commits = gitread::git_log(
-                &top,
-                &revs,
-                limit as usize,
-                skip as usize,
-                truthy(&msg["first_parent"]),
-            );
+            let commits = gitread::git_log(&top, &revs, limit as usize, skip as usize, g.first_parent == Some(true));
             let more = commits.len() as i64 >= limit;
-            return Ok(
-                json!({"what": what, "top": top, "commits": commits, "skip": skip, "more": more}),
-            );
+            return Ok(Said {
+                top: Some(top),
+                commits: Some(commits),
+                skip: Some(skip.into()),
+                more: Some(more),
+                ..said(&name)
+            });
         }
-        let rev = text(&msg["rev"])
-            .filter(|r| !r.starts_with('-'))
-            .unwrap_or("HEAD");
+        let rev = g.rev.as_deref().filter(|r| !r.starts_with('-') && !r.is_empty()).unwrap_or("HEAD");
         let (n, skipped) = (limit.to_string(), skip.to_string());
-        let log = host_git(
+        let log = match host_git(
             &cwd,
-            &[
-                "log",
-                &format!("--format={FIELDS}"),
-                "-n",
-                &n,
-                "--skip",
-                &skipped,
-                rev,
-                "--",
-            ],
+            &["log", &format!("--format={FIELDS}"), "-n", &n, "--skip", &skipped, rev, "--"],
             20,
             OUT_LIMIT,
-        );
-        let log = match log {
+        ) {
             Ok(log) => log,
-            Err(err) => return Ok(json!({"what": what, "error": err})),
+            Err(err) => return Ok(Said { error: Some(err), ..said(&name) }),
         };
-        let name =
-            str::trim(&git_text(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default())
-                .to_owned();
-        let upstream = str::trim(
-            &git_text(&cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]).unwrap_or_default(),
-        )
-        .to_owned();
-        let mut branch = json!({"name": if name.is_empty() { Value::Null } else { json!(name) },
-            "upstream": if upstream.is_empty() { Value::Null } else { json!(upstream) }});
-        if !upstream.is_empty()
-            && let Some((a, b)) = ahead(&cwd, "HEAD", "@{upstream}")
-        {
-            branch["ahead"] = json!(a);
-            branch["behind"] = json!(b);
-        }
+        let line = |args: &[&str]| str::trim(&git_text(&cwd, args).unwrap_or_default()).to_owned();
+        let branch_name = line(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        let upstream = line(&["rev-parse", "--abbrev-ref", "@{upstream}"]);
+        let counts = (!upstream.is_empty()).then(|| ahead(&cwd, "HEAD", "@{upstream}")).flatten();
+        let branch = wire::Branch {
+            name: Some((!branch_name.is_empty()).then_some(branch_name)),
+            ahead: counts.map(|c| c.0.into()),
+            behind: counts.map(|c| c.1.into()),
+            upstream: Some((!upstream.is_empty()).then_some(upstream)),
+            ..Default::default()
+        };
         let more = log.matches('\n').count() as i64 >= limit;
-        return Ok(
-            json!({"what": what, "top": top, "branch": branch, "commits": commits(&log), "skip": skip, "more": more}),
-        );
+        return Ok(Said {
+            top: Some(top),
+            branch: Some(branch),
+            commits: Some(commits(&log)),
+            skip: Some(skip.into()),
+            more: Some(more),
+            ..said(&name)
+        });
     }
-    let Some(sha) = text(&msg["sha"]).filter(|s| !s.is_empty() && !s.starts_with('-')) else {
-        return Ok(json!({"what": what, "error": "a commit's sha, please"}));
+    let Some(sha) = g.sha.as_deref().filter(|s| !s.is_empty() && !s.starts_with('-')) else {
+        return Ok(Said { error: Some("a commit's sha, please".into()), ..said(&name) });
     };
-    if what == "card" {
-        return if truthy(&msg["github"]) {
-            card_github(&top, sha)
-        } else {
-            card(&top, sha)
-        };
+    if what == W::Card {
+        return if g.github == Some(true) { card_github(&top, sha) } else { card(&top, sha) };
     }
-    if what == "diff" {
-        let path = text(&msg["path"]);
-        let mut args = vec!["show", "--format=", sha, "--"];
-        args.extend(path.filter(|p| !p.is_empty()));
-        let diff = match host_git(&cwd, &args, 20, DIFF_LIMIT + 1) {
-            Ok(diff) => diff,
-            Err(err) => return Ok(json!({"what": what, "error": err})),
-        };
-        let truncated = diff.chars().count() > DIFF_LIMIT;
-        let shown: String = diff.chars().take(DIFF_LIMIT).collect();
-        return Ok(
-            json!({"what": what, "sha": sha, "path": path, "text": shown, "truncated": truncated}),
-        );
-    }
-    Ok(json!({"what": what, "error": "git takes log, card, diff, page or pulls"}))
+    let path = g.path.clone();
+    let mut args = vec!["show", "--format=", sha, "--"];
+    args.extend(path.as_deref().filter(|p| !p.is_empty()));
+    let diff = match host_git(&cwd, &args, 20, DIFF_LIMIT + 1) {
+        Ok(diff) => diff,
+        Err(err) => return Ok(Said { error: Some(err), ..said(&name) }),
+    };
+    let truncated = diff.chars().count() > DIFF_LIMIT;
+    Ok(Said {
+        sha: Some(sha.to_owned()),
+        path: Some(path),
+        text: Some(diff.chars().take(DIFF_LIMIT).collect()),
+        truncated: Some(truncated),
+        ..said(&name)
+    })
 }
 
 // ---- Signal's glossary
@@ -902,46 +867,77 @@ fn sql_value(v: rusqlite::types::ValueRef) -> Value {
     }
 }
 
+/// One of the glossary's names for the folder, as its row has it.
+struct Row {
+    id: i64,
+    surface: String,
+    kind: String,
+    canonical: Option<String>,
+    status: Option<String>,
+    reason: Option<String>,
+    /// Signal's own about it (its kind's fields: JSON as Signal keeps it).
+    data: Option<String>,
+}
+
 /// signal_names {cwd, session?}: the names Signal's glossary has for the folder, read as they are.
-pub(crate) fn signal_names(host: &Host, msg: &Value) -> Answer {
-    let cwd = inside(host, &msg["cwd"], false)?;
+pub(crate) fn signal_names(host: &Host, asked: &wire::SignalNames) -> Result<wire::SignalNamesReply, Failure> {
+    let cwd = inside(host, asked.cwd.as_deref(), false)?;
     let place = signal_place(&cwd);
     let db = place.store.join("signal.db");
     let root = place.top.clone().unwrap_or_else(|| cwd.clone());
     if !db.exists() {
-        return Ok(json!({"glossary": null, "root": root, "refs": []}));
+        return Ok(wire::SignalNamesReply {
+            glossary: Some(None),
+            root: Some(Some(root)),
+            refs: Some(Vec::new()),
+            ..Default::default()
+        });
     }
     let glossary = db.to_string_lossy().into_owned();
-    let failed = |e: String| json!({"glossary": glossary, "root": root, "refs": [], "error": e});
+    let answer = |refs: Vec<wire::SignalRef>, error: Option<String>| wire::SignalNamesReply {
+        glossary: Some(Some(glossary.clone())),
+        root: Some(Some(root.clone())),
+        refs: Some(refs),
+        error,
+        ..Default::default()
+    };
     let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI;
-    let con = match rusqlite::Connection::open_with_flags(format!("file:{glossary}?mode=ro"), flags)
-    {
+    let con = match rusqlite::Connection::open_with_flags(format!("file:{glossary}?mode=ro"), flags) {
         Ok(con) => con,
-        Err(e) => return Ok(failed(e.to_string())),
+        Err(e) => return Ok(answer(Vec::new(), Some(e.to_string()))),
     };
     let _ = con.busy_timeout(Duration::from_secs(5));
-    let read = || -> Result<Vec<Value>, String> {
+    let read = || -> Result<Vec<wire::SignalRef>, String> {
         let mut q = "SELECT e.id, a.surface, e.kind, e.canonical, e.status, e.reason, e.data FROM alias a JOIN entity e \
                      ON e.id = a.entity_id WHERE a.checkout = ? AND a.scope = ?"
             .to_owned();
         let mut args: Vec<String> = vec![place.checkout.clone(), place.scope.clone()];
-        let sessions: Vec<String> = [&msg["session"], &msg["cli_id"]]
-            .iter()
-            .filter_map(|s| text(s))
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let sessions: Vec<String> =
+            [&asked.session, &asked.cli_id].into_iter().flatten().filter(|s| !s.is_empty()).cloned().collect();
         if !sessions.is_empty() {
             let marks = vec!["?"; sessions.len()].join(",");
-            q +=
-                &format!(" AND e.id IN (SELECT entity_id FROM mention WHERE session IN ({marks}))");
+            q += &format!(" AND e.id IN (SELECT entity_id FROM mention WHERE session IN ({marks}))");
             args.extend(sessions);
         }
         q += " ORDER BY e.kind, a.surface LIMIT 2000";
         let mut stmt = con.prepare(&q).map_err(|e| e.to_string())?;
-        let rows: Vec<Vec<Value>> = stmt
+        let rows: Vec<Row> = stmt
             .query_map(rusqlite::params_from_iter(args.iter()), |r| {
-                (0..7).map(|i| r.get_ref(i).map(sql_value)).collect()
+                let text = |i: usize| -> rusqlite::Result<Option<String>> {
+                    Ok(match r.get_ref(i)? {
+                        rusqlite::types::ValueRef::Null => None,
+                        v => Some(crate::text::str_of(&sql_value(v))),
+                    })
+                };
+                Ok(Row {
+                    id: r.get(0)?,
+                    surface: text(1)?.unwrap_or_default(),
+                    kind: text(2)?.unwrap_or_default(),
+                    canonical: text(3)?,
+                    status: text(4)?,
+                    reason: text(5)?,
+                    data: text(6)?,
+                })
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<_, _>>()
@@ -949,65 +945,45 @@ pub(crate) fn signal_names(host: &Host, msg: &Value) -> Answer {
         let mut locs_stmt = con
             .prepare("SELECT role, path, line, note, rev, state, commit_sha, branch FROM location WHERE entity_id = ? LIMIT 20")
             .map_err(|e| e.to_string())?;
-        let names = [
-            "role",
-            "path",
-            "line",
-            "note",
-            "rev",
-            "state",
-            "commit_sha",
-            "branch",
-        ];
+        let names = ["role", "path", "line", "note", "rev", "state", "commit_sha", "branch"];
         let mut refs = Vec::new();
         for row in rows {
-            let locs: Vec<Value> = locs_stmt
-                .query_map([row[0].as_i64()], |r| {
-                    let mut m = Map::new();
-                    for (i, n) in names.iter().enumerate() {
-                        m.insert((*n).into(), r.get_ref(i).map(sql_value)?);
-                    }
-                    Ok(Value::Object(m))
+            // (a location's columns, as the wire's free-form location has them)
+            let locs: Vec<std::collections::BTreeMap<String, Value>> = locs_stmt
+                .query_map([row.id], |r| {
+                    names.iter().enumerate().map(|(i, n)| Ok(((*n).to_owned(), sql_value(r.get_ref(i)?)))).collect()
                 })
                 .map_err(|e| e.to_string())?
                 .collect::<Result<_, _>>()
                 .map_err(|e| e.to_string())?;
-            let (surface, kind) = (row[1].clone(), crate::text::str_of(&row[2]));
-            let status = if truthy(&row[4]) {
-                crate::text::str_of(&row[4])
-            } else {
-                "pending".into()
+            let status = row.status.filter(|s| !s.is_empty()).unwrap_or_else(|| "pending".into());
+            let canonical = row.canonical.filter(|c| !c.is_empty()).unwrap_or_else(|| row.surface.clone());
+            let reason = row.reason.unwrap_or_default();
+            // (Signal's data: any JSON object, by the schema)
+            let data: Map<String, Value> = match row.data.filter(|d| !d.is_empty()) {
+                Some(d) => match serde_json::from_str::<Value>(&d).map_err(|e| e.to_string())? {
+                    Value::Object(o) => o,
+                    _ => Map::new(),
+                },
+                None => Map::new(),
             };
-            let canonical = if truthy(&row[3]) {
-                row[3].clone()
-            } else {
-                surface.clone()
-            };
-            let reason = or_empty(&row[5]);
-            let data = match &row[6] {
-                Value::String(s) if !s.is_empty() => {
-                    let parsed: Value = serde_json::from_str(s).map_err(|e| e.to_string())?;
-                    if truthy(&parsed) { parsed } else { json!({}) }
-                }
-                _ => json!({}),
-            };
-            let said = summary(
-                &kind,
-                &status,
-                &crate::text::str_of(&canonical),
-                &reason,
-                &data,
-                &locs,
-            );
-            refs.push(
-                json!({"surface": surface, "kind": row[2], "canonical": canonical, "status": status,
-                "summary": said, "reason": reason, "data": data, "locations": locs}),
-            );
+            let locations: Vec<Value> = locs.iter().map(|l| json!(l)).collect();
+            let said = summary(&row.kind, &status, &canonical, &reason, &Value::Object(data.clone()), &locations);
+            refs.push(wire::SignalRef {
+                surface: Some(row.surface),
+                kind: Some(row.kind),
+                canonical: Some(Some(canonical)),
+                status: Some(status),
+                summary: Some(Some(said)),
+                reason: Some(reason),
+                data: Some(data.into_iter().collect()),
+                locations: Some(locs),
+            });
         }
         Ok(refs)
     };
     Ok(match read() {
-        Ok(refs) => json!({"glossary": glossary, "root": root, "refs": refs}),
-        Err(e) => failed(e),
+        Ok(refs) => answer(refs, None),
+        Err(e) => answer(Vec::new(), Some(e)),
     })
 }

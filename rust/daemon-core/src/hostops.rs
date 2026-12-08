@@ -139,27 +139,30 @@ pub(crate) fn handle(
         }
         _ => {}
     }
-    let (host, mut msg, op) = (host.clone(), msg.clone(), op.to_owned());
-    if op == "git"
-        && member
-        && let Some(map) = msg.as_object_mut()
-    {
-        map.shift_remove("repo"); // (a member's git: the repository its folder's, not one named)
-    }
+    let (host, msg, op) = (host.clone(), msg.clone(), op.to_owned());
     tokio::task::spawn_blocking(move || {
+        use baude_wire::{Request, types as wire};
+        use crate::state::encode;
         let op = op.as_str();
-        let answered = match op {
-            "list_dir" => crate::hostfiles::list_dir(&host, &msg).map(|v| ("dir", v)),
-            "git" => crate::hostfiles::git(&host, &msg).map(|v| ("git", v)),
-            "signal_names" => {
-                crate::hostfiles::signal_names(&host, &msg).map(|v| ("signal_names", v))
+        let answered = match (op, Request::decode(&msg)) {
+            ("list_dir", Ok(Request::ListDir(asked))) => {
+                crate::hostfiles::list_dir(&asked).map(|d| encode(wire::Dir { req: asked.req.clone(), ..d }))
             }
-            "kube" => crate::hostkube::answer(&host, &msg).map(|v| ("kube", v)),
-            "docker" => crate::hostdocker::answer(&host, &msg).map(|v| ("docker", v)),
-            _ => crate::hostdb::answer(&host, &msg).map(|v| ("databases", v)),
+            ("git", Ok(Request::Git(mut asked))) => {
+                if member {
+                    asked.repo = None; // (a member's git: the repository its folder's, not one named)
+                }
+                crate::hostfiles::git(&host, &asked).map(|g| encode(wire::GitReply { req: asked.req.clone(), ..g }))
+            }
+            ("signal_names", Ok(Request::SignalNames(asked))) => crate::hostfiles::signal_names(&host, &asked)
+                .map(|s| encode(wire::SignalNamesReply { req: asked.req.clone(), ..s })),
+            ("list_dir" | "git" | "signal_names", Err(not)) => Err(Failure(not.to_string())),
+            ("kube", _) => crate::hostkube::answer(&host, &msg).map(|v| reply(&msg, "kube", v)),
+            ("docker", _) => crate::hostdocker::answer(&host, &msg).map(|v| reply(&msg, "docker", v)),
+            _ => crate::hostdb::answer(&host, &msg).map(|v| reply(&msg, "databases", v)),
         };
         let _ = tx.send(match answered {
-            Ok((name, fields)) => reply(&msg, name, fields),
+            Ok(answer) => answer,
             Err(Failure(said)) => error(&msg, said),
         });
     });

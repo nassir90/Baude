@@ -103,3 +103,29 @@ async fn line_reader_skips_empty_lines_and_closes_at_the_first_invalid_frame() {
     assert_eq!(reader.read().await.unwrap(), Some(json!({"op":"ping"})));
     assert_eq!(reader.read().await.unwrap(), None);
 }
+
+#[test]
+fn a_request_is_decoded_once_by_its_op() {
+    use baude_wire::{NotARequest, Request};
+    let start = json!({"op": "start", "req": 4, "cwd": "/tmp", "prompt": "hi", "a_field_from_later": 1});
+    let Ok(Request::Start(decoded)) = Request::decode(&start) else {
+        panic!("start isn't a Start");
+    };
+    assert_eq!(decoded.cwd.as_deref(), Some("/tmp"));
+    assert_eq!(Request::Start(decoded).op(), "start");
+    assert!(matches!(
+        Request::decode(&json!({"op": "no_such_op"})),
+        Err(NotARequest::UnknownOp(op)) if op == "no_such_op"
+    ));
+    assert!(matches!(Request::decode(&json!({"req": 1})), Err(NotARequest::UnknownOp(op)) if op.is_empty()));
+    assert!(matches!(
+        Request::decode(&json!({"op": "start", "cwd": 3})),
+        Err(NotARequest::Invalid { op, .. }) if op == "start"
+    ));
+}
+
+#[test]
+fn every_wire_type_is_built_from_its_default() {
+    let error = baude_wire::types::Error { error: "no".into(), ..Default::default() };
+    assert_eq!(serde_json::to_value(&error).unwrap(), json!({"op": "error", "error": "no"}));
+}

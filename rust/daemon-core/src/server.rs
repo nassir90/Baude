@@ -9,7 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baude_wire::{LineReader, constants, request, write_line};
+use baude_wire::{
+    LineReader, NotARequest, Request, constants,
+    types::{self as wire, ErrorCode},
+    write_line,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
@@ -584,6 +588,22 @@ pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
     Value::Object(out)
 }
 
+/// What a host answers a line that isn't a request it knows.
+fn not_a_request(message: &Value, not: &NotARequest) -> Value {
+    let (error, code) = match not {
+        NotARequest::UnknownOp(_) => ("unsupported operation", ErrorCode::UnsupportedOperation),
+        NotARequest::Invalid { .. } => ("invalid data type", ErrorCode::InvalidDataType),
+    };
+    let refusal = wire::Error {
+        req: serde_json::from_value(message["req"].clone()).ok(),
+        error: error.into(),
+        code: Some(code),
+        detail: Some(not.to_string()),
+        ..Default::default()
+    };
+    serde_json::to_value(refusal).expect("a wire type encodes")
+}
+
 pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
     reply(message, "error", json!({"error": detail.into()}))
 }
@@ -688,10 +708,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         return Dispatch::Continue;
     }
     let mut server = host.lock().unwrap();
-    if let Some(refusal) = request::refusal(&msg) {
-        server.send(conn, refusal);
-        return Dispatch::Continue;
-    }
+    let _request = match Request::decode(&msg) {
+        Ok(request) => request,
+        Err(not) => {
+            server.send(conn, not_a_request(&msg, &not));
+            return Dispatch::Continue;
+        }
+    };
     if server.stopped {
         return Dispatch::Continue;
     }

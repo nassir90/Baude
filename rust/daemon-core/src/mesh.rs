@@ -8,7 +8,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use baude_wire::{LineReader, constants, request, write_line};
+use baude_wire::{LineReader, constants, write_line};
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
@@ -2050,7 +2050,7 @@ fn peer_hello(value: &Value) -> Option<Value> {
         "id":member,"name":text(&value["name"]).map(|name|shorten(name,64)).unwrap_or_else(||shorten(member,8)),
         "group":shorten(value["group"].as_str().unwrap_or_default(),64),
         "host":shorten(value["host"].as_str().unwrap_or_default(),255),
-        "version":if request::is_integer(&value["version"]) {value["version"].clone()} else {json!(0)}
+        "version":if value["version"].is_i64() || value["version"].is_u64() {value["version"].clone()} else {json!(0)}
     });
     if let Some(name) = value["bonjour"].as_str() {
         hello["bonjour"] = json!(shorten(name, 255));

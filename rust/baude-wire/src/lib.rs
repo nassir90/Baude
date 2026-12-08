@@ -48,7 +48,6 @@ include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 pub use baude_tokens as tokens;
 
 mod framing;
-pub mod request;
 pub mod unnull;
 
 pub use framing::{LineReader, write_line};
@@ -65,6 +64,12 @@ impl Integer {
 
     pub fn as_i64(&self) -> Option<i64> {
         self.0.as_i64()
+    }
+}
+
+impl Default for Integer {
+    fn default() -> Self {
+        Self(0.into())
     }
 }
 

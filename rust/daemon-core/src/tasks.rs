@@ -1257,32 +1257,17 @@ pub(crate) struct Store {
 
 impl Store {
     fn open(folder: PathBuf) -> Self {
-        /// A task as tasks.json has it: one, or one this version can't read (left out, not the rest with it).
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Read {
-            Task(Box<KeptTask>),
-            Not(serde::de::IgnoredAny),
-        }
-        #[derive(Deserialize)]
+        /// tasks.json: each task read alone (one this version can't read is left out, not the rest with it).
+        #[derive(Default, Deserialize)]
         struct Kept {
-            #[serde(default)]
-            tasks: Vec<Read>,
+            #[serde(default, deserialize_with = "given::each")]
+            tasks: Vec<KeptTask>,
         }
         let kept: Kept = fs::read(folder.join("tasks.json"))
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or(Kept { tasks: vec![] });
-        // (each read alone: one that isn't a task is left out, not the rest with it)
-        let tasks: Vec<KeptTask> = kept
-            .tasks
-            .into_iter()
-            .filter_map(|t| match t {
-                Read::Task(t) => Some(*t),
-                Read::Not(_) => None,
-            })
-            .filter(|t| !t.id.is_empty())
-            .collect();
+            .unwrap_or_default();
+        let tasks: Vec<KeptTask> = kept.tasks.into_iter().filter(|t| !t.id.is_empty()).collect();
         let mut runs = BTreeMap::new();
         let dir = folder.join("runs");
         let mut names: Vec<String> = fs::read_dir(&dir)
@@ -4045,5 +4030,42 @@ mod kept_tests {
                 serde_json::from_value::<wire::TaskRun>(json!(kept)).unwrap();
             }
         }
+    }
+
+    /// A Bot's kept tasks and runs read back as a host starting reads them: every one, numbers and all.
+    #[test]
+    fn a_store_reads_back_what_it_kept() {
+        let folder = std::env::temp_dir().join(format!("baude-store-{}", uuid::Uuid::new_v4().simple()));
+        let task = KeptTask {
+            id: "t1".into(),
+            name: "Echo".into(),
+            runtime: wire::TaskRuntime::Shell,
+            timeout_s: Some(120),
+            triggers: vec![KeptTrigger {
+                id: "s".into(),
+                kind: wire::TaskTriggerKind::Schedule,
+                every: Some(30),
+                next: Some(1.5),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let run = KeptRun {
+            id: "r1".into(),
+            task: "t1".into(),
+            status: wire::TaskRunStatus::Done,
+            started: 1.25,
+            inputs: Some([("n".to_owned(), forms::FieldValue::Number(4.into()))].into_iter().collect()),
+            payload: Some([("time".to_owned(), "09:00".to_owned())].into_iter().collect()),
+            ..Default::default()
+        };
+        let mut st = Store::open(folder.clone());
+        st.tasks.push(task.clone());
+        st.save();
+        st.put_run(run.clone());
+        let again = Store::open(folder.clone());
+        assert_eq!(again.tasks, vec![task]);
+        assert_eq!(again.runs.get("r1"), Some(&run));
+        let _ = fs::remove_dir_all(folder);
     }
 }

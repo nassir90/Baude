@@ -104,7 +104,7 @@ pub(crate) fn handle(
             baude_wire::Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
             _ => None,
         },
-        "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(request)),
+        "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(request).to_json()),
         "catalogue" => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
             if server.connections[&conn].origin.is_some()

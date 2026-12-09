@@ -16,11 +16,13 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::{Request, types as wire};
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::{
     atomic,
-    state::{encode, now, os_text, write_strict, xdg},
+    given::Scalar,
+    state::{now, os_text, write_strict, xdg},
 };
 
 const GROUPS: [&str; 2] = ["libadwaita", "baude"];
@@ -31,7 +33,6 @@ const SIZE_MAX: usize = 256 * 1024;
 const PACKAGE_FILE: &str = "package.baudetheme";
 const PACKAGE_MAX: u64 = 64 * 1024 * 1024;
 const PART_MAX: i64 = 1024 * 1024;
-const GTK: &str = "dev.baude.gtk";
 const SITE_INDEX: &str = "https://mpts.ie/apps/baude/themes.json";
 const SITE_EVERY_S: f64 = 3600.0;
 
@@ -45,7 +46,7 @@ static SHAS: Mutex<BTreeMap<PathBuf, (i128, u64, String)>> = Mutex::new(BTreeMap
 /// When the site was last looked at (0: not yet).
 static SITE_AT: Mutex<f64> = Mutex::new(0.0);
 /// Baude's own token trees, light and dark, as schema/tokens' resolver merges them.
-static TREES: LazyLock<BTreeMap<&'static str, Value>> = LazyLock::new(|| {
+static TREES: LazyLock<BTreeMap<&'static str, Group>> = LazyLock::new(|| {
     CONTEXTS
         .iter()
         .map(|&context| (context, tree(context)))
@@ -53,6 +54,69 @@ static TREES: LazyLock<BTreeMap<&'static str, Value>> = LazyLock::new(|| {
 });
 
 type Result<T> = std::result::Result<T, String>;
+
+/// A package's manifest.json, as far as it's read (a theme maker's: each field read as it's written).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Manifest {
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    version: Option<String>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    format: Option<i64>,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    baude: Compat,
+}
+
+/// Which of the wire's versions a package works with.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct Compat {
+    #[serde(deserialize_with = "crate::given::whole")]
+    wire_min: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    wire_max: Option<i64>,
+}
+
+/// The site's index of themes (themes.json).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Index {
+    #[serde(deserialize_with = "crate::given::every")]
+    themes: Vec<Offer>,
+}
+
+/// A package the site offers.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct Offer {
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    version: Option<Scalar>,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    baude: Compat,
+    #[serde(deserialize_with = "crate::given::string")]
+    url: Option<String>,
+    size: Option<u64>,
+    #[serde(deserialize_with = "crate::given::string")]
+    sha256: Option<String>,
+}
+
+impl Offer {
+    fn version(&self) -> String {
+        match &self.version {
+            None | Some(Scalar::Other(crate::given::Kind::Null)) => String::new(),
+            Some(Scalar::Text(s)) => s.clone(),
+            Some(other) => other.py_str(),
+        }
+    }
+}
+
+/// A tokens.json as the resolver reads it, or what's wrong with it.
+fn resolver_of(tokens: &BTreeMap<String, Value>) -> Result<Resolver> {
+    serde_json::from_value(Value::Object(tokens.clone().into_iter().collect())).map_err(|e| format!("tokens.json: {e}"))
+}
 
 pub(crate) fn folder() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("baude/themes")
@@ -183,32 +247,23 @@ fn package(name: &str) -> Option<wire::ThemePackage> {
         .and_then(|f| zip::ZipArchive::new(f).ok())
         .and_then(|mut z| {
             let mut s = String::new();
-            z.by_name("manifest.json")
-                .ok()?
-                .read_to_string(&mut s)
-                .ok()?;
-            serde_json::from_str::<Value>(&s).ok()
+            z.by_name("manifest.json").ok()?.read_to_string(&mut s).ok()?;
+            serde_json::from_str::<Manifest>(&s).ok()
         })
-        .filter(Value::is_object)
     {
-        if let Some(v) = manifest["version"].as_str().filter(|v| !v.is_empty()) {
-            out.version = Some(v.to_owned());
-        }
-        let wire_min = manifest["baude"]["wire_min"].as_i64().map(Into::into);
-        let wire_max = manifest["baude"]["wire_max"].as_i64().map(Into::into);
+        out.version = manifest.version.filter(|v| !v.is_empty());
+        let Compat { wire_min, wire_max } = manifest.baude;
         if wire_min.is_some() || wire_max.is_some() {
-            out.baude = Some(wire::ThemeCompat { wire_min, wire_max });
+            out.baude = Some(wire::ThemeCompat { wire_min: wire_min.map(Into::into), wire_max: wire_max.map(Into::into) });
         }
-        if let Some(f) = manifest["format"].as_i64() {
-            out.format = Some(f.into());
-        }
+        out.format = manifest.format.map(Into::into);
     }
     Some(out)
 }
 
-fn works(c: &Value) -> bool {
+fn works(c: &Compat) -> bool {
     let v = baude_wire::constants::VERSION;
-    c["wire_min"].as_i64().unwrap_or(0) <= v && c["wire_max"].as_i64().is_none_or(|max| v <= max)
+    c.wire_min.unwrap_or(0) <= v && c.wire_max.is_none_or(|max| v <= max)
 }
 
 fn version_parts(v: &str) -> Vec<u64> {
@@ -244,35 +299,25 @@ fn fetch(url: &str) -> std::result::Result<Vec<u8>, String> {
 
 /// Each theme kept here as a package brought up to date from the site's index. The names updated.
 fn site_update() -> std::result::Result<Vec<String>, String> {
-    let index: Value = serde_json::from_slice(&fetch(SITE_INDEX)?).map_err(|e| e.to_string())?;
-    let offered_all = index["themes"].as_array().cloned().unwrap_or_default();
+    let index: Index = serde_json::from_slice(&fetch(SITE_INDEX)?).map_err(|e| e.to_string())?;
     let mut updated = vec![];
     for name in names() {
         let Some(here) = package(&name) else { continue };
         let here_version = here.version.as_deref().unwrap_or_default();
-        let version = |t: &Value| match &t["version"] {
-            Value::String(s) => s.clone(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        };
-        let offered: Vec<&Value> = offered_all
+        let offered: Vec<&Offer> = index
+            .themes
             .iter()
-            .filter(|t| {
-                t.is_object()
-                    && t["name"] == json!(name)
-                    && works(&t["baude"])
-                    && newer(&version(t), here_version)
-            })
+            .filter(|t| t.name.as_deref() == Some(name.as_str()) && works(&t.baude) && newer(&t.version(), here_version))
             .collect();
         let Some(mut best) = offered.first().copied() else {
             continue;
         };
         for t in &offered[1..] {
-            if newer(&version(t), &version(best)) {
+            if newer(&t.version(), &best.version()) {
                 best = t;
             }
         }
-        let Some(url) = best["url"].as_str() else {
+        let Some(url) = best.url.as_deref() else {
             continue;
         };
         let url = match url::Url::parse(SITE_INDEX).and_then(|b| b.join(url)) {
@@ -281,8 +326,7 @@ fn site_update() -> std::result::Result<Vec<String>, String> {
         };
         let data = fetch(&url)?;
         let sha = hex::encode(ring::digest::digest(&ring::digest::SHA256, &data));
-        if best["size"].as_u64() != Some(data.len() as u64) || best["sha256"].as_str() != Some(&sha)
-        {
+        if best.size != Some(data.len() as u64) || best.sha256.as_deref() != Some(&sha) {
             continue;
         }
         let tmp = folder().join(&name).join(format!("{PACKAGE_FILE}.site"));
@@ -353,7 +397,7 @@ pub(crate) fn package_part(
     })
 }
 
-fn read_manifest(path: &Path) -> Result<Value> {
+fn read_manifest(path: &Path) -> Result<Manifest> {
     let size = fs::metadata(path)
         .map_err(|e| os_text(&e, Some(path)))?
         .len();
@@ -378,18 +422,19 @@ fn read_manifest(path: &Path) -> Result<Value> {
         .map_err(|_| "A theme package has a manifest.json at its top.".to_string())?
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
-    let manifest: Value = serde_json::from_str(&text).map_err(|e| json_error(&e))?;
-    if !manifest.is_object() {
-        return Err("manifest.json is an object.".into());
-    }
-    check_name(manifest["name"].as_str().unwrap_or_default())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| json_error(&e))?;
+    let manifest: Manifest = match parsed {
+        Value::Object(_) => serde_json::from_value(parsed).unwrap_or_default(),
+        _ => return Err("manifest.json is an object.".into()),
+    };
+    check_name(manifest.name.as_deref().unwrap_or_default())?;
     Ok(manifest)
 }
 
 /// A .baudetheme put here, as the theme its manifest names: its name.
 pub(crate) fn install_package(path: &Path) -> Result<String> {
     let manifest = read_manifest(path)?;
-    let name = manifest["name"].as_str().unwrap().to_owned();
+    let name = manifest.name.unwrap_or_default();
     let file = fs::File::open(path).map_err(|e| os_text(&e, Some(path)))?;
     if let Ok(mut zip) = zip::ZipArchive::new(file)
         && let Ok(mut tokens) = zip.by_name("tokens.json")
@@ -398,8 +443,11 @@ pub(crate) fn install_package(path: &Path) -> Result<String> {
         tokens
             .read_to_string(&mut text)
             .map_err(|e| e.to_string())?;
-        let doc: Value = serde_json::from_str(&text).map_err(|e| json_error(&e))?;
-        colours(Some(&doc))?;
+        let doc: BTreeMap<String, Value> = match serde_json::from_str::<Value>(&text).map_err(|e| json_error(&e))? {
+            Value::Object(m) => m.into_iter().collect(),
+            _ => return Err(NOT_RESOLVER.into()),
+        };
+        colours(Some(&resolver_of(&doc)?))?;
     }
     let bytes = fs::read(path).map_err(|e| os_text(&e, Some(path)))?;
     let target = folder().join(&name).join(PACKAGE_FILE);
@@ -407,191 +455,456 @@ pub(crate) fn install_package(path: &Path) -> Result<String> {
     Ok(name)
 }
 
+/// What a tokens.json that isn't a resolver document is told.
+const NOT_RESOLVER: &str = "tokens.json is a resolver document: {\"sets\": ..., \"modifiers\": {\"theme\": {\"contexts\": {\"light\": [...], \"dark\": [...]}}}}.";
+
 // ---- tokens: schema/tokens' resolver, as baudelib/tokens.py reads it
 
-fn document(name: &str) -> Value {
-    baude_wire::tokens::DOCUMENTS
-        .iter()
-        .find(|(file, _)| *file == name)
-        .and_then(|(_, text)| serde_json::from_str(text).ok())
-        .unwrap_or(Value::Null)
+/// A design token tree's node (DTCG): a token (it has a $value), or a group of them.
+#[derive(Clone, Debug)]
+enum Node {
+    Token(Token),
+    Group(Group),
 }
 
-fn merge(into: &mut Value, tokens: &Value) {
-    let Some(tokens) = tokens.as_object() else {
-        return;
-    };
-    for (key, v) in tokens {
-        let group = |x: &Value| x.is_object() && x.get("$value").is_none();
-        if group(v) && into.get(key).is_some_and(group) {
-            merge(&mut into[key], v);
-        } else {
-            into[key] = v.clone();
+/// A token: its value, its type, and what GTK's extension says of it (alpha() of another).
+#[derive(Clone, Debug)]
+struct Token {
+    value: TokenValue,
+    kind: Option<String>,
+    gtk: Option<String>,
+}
+
+/// A group: its tokens and groups by name, and the type and extension its tokens take from it.
+#[derive(Clone, Debug, Default)]
+struct Group {
+    kind: Option<String>,
+    gtk: Option<String>,
+    children: BTreeMap<String, Node>,
+}
+
+/// A token's $value as the tokens read it: an alias ({path}) or other text, a colour, or something else.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum TokenValue {
+    Text(String),
+    Colour(ColourGiven),
+    Not(Scalar),
+}
+
+/// A colour as a token gives it: {colorSpace, components, alpha} or {hex} (each read as given, said if it's wrong).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct ColourGiven {
+    #[serde(rename = "colorSpace")]
+    color_space: Option<Scalar>,
+    components: Option<Components>,
+    alpha: Option<Scalar>,
+    hex: Option<Scalar>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum Components {
+    List(Vec<Scalar>),
+    Not(Scalar),
+}
+
+/// $extensions: what of them the tokens read (GTK's, for alpha() of another colour).
+#[derive(Default, Deserialize)]
+struct Extensions {
+    #[serde(default, rename = "dev.baude.gtk", deserialize_with = "crate::given::string")]
+    gtk: Option<String>,
+}
+
+/// A group's member as written: a node (an object), or something that isn't one (left out).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Member {
+    Node(Node),
+    Not(Scalar),
+}
+
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visit;
+        impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = Node;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a token or a group")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Node, A::Error> {
+                let (mut value, mut group) = (None, Group::default());
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "$value" => value = Some(map.next_value::<TokenValue>()?),
+                        "$type" => {
+                            group.kind = match map.next_value::<Scalar>()? {
+                                Scalar::Text(t) => Some(t),
+                                _ => None,
+                            }
+                        }
+                        "$extensions" => group.gtk = map.next_value::<crate::given::Lenient<Extensions>>()?.0.gtk,
+                        k if k.starts_with('$') => {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                        _ => {
+                            if let Member::Node(n) = map.next_value::<Member>()? {
+                                group.children.insert(key, n);
+                            }
+                        }
+                    }
+                }
+                Ok(match value {
+                    Some(value) => Node::Token(Token { value, kind: group.kind, gtk: group.gtk }),
+                    None => Node::Group(group),
+                })
+            }
+        }
+        d.deserialize_map(Visit)
+    }
+}
+
+/// A resolver document (DTCG): its sets and modifiers, in the order they're written, and the order they're merged in.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Resolver {
+    #[serde(rename = "resolutionOrder")]
+    resolution_order: Option<Order>,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    sets: Option<Ordered<PartGiven>>,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    modifiers: Option<Ordered<PartGiven>>,
+}
+
+/// A set or modifier as written: one, or something that isn't one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PartGiven {
+    Part(Part),
+    Not(Scalar),
+}
+
+impl Ordered<PartGiven> {
+    fn part(&self, key: &str) -> Option<&Part> {
+        match self.get(key)? {
+            PartGiven::Part(p) => Some(p),
+            PartGiven::Not(_) => None,
         }
     }
 }
 
-fn tree(theme: &str) -> Value {
-    let doc = document("baude.resolver.json");
-    let mut merged = json!({});
-    for step in doc["resolutionOrder"].as_array().into_iter().flatten() {
-        let r = step["$ref"].as_str().unwrap_or_default();
+/// resolutionOrder as written: a list of steps, one step, or something falsy (the sets then the modifiers).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Order {
+    Many(Vec<Step>),
+    One(Step),
+    Not(Scalar),
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+struct Step {
+    #[serde(rename = "$ref", deserialize_with = "crate::given::string")]
+    to: Option<String>,
+}
+
+/// A set (its sources) or a modifier (its contexts' sources).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Part {
+    #[serde(deserialize_with = "sources_given")]
+    sources: Vec<Source>,
+    #[serde(deserialize_with = "crate::given::lenient")]
+    contexts: Option<Ordered<Sources>>,
+}
+
+#[derive(Default)]
+struct Sources(Vec<Source>);
+
+impl<'de> Deserialize<'de> for Sources {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        sources_given(d).map(Sources)
+    }
+}
+
+/// A source as written: a reference to another document, a tree of tokens, or something that isn't either.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Source {
+    Ref(Step),
+    Tree(Node),
+    Not(Scalar),
+}
+
+/// Sources as written (anything but a list: none).
+fn sources_given<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Source>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Listed {
+        List(Vec<SourceSaid>),
+        Not(Scalar),
+    }
+    /// An object with a $ref is a reference; any other object, tokens.
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SourceSaid {
+        Ref(RefOnly),
+        Tree(Node),
+        Not(Scalar),
+    }
+    #[derive(Deserialize)]
+    struct RefOnly {
+        #[serde(rename = "$ref")]
+        to: Scalar,
+    }
+    Ok(match Listed::deserialize(d)? {
+        Listed::List(items) => items
+            .into_iter()
+            .map(|s| match s {
+                SourceSaid::Ref(r) => Source::Ref(Step {
+                    to: match r.to {
+                        Scalar::Text(t) => Some(t),
+                        _ => None,
+                    },
+                }),
+                SourceSaid::Tree(Node::Group(g)) => Source::Tree(Node::Group(g)),
+                SourceSaid::Tree(t) => Source::Tree(t),
+                SourceSaid::Not(n) => Source::Not(n),
+            })
+            .collect(),
+        Listed::Not(_) => Vec::new(),
+    })
+}
+
+/// An object's members in the order they're written.
+struct Ordered<T>(Vec<(String, T)>);
+
+impl<T> Default for Ordered<T> {
+    fn default() -> Self {
+        Ordered(Vec::new())
+    }
+}
+
+impl<T> Ordered<T> {
+    fn get(&self, key: &str) -> Option<&T> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Ordered<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Visit<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visit<T> {
+            type Value = Ordered<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Ordered<T>, A::Error> {
+                let mut out = Vec::new();
+                while let Some((k, v)) = map.next_entry::<String, T>()? {
+                    out.push((k, v));
+                }
+                Ok(Ordered(out))
+            }
+        }
+        d.deserialize_map(Visit(std::marker::PhantomData))
+    }
+}
+
+/// One of schema/tokens' documents (a tree of tokens), by its file's name; none for one that isn't there.
+fn document(name: &str) -> Group {
+    baude_wire::tokens::DOCUMENTS
+        .iter()
+        .find(|(file, _)| *file == name)
+        .and_then(|(_, text)| serde_json::from_str::<Node>(text).ok())
+        .map_or_else(Group::default, |n| match n {
+            Node::Group(g) => g,
+            Node::Token(_) => Group::default(),
+        })
+}
+
+/// from merged into into: a group into a group, anything else in place of what was there.
+fn merge(into: &mut Group, from: &Group) {
+    if from.kind.is_some() {
+        into.kind = from.kind.clone();
+    }
+    if from.gtk.is_some() {
+        into.gtk = from.gtk.clone();
+    }
+    for (key, v) in &from.children {
+        match (into.children.get_mut(key), v) {
+            (Some(Node::Group(a)), Node::Group(b)) => merge(a, b),
+            _ => {
+                into.children.insert(key.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// A source merged into a tree: a group's tokens, or a token in place of the tree.
+fn merge_node(into: &mut Group, from: &Node) {
+    match from {
+        Node::Group(g) => merge(into, g),
+        Node::Token(_) => {}
+    }
+}
+
+/// Baude's own tree of tokens for theme (light or dark), as schema/tokens' resolver merges it.
+fn tree(theme: &str) -> Group {
+    let doc: Resolver = baude_wire::tokens::DOCUMENTS
+        .iter()
+        .find(|(file, _)| *file == "baude.resolver.json")
+        .and_then(|(_, text)| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    let mut merged = Group::default();
+    let steps = match &doc.resolution_order {
+        Some(Order::Many(steps)) => steps.clone(),
+        Some(Order::One(step)) => vec![step.clone()],
+        _ => Vec::new(),
+    };
+    for step in steps {
+        let r = step.to.unwrap_or_default();
         let parts: Vec<&str> = r.split('/').collect();
-        let (kind, name) = (parts[1], parts[2]);
-        let part = &doc[kind][name];
-        let sources = if kind == "modifiers" {
-            &part["contexts"][theme]
-        } else {
-            &part["sources"]
+        let (kind, name) = (parts.get(1).copied().unwrap_or_default(), parts.get(2).copied().unwrap_or_default());
+        let group = if kind == "modifiers" { &doc.modifiers } else { &doc.sets };
+        let Some(part) = group.as_ref().and_then(|g| g.part(name)) else {
+            continue;
         };
-        for source in sources.as_array().into_iter().flatten() {
-            match source["$ref"].as_str() {
-                Some(file) => merge(&mut merged, &document(file)),
-                None => merge(&mut merged, source),
+        let sources: &[Source] = if kind == "modifiers" {
+            part.contexts.as_ref().and_then(|c| c.get(theme)).map_or(&[], |s| s.0.as_slice())
+        } else {
+            &part.sources
+        };
+        for source in sources {
+            match source {
+                Source::Ref(Step { to: Some(file) }) => merge(&mut merged, &document(file)),
+                Source::Tree(node) => merge_node(&mut merged, node),
+                _ => {}
             }
         }
     }
     merged
 }
 
-fn alias(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|v| v.len() >= 2 && v.starts_with('{') && v.ends_with('}'))
-        .map(|v| &v[1..v.len() - 1])
+fn alias(value: &TokenValue) -> Option<&str> {
+    match value {
+        TokenValue::Text(v) if v.len() >= 2 && v.starts_with('{') && v.ends_with('}') => Some(&v[1..v.len() - 1]),
+        _ => None,
+    }
 }
 
-/// Every token under node by its dotted path: ($value, $type, $extensions).
-type Flat = Map<String, Value>;
+/// Every token under a tree by its dotted path, with the type and GTK extension it takes from its groups.
+type Flat = BTreeMap<String, Token>;
 
-fn flat(node: &Value) -> Flat {
-    let mut into = Map::new();
-    flat_into(node, &mut vec![], &Value::Null, &Map::new(), &mut into);
+fn flat(node: &Group) -> Flat {
+    let mut into = Flat::new();
+    flat_into(node, &mut vec![], None, None, &mut into);
     into
 }
 
-fn flat_into(
-    node: &Value,
-    path: &mut Vec<String>,
-    kind: &Value,
-    ext: &Map<String, Value>,
-    into: &mut Flat,
-) {
-    let kind = node.get("$type").unwrap_or(kind).clone();
-    let mut ext = ext.clone();
-    if let Some(own) = node.get("$extensions").and_then(Value::as_object) {
-        for (k, v) in own {
-            ext.insert(k.clone(), v.clone());
+fn flat_into(group: &Group, path: &mut Vec<String>, kind: Option<&str>, gtk: Option<&str>, into: &mut Flat) {
+    let kind = group.kind.as_deref().or(kind);
+    let gtk = group.gtk.as_deref().or(gtk);
+    for (k, v) in &group.children {
+        path.push(k.clone());
+        match v {
+            Node::Token(t) => {
+                into.insert(
+                    path.join("."),
+                    Token {
+                        value: t.value.clone(),
+                        kind: t.kind.clone().or(kind.map(str::to_owned)),
+                        gtk: t.gtk.clone().or(gtk.map(str::to_owned)),
+                    },
+                );
+            }
+            Node::Group(g) => flat_into(g, path, kind, gtk, into),
         }
-    }
-    if let Some(value) = node.get("$value") {
-        into.insert(path.join("."), json!([value, kind, ext]));
-        return;
-    }
-    for (k, v) in node.as_object().into_iter().flatten() {
-        if !k.starts_with('$') && v.is_object() {
-            path.push(k.clone());
-            flat_into(v, path, &kind, &ext, into);
-            path.pop();
-        }
+        path.pop();
     }
 }
 
-fn sources(doc: &Value, context: &str) -> Result<Vec<Value>> {
-    if !doc.is_object() {
-        return Err("tokens.json is a resolver document: {\"sets\": ..., \"modifiers\": {\"theme\": {\"contexts\": {\"light\": [...], \"dark\": [...]}}}}.".into());
-    }
-    let order: Vec<Value> = match doc.get("resolutionOrder").filter(|o| truthy(o)) {
-        Some(Value::Array(o)) => o.clone(),
-        Some(other) => vec![other.clone()],
-        None => {
-            let keys = |k: &str| -> Vec<String> {
-                doc.get(k)
-                    .and_then(Value::as_object)
-                    .map(|m| m.keys().cloned().collect())
-                    .unwrap_or_default()
-            };
-            keys("sets")
-                .into_iter()
-                .map(|s| json!({"$ref": format!("#/sets/{s}")}))
-                .chain(
-                    keys("modifiers")
-                        .into_iter()
-                        .map(|m| json!({"$ref": format!("#/modifiers/{m}")})),
-                )
-                .collect()
-        }
+/// A theme's tokens.json, its sources for context (light or dark) in the order they're merged, or what's wrong.
+fn sources(doc: &Resolver, context: &str) -> Result<Vec<Node>> {
+    let keys = |o: &Option<Ordered<PartGiven>>| -> Vec<String> {
+        o.iter().flat_map(|o| o.0.iter().map(|(k, _)| k.clone())).collect()
+    };
+    let order: Vec<Step> = match &doc.resolution_order {
+        Some(Order::Many(o)) if !o.is_empty() => o.clone(),
+        Some(Order::One(o)) => vec![o.clone()],
+        Some(Order::Not(n)) if n.truthy() => vec![Step::default()],
+        _ => keys(&doc.sets)
+            .into_iter()
+            .map(|s| Step { to: Some(format!("#/sets/{s}")) })
+            .chain(keys(&doc.modifiers).into_iter().map(|m| Step { to: Some(format!("#/modifiers/{m}")) }))
+            .collect(),
     };
     let mut out = vec![];
     for step in order {
-        let r = step.get("$ref").and_then(Value::as_str).unwrap_or_default();
+        let r = step.to.unwrap_or_default();
         let parts: Vec<&str> = r.split('/').collect();
         if parts.len() != 3 || parts[0] != "#" || !["sets", "modifiers"].contains(&parts[1]) {
             return Err(format!(
                 "tokens.json: {r:?} isn't a set or a modifier of its own (#/sets/<name>)."
             ));
         }
-        let part = doc
-            .get(parts[1])
-            .and_then(|g| g.get(parts[2]))
-            .filter(|p| p.is_object())
+        let group = if parts[1] == "modifiers" { &doc.modifiers } else { &doc.sets };
+        let part = group
+            .as_ref()
+            .and_then(|g| g.part(parts[2]))
             .ok_or_else(|| format!("tokens.json: there's no {r}."))?;
-        let list = if parts[1] == "modifiers" {
-            let contexts = part.get("contexts").cloned().unwrap_or(json!({}));
-            if contexts
-                .as_object()
-                .is_some_and(|c| c.keys().any(|k| !CONTEXTS.contains(&k.as_str())))
-            {
+        let list: &[Source] = if parts[1] == "modifiers" {
+            let contexts = part.contexts.as_ref();
+            if contexts.is_some_and(|c| c.0.iter().any(|(k, _)| !CONTEXTS.contains(&k.as_str()))) {
                 return Err("tokens.json: a modifier's contexts are light and dark.".into());
             }
-            contexts.get(context).cloned().unwrap_or(json!([]))
+            contexts.and_then(|c| c.get(context)).map_or(&[], |s| s.0.as_slice())
         } else {
-            part.get("sources").cloned().unwrap_or(json!([]))
+            &part.sources
         };
-        for source in list.as_array().into_iter().flatten() {
-            if !source.is_object() || source.get("$ref").is_some() {
-                return Err(
-                    "tokens.json: its sources are written in it (no $ref to other files).".into(),
-                );
+        for source in list {
+            match source {
+                Source::Tree(node) => out.push(node.clone()),
+                _ => {
+                    return Err(
+                        "tokens.json: its sources are written in it (no $ref to other files).".into(),
+                    );
+                }
             }
-            out.push(source.clone());
         }
     }
     Ok(out)
 }
 
-fn truthy(v: &Value) -> bool {
-    crate::state::truthy(v)
-}
-
-fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
-    let Some(obj) = value.as_object() else {
+fn rgba(value: &TokenValue, where_: &str) -> Result<[f64; 4]> {
+    let TokenValue::Colour(obj) = value else {
         return Err(format!(
             "{where_}: a colour is {{\"colorSpace\": \"srgb\", \"components\": [r, g, b], \"alpha\"?: a}} or {{\"hex\": \"#rrggbb\"}}, or an alias ({{libadwaita.view_bg_color}})."
         ));
     };
-    let rgb: [f64; 3] = if let Some(c) = obj.get("components") {
-        if obj.get("colorSpace").is_some_and(|c| c != "srgb") {
+    let number = |s: &Scalar| match s {
+        Scalar::Int(n) => Some(*n as f64),
+        Scalar::Float(f) => Some(*f),
+        _ => None,
+    };
+    let rgb: [f64; 3] = if let Some(c) = &obj.components {
+        if obj.color_space.as_ref().is_some_and(|c| *c != Scalar::Text("srgb".into())) {
             return Err(format!("{where_}: a theme's colours are sRGB."));
         }
-        let nums: Vec<f64> = c
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_f64)
-            .filter(|x| (0.0..=1.0).contains(x))
-            .collect();
-        if c.as_array().map(Vec::len) != Some(3) || nums.len() != 3 {
+        let given: &[Scalar] = match c {
+            Components::List(l) => l,
+            Components::Not(_) => &[],
+        };
+        let nums: Vec<f64> = given.iter().filter_map(number).filter(|x| (0.0..=1.0).contains(x)).collect();
+        if given.len() != 3 || nums.len() != 3 {
             return Err(format!(
                 "{where_}: components are three numbers from 0 to 1."
             ));
         }
         [nums[0], nums[1], nums[2]]
-    } else if let Some(h) = obj
-        .get("hex")
-        .and_then(Value::as_str)
-        .filter(|h| HEX.is_match(h))
-    {
+    } else if let Some(Scalar::Text(h)) = obj.hex.as_ref().filter(|h| matches!(h, Scalar::Text(h) if HEX.is_match(h))) {
         let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64 / 255.0;
         [c(1), c(3), c(5)]
     } else {
@@ -599,9 +912,9 @@ fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
             "{where_}: a colour needs its components or its hex."
         ));
     };
-    let a = match obj.get("alpha") {
+    let a = match &obj.alpha {
         None => 1.0,
-        Some(a) => match a.as_f64() {
+        Some(a) => match number(a) {
             Some(a) if (0.0..=1.0).contains(&a) => a,
             _ => return Err(format!("{where_}: alpha is from 0 to 1.")),
         },
@@ -609,12 +922,8 @@ fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
     Ok([rgb[0], rgb[1], rgb[2], a])
 }
 
-fn kind_name(kind: &Value) -> String {
-    match kind {
-        Value::String(s) => s.clone(),
-        Value::Null => "None".into(),
-        other => other.to_string(),
-    }
+fn kind_name(kind: Option<&str>) -> String {
+    kind.unwrap_or("None").to_owned()
 }
 
 fn resolve(flat: &Flat, path: &str, seen: &mut Vec<String>) -> Result<[f64; 4]> {
@@ -628,8 +937,8 @@ fn resolve(flat: &Flat, path: &str, seen: &mut Vec<String>) -> Result<[f64; 4]> 
     let entry = flat
         .get(path)
         .ok_or_else(|| format!("tokens.json: there's no token {path}."))?;
-    let (value, kind) = (&entry[0], &entry[1]);
-    if kind != "color" {
+    let (value, kind) = (&entry.value, entry.kind.as_deref());
+    if kind != Some("color") {
         return Err(format!(
             "{path} is a {}: a theme sets colours.",
             kind_name(kind)
@@ -657,10 +966,7 @@ fn hex_of(c: [f64; 4]) -> String {
 
 fn colour(flat: &Flat, path: &str, set: &BTreeSet<String>) -> Result<[f64; 4]> {
     if !set.contains(path) {
-        let gtk = flat[path][2]
-            .get(GTK)
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let gtk = flat[path].gtk.as_deref().unwrap_or_default();
         if let Some(m) = ALPHA.captures(gtk)
             && flat.contains_key(&m[1])
         {
@@ -675,7 +981,7 @@ fn colour(flat: &Flat, path: &str, set: &BTreeSet<String>) -> Result<[f64; 4]> {
 }
 
 /// What a theme's tokens.json comes to: (light, dark) maps of path → hex.
-pub(crate) fn colours(doc: Option<&Value>) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+pub(crate) fn colours(doc: Option<&Resolver>) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
     let mut light = BTreeMap::new();
     let mut dark = BTreeMap::new();
     for context in CONTEXTS {
@@ -685,7 +991,11 @@ pub(crate) fn colours(doc: Option<&Value>) -> Result<(BTreeMap<String, String>, 
         let mut set = BTreeSet::new();
         if let Some(doc) = doc {
             for source in sources(doc, context)? {
-                for path in flat(&source).keys() {
+                let source_flat = match &source {
+                    Node::Group(g) => flat(g),
+                    Node::Token(_) => Flat::new(),
+                };
+                for path in source_flat.keys() {
                     if !GROUPS.contains(&path.split('.').next().unwrap_or_default()) {
                         return Err(format!(
                             "{path}: a theme sets libadwaita's and baude's colours only."
@@ -698,13 +1008,13 @@ pub(crate) fn colours(doc: Option<&Value>) -> Result<(BTreeMap<String, String>, 
                     }
                     set.insert(path.clone());
                 }
-                merge(&mut merged, &source);
+                merge_node(&mut merged, &source);
             }
         }
         let flat_merged = flat(&merged);
         let target = if context == "light" { &mut light } else { &mut dark };
         for (path, entry) in &flat_merged {
-            if GROUPS.contains(&path.split('.').next().unwrap_or_default()) && entry[1] == "color" {
+            if GROUPS.contains(&path.split('.').next().unwrap_or_default()) && entry.kind.as_deref() == Some("color") {
                 let now = hex_of(colour(&flat_merged, path, &set)?);
                 if now != hex_of(colour(&own, path, &BTreeSet::new())?) {
                     target.insert(path.clone(), now);
@@ -725,11 +1035,8 @@ pub(crate) fn theme(name: &str) -> wire::Theme {
                 ..Default::default()
             });
         };
-        let tokens_val = f
-            .tokens
-            .flatten()
-            .map(|m| Value::Object(m.into_iter().collect()));
-        let (light, dark) = colours(tokens_val.as_ref())?;
+        let resolver = f.tokens.flatten().as_ref().map(resolver_of).transpose()?;
+        let (light, dark) = colours(resolver.as_ref())?;
         Ok(wire::Theme {
             name: name.to_owned(),
             css: Some(f.css.flatten().unwrap_or_default()),
@@ -772,9 +1079,10 @@ pub(crate) fn save(
     if css.is_none() && tokens.is_none() {
         return Err("A theme has CSS, tokens or both.".into());
     }
+    // (the tokens as given and kept: a theme's tokens.json, the schema's object of any JSON, read here as a resolver)
     let tokens_val = tokens.map(|t| Value::Object(t.iter().map(|(k, v)| (k.clone(), v.clone())).collect()));
-    if let Some(tokens_val) = &tokens_val {
-        colours(Some(tokens_val))?;
+    if let (Some(tokens), Some(tokens_val)) = (tokens, &tokens_val) {
+        colours(Some(&resolver_of(tokens)?))?;
         if atomic::dumps(tokens_val, None).len() > SIZE_MAX {
             return Err(format!(
                 "A theme's tokens are at most {} KB.",
@@ -814,52 +1122,32 @@ pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
 }
 
 /// The ops: themes, theme_file, theme_save, theme_remove.
-pub(crate) fn handle(request: &Request) -> Value {
+pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
-    let fail = |e: String| {
-        encode(wire::Error {
-            req: req.clone(),
-            error: e,
-            ..Default::default()
-        })
-    };
+    let fail = |e: String| crate::server::failed(req.clone(), e).into();
     match request {
-        Request::Themes(_) => encode(wire::ThemesReply {
-            req,
-            themes: Some(listing()),
-            ..Default::default()
-        }),
+        Request::Themes(_) => wire::ThemesReply { req, themes: Some(listing()), ..Default::default() }.into(),
         Request::ThemeFile(f) => match check_name(&f.name).and_then(|n| {
-            package_part(
-                n,
-                f.offset.as_ref().and_then(|x| x.as_i64()),
-                f.length.as_ref().and_then(|x| x.as_i64()),
-            )
+            package_part(n, f.offset.as_ref().and_then(|x| x.as_i64()), f.length.as_ref().and_then(|x| x.as_i64()))
         }) {
-            Ok(mut part) => {
-                part.req = req;
-                encode(part)
-            }
+            Ok(part) => wire::ThemeFileReply { req, ..part }.into(),
             Err(e) => fail(e),
         },
         Request::ThemeRemove(r) => match check_name(&r.name).and_then(remove) {
-            Ok(before) => encode(wire::ThemeRemoved {
-                req,
-                before: Some(before),
-                ..Default::default()
-            }),
+            Ok(before) => wire::ThemeRemoved { req, before: Some(before), ..Default::default() }.into(),
             Err(e) => fail(e),
         },
         Request::ThemeSave(s) => {
             let css = s.css.as_ref().and_then(|o| o.as_deref());
             let tokens = s.tokens.as_ref().and_then(|o| o.as_ref());
             match save(&s.name, css, tokens) {
-                Ok(before) => encode(wire::ThemeSaved {
+                Ok(before) => wire::ThemeSaved {
                     req,
                     theme: Some(theme(&s.name)),
                     before: Some(before),
                     ..Default::default()
-                }),
+                }
+                .into(),
                 Err(e) => fail(e),
             }
         }

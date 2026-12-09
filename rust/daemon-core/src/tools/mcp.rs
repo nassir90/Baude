@@ -276,3 +276,48 @@ pub(crate) fn listed(json: &str, only: Option<&[String]>) -> Vec<Tool> {
         .collect()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_say_what_mcp_reads() {
+        let ok = ToolResult::of(
+            vec![Content::text("hi"), Content::image("AAAA", "image/png")],
+            false,
+        );
+        assert_eq!(
+            serde_json::to_string(&ok).unwrap(),
+            r#"{"content":[{"type":"text","text":"hi"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}"#
+        );
+        let failed = failed(&Error::value("no"));
+        assert_eq!(
+            serde_json::to_string(&failed).unwrap(),
+            r#"{"content":[{"type":"text","text":"no"}],"isError":true}"#
+        );
+    }
+
+    #[test]
+    fn answers_carry_their_id_back() {
+        let id: Value = serde_json::from_str(r#""a-1""#).unwrap();
+        assert_eq!(
+            line::<()>(
+                &id,
+                Body::Error {
+                    code: -32601,
+                    message: "unknown method"
+                }
+            ),
+            "{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"error\":{\"code\":-32601,\"message\":\"unknown method\"}}\n"
+        );
+        let msg: Incoming = serde_json::from_str(
+            r#"{"id":3,"method":"tools/call","params":{"name":"hosts","arguments":{"x":1}}}"#,
+        )
+        .unwrap();
+        assert_eq!(msg.params.name.as_deref(), Some("hosts"));
+        assert!(msg.params.arguments.is_object());
+        let odd: Incoming = serde_json::from_str(r#"{"id":4,"method":7,"params":[1]}"#).unwrap();
+        assert_eq!(odd.method, None);
+        assert_eq!(odd.params.name, None);
+    }
+}

@@ -2539,3 +2539,90 @@ pub(crate) fn serve_outside(socket: Option<PathBuf>, by: String) {
     });
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(line: &str) -> Option<(String, String, bool)> {
+        said_of(&serde_json::from_str::<AgentMsg>(line).unwrap())
+    }
+
+    #[test]
+    fn transcript_records_are_read_as_said() {
+        assert_eq!(
+            record(r#"{"type":"user","message":{"content":"hello"}}"#),
+            Some(("user".into(), "hello".into(), false))
+        );
+        assert_eq!(
+            record(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"a"},7,{"type":"tool_use"},{"type":"text","text":"b"}]}}"#
+            ),
+            Some(("assistant".into(), "a\nb".into(), true))
+        );
+        assert_eq!(
+            record(r#"{"type":"system","message":{"content":"x"}}"#),
+            None
+        );
+        assert_eq!(
+            record(r#"{"type":"user","message":"odd"}"#),
+            Some(("user".into(), String::new(), false))
+        );
+    }
+
+    #[test]
+    fn asks_name_their_tool() {
+        let ask: BTreeMap<String, Value> = serde_json::from_str(
+            r#"{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Bash"}}"#,
+        )
+        .unwrap();
+        assert_eq!(asked_tool(&[ask]), Some("Bash".into()));
+        assert_eq!(asked_tool(&[]), None);
+    }
+
+    #[test]
+    fn answers_keep_their_shape() {
+        let named = HostNamed {
+            host: Some("h".into()),
+            host_name: None,
+        };
+        let got = serde_json::to_value(Answered::answer("s", "ok", false).on(&named)).unwrap();
+        assert_eq!(
+            got,
+            serde_json::from_str::<Value>(
+                r#"{"session":"s","host":"h","answer":"ok","error":false,"host_name":null}"#
+            )
+            .unwrap()
+        );
+        let lost = Answered {
+            lost: Some(true),
+            error: Some(Failed::Said("gone".into())),
+            ..Answered::so_far("s", String::new())
+        };
+        assert_eq!(
+            serde_json::to_value(lost).unwrap(),
+            serde_json::from_str::<Value>(
+                r#"{"session":"s","answer":null,"lost":true,"said_so_far":"","error":"gone"}"#
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn arguments_are_read_as_leniently_as_given() {
+        let a: StartArgs = args::read(
+            &serde_json::from_str(
+                r#"{"prompt":"hi","title":"","wait":0,"notify":null,"timeout_s":"90"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (a.title, a.wait, a.notify, a.timeout_s),
+            (None, false, true, Some(90))
+        );
+        let bad = args::read::<StartArgs>(
+            &serde_json::from_str(r#"{"prompt":"hi","timeout_s":"soon"}"#).unwrap(),
+        );
+        assert!(bad.is_err_and(|e| e.text.contains("invalid integer")));
+    }
+}

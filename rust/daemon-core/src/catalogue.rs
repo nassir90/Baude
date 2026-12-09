@@ -12,10 +12,12 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
 use crate::{
-    lookupgit::{self, git},
+    given::{Kind, Scalar},
+    lookupgit::{self, DbPlace, Item, ItemEntry, git},
     lookupkube::{self as kube, Chart, Release},
     wording::{say, say_with},
 };
@@ -211,8 +213,8 @@ fn ref_kind(kind: &str) -> Option<String> {
 }
 
 /// An ISO time as local '17 Oct 2026, 14:03'.
-fn ref_date(iso: &Value) -> String {
-    let Some(iso) = iso.as_str().filter(|s| !s.is_empty()) else {
+fn ref_date(iso: &Scalar) -> String {
+    let Some(iso) = Some(text(iso)).filter(|s| !s.is_empty()) else {
         return String::new();
     };
     let text = iso.replace('Z', "+00:00");
@@ -235,8 +237,76 @@ struct Ref {
     status: String,
     canonical: String,
     reason: String,
-    data: Value,
-    locations: Vec<Map<String, Value>>,
+    data: RefData,
+    locations: Vec<Location>,
+}
+
+/// What a glossary's lookup found of a name (its entity's data: each field any JSON the lookup wrote), as far as
+/// it's shown here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RefData {
+    plain: Scalar,
+    pick: Scalar,
+    date: Scalar,
+    added: Scalar,
+    removed: Scalar,
+    subject: Scalar,
+    state: Scalar,
+    title: Scalar,
+    number: Scalar,
+    #[serde(deserialize_with = "crate::given::each")]
+    input: Vec<Scalar>,
+    tool: Scalar,
+    description: Scalar,
+    note: Scalar,
+    issue: Scalar,
+    /// A running database's (truthy), and its engine.
+    #[serde(deserialize_with = "live_db")]
+    db: Option<LiveDb>,
+}
+
+struct LiveDb {
+    engine: Option<String>,
+}
+
+fn live_db<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LiveDb>, D::Error> {
+    let said = Value::deserialize(d)?;
+    Ok(crate::state::truthy(&said).then(|| LiveDb { engine: said["engine"].as_str().map(str::to_owned) }))
+}
+
+/// A glossary's location of a name (its columns, each any value SQLite keeps), as far as it's shown here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Location {
+    #[serde(deserialize_with = "crate::given::string")]
+    role: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    path: Option<String>,
+    line: Scalar,
+    note: Scalar,
+    rev: Scalar,
+}
+
+/// A value's text, if it's one ("" else).
+fn text(v: &Scalar) -> &str {
+    match v {
+        Scalar::Text(t) => t,
+        _ => "",
+    }
+}
+
+/// A value as JSON says it, a text as it is.
+fn said(v: &Scalar) -> String {
+    match v {
+        Scalar::Text(t) => t.clone(),
+        Scalar::Int(n) => n.to_string(),
+        Scalar::Float(f) => serde_json::Number::from_f64(*f).map_or_else(|| "null".to_owned(), |n| n.to_string()),
+        Scalar::Flag(b) => b.to_string(),
+        Scalar::Other(Kind::Null) => "null".to_owned(),
+        Scalar::Other(Kind::List) => "[]".to_owned(),
+        Scalar::Other(Kind::Object) => "{}".to_owned(),
+    }
 }
 
 impl Ref {
@@ -251,23 +321,20 @@ impl Ref {
             status: r.status.unwrap_or_else(|| "pending".into()),
             canonical,
             reason: r.reason.unwrap_or_default(),
-            data: r
-                .data
-                .as_deref()
-                .and_then(|d| serde_json::from_str(d).ok())
-                .unwrap_or(json!({})),
-            locations: r.locations,
+            data: r.data.as_deref().and_then(|d| crate::given::parse(d.as_bytes())).unwrap_or_default(),
+            // (each read alone, as the glossary keeps it)
+            locations: r
+                .locations
+                .into_iter()
+                .map(|l| crate::given::read_as(&Value::Object(l)).unwrap_or_default())
+                .collect(),
         }
     }
 
     fn env_counts(&self) -> String {
         let mut c: Vec<(String, usize)> = Vec::new();
         for l in &self.locations {
-            let role = l
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
+            let role = l.role.clone().unwrap_or_default();
             match c.iter_mut().find(|(r, _)| *r == role) {
                 Some((_, n)) => *n += 1,
                 None => c.push((role, 1)),
@@ -290,7 +357,6 @@ impl Ref {
 
     fn summary(&self) -> String {
         let d = &self.data;
-        let s = |k: &str| d[k].as_str().unwrap_or("").to_owned();
         match self.status.as_str() {
             "pending" => return say("lookup.looking_it_up", &[]),
             "not_found" => return format!("Not found: {}", self.reason),
@@ -307,53 +373,39 @@ impl Ref {
             }
             _ => {}
         }
-        if crate::state::truthy(&d["plain"]) {
+        if d.plain.truthy() {
             return say("lookup.plain", &[]);
         }
         if self.status == "ambiguous" {
             let n = crate::wording::Arg::from(self.locations.len());
-            if crate::state::truthy(&d["pick"]) {
+            if d.pick.truthy() {
                 return say_with(
                     "lookup.matches_pick",
                     &[
                         ("n", n.clone()),
-                        ("pick", d["pick"].clone().into()),
+                        ("pick", said(&d.pick).into()),
                         ("why", (&self.reason).into()),
                     ],
                 );
             }
             return say_with("lookup.matches", &[("n", n.clone()), ("why", (&self.reason).into())]);
         }
-        let num = |k: &str| {
-            if d[k].is_null() {
-                "0".to_owned()
-            } else {
-                crate::text::str_of(&d[k])
-            }
-        };
+        let num = |v: &Scalar| if *v == Scalar::Other(Kind::Null) { "0".to_owned() } else { said(v) };
         match self.kind.as_str() {
             "commit" => {
                 return format!(
                     "{} ({}, +{} −{})",
-                    s("subject"),
-                    ref_date(&d["date"]),
-                    num("added"),
-                    num("removed")
+                    text(&d.subject),
+                    ref_date(&d.date),
+                    num(&d.added),
+                    num(&d.removed)
                 );
             }
-            "branch" => return format!("{} ({})", s("subject"), ref_date(&d["date"])),
+            "branch" => return format!("{} ({})", text(&d.subject), ref_date(&d.date)),
             "pr" => {
-                let state = if crate::state::truthy(&d["state"]) {
-                    crate::text::str_of(&d["state"])
-                } else {
-                    say("lookup.on_github", &[])
-                };
-                let title = if crate::state::truthy(&d["title"]) {
-                    crate::text::str_of(&d["title"])
-                } else {
-                    String::new()
-                };
-                return format!("#{} {title} ({state})", crate::text::str_of(&d["number"]))
+                let state = if d.state.truthy() { said(&d.state) } else { say("lookup.on_github", &[]) };
+                let title = if d.title.truthy() { said(&d.title) } else { String::new() };
+                return format!("#{} {title} ({state})", said(&d.number))
                     .replace("  ", " ");
             }
             "env" => {
@@ -363,9 +415,9 @@ impl Ref {
                 );
             }
             "tool" => {
-                let inputs = d["input"].as_array().map_or(0, Vec::len);
-                let name = if crate::state::truthy(&d["tool"]) {
-                    crate::text::str_of(&d["tool"])
+                let inputs = d.input.len();
+                let name = if d.tool.truthy() {
+                    said(&d.tool)
                 } else {
                     self.canonical.clone()
                 };
@@ -377,11 +429,8 @@ impl Ref {
                 } else {
                     say_with("lookup.tool_named", &[("name", name.into())])
                 };
-                if crate::state::truthy(&d["description"]) {
-                    out += &format!(
-                        " · {}",
-                        s("description").chars().take(90).collect::<String>()
-                    );
+                if d.description.truthy() {
+                    out += &format!(" · {}", text(&d.description).chars().take(90).collect::<String>());
                 }
                 return out;
             }
@@ -391,37 +440,31 @@ impl Ref {
                     ref_kind(&self.kind).unwrap_or_default(),
                     self.canonical
                 );
-                if crate::state::truthy(&d["description"]) {
-                    out += &format!(
-                        " · {}",
-                        s("description").chars().take(90).collect::<String>()
-                    );
+                if d.description.truthy() {
+                    out += &format!(" · {}", text(&d.description).chars().take(90).collect::<String>());
                 }
                 return out;
             }
             _ => {}
         }
-        let has_note = crate::state::truthy(&d["note"]);
+        let has_note = d.note.truthy();
         if matches!(
             self.kind.as_str(),
             "service" | "k8s" | "package" | "cli" | "external"
         ) || (has_note && self.locations.is_empty())
         {
             let where_ = self.locations.first().map_or(String::new(), |loc| {
-                let path = loc.get("path").and_then(Value::as_str).unwrap_or("");
+                let path = loc.path.as_deref().unwrap_or("");
                 let path = if path.starts_with('/') {
                     basename(path)
                 } else {
                     path
                 };
-                let line = loc
-                    .get("line")
-                    .filter(|l| crate::state::truthy(l))
-                    .map_or(String::new(), |l| format!(":{}", crate::text::str_of(l)));
+                let line = Some(&loc.line).filter(|l| l.truthy()).map_or(String::new(), |l| format!(":{}", said(l)));
                 format!(" ({path}{line})")
             });
             let head = if has_note {
-                s("note")
+                text(&d.note).to_owned()
             } else {
                 ref_kind(&self.kind).unwrap_or_else(|| say("common.name", &[]))
             };
@@ -432,23 +475,18 @@ impl Ref {
             "constant" | "route" | "symbol" | "config"
         ) && let Some(loc) = self.locations.first()
         {
-            let get = |k: &str| loc.get(k).cloned().unwrap_or(Value::Null);
-            let mut where_ = get("path").as_str().unwrap_or("").to_owned();
-            if crate::state::truthy(&get("line")) {
-                where_ += &format!(":{}", crate::text::str_of(&get("line")));
+            let mut where_ = loc.path.clone().unwrap_or_default();
+            if loc.line.truthy() {
+                where_ += &format!(":{}", said(&loc.line));
             }
-            if crate::state::truthy(&get("note")) {
-                where_ += &format!(" ({})", crate::text::str_of(&get("note")));
+            if loc.note.truthy() {
+                where_ += &format!(" ({})", said(&loc.note));
             }
-            let role = crate::text::capitalize(get("role").as_str().unwrap_or(""));
-            if crate::state::truthy(&get("rev")) {
+            let role = crate::text::capitalize(loc.role.as_deref().unwrap_or(""));
+            if loc.rev.truthy() {
                 return say_with(
                     "lookup.located_on",
-                    &[
-                        ("role", role.into()),
-                        ("where", where_.into()),
-                        ("rev", get("rev").into()),
-                    ],
+                    &[("role", role.into()), ("where", where_.into()), ("rev", said(&loc.rev).into())],
                 );
             }
             return say_with(
@@ -472,7 +510,7 @@ impl Ref {
         if self.status == "stale" {
             return say("lookup.stale", &[]);
         }
-        let plain = crate::state::truthy(&self.data["plain"]);
+        let plain = self.data.plain.truthy();
         if self.kind == "file" && self.status == "resolved" && !plain {
             return dirname(self.canonical.trim_end_matches('/')).to_owned();
         }
@@ -482,33 +520,19 @@ impl Ref {
         self.summary()
     }
 
-    fn icon(&self) -> Value {
-        let roles: Vec<&str> = self
-            .locations
-            .iter()
-            .filter_map(|l| l.get("role").and_then(Value::as_str))
-            .collect();
-        let live = &self.data["db"];
-        if self.kind == "pr" && crate::state::truthy(&self.data["state"]) {
-            let state = self.data["state"].as_str().unwrap_or("").to_lowercase();
-            return json!(lookupgit::github_icon(
-                crate::state::truthy(&self.data["issue"]),
-                &state
-            ));
+    fn icon(&self) -> Option<String> {
+        let roles: Vec<&str> = self.locations.iter().filter_map(|l| l.role.as_deref()).collect();
+        let d = &self.data;
+        if self.kind == "pr" && d.state.truthy() {
+            let state = text(&d.state).to_lowercase();
+            return Some(lookupgit::github_icon(d.issue.truthy(), &state).to_owned());
         }
-        if crate::state::truthy(live) || roles.iter().any(|r| *r == "table" || *r == "column") {
-            return json!(if live["engine"] == "ArangoDB" {
-                "arango"
-            } else {
-                "db"
-            });
+        if d.db.is_some() || roles.iter().any(|r| *r == "table" || *r == "column") {
+            let arango = d.db.as_ref().is_some_and(|db| db.engine.as_deref() == Some("ArangoDB"));
+            return Some(if arango { "arango" } else { "db" }.to_owned());
         }
         if self.kind == "file" {
-            return json!(if roles.contains(&"folder") {
-                "folder"
-            } else {
-                "file"
-            });
+            return Some(if roles.contains(&"folder") { "folder" } else { "file" }.to_owned());
         }
         let icon = match self.kind.as_str() {
             "commit" | "branch" | "pr" => "git",
@@ -522,9 +546,9 @@ impl Ref {
             "service" => "service",
             "tool" | "subagent" | "skill" => "claude",
             "external" => "external",
-            _ => return Value::Null,
+            _ => return None,
         };
-        json!(icon)
+        Some(icon.to_owned())
     }
 }
 
@@ -536,7 +560,7 @@ struct Entry {
     kind: String,
     hint: Option<String>,
     sources: Vec<(String, String)>,
-    db: Vec<Value>,
+    db: Vec<DbPlace>,
     at: Option<f64>,
 }
 
@@ -554,7 +578,7 @@ impl Catalogue {
         what: &str,
         where_: &str,
         hint: Option<&str>,
-        db: Option<Value>,
+        db: Option<DbPlace>,
         at: Option<f64>,
     ) {
         let n = name.chars().count();
@@ -599,26 +623,15 @@ impl Catalogue {
         }
     }
 
-    fn entry_json(e: &Entry) -> Value {
-        let mut out = Map::new();
-        out.insert("kind".into(), json!(e.kind));
-        out.insert("hint".into(), json!(e.hint));
-        out.insert(
-            "sources".into(),
-            json!(
-                e.sources
-                    .iter()
-                    .map(|(w, h)| json!([w, h]))
-                    .collect::<Vec<_>>()
-            ),
-        );
-        if !e.db.is_empty() {
-            out.insert("db".into(), json!(e.db));
+    fn entry_json(e: &Entry) -> ItemEntry {
+        ItemEntry {
+            kind: e.kind.clone(),
+            hint: e.hint.clone(),
+            sources: e.sources.clone(),
+            db: e.db.clone(),
+            at: e.at,
+            github: None,
         }
-        if let Some(at) = e.at {
-            out.insert("at".into(), json!(at));
-        }
-        Value::Object(out)
     }
 }
 
@@ -1396,7 +1409,12 @@ impl Names {
                         container.clone()
                     };
                     let engine = engines.get(&container).copied().unwrap_or("Postgres");
-                    let info = json!({"table": table, "database": db, "container": container, "engine": engine});
+                    let info = DbPlace {
+                        table: table.clone(),
+                        database: db.clone(),
+                        container: container.clone(),
+                        engine: engine.to_owned(),
+                    };
                     cat.add(&name, "symbol", what, &where_, None, Some(info), None);
                 }
             }
@@ -1493,13 +1511,10 @@ impl Folder {
     }
 
     /// lookup.items: what ⌘K (and @) lists of it.
-    fn items(&self) -> Vec<Value> {
+    fn items(&self) -> Vec<Item> {
         let root = self.root();
         let github = lookupgit::github().listed(&root).unwrap_or_default();
-        let on_github: HashSet<String> = github
-            .iter()
-            .filter_map(|it| it["surface"].as_str().map(str::to_owned))
-            .collect();
+        let on_github: HashSet<String> = github.iter().map(|it| it.surface.clone()).collect();
         let made = self.made.lock().unwrap();
         let mut out = Vec::new();
         let mut listed: HashSet<&str> = HashSet::new();
@@ -1511,17 +1526,23 @@ impl Folder {
                 continue;
             }
             listed.insert(&r.surface);
-            let at = r
-                .locations
-                .iter()
-                .find(|l| l.get("path").is_some_and(crate::state::truthy));
-            out.push(json!({
-                "surface": r.surface, "canonical": r.canonical, "faint": false, "icon": r.icon(),
-                "what": ref_kind(&r.kind).unwrap_or_else(|| r.kind.clone()), "summary": r.line(), "kind": r.kind,
-                "path": at.map(|l| json!(join(&root, l["path"].as_str().unwrap_or("")))),
-                "line": at.map(|l| l.get("line").cloned().unwrap_or(Value::Null)),
-                "entry": null,
-            }));
+            let at = r.locations.iter().find(|l| l.path.as_deref().is_some_and(|p| !p.is_empty()));
+            out.push(Item {
+                surface: r.surface.clone(),
+                canonical: r.canonical.clone(),
+                faint: false,
+                icon: r.icon(),
+                what: ref_kind(&r.kind).unwrap_or_else(|| r.kind.clone()),
+                summary: r.line(),
+                kind: r.kind.clone(),
+                path: at.map(|l| join(&root, l.path.as_deref().unwrap_or(""))),
+                line: at.and_then(|l| match l.line {
+                    Scalar::Int(n) => Some(n),
+                    _ => None,
+                }),
+                entry: None,
+                label: None,
+            });
         }
         for name in &made.catalogue.order {
             if listed.contains(name.as_str()) {
@@ -1556,11 +1577,19 @@ impl Folder {
             };
             let summary = format!("{place}{more}");
             let summary = summary.strip_prefix(" · ").unwrap_or(&summary).to_owned();
-            out.push(json!({
-                "surface": name, "canonical": "", "faint": false, "icon": icon, "what": what, "summary": summary,
-                "kind": e.kind, "line": null, "path": if path { json!(join(&root, where_)) } else { Value::Null },
-                "entry": Catalogue::entry_json(e),
-            }));
+            out.push(Item {
+                surface: name.clone(),
+                canonical: String::new(),
+                faint: false,
+                icon: Some(icon.to_owned()),
+                what: what.clone(),
+                summary,
+                kind: e.kind.clone(),
+                line: None,
+                path: path.then(|| join(&root, where_)),
+                entry: Some(Catalogue::entry_json(e)),
+                label: None,
+            });
         }
         out.extend(github);
         out
@@ -1568,8 +1597,8 @@ impl Folder {
 }
 
 /// Is a catalogue's item of a cluster's (a Kubernetes object, a context, a workload)?
-fn catalogued_kube(item: &Value) -> bool {
-    item["kind"] == "k8s" || item["icon"] == "k8s"
+fn catalogued_kube(item: &Item) -> bool {
+    item.kind == "k8s" || item.icon.as_deref() == Some("k8s")
 }
 
 /// The first time a folder's catalogue was asked for (GitHub's first read of it waited for from then).
@@ -1586,15 +1615,15 @@ fn first_asked(root: &str) -> Instant {
 /// catalogue's answer, for a folder of one of its sessions' (folders: theirs, real), the items a
 /// connection may see (kube: its clusters'; dbs: its databases').
 pub(crate) fn answer(
-    cwd: &Value,
+    cwd: Option<&str>,
     wait: bool,
     folders: &[PathBuf],
     kube_ok: bool,
     dbs_ok: bool,
 ) -> baude_wire::types::CatalogueReply {
     use baude_wire::types as wire;
-    let cwd_opt = cwd.as_str().map(str::to_owned);
-    let path = cwd.as_str().map(crate::state::expand);
+    let cwd_opt = cwd.map(str::to_owned);
+    let path = cwd.map(crate::state::expand);
     let Some(path) = path.filter(|p| p.is_absolute()) else {
         return wire::CatalogueReply {
             cwd: Some(cwd_opt),
@@ -1634,34 +1663,23 @@ pub(crate) fn answer(
     }
     let (mut items, mut files) = (Vec::new(), 0);
     for mut it in folder.items() {
-        if it["kind"] == "file" {
+        if it.kind == "file" {
             files += 1;
             if files > CATALOGUE_LIMIT {
                 continue;
             }
         }
-        if let Some(entry) = it.get("entry").filter(|e| !e.is_null()).cloned() {
-            let mut e = Map::new();
-            for k in ["kind", "hint", "github", "at"] {
-                if let Some(v) = entry.get(k) {
-                    e.insert(k.into(), v.clone());
-                }
-            }
-            e.insert(
-                "sources".into(),
-                json!(
-                    entry["sources"]
-                        .as_array()
-                        .map(|s| s.iter().take(1).cloned().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                ),
-            );
-            it["entry"] = Value::Object(e);
+        // (an entry as it's sent: its first source, not its databases)
+        if let Some(e) = &mut it.entry {
+            e.sources.truncate(1);
+            e.db.clear();
         }
-        if (kube_ok || !catalogued_kube(&it)) && (dbs_ok || it["icon"] != "db") {
-            if let Some(obj) = it.as_object() {
-                items.push(obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-            }
+        if (kube_ok || !catalogued_kube(&it))
+            && (dbs_ok || it.icon.as_deref() != Some("db"))
+            && let Ok(Value::Object(obj)) = serde_json::to_value(&it)
+        {
+            // (the wire's item: any JSON, in the schema)
+            items.push(obj.into_iter().collect());
         }
     }
     wire::CatalogueReply {
@@ -1675,6 +1693,25 @@ pub(crate) fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_glossary_row_reads_as_a_ref() {
+        let loc = |pairs: serde_json::Value| pairs.as_object().unwrap().clone();
+        let r = Ref::from_row(baude_glossary::Row {
+            surface: "MAX_ITEMS".into(),
+            kind: Some("constant".into()),
+            canonical: None,
+            status: Some("resolved".into()),
+            reason: None,
+            data: Some(r#"{"db": {"engine": "ArangoDB"}, "input": [1, "x", null]}"#.into()),
+            locations: vec![loc(serde_json::json!({"role": "defined", "path": "src/main.rs", "line": 2, "note": null, "rev": "abc"}))],
+        });
+        assert_eq!(r.icon().as_deref(), Some("arango"));
+        assert_eq!(r.data.input.len(), 3);
+        assert_eq!(r.locations[0].line, Scalar::Int(2));
+        assert!(r.summary().contains("src/main.rs:2"));
+        assert!(r.summary().contains("abc"));
+    }
 
     #[test]
     fn paths() {

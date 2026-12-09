@@ -283,7 +283,7 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// value written as Python's json.dumps(value) writes it (links, pins, endpoints).
-pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> io::Result<()> {
     atomic::write_json(path, value, None, atomic::Options::default()).map(drop)
 }
 

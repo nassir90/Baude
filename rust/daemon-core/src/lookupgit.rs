@@ -3,7 +3,7 @@
 //! on disk for the next start and asked again with the ETag of the last answer.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
@@ -11,7 +11,7 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
 use crate::wording::say;
 
@@ -241,48 +241,130 @@ fn gh_get(
     (Some(status), headers, body, Some(code))
 }
 
-/// What's kept of an issue or a pull request as GitHub's REST API says it.
-fn github_kept(p: &Value) -> Option<Value> {
-    let number = p.get("number")?.clone();
-    let pr = p.get("pull_request").is_some() || p.get("merged_at").is_some();
-    static SPACE: OnceLock<Regex> = OnceLock::new();
-    let space = SPACE.get_or_init(|| Regex::new(r"\s+").unwrap());
-    let title: String = space
-        .replace_all(p["title"].as_str().unwrap_or(""), " ")
-        .trim()
-        .chars()
-        .take(300)
-        .collect();
-    let pull = if p.get("pull_request").is_some_and(crate::state::truthy) {
-        &p["pull_request"]
-    } else {
-        p
-    };
-    let state = if crate::state::truthy(&pull["merged_at"]) {
-        "merged"
-    } else if p["state"] == "closed" {
-        "closed"
-    } else {
-        "open"
-    };
-    Some(
-        json!({"number": number, "title": title, "pr": pr, "state": state, "draft": crate::state::truthy(&p["draft"]),
-                "updated": p["updated_at"].as_str().filter(|u| !u.is_empty()).unwrap_or("")}),
-    )
+/// An issue or a pull request as GitHub's REST API says it, as far as it's read here.
+#[derive(Deserialize)]
+struct GhItem {
+    number: i64,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    title: Option<String>,
+    /// (a pull request's, in the issues list: present, null or not, on a pull request)
+    #[serde(default, deserialize_with = "crate::given::present")]
+    pull_request: Option<Option<GhPull>>,
+    #[serde(default, deserialize_with = "crate::given::present")]
+    merged_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    state: Option<String>,
+    #[serde(default, deserialize_with = "crate::given::truthy")]
+    draft: bool,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    updated_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhPull {
+    #[serde(default, deserialize_with = "crate::given::string")]
+    merged_at: Option<String>,
+}
+
+/// What's kept of an issue or a pull request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    number: i64,
+    title: String,
+    pr: bool,
+    state: String,
+    draft: bool,
+    updated: String,
+}
+
+impl GhItem {
+    /// What's kept of it.
+    fn kept(self) -> Kept {
+        static SPACE: OnceLock<Regex> = OnceLock::new();
+        let space = SPACE.get_or_init(|| Regex::new(r"\s+").unwrap());
+        let title: String =
+            space.replace_all(self.title.as_deref().unwrap_or(""), " ").trim().chars().take(300).collect();
+        let pr = self.pull_request.is_some() || self.merged_at.is_some();
+        let merged = match &self.pull_request {
+            Some(Some(pull)) => pull.merged_at.as_deref(),
+            _ => self.merged_at.as_ref().and_then(|m| m.as_deref()),
+        };
+        let state = if merged.is_some_and(|m| !m.is_empty()) {
+            "merged"
+        } else if self.state.as_deref() == Some("closed") {
+            "closed"
+        } else {
+            "open"
+        };
+        Kept {
+            number: self.number,
+            title,
+            pr,
+            state: state.to_owned(),
+            draft: self.draft,
+            updated: self.updated_at.unwrap_or_default(),
+        }
+    }
+}
+
+/// An item of a folder's catalogue (what ⌘K and @ list): a name, what it is, and where.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Item {
+    pub surface: String,
+    pub canonical: String,
+    pub faint: bool,
+    pub icon: Option<String>,
+    pub what: String,
+    pub summary: String,
+    pub kind: String,
+    pub path: Option<String>,
+    pub line: Option<i64>,
+    pub entry: Option<ItemEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// A catalogue's entry of an item: its kind, a hint, where it was found ((what, where) each), a running database's
+/// places, when it last changed, a pull request's or an issue's own.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct ItemEntry {
+    pub kind: String,
+    pub hint: Option<String>,
+    pub sources: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub db: Vec<DbPlace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<Listed>,
+}
+
+/// A running database a name's in: its table (if it's one), the database, its container, its engine.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct DbPlace {
+    pub table: Option<String>,
+    pub database: String,
+    pub container: String,
+    pub engine: String,
+}
+
+/// A pull request or an issue as an item has it: what's kept, its repository and its address.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Listed {
+    #[serde(flatten)]
+    kept: Kept,
+    repo: String,
+    url: String,
 }
 
 /// An item of the catalogue's for a pull request or an issue kept.
-fn github_listing(repo: &str, kept: &Value) -> Value {
-    let (number, pr, state) = (
-        &kept["number"],
-        kept["pr"] == true,
-        kept["state"].as_str().unwrap_or("open"),
-    );
+fn github_listing(repo: &str, kept: &Kept) -> Item {
+    let (number, pr, state) = (kept.number, kept.pr, kept.state.as_str());
     let what = if pr {
         match state {
             "merged" => say("lookup.merged_pull_request", &[]),
             "closed" => say("lookup.closed_pull_request", &[]),
-            _ if kept["draft"] == true => say("lookup.draft_pull_request", &[]),
+            _ if kept.draft => say("lookup.draft_pull_request", &[]),
             _ => say("lookup.pull_request", &[]),
         }
     } else if state == "closed" {
@@ -295,21 +377,35 @@ fn github_listing(repo: &str, kept: &Value) -> Value {
         if pr { "pull" } else { "issues" }
     );
     let surface = format!("{repo}#{number}");
-    let mut github = kept.clone();
-    github["repo"] = json!(repo);
-    github["url"] = json!(url);
     let kind = if pr { "pr" } else { "issue" };
-    let entry = json!({"kind": kind, "hint": null, "sources": [[what, repo]], "github": github});
-    json!({"surface": surface, "canonical": surface, "faint": false, "icon": github_icon(!pr, state), "what": what,
-           "summary": format!("{} · {repo}", kept["title"].as_str().unwrap_or("")), "kind": kind, "path": null,
-           "line": null, "entry": entry, "label": crate::text::str_of(number)})
+    Item {
+        canonical: surface.clone(),
+        surface,
+        faint: false,
+        icon: Some(github_icon(!pr, state).to_owned()),
+        summary: format!("{} · {repo}", kept.title),
+        kind: kind.to_owned(),
+        path: None,
+        line: None,
+        entry: Some(ItemEntry {
+            kind: kind.to_owned(),
+            hint: None,
+            sources: vec![(what.clone(), repo.to_owned())],
+            db: Vec::new(),
+            at: None,
+            github: Some(Listed { kept: kept.clone(), repo: repo.to_owned(), url }),
+        }),
+        what,
+        label: Some(number.to_string()),
+    }
 }
 
 struct Repo {
-    listing: Vec<Value>,
-    recent: Vec<Value>,
-    open: Vec<Value>,
-    etags: serde_json::Map<String, Value>,
+    listing: Vec<Item>,
+    recent: Vec<Kept>,
+    open: Vec<Kept>,
+    /// Each list's ETag (recent, open), as GitHub last said it.
+    etags: BTreeMap<String, String>,
     looked: f64,
     paused: f64,
     open_due: bool,
@@ -325,7 +421,7 @@ struct InFolder {
 
 #[derive(Default)]
 struct State {
-    lists: HashMap<String, Vec<Value>>,
+    lists: HashMap<String, Vec<Item>>,
     repos: HashMap<String, Repo>,
     folders: Vec<(String, InFolder)>,
     paused: f64,
@@ -354,12 +450,9 @@ pub(crate) fn github() -> &'static GitHub {
     })
 }
 
-/// The empty list of a folder whose repositories haven't been read: GitHub.NOTHING.
-pub(crate) const NOTHING: &[Value] = &[];
-
 impl GitHub {
     /// The items of the repositories in a folder, as they were last read, or None (NOTHING) if none were.
-    pub(crate) fn listed(&self, folder: &str) -> Option<Vec<Value>> {
+    pub(crate) fn listed(&self, folder: &str) -> Option<Vec<Item>> {
         self.state.lock().unwrap().lists.get(folder).cloned()
     }
 
@@ -417,7 +510,7 @@ impl GitHub {
                     break;
                 }
                 let r = &st.repos[repo];
-                let wait = if r.etags.get("recent").is_some_and(crate::state::truthy) {
+                let wait = if r.etags.get("recent").is_some_and(|e| !e.is_empty()) {
                     every
                 } else {
                     GITHUB_PLAIN_S
@@ -550,10 +643,7 @@ impl GitHub {
             let r = &st.repos[repo];
             (
                 r.pulls,
-                r.etags
-                    .get(which)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                r.etags.get(which).cloned(),
             )
         };
         let path = format!(
@@ -615,16 +705,10 @@ impl GitHub {
             }
             return "gone";
         }
-        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&body) else {
+        let Some(items) = crate::given::parse::<Vec<GhItem>>(&body) else {
             return "failed";
         };
-        let Some(kept) = items
-            .iter()
-            .map(github_kept)
-            .collect::<Option<Vec<Value>>>()
-        else {
-            return "failed";
-        };
+        let kept: Vec<Kept> = items.into_iter().map(GhItem::kept).collect();
         let same = if which == "recent" {
             kept == r.recent
         } else {
@@ -635,10 +719,7 @@ impl GitHub {
         } else {
             r.open = kept;
         }
-        r.etags.insert(
-            which.into(),
-            json!(head.get("etag").cloned().unwrap_or_default()),
-        );
+        r.etags.insert(which.into(), head.get("etag").cloned().unwrap_or_default());
         if !same {
             r.listing = listing(repo, &r.recent, &r.open);
         }
@@ -648,19 +729,18 @@ impl GitHub {
 }
 
 /// A repository's two lists as one, the latest first.
-fn listing(repo: &str, recent: &[Value], open: &[Value]) -> Vec<Value> {
-    let mut all: Vec<&Value> = recent.iter().chain(open).collect();
-    all.sort_by(|a, b| a["updated"].as_str().cmp(&b["updated"].as_str()));
-    let mut latest: Vec<(String, &Value)> = Vec::new();
+fn listing(repo: &str, recent: &[Kept], open: &[Kept]) -> Vec<Item> {
+    let mut all: Vec<&Kept> = recent.iter().chain(open).collect();
+    all.sort_by(|a, b| a.updated.cmp(&b.updated));
+    let mut latest: Vec<(i64, &Kept)> = Vec::new();
     for it in all {
-        let key = it["number"].to_string();
-        match latest.iter_mut().find(|(k, _)| *k == key) {
+        match latest.iter_mut().find(|(k, _)| *k == it.number) {
             Some((_, v)) => *v = it,
-            None => latest.push((key, it)),
+            None => latest.push((it.number, it)),
         }
     }
-    let mut items: Vec<&Value> = latest.into_iter().map(|(_, v)| v).collect();
-    items.sort_by(|a, b| b["updated"].as_str().cmp(&a["updated"].as_str()));
+    let mut items: Vec<&Kept> = latest.into_iter().map(|(_, v)| v).collect();
+    items.sort_by(|a, b| b.updated.cmp(&a.updated));
     items
         .into_iter()
         .map(|it| github_listing(repo, it))
@@ -670,7 +750,7 @@ fn listing(repo: &str, recent: &[Value], open: &[Value]) -> Vec<Value> {
 /// What's listed for each folder as things are: nothing while signed out.
 fn publish(st: &mut State) {
     let out = st.out;
-    let mut updates: Vec<(Vec<String>, Vec<Value>)> = Vec::new();
+    let mut updates: Vec<(Vec<String>, Vec<Item>)> = Vec::new();
     let State { folders, repos, .. } = st;
     for (_, folder) in folders.iter_mut() {
         let parts: Vec<&Repo> = if out {
@@ -685,7 +765,7 @@ fn publish(st: &mut State) {
             .collect();
         if folder.parts.as_ref() != Some(&ids) {
             folder.parts = Some(ids);
-            let made: Vec<Value> = parts
+            let made: Vec<Item> = parts
                 .iter()
                 .flat_map(|r| r.listing.iter().cloned())
                 .collect();
@@ -718,29 +798,64 @@ fn load(repo: &str) -> Repo {
         listing: vec![],
         recent: vec![],
         open: vec![],
-        etags: serde_json::Map::new(),
+        etags: BTreeMap::new(),
         looked: 0.0,
         paused: 0.0,
         open_due: false,
         pulls: false,
     };
-    if let Some(kept) = crate::state::read_json(&path_of(repo))
-        && let (Some(recent), Some(open), Some(etags)) = (
-            kept["recent"].as_array(),
-            kept["open"].as_array(),
-            kept["etags"].as_object(),
-        )
-    {
-        r.listing = listing(repo, recent, open);
-        r.recent = recent.clone();
-        r.open = open.clone();
-        r.etags = etags.clone();
-        r.pulls = crate::state::truthy(&kept["pulls"]);
+    if let Some(kept) = std::fs::read(path_of(repo)).ok().and_then(|b| crate::given::parse::<Saved>(&b)) {
+        r.listing = listing(repo, &kept.recent, &kept.open);
+        r.recent = kept.recent;
+        r.open = kept.open;
+        r.etags = kept.etags;
+        r.pulls = kept.pulls;
     }
     r
 }
 
+/// A repository's lists as they're kept between runs.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    recent: Vec<Kept>,
+    open: Vec<Kept>,
+    etags: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "crate::given::truthy")]
+    pulls: bool,
+}
+
 fn save(repo: &str, r: &Repo) {
-    let body = json!({"recent": r.recent, "open": r.open, "etags": r.etags, "pulls": r.pulls});
+    let body = Saved { recent: r.recent.clone(), open: r.open.clone(), etags: r.etags.clone(), pulls: r.pulls };
     let _ = crate::state::write_json(&path_of(repo), &body);
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    /// GitHub's items read, kept, saved and listed as the catalogue sent them before it was typed.
+    #[test]
+    fn a_pull_request_is_kept_and_listed() {
+        let items: Vec<GhItem> = crate::given::parse(
+            br#"[{"number": 7, "title": "Fix  the\nthing", "pull_request": {"merged_at": "2026-01-01T00:00:00Z"},
+                  "state": "closed", "draft": false, "updated_at": "2026-01-02T00:00:00Z"},
+                 {"number": 8, "title": "An issue", "state": "open", "updated_at": "2026-01-03T00:00:00Z"}]"#,
+        )
+        .unwrap();
+        let kept: Vec<Kept> = items.into_iter().map(GhItem::kept).collect();
+        let saved = Saved { recent: kept.clone(), open: vec![], etags: BTreeMap::new(), pulls: true };
+        let again: Saved = crate::given::parse(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(again.recent, kept);
+        let listed = serde_json::to_value(listing("o/r", &kept, &[])).unwrap();
+        assert_eq!(
+            listed[1],
+            serde_json::json!({"surface": "o/r#7", "canonical": "o/r#7", "faint": false, "icon": "pr_merged",
+                "what": say("lookup.merged_pull_request", &[]), "summary": "Fix the thing · o/r", "kind": "pr",
+                "path": null, "line": null, "label": "7",
+                "entry": {"kind": "pr", "hint": null, "sources": [[say("lookup.merged_pull_request", &[]), "o/r"]],
+                    "github": {"number": 7, "title": "Fix the thing", "pr": true, "state": "merged", "draft": false,
+                        "updated": "2026-01-02T00:00:00Z", "repo": "o/r", "url": "https://github.com/o/r/pull/7"}}})
+        );
+        assert_eq!(listed[0]["icon"], "issue");
+    }
 }

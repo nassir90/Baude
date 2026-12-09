@@ -272,6 +272,11 @@ pub(crate) fn hostname() -> String {
     crate::platform::hostname()
 }
 
+/// A file this host keeps, read as T (None: not there, or not one).
+pub(crate) fn read_kept<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
 pub(crate) fn read_json(path: &Path) -> Option<Value> {
     let data = fs::read(path).ok()?;
     serde_json::from_slice(&data).ok()

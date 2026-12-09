@@ -337,12 +337,13 @@ impl Tools {
         Ok(normpath(&self.cwd.join(expanduser(p))))
     }
 
-    /// A tool's call: a, its arguments as its agent gave them (any JSON object), read as Args.
-    fn call(&self, name: &str, a: &Value) -> Result<String, Error> {
+    /// A tool's call, its arguments read as Args.
+    fn call(&self, call: &mcp::Arguments) -> Result<String, Error> {
+        let name = call.tool.as_str();
         if !self.only.iter().any(|t| t == name) {
             return Err(Error::value(format!("no tool {name}")));
         }
-        let a: Args = args::read(a)?;
+        let a: Args = call.read()?;
         let a = &a;
         match name {
             "Read" => self.read(a),
@@ -606,9 +607,9 @@ pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
         NAME,
         "Host",
         list,
-        Arc::new(move |name: &str, args: Value, _cancel| {
+        Arc::new(move |call: &mcp::Arguments, _cancel| {
             tools
-                .call(name, &args)
+                .call(call)
                 .map(|text| Some(mcp::ToolResult::of(vec![mcp::Content::text(text)], false)))
         }),
     );

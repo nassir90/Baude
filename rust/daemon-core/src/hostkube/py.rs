@@ -52,19 +52,11 @@ pub(crate) fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
     values.into_iter().fold(json!(0), |acc, v| add(&acc, v))
 }
 
-pub(crate) fn max(a: Value, b: Value) -> Value {
-    if f(&b) > f(&a) { b } else { a }
-}
-
 pub(crate) fn or0(x: Option<f64>) -> Value {
     match x {
         Some(x) if x != 0.0 => float(x),
         _ => json!(0),
     }
-}
-
-pub(crate) fn or0v(v: &Value) -> Value {
-    if truthy(v) { v.clone() } else { json!(0) }
 }
 
 pub(crate) fn lstrip(s: &str) -> &str {

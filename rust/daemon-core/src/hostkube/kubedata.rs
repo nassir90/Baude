@@ -3,12 +3,14 @@
 //! resource's printer columns (a JSONPath subset read here, no eval), and Home's totals of the stack's CPU and memory.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock, Mutex},
     time::Instant,
 };
 
+use baude_wire::types as wire;
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -87,16 +89,6 @@ pub(crate) struct Diagnosis {
     pub title: String,
     pub why: String,
     pub fix: Option<String>,
-}
-
-impl Diagnosis {
-    pub(crate) fn json(&self) -> Map<String, Value> {
-        let mut m = Map::new();
-        m.insert("title".into(), json!(self.title));
-        m.insert("why".into(), json!(self.why));
-        m.insert("fix".into(), json!(self.fix));
-        m
-    }
 }
 
 fn rx(p: &str) -> Regex {
@@ -414,13 +406,18 @@ static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// A Kubernetes quantity as a number (None if it isn't one).
+/// A quantity field of an object's (any kind's, free form) as a number (None if it isn't one).
 pub(crate) fn kube_quantity(q: Option<&Value>) -> Option<f64> {
     let text = match q {
         Some(v) if py::truthy(v) => py::str_of(v),
         _ => String::new(),
     };
-    let m = QUANTITY.captures(py::strip(&text))?;
+    quantity(&text)
+}
+
+/// A Kubernetes quantity ("250m", "64Mi", "2") as a number (None if it isn't one).
+pub(crate) fn quantity(text: &str) -> Option<f64> {
+    let m = QUANTITY.captures(py::strip(text))?;
     let n: f64 = m[1].parse().ok()?;
     if let Some(e) = m.get(2) {
         return Some(n * 10f64.powf(e.as_str().parse::<i64>().ok()? as f64));
@@ -447,11 +444,11 @@ pub(crate) fn kube_quantity(q: Option<&Value>) -> Option<f64> {
 }
 
 /// wording.format_bytes(n, "iec").
-pub(crate) fn kube_fmt_bytes(n: Option<&Value>) -> String {
-    let Some(n) = n.filter(|n| !n.is_null()) else {
+pub(crate) fn fmt_bytes(n: Option<f64>) -> String {
+    let Some(n) = n else {
         return "N/A".into();
     };
-    let mut v = py::f(n).max(0.0);
+    let mut v = n.max(0.0);
     let units = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut i = 0;
     while i < units.len() - 1 && v >= 1024.0 {
@@ -581,7 +578,8 @@ pub(crate) fn kube_container_look(cs: Option<&Value>, now: f64) -> (&'static str
 }
 
 /// A pod's containers, its init containers first: [(name, look, words, init)].
-pub(crate) fn kube_containers(pod: &Value, now: f64) -> Vec<(Value, &'static str, String, bool)> {
+/// A pod's (free form, as kubectl gives it) containers: (name, look, words, whether it's an init container).
+pub(crate) fn kube_containers(pod: &Value, now: f64) -> Vec<(String, &'static str, String, bool)> {
     let st = or(get(pod, "status"), None).unwrap_or(&EMPTY);
     let spec = or(get(pod, "spec"), None).unwrap_or(&EMPTY);
     let mut out = Vec::new();
@@ -614,6 +612,11 @@ pub(crate) fn kube_containers(pod: &Value, now: f64) -> Vec<(Value, &'static str
         }
         for name in names {
             let (look, words) = kube_container_look(by(&name), now);
+            let name = if name.is_null() {
+                String::new()
+            } else {
+                py::str_of(&name)
+            };
             out.push((name, look, words, init));
         }
     }
@@ -673,8 +676,8 @@ pub(crate) fn kube_status_tone(text: &str) -> Option<&'static str> {
 #[derive(Clone)]
 pub(crate) struct Mctx {
     pub now: f64,
-    pub metrics: Option<Arc<HashMap<(Option<String>, Option<String>), (Value, Value)>>>,
-    pub node_metrics: Option<Arc<HashMap<Option<String>, (Value, Value)>>>,
+    pub metrics: Option<Arc<PodMetrics>>,
+    pub node_metrics: Option<Arc<NodeMetrics>>,
 }
 
 /// What a cell sorts by: its text (lowered) when the column has no key of its own, else that.
@@ -830,7 +833,7 @@ fn pod_ready(o: &Value) -> (usize, usize) {
     )
 }
 
-fn pod_usage(o: &Value, c: &Mctx, which: usize) -> Option<Option<Value>> {
+fn pod_usage(o: &Value, c: &Mctx, which: usize) -> Option<Option<f64>> {
     let m = c.metrics.as_ref()?;
     let key = (
         km(o)
@@ -839,29 +842,23 @@ fn pod_usage(o: &Value, c: &Mctx, which: usize) -> Option<Option<Value>> {
             .map(str::to_owned),
         km(o).get("name").and_then(Value::as_str).map(str::to_owned),
     );
-    Some(
-        m.get(&key)
-            .map(|u| if which == 0 { u.0.clone() } else { u.1.clone() }),
-    )
+    Some(m.get(&key).map(|u| if which == 0 { u.0 } else { u.1 }))
 }
 
-fn node_usage(o: &Value, c: &Mctx, which: usize) -> Option<Option<Value>> {
+fn node_usage(o: &Value, c: &Mctx, which: usize) -> Option<Option<f64>> {
     let m = c.node_metrics.as_ref()?;
     let key = km(o).get("name").and_then(Value::as_str).map(str::to_owned);
-    Some(
-        m.get(&key)
-            .map(|u| if which == 0 { u.0.clone() } else { u.1.clone() }),
-    )
+    Some(m.get(&key).map(|u| if which == 0 { u.0 } else { u.1 }))
 }
 
-type Usage = fn(&Value, &Mctx, usize) -> Option<Option<Value>>;
+type Usage = fn(&Value, &Mctx, usize) -> Option<Option<f64>>;
 
 fn cpu_col(f: Usage) -> Col {
     col("CPU", None, move |o, c| {
         let v = f(o, c, 0).flatten();
         Some(match v {
             None => (json!("N/A"), Key::V(json!(-1))),
-            Some(v) => (json!(format!("{:.3}", py::f(&v))), Key::V(v)),
+            Some(v) => (json!(format!("{v:.3}")), Key::V(json!(v))),
         })
     })
 }
@@ -870,8 +867,8 @@ fn mem_col(f: Usage) -> Col {
     col("Memory", None, move |o, c| {
         let v = f(o, c, 1).flatten();
         Some((
-            json!(kube_fmt_bytes(v.as_ref())),
-            Key::V(v.unwrap_or(json!(-1))),
+            json!(fmt_bytes(v)),
+            Key::V(v.map_or(json!(-1), |v| json!(v))),
         ))
     })
 }
@@ -3188,57 +3185,81 @@ pub(crate) fn kube_metrics_ctx(context: &str, page: &Page) -> Mctx {
     ctx
 }
 
-fn raw_metrics(context: &str, what: &str) -> Option<Value> {
+/// The metrics API's answer: each pod's (its containers') or node's use.
+#[derive(Default, Deserialize)]
+struct MetricsList {
+    #[serde(default)]
+    items: Vec<MetricsItem>,
+}
+
+#[derive(Default, Deserialize)]
+struct MetricsItem {
+    #[serde(default)]
+    metadata: MetricsMeta,
+    #[serde(default)]
+    containers: Vec<MetricsItem>,
+    #[serde(default)]
+    usage: Option<BTreeMap<String, Quantity>>,
+}
+
+#[derive(Default, Deserialize)]
+struct MetricsMeta {
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl MetricsItem {
+    /// (cores, bytes) it's using (0 where it doesn't say).
+    fn used(&self) -> (f64, f64) {
+        let q = |k: &str| {
+            self.usage
+                .as_ref()
+                .and_then(|u| u.get(k))
+                .and_then(Quantity::value)
+                .unwrap_or(0.0)
+        };
+        (q("cpu"), q("memory"))
+    }
+}
+
+fn raw_metrics(context: &str, what: &str) -> Option<MetricsList> {
     let text = kube_get(
         context,
         &["--raw", &format!("/apis/metrics.k8s.io/v1beta1/{what}")],
     )
     .ok()?;
-    loads(if text.is_empty() { "{}" } else { &text }).ok()
+    serde_json::from_str(if text.is_empty() { "{}" } else { &text }).ok()
 }
 
 /// {(namespace, pod): (cores, bytes)} from the metrics API, the pod's containers summed; None without one.
-pub(crate) fn kube_pod_metrics(
-    context: &str,
-) -> Option<HashMap<(Option<String>, Option<String>), (Value, Value)>> {
+pub(crate) fn kube_pod_metrics(context: &str) -> Option<PodMetrics> {
     let raw = raw_metrics(context, "pods")?;
-    let mut out = HashMap::new();
-    for p in list(or(get(&raw, "items"), None)) {
-        let cs = list(or(get(p, "containers"), None));
-        let cpu: Vec<Value> = cs
-            .iter()
-            .map(|c| py::or0(kube_quantity(ks(c, &["usage", "cpu"]))))
-            .collect();
-        let mem: Vec<Value> = cs
-            .iter()
-            .map(|c| py::or0(kube_quantity(ks(c, &["usage", "memory"]))))
-            .collect();
-        let key = (
-            km(p)
-                .get("namespace")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            km(p).get("name").and_then(Value::as_str).map(str::to_owned),
-        );
-        out.insert(key, (py::sum(&cpu), py::sum(&mem)));
-    }
-    Some(out)
-}
-
-pub(crate) fn kube_node_metrics(context: &str) -> Option<HashMap<Option<String>, (Value, Value)>> {
-    let raw = raw_metrics(context, "nodes")?;
     Some(
-        list(or(get(&raw, "items"), None))
+        raw.items
             .iter()
-            .map(|n| {
+            .map(|p| {
+                let used = p
+                    .containers
+                    .iter()
+                    .map(MetricsItem::used)
+                    .fold((0.0, 0.0), |a, u| (a.0 + u.0, a.1 + u.1));
                 (
-                    km(n).get("name").and_then(Value::as_str).map(str::to_owned),
-                    (
-                        py::or0(kube_quantity(ks(n, &["usage", "cpu"]))),
-                        py::or0(kube_quantity(ks(n, &["usage", "memory"]))),
-                    ),
+                    (p.metadata.namespace.clone(), p.metadata.name.clone()),
+                    used,
                 )
             })
+            .collect(),
+    )
+}
+
+pub(crate) fn kube_node_metrics(context: &str) -> Option<NodeMetrics> {
+    let raw = raw_metrics(context, "nodes")?;
+    Some(
+        raw.items
+            .iter()
+            .map(|n| (n.metadata.name.clone(), n.used()))
             .collect(),
     )
 }
@@ -3246,9 +3267,11 @@ pub(crate) fn kube_node_metrics(context: &str) -> Option<HashMap<Option<String>,
 /// A row: its texts, sort keys and object.
 pub(crate) struct Row<'a> {
     pub texts: Vec<String>,
+    // (sort keys: a text or a number, as the schema's KubeRow keys are any JSON)
     pub keys: Vec<Value>,
-    pub name: Value,
-    pub namespace: Value,
+    pub name: String,
+    pub namespace: String,
+    // (the object: any kind's, as kubectl gives it, free form)
     pub raw: &'a Value,
 }
 
@@ -3282,16 +3305,14 @@ pub(crate) fn kube_rows<'a>(items: &'a [Value], ctx: &Mctx, columns: &[Col]) -> 
                     }
                 }
             }
-            let name = or(get(km(o), "name"), None).cloned().unwrap_or_else(|| {
-                o.as_object()
-                    .and_then(|m| m.get("name"))
-                    .cloned()
-                    .unwrap_or(json!(""))
-            });
+            let name = or(get(km(o), "name"), None)
+                .or_else(|| o.as_object().and_then(|m| m.get("name")))
+                .map(py::str_of)
+                .unwrap_or_default();
             let namespace = or(or(get(km(o), "namespace"), get(o, "namespace")), None)
                 .filter(|v| py::truthy(v))
-                .cloned()
-                .unwrap_or(json!(""));
+                .map(py::str_of)
+                .unwrap_or_default();
             Row {
                 texts,
                 keys,
@@ -3313,96 +3334,104 @@ pub(crate) fn kube_cell_tone(c: &Column, text: &str) -> Option<&'static str> {
 }
 
 // ---------------------------------------------------------------- Home: the whole stack's CPU and memory
-type Asks = [Value; 4];
-
-fn asks(container: &Value) -> Asks {
-    let r = or(get(container, "resources"), None).unwrap_or(&EMPTY);
-    let req = or(get(r, "requests"), None).unwrap_or(&EMPTY);
-    let lim = or(get(r, "limits"), None).unwrap_or(&EMPTY);
-    let q = |m: &Value, k: &str| {
-        get(m, k)
-            .and_then(|v| kube_quantity(Some(v)))
-            .map_or(Value::Null, py::float)
-    };
-    [
-        q(req, "cpu"),
-        q(lim, "cpu"),
-        q(req, "memory"),
-        q(lim, "memory"),
-    ]
+/// A container's (or a pod's overhead's) resources: its requests and limits, by resource, as quantities.
+#[derive(Clone, Debug, Default, Deserialize)]
+struct Resources {
+    #[serde(default)]
+    requests: Option<BTreeMap<String, Quantity>>,
+    #[serde(default)]
+    limits: Option<BTreeMap<String, Quantity>>,
 }
 
-/// What a pod asks of its node, as the scheduler reckons it.
-pub(crate) fn kube_pod_asks(pod: &Value) -> Asks {
-    let spec = or(get(pod, "spec"), None).unwrap_or(&EMPTY);
-    let running: Vec<Asks> = list(or(get(spec, "containers"), None))
-        .iter()
-        .map(asks)
-        .collect();
-    let init: Vec<(bool, Asks)> = list(or(get(spec, "initContainers"), None))
-        .iter()
-        .map(|c| {
-            (
-                get(c, "restartPolicy").and_then(Value::as_str) == Some("Always"),
-                asks(c),
-            )
-        })
-        .collect();
-    let overhead = asks(
-        &json!({"resources": {"requests": or(get(spec, "overhead"), None).cloned().unwrap_or(json!({}))}}),
-    );
-    let mut out: Vec<Value> = Vec::new();
-    for i in 0..4 {
-        let extra = &overhead[if i < 2 { 0 } else { 2 }];
-        if running
-            .iter()
-            .chain(init.iter().map(|(_, a)| a))
-            .all(|a| a[i].is_null())
-        {
-            out.push(if i == 0 || i == 2 {
-                extra.clone()
-            } else {
-                Value::Null
-            });
-            continue;
+/// A Kubernetes quantity as kubectl writes it: a text ("250m", "64Mi") or a number.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Quantity {
+    Text(String),
+    Number(f64),
+    // (anything else: no quantity)
+    Other(serde::de::IgnoredAny),
+}
+
+impl Quantity {
+    pub(crate) fn value(&self) -> Option<f64> {
+        match self {
+            Quantity::Text(t) => quantity(t),
+            Quantity::Number(n) if *n != 0.0 => quantity(&n.to_string()),
+            _ => None,
         }
-        let mut total = py::sum(
-            running
+    }
+}
+
+/// [cpu request, cpu limit, memory request, memory limit], None where it says none.
+type Asks = [Option<f64>; 4];
+
+impl Resources {
+    fn asks(&self) -> Asks {
+        let q = |m: &Option<BTreeMap<String, Quantity>>, k: &str| m.as_ref()?.get(k)?.value();
+        [
+            q(&self.requests, "cpu"),
+            q(&self.limits, "cpu"),
+            q(&self.requests, "memory"),
+            q(&self.limits, "memory"),
+        ]
+    }
+}
+
+/// A pod's containers as KUBE_SUMMARY_PODS has them: each one's resources (an init container's, whether it's a
+/// sidecar: restartPolicy Always), and its overhead.
+#[derive(Default)]
+struct PodAsks {
+    overhead: Resources,
+    containers: Vec<Resources>,
+    init: Vec<(bool, Resources)>,
+}
+
+impl PodAsks {
+    /// What it asks of its node, as the scheduler reckons it.
+    fn asks(&self) -> Asks {
+        let running: Vec<Asks> = self.containers.iter().map(Resources::asks).collect();
+        let init: Vec<(bool, Asks)> = self.init.iter().map(|(s, r)| (*s, r.asks())).collect();
+        let overhead = Resources {
+            requests: self.overhead.requests.clone(),
+            limits: None,
+        }
+        .asks();
+        let mut out = [None; 4];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let extra = overhead[if i < 2 { 0 } else { 2 }];
+            if running
                 .iter()
-                .map(|a| a[i].clone())
-                .map(|v| py::or0v(&v))
-                .collect::<Vec<_>>()
-                .iter(),
-        );
-        let (mut sidecars, mut peak) = (json!(0), json!(0));
-        for (sidecar, a) in &init {
-            let v = py::or0v(&a[i]);
-            if *sidecar {
-                total = py::add(&total, &v);
-                sidecars = py::add(&sidecars, &v);
-                peak = py::max(peak, sidecars.clone());
-            } else {
-                peak = py::max(peak, py::add(&v, &sidecars));
+                .chain(init.iter().map(|(_, a)| a))
+                .all(|a| a[i].is_none())
+            {
+                *slot = if i == 0 || i == 2 { extra } else { None };
+                continue;
             }
+            let mut total: f64 = running.iter().map(|a| a[i].unwrap_or(0.0)).sum();
+            let (mut sidecars, mut peak) = (0.0f64, 0.0f64);
+            for (sidecar, a) in &init {
+                let v = a[i].unwrap_or(0.0);
+                if *sidecar {
+                    total += v;
+                    sidecars += v;
+                    peak = peak.max(sidecars);
+                } else {
+                    peak = peak.max(v + sidecars);
+                }
+            }
+            *slot = Some(total.max(peak) + extra.unwrap_or(0.0));
         }
-        out.push(py::add(&py::max(total, peak), &py::or0v(extra)));
+        out
     }
-    [
-        out[0].clone(),
-        out[1].clone(),
-        out[2].clone(),
-        out[3].clone(),
-    ]
 }
 
-fn kube_map(text: &str) -> Value {
+/// A resources map kubectl's jsonpath wrote ("" or {} for none).
+fn resources(text: &str) -> Resources {
     if py::strip(text).is_empty() {
-        return json!({});
+        return Resources::default();
     }
-    match serde_json::from_str::<Value>(text) {
-        Ok(v @ Value::Object(_)) => v,
-        _ => json!({}),
-    }
+    serde_json::from_str(text).unwrap_or_default()
 }
 
 /// A pod Home counts: namespace, name, node, what it asks.
@@ -3410,40 +3439,50 @@ pub(crate) type SummaryPod = (String, String, String, Asks);
 
 /// KUBE_SUMMARY_PODS's lines as the pods they're of.
 pub(crate) fn kube_summary_pods(text: &str) -> Vec<SummaryPod> {
-    let mut pods: Vec<(String, String, String, Value)> = Vec::new();
+    let mut pods: Vec<(String, String, String, PodAsks)> = Vec::new();
     for line in py::splitlines(text) {
         let (kind, rest) = line.split_once('\t').unwrap_or((line, ""));
         if kind == "pod" {
             let mut parts: Vec<String> = rest.splitn(4, '\t').map(str::to_owned).collect();
             parts.resize(4, String::new());
-            let pod = json!({"spec": {"overhead": kube_map(&parts[3]), "containers": [], "initContainers": []}});
+            // (its overhead: what the pod itself asks, as requests)
+            let overhead: Option<BTreeMap<String, Quantity>> = Some(&parts[3])
+                .filter(|t| !py::strip(t).is_empty())
+                .and_then(|t| serde_json::from_str(t).ok());
+            let pod = PodAsks {
+                overhead: Resources {
+                    requests: overhead,
+                    limits: None,
+                },
+                ..Default::default()
+            };
             pods.push((parts[0].clone(), parts[1].clone(), parts[2].clone(), pod));
         } else if (kind == "init" || kind == "container")
             && let Some(last) = pods.last_mut()
         {
-            let (policy, resources) = rest.split_once('\t').unwrap_or((rest, ""));
-            let mut c = json!({"resources": kube_map(resources)});
-            if !policy.is_empty() {
-                c["restartPolicy"] = json!(policy);
-            }
-            let list = if kind == "init" {
-                "initContainers"
+            let (policy, text) = rest.split_once('\t').unwrap_or((rest, ""));
+            let r = resources(text);
+            if kind == "init" {
+                last.3.init.push((policy == "Always", r));
             } else {
-                "containers"
-            };
-            last.3["spec"][list].as_array_mut().unwrap().push(c);
+                last.3.containers.push(r);
+            }
         }
     }
     pods.into_iter()
-        .map(|(ns, name, node, p)| (ns, name, node, kube_pod_asks(&p)))
+        .map(|(ns, name, node, p)| (ns, name, node, p.asks()))
         .collect()
 }
+
+/// The pods' CPU and memory in use, by (namespace, pod), or the nodes', by node: (cores, bytes).
+pub(crate) type PodMetrics = HashMap<(Option<String>, Option<String>), (f64, f64)>;
+pub(crate) type NodeMetrics = HashMap<Option<String>, (f64, f64)>;
 
 /// What Home is made of: the pods that hold on to their node's CPU and memory, the nodes, the pods' use.
 pub(crate) struct SummaryRead {
     pub pods: Vec<SummaryPod>,
     pub nodes: Option<Vec<(String, Option<f64>, Option<f64>)>>,
-    pub metrics: Option<HashMap<(Option<String>, Option<String>), (Value, Value)>>,
+    pub metrics: Option<PodMetrics>,
 }
 
 const KUBE_SUMMARY_PODS: &str = r#"jsonpath={range .items[*]}{"pod\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.overhead}{"\n"}{range .spec.initContainers[*]}{"init\t"}{.restartPolicy}{"\t"}{.resources}{"\n"}{end}{range .spec.containers[*]}{"container\t\t"}{.resources}{"\n"}{end}{end}"#;
@@ -3469,9 +3508,7 @@ pub(crate) fn kube_summary_read(context: &str) -> Result<SummaryRead, KErr> {
             .iter()
             .filter_map(|line| {
                 let parts: Vec<&str> = line.split_whitespace().collect();
-                (parts.len() == 3).then(|| {
-                    (parts[0].to_string(), kube_quantity(Some(&json!(parts[1]))), kube_quantity(Some(&json!(parts[2]))))
-                })
+                (parts.len() == 3).then(|| (parts[0].to_string(), quantity(parts[1]), quantity(parts[2])))
             })
             .collect()
     });
@@ -3482,8 +3519,30 @@ pub(crate) fn kube_summary_read(context: &str) -> Result<SummaryRead, KErr> {
     })
 }
 
-/// [cpu request, cpu used, cpu limit, memory request, memory used, memory limit, pods]
-pub(crate) type Tally = [Value; 7];
+/// What a namespace's (or a node's, or all) pods add up to.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Tally {
+    pub cpu_requests: f64,
+    /// None without metrics.
+    pub cpu_used: Option<f64>,
+    /// None where none says a limit.
+    pub cpu_limits: Option<f64>,
+    pub memory_requests: f64,
+    pub memory_used: Option<f64>,
+    pub memory_limits: Option<f64>,
+    pub pods: i64,
+}
+
+impl Tally {
+    fn blank(metrics: bool) -> Tally {
+        let used = metrics.then_some(0.0);
+        Tally {
+            cpu_used: used,
+            memory_used: used,
+            ..Default::default()
+        }
+    }
+}
 
 pub(crate) struct Tallies {
     pub total: Tally,
@@ -3494,40 +3553,21 @@ pub(crate) struct Tallies {
 /// read's pods in namespaces (None: every one) added up by namespace and by node.
 pub(crate) fn kube_tally(read: &SummaryRead, namespaces: Option<&[String]>) -> Tallies {
     let metrics = read.metrics.as_ref();
-    let blank = || -> Tally {
-        let m = if metrics.is_some() {
-            json!(0)
-        } else {
-            Value::Null
-        };
-        [
-            json!(0),
-            m.clone(),
-            Value::Null,
-            json!(0),
-            m,
-            Value::Null,
-            json!(0),
-        ]
-    };
+    let blank = || Tally::blank(metrics.is_some());
     let add = |into: &mut Tally, ns: &str, name: &str, a: &Asks| {
-        let use_ = metrics.and_then(|m| m.get(&(Some(ns.to_string()), Some(name.to_string()))));
-        let values = [
-            a[0].clone(),
-            use_.map_or(Value::Null, |u| u.0.clone()),
-            a[1].clone(),
-            a[2].clone(),
-            use_.map_or(Value::Null, |u| u.1.clone()),
-            a[3].clone(),
-        ];
-        for (i, v) in values.iter().enumerate() {
-            if !v.is_null() {
-                into[i] = py::add(&py::or0v(&into[i]), v);
-            } else if (i == 1 || i == 4) && metrics.is_some() && into[i].is_null() {
-                into[i] = json!(0);
+        let used = metrics.and_then(|m| m.get(&(Some(ns.to_string()), Some(name.to_string()))));
+        let plus = |to: &mut Option<f64>, v: Option<f64>| {
+            if let Some(v) = v {
+                *to = Some(to.unwrap_or(0.0) + v);
             }
-        }
-        into[6] = py::add(&into[6], &json!(1));
+        };
+        into.cpu_requests += a[0].unwrap_or(0.0);
+        plus(&mut into.cpu_used, used.map(|u| u.0));
+        plus(&mut into.cpu_limits, a[1]);
+        into.memory_requests += a[2].unwrap_or(0.0);
+        plus(&mut into.memory_used, used.map(|u| u.1));
+        plus(&mut into.memory_limits, a[3]);
+        into.pods += 1;
     };
     let mut total = blank();
     let (mut by_ns, mut by_node): (Vec<(String, Tally)>, Vec<(String, Tally)>) = (vec![], vec![]);
@@ -3560,19 +3600,17 @@ pub(crate) fn kube_tally(read: &SummaryRead, namespaces: Option<&[String]>) -> T
     }
 }
 
-fn fmt_cores(n: &Value) -> String {
-    if n.is_null() {
-        "N/A".into()
-    } else {
-        format!("{:.2}", py::f(n))
+fn fmt_cores(n: Option<f64>) -> String {
+    match n {
+        None => "N/A".into(),
+        Some(n) => format!("{n:.2}"),
     }
 }
 
-fn share(n: &Value, of: &Value) -> String {
-    if !n.is_null() && py::truthy(of) {
-        format!("{}%", py::round(100.0 * py::f(n) / py::f(of)))
-    } else {
-        String::new()
+fn share(n: Option<f64>, of: Option<f64>) -> String {
+    match (n, of.filter(|o| *o != 0.0)) {
+        (Some(n), Some(of)) => format!("{}%", py::round(100.0 * n / of)),
+        _ => String::new(),
     }
 }
 
@@ -3581,82 +3619,88 @@ fn round2(x: f64) -> f64 {
     format!("{x:.2}").parse().unwrap_or(x)
 }
 
+fn num(n: f64) -> serde_json::Number {
+    crate::state::number(n)
+}
+
 fn kube_use(
     title: &str,
-    requests: &Value,
-    used: &Value,
-    limits: &Value,
-    allocatable: &Value,
+    requests: f64,
+    used: Option<f64>,
+    limits: Option<f64>,
+    allocatable: Option<f64>,
     memory: bool,
-) -> Value {
-    let fmt = |v: &Value| {
-        if memory {
-            kube_fmt_bytes(Some(v))
-        } else {
-            fmt_cores(v)
+) -> wire::KubeUse {
+    let fmt = |v: Option<f64>| if memory { fmt_bytes(v) } else { fmt_cores(v) };
+    let alloc = match allocatable {
+        None => String::new(),
+        Some(a) if memory => fmt_bytes(Some(a)),
+        Some(a) => {
+            let n = if a % 1.0 != 0.0 {
+                json!(round2(a))
+            } else {
+                json!(a as i64)
+            };
+            say("kube.cores", &[("n", n)])
         }
     };
-    let alloc = if allocatable.is_null() {
-        String::new()
-    } else if memory {
-        kube_fmt_bytes(Some(allocatable))
-    } else {
-        let a = py::f(allocatable);
-        let n = if a % 1.0 != 0.0 {
-            py::float(round2(a))
-        } else {
-            json!(a as i64)
-        };
-        say("kube.cores", &[("n", n)])
-    };
-    json!({"title": title, "requests": requests, "used": used, "limits": limits, "allocatable": allocatable,
-        "cells": [fmt(requests), fmt(used), if limits.is_null() { "–".to_string() } else { fmt(limits) }, alloc],
-        "shares": [share(requests, allocatable), share(used, allocatable), share(limits, allocatable)]})
+    wire::KubeUse {
+        title: Some(title.to_owned()),
+        requests: Some(num(requests)),
+        used: Some(used.map(num)),
+        limits: Some(limits.map(num)),
+        allocatable: Some(allocatable.map(num)),
+        cells: Some(vec![
+            fmt(Some(requests)),
+            fmt(used),
+            if limits.is_none() {
+                "–".to_string()
+            } else {
+                fmt(limits)
+            },
+            alloc,
+        ]),
+        shares: Some(vec![
+            share(Some(requests), allocatable),
+            share(used, allocatable),
+            share(limits, allocatable),
+        ]),
+    }
 }
 
 pub(crate) const KUBE_SHARES_SHOWN: i64 = 10;
 
-fn kcol(title: &str, kind: &str, of: Option<[i64; 2]>) -> Value {
-    let mut c = json!({"title": title, "kind": kind});
-    if let Some(of) = of {
-        c["of"] = json!(of);
-    }
-    c
-}
-
-fn pct(n: &Value, of: &Value) -> Value {
-    if n.is_null() || !py::truthy(of) {
-        Value::Null
-    } else {
-        py::float(100.0 * py::f(n) / py::f(of))
+fn kcol(
+    title: &str,
+    kind: wire::KubeShareColumnKind,
+    of: Option<[i64; 2]>,
+) -> wire::KubeShareColumn {
+    wire::KubeShareColumn {
+        title: title.to_owned(),
+        kind,
+        of: of.map(|of| of.iter().map(|i| (*i).into()).collect()),
     }
 }
 
-fn fmt_cell(kind: &str, n: &Value, none: &str) -> String {
-    match kind {
-        "share" => {
-            if n.is_null() {
-                "–".into()
-            } else {
-                format!("{}%", py::round(py::f(n)))
-            }
-        }
-        "count" => format!("{}", if py::truthy(n) { py::f(n) as i64 } else { 0 }),
-        _ if n.is_null() => none.into(),
-        "bytes" => kube_fmt_bytes(Some(n)),
-        _ => fmt_cores(n),
+fn pct(n: Option<f64>, of: Option<f64>) -> Option<f64> {
+    Some(100.0 * n? / of.filter(|o| *o != 0.0)?)
+}
+
+fn fmt_cell(kind: wire::KubeShareColumnKind, n: Option<f64>, none: &str) -> String {
+    use wire::KubeShareColumnKind as K;
+    match (kind, n) {
+        (K::Share, None) => "–".into(),
+        (K::Share, Some(n)) => format!("{}%", py::round(n)),
+        (K::Count, n) => format!("{}", n.unwrap_or(0.0) as i64),
+        (_, None) => none.into(),
+        (K::Bytes, n) => fmt_bytes(n),
+        (_, n) => fmt_cores(n),
     }
 }
 
-fn none_text(column: &Value, metrics: bool) -> &'static str {
-    let kind = column["kind"].as_str().unwrap_or_default();
-    if !metrics
-        && (kind == "cores" || kind == "bytes")
-        && column["title"]
-            .as_str()
-            .unwrap_or_default()
-            .ends_with(" used")
-    {
+fn none_text(column: &wire::KubeShareColumn, metrics: bool) -> &'static str {
+    use wire::KubeShareColumnKind as K;
+    if !metrics && matches!(column.kind, K::Cores | K::Bytes) && column.title.ends_with(" used") {
         "N/A"
     } else {
         "–"
@@ -3664,158 +3708,109 @@ fn none_text(column: &Value, metrics: bool) -> &'static str {
 }
 
 /// Home's numbers (KubeSummary, its history aside).
-pub(crate) fn kube_summary(
-    read: &SummaryRead,
-    namespaces: Option<&[String]>,
-) -> Map<String, Value> {
+pub(crate) fn kube_summary(read: &SummaryRead, namespaces: Option<&[String]>) -> wire::KubeSummary {
+    use wire::KubeShareColumnKind as K;
     let tally = kube_tally(read, namespaces);
     let nodes = read.nodes.as_ref().filter(|n| !n.is_empty());
-    let alloc = |i: usize| match nodes {
-        None => Value::Null,
-        Some(ns) => py::sum(
-            ns.iter()
-                .map(|n| py::or0(if i == 1 { n.1 } else { n.2 }))
-                .collect::<Vec<_>>()
-                .iter(),
-        ),
-    };
-    let (alloc_cpu, alloc_mem) = (alloc(1), alloc(2));
+    let alloc_cpu = nodes.map(|ns| ns.iter().map(|n| n.1.unwrap_or(0.0)).sum::<f64>());
+    let alloc_mem = nodes.map(|ns| ns.iter().map(|n| n.2.unwrap_or(0.0)).sum::<f64>());
     let metrics = read.metrics.is_some();
     let t = &tally.total;
-    let m0 = if metrics { json!(0) } else { Value::Null };
-    let empty: Tally = [
-        json!(0),
-        m0.clone(),
-        Value::Null,
-        json!(0),
-        m0,
-        Value::Null,
-        json!(0),
-    ];
     let ns_columns = vec![
-        kcol("Namespace", "name", None),
-        kcol("Pods", "count", None),
-        kcol("CPU requested", "cores", None),
-        kcol("CPU used", "cores", None),
-        kcol("CPU limits", "cores", None),
-        kcol("CPU % of requests", "share", Some([3, 2])),
-        kcol("CPU % of limits", "share", Some([3, 4])),
-        kcol("Memory requested", "bytes", None),
-        kcol("Memory used", "bytes", None),
-        kcol("Memory limits", "bytes", None),
-        kcol("Memory % of requests", "share", Some([8, 7])),
-        kcol("Memory % of limits", "share", Some([8, 9])),
+        kcol("Namespace", K::Name, None),
+        kcol("Pods", K::Count, None),
+        kcol("CPU requested", K::Cores, None),
+        kcol("CPU used", K::Cores, None),
+        kcol("CPU limits", K::Cores, None),
+        kcol("CPU % of requests", K::Share, Some([3, 2])),
+        kcol("CPU % of limits", K::Share, Some([3, 4])),
+        kcol("Memory requested", K::Bytes, None),
+        kcol("Memory used", K::Bytes, None),
+        kcol("Memory limits", K::Bytes, None),
+        kcol("Memory % of requests", K::Share, Some([8, 7])),
+        kcol("Memory % of limits", K::Share, Some([8, 9])),
     ];
     let node_columns = vec![
-        kcol("Node", "name", None),
-        kcol("Pods", "count", None),
-        kcol("CPU requested", "cores", None),
-        kcol("CPU used", "cores", None),
-        kcol("CPU limits", "cores", None),
-        kcol("CPU allocatable", "cores", None),
-        kcol("Memory requested", "bytes", None),
-        kcol("Memory used", "bytes", None),
-        kcol("Memory limits", "bytes", None),
-        kcol("Memory allocatable", "bytes", None),
+        kcol("Node", K::Name, None),
+        kcol("Pods", K::Count, None),
+        kcol("CPU requested", K::Cores, None),
+        kcol("CPU used", K::Cores, None),
+        kcol("CPU limits", K::Cores, None),
+        kcol("CPU allocatable", K::Cores, None),
+        kcol("Memory requested", K::Bytes, None),
+        kcol("Memory used", K::Bytes, None),
+        kcol("Memory limits", K::Bytes, None),
+        kcol("Memory allocatable", K::Bytes, None),
     ];
-    let share_row = |name: &str, title: &str, numbers: Vec<Value>, columns: &[Value]| {
-        let mut keys = vec![json!(py::lower(title))];
-        keys.extend(numbers.iter().map(|n| {
-            if n.is_null() {
-                Value::Null
-            } else {
-                py::float(py::f(n))
-            }
-        }));
-        let mut cells = vec![json!(title)];
-        cells.extend(columns[1..].iter().zip(&numbers).map(|(c, n)| {
-            json!(fmt_cell(
-                c["kind"].as_str().unwrap_or_default(),
-                n,
-                none_text(c, metrics)
-            ))
-        }));
-        json!({"name": name, "cells": cells, "keys": keys})
-    };
+    // (a row, and its numbers: what it's sorted by)
+    let share_row =
+        |name: &str, title: &str, numbers: Vec<Option<f64>>, columns: &[wire::KubeShareColumn]| {
+            let mut keys = vec![json!(py::lower(title))];
+            keys.extend(numbers.iter().map(|n| n.map_or(Value::Null, |n| json!(n))));
+            let mut cells = vec![title.to_owned()];
+            cells.extend(
+                columns[1..]
+                    .iter()
+                    .zip(&numbers)
+                    .map(|(c, n)| fmt_cell(c.kind, *n, none_text(c, metrics))),
+            );
+            let row = wire::KubeShare {
+                name: Some(name.to_owned()),
+                cells: Some(cells),
+                keys: Some(keys),
+            };
+            (row, numbers, py::lower(title))
+        };
     let ns_numbers = |v: &Tally| {
-        let cpu_req = if py::truthy(&v[0]) {
-            v[0].clone()
-        } else {
-            Value::Null
-        };
-        let mem_req = if py::truthy(&v[3]) {
-            v[3].clone()
-        } else {
-            Value::Null
-        };
+        let cpu_req = Some(v.cpu_requests).filter(|r| *r != 0.0);
+        let mem_req = Some(v.memory_requests).filter(|r| *r != 0.0);
         vec![
-            v[6].clone(),
-            v[0].clone(),
-            v[1].clone(),
-            v[2].clone(),
-            pct(&v[1], &cpu_req),
-            pct(&v[1], &v[2]),
-            v[3].clone(),
-            v[4].clone(),
-            v[5].clone(),
-            pct(&v[4], &mem_req),
-            pct(&v[4], &v[5]),
+            Some(v.pods as f64),
+            Some(v.cpu_requests),
+            v.cpu_used,
+            v.cpu_limits,
+            pct(v.cpu_used, cpu_req),
+            pct(v.cpu_used, v.cpu_limits),
+            Some(v.memory_requests),
+            v.memory_used,
+            v.memory_limits,
+            pct(v.memory_used, mem_req),
+            pct(v.memory_used, v.memory_limits),
         ]
     };
-    let busiest = |mut rows: Vec<Value>| {
-        let k = |r: &Value| {
-            let keys = &r["keys"];
-            let used = if keys[3].is_null() {
-                -1.0
-            } else {
-                py::f(&keys[3])
-            };
+    // (the most CPU used first, then the most requested, then by name)
+    let busiest = |mut rows: Vec<(wire::KubeShare, Vec<Option<f64>>, String)>| {
+        let k = |(_, n, title): &(wire::KubeShare, Vec<Option<f64>>, String)| {
             (
-                -used,
-                -(if py::truthy(&keys[2]) {
-                    py::f(&keys[2])
-                } else {
-                    0.0
-                }),
-                keys[0].as_str().unwrap_or_default().to_string(),
+                -n[2].unwrap_or(-1.0),
+                -n[1].filter(|r| *r != 0.0).unwrap_or(0.0),
+                title.clone(),
             )
         };
         rows.sort_by(|a, b| {
             let (x, y) = (k(a), k(b));
-            x.0.partial_cmp(&y.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))
+            x.0.total_cmp(&y.0)
+                .then(x.1.total_cmp(&y.1))
                 .then(x.2.cmp(&y.2))
         });
-        rows
+        rows.into_iter().map(|(r, ..)| r).collect::<Vec<_>>()
     };
-    let ns_rows: Vec<Value> = tally
+    let ns_rows = tally
         .namespaces
         .iter()
         .map(|(ns, v)| share_row(ns, ns, ns_numbers(v), &ns_columns))
         .collect();
-    let mut node_rows: Vec<(String, String, Value, Value)> = read
+    let mut node_rows: Vec<(String, String, Option<f64>, Option<f64>)> = read
         .nodes
         .iter()
         .flatten()
-        .map(|(n, cpu, mem)| {
-            (
-                n.clone(),
-                n.clone(),
-                cpu.map_or(Value::Null, py::float),
-                mem.map_or(Value::Null, py::float),
-            )
-        })
+        .map(|(n, cpu, mem)| (n.clone(), n.clone(), *cpu, *mem))
         .collect();
     if tally.nodes.iter().any(|(n, _)| n.is_empty()) {
-        node_rows.push((
-            String::new(),
-            say("kube.unscheduled", &[]),
-            Value::Null,
-            Value::Null,
-        ));
+        node_rows.push((String::new(), say("kube.unscheduled", &[]), None, None));
     }
-    let node_shares: Vec<Value> = node_rows
+    let empty = Tally::blank(metrics);
+    let node_shares = node_rows
         .iter()
         .map(|(name, title, cpu, mem)| {
             let v = tally
@@ -3823,42 +3818,47 @@ pub(crate) fn kube_summary(
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or(&empty, |(_, v)| v);
-            share_row(
-                name,
-                title,
-                vec![
-                    v[6].clone(),
-                    v[0].clone(),
-                    v[1].clone(),
-                    v[2].clone(),
-                    cpu.clone(),
-                    v[3].clone(),
-                    v[4].clone(),
-                    v[5].clone(),
-                    mem.clone(),
-                ],
-                &node_columns,
-            )
+            let numbers = vec![
+                Some(v.pods as f64),
+                Some(v.cpu_requests),
+                v.cpu_used,
+                v.cpu_limits,
+                *cpu,
+                Some(v.memory_requests),
+                v.memory_used,
+                v.memory_limits,
+                *mem,
+            ];
+            share_row(name, title, numbers, &node_columns)
         })
         .collect();
-    let mut out = Map::new();
-    out.insert(
-        "cpu".into(),
-        kube_use("CPU", &t[0], &t[1], &t[2], &alloc_cpu, false),
-    );
-    out.insert(
-        "memory".into(),
-        kube_use("Memory", &t[3], &t[4], &t[5], &alloc_mem, true),
-    );
-    out.insert("metrics".into(), json!(metrics));
-    out.insert("pods".into(), t[6].clone());
-    out.insert("sorted_by".into(), json!(3));
-    out.insert("shown".into(), json!(KUBE_SHARES_SHOWN));
-    out.insert("namespace_columns".into(), Value::Array(ns_columns));
-    out.insert("namespaces".into(), Value::Array(busiest(ns_rows)));
-    out.insert("node_columns".into(), Value::Array(node_columns));
-    out.insert("nodes".into(), Value::Array(busiest(node_shares)));
-    out
+    wire::KubeSummary {
+        cpu: Some(kube_use(
+            "CPU",
+            t.cpu_requests,
+            t.cpu_used,
+            t.cpu_limits,
+            alloc_cpu,
+            false,
+        )),
+        memory: Some(kube_use(
+            "Memory",
+            t.memory_requests,
+            t.memory_used,
+            t.memory_limits,
+            alloc_mem,
+            true,
+        )),
+        metrics: Some(metrics),
+        pods: Some(t.pods.into()),
+        sorted_by: Some(3.into()),
+        shown: Some(KUBE_SHARES_SHOWN.into()),
+        namespace_columns: Some(ns_columns),
+        namespaces: Some(busiest(ns_rows)),
+        node_columns: Some(node_columns),
+        nodes: Some(busiest(node_shares)),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -3875,7 +3875,7 @@ mod tests {
         assert_eq!(col_title("Up-to-date"), "Up-to-date");
         assert_eq!(kube_quantity(Some(&json!("250m"))), Some(0.25));
         assert_eq!(kube_quantity(Some(&json!("1Ki"))), Some(1024.0));
-        assert_eq!(kube_fmt_bytes(Some(&json!(134217728.0))), "128.0MiB");
+        assert_eq!(fmt_bytes(Some(134217728.0)), "128.0MiB");
         let steps = kube_jsonpath(r#".status.conditions[?(@.type=="Ready")].status"#).unwrap();
         let o = json!({"status": {"conditions": [{"type": "A", "status": "x"}, {"type": "Ready", "status": "True"}]}});
         assert_eq!(jsonpath_find(&o, &steps).unwrap(), vec![json!("True")]);

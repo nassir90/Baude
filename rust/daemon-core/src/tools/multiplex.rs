@@ -7,11 +7,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use serde_json::{Value, json};
+use baude_wire::types as wire;
+use serde_json::{Map, Value};
 
 use super::{
     Error,
-    mcp::{self, Cancel},
+    mcp::{self, Cancel, Content, ToolResult},
     mesh::{CALL, Mesh, cut},
 };
 use crate::state::truthy;
@@ -33,24 +34,27 @@ fn op_of(tool: &str) -> Option<&'static str> {
     })
 }
 
+/// What Multiplex answers: an object of any JSON (each op's own), as the schema has the multiplex reply's result.
+type Free = Map<String, Value>;
+
 /// An MCP tool result's content: its screen as text of its own, the rest as JSON.
-fn content(result: Value) -> Vec<Value> {
+fn content(result: Free) -> Vec<Content> {
     let mut result = result;
-    let screen = result
-        .as_object_mut()
-        .and_then(|m| m.shift_remove("screen"));
-    let mut out = vec![
-        json!({"type": "text", "text": serde_json::to_string_pretty(&result).unwrap_or_default()}),
-    ];
+    let screen = result.shift_remove("screen");
+    let mut out = vec![Content::text(
+        serde_json::to_string_pretty(&result).unwrap_or_default(),
+    )];
     if let Some(screen) = screen {
         let s = if screen.is_null() {
             "None".to_owned()
         } else {
             crate::text::str_of(&screen)
         };
-        out.push(
-            json!({"type": "text", "text": if s.chars().count() > 60000 { cut(&[&s]) } else { s }}),
-        );
+        out.push(Content::text(if s.chars().count() > 60000 {
+            cut(&[&s])
+        } else {
+            s
+        }));
     }
     out
 }
@@ -74,21 +78,16 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
                     "these tools are a Bot's (its chat's id wasn't given)",
                 ));
             };
-            let props = tools
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["name"] == tool)
-                .map(|t| t["inputSchema"]["properties"].clone())
-                .unwrap_or_default();
-            let place = mesh.where_(args["host"].as_str())?;
-            let mut call = serde_json::Map::new();
+            let listed = tools.iter().find(|t| t.name == tool);
+            let place = mesh.where_(args.get("host").and_then(Value::as_str))?;
+            // (the op's fields: the tool's own arguments, its free-form input, passed on as they are)
+            let mut call = std::collections::BTreeMap::new();
             for (k, v) in args.as_object().into_iter().flatten() {
-                if props.get(k).is_some() && k != "host" {
+                if listed.is_some_and(|t| t.takes(k)) && k != "host" {
                     call.insert(k.clone(), v.clone());
                 }
             }
-            call.insert("op".into(), json!(op));
+            call.insert("op".into(), Value::String(op.into()));
             let bot_name = {
                 let mut kept = name_kept.lock().unwrap();
                 if kept.is_none()
@@ -99,22 +98,21 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
                 }
                 kept.clone().unwrap_or_else(|| "Bot".into())
             };
-            let got = mesh.request(
+            let got: wire::MultiplexReply = mesh.request_as(
                 &place,
-                json!({"op": "multiplex", "bot": {"id": me, "name": bot_name}, "call": call}),
+                wire::Multiplex {
+                    bot: Some(wire::BotRef {
+                        id: me.to_owned(),
+                        name: Some(Some(bot_name)),
+                    }),
+                    call: Some(call),
+                    ..Default::default()
+                },
                 WAIT_S,
             )?;
-            let result = if truthy(&got["result"]) {
-                got["result"].clone()
-            } else {
-                json!({})
-            };
-            let failed = truthy(&result["error"]);
-            let mut out = json!({"content": content(result)});
-            if failed {
-                out["isError"] = json!(true);
-            }
-            Ok(Some(out))
+            let result: Free = got.result.unwrap_or_default().into_iter().collect();
+            let failed = result.get("error").is_some_and(truthy);
+            Ok(Some(ToolResult::of(content(result), failed)))
         }),
     );
 }

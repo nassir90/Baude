@@ -8,12 +8,13 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
 };
 
-use baude_wire::constants;
-use serde_json::{Map, Value, json};
+use baude_wire::{constants, types as wire};
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use super::{
-    Error,
-    mcp::{self, Cancel},
+    Error, args,
+    mcp::{self, Cancel, Content, ToolResult},
     mesh::{CALL, Mesh, cut},
 };
 use crate::state::truthy;
@@ -26,6 +27,10 @@ const SAID: [&str; 6] = ["tabId", "title", "url", "loading", "selected", "acted"
 const NAMING_TABS: [&str; 2] = ["tabs", "prompts"];
 
 type R<T> = Result<T, Error>;
+
+/// What Emission does or answers: an object of any JSON (each op's own fields, each answer's own), as the schema
+/// has the emission request's call and its reply's result.
+type Free = Map<String, Value>;
 
 /// Each tool's op: the ops keep their own names.
 fn op_of(tool: &str) -> &'static str {
@@ -57,31 +62,28 @@ fn op_of(tool: &str) -> &'static str {
     }
 }
 
-fn tools() -> &'static Vec<Value> {
-    static LIST: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| serde_json::from_str(TOOLS).expect("tools list"))
+fn tools() -> &'static Vec<mcp::Tool> {
+    static LIST: std::sync::OnceLock<Vec<mcp::Tool>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| mcp::listed(TOOLS, None))
 }
 
-fn props(tool: &str) -> Option<&'static Map<String, Value>> {
-    tools()
-        .iter()
-        .find(|t| t["name"] == tool)
-        .and_then(|t| t["inputSchema"]["properties"].as_object())
+fn tool(name: &str) -> Option<&'static mcp::Tool> {
+    tools().iter().find(|t| t.name == name)
 }
 
 struct Browser {
     me: Option<String>,
     mesh: Mesh,
     name: Mutex<Option<String>>,
-    said: Mutex<Map<String, Value>>,
-    tabs: Mutex<HashMap<String, Value>>,
-    as_: Option<Value>,
+    said: Mutex<Free>,
+    tabs: Mutex<HashMap<String, String>>,
+    as_: Option<wire::BotRef>,
 }
 
 /// The tool's request, its arguments named as the ops name them; its op the tool's.
-fn request(tool: &str, args: &Map<String, Value>) -> R<Value> {
-    let props = props(tool).ok_or_else(|| Error::key(tool))?;
-    if tool == "javascript_tool"
+fn request(name: &str, args: &Free) -> R<Free> {
+    let t = tool(name).ok_or_else(|| Error::key(name))?;
+    if name == "javascript_tool"
         && args
             .get("action")
             .is_some_and(|a| !a.is_null() && a != "javascript_exec")
@@ -90,7 +92,7 @@ fn request(tool: &str, args: &Map<String, Value>) -> R<Value> {
     }
     let mut out = Map::new();
     for (k, v) in args {
-        if props.contains_key(k) && k != "host" && k != "action" {
+        if t.takes(k) && k != "host" && k != "action" {
             let name = match k.as_str() {
                 "tabId" => "tab",
                 "ref_id" => "ref",
@@ -99,59 +101,67 @@ fn request(tool: &str, args: &Map<String, Value>) -> R<Value> {
             out.insert(name.into(), v.clone());
         }
     }
-    out.insert("op".into(), json!(op_of(tool)));
-    Ok(Value::Object(out))
+    out.insert("op".into(), Value::String(op_of(name).into()));
+    Ok(out)
 }
 
 /// Emission's answer with tabId for its tab (as the tools take it).
-fn answered(result: Value) -> Value {
-    fn named(d: Value) -> Value {
-        match d {
-            Value::Object(m) => Value::Object(
-                m.into_iter()
-                    .map(|(k, v)| (if k == "tab" { "tabId".into() } else { k }, v))
-                    .collect(),
-            ),
-            other => other,
-        }
+fn answered(result: Free) -> Free {
+    fn named(d: Free) -> Free {
+        d.into_iter()
+            .map(|(k, v)| (if k == "tab" { "tabId".into() } else { k }, v))
+            .collect()
     }
     let mut out = named(result);
-    if !out.is_object() {
-        return out;
-    }
     for key in NAMING_TABS {
-        if let Some(list) = out[key].as_array().cloned() {
+        if let Some(Value::Array(list)) = out.get(key).cloned() {
             let list: Vec<Value> = list
                 .into_iter()
-                .map(named)
-                .map(|mut e| {
-                    if let Some(prompts) = e["prompts"].as_array().cloned() {
-                        e["prompts"] = json!(prompts.into_iter().map(named).collect::<Vec<_>>());
+                .map(|e| match e {
+                    Value::Object(e) => {
+                        let mut e = named(e);
+                        if let Some(Value::Array(prompts)) = e.get("prompts").cloned() {
+                            let prompts = prompts
+                                .into_iter()
+                                .map(|p| match p {
+                                    Value::Object(p) => Value::Object(named(p)),
+                                    other => other,
+                                })
+                                .collect();
+                            e.insert("prompts".into(), Value::Array(prompts));
+                        }
+                        Value::Object(e)
                     }
-                    e
+                    other => other,
                 })
                 .collect();
-            out[key] = json!(list);
+            out.insert(key.into(), Value::Array(list));
         }
     }
     out
 }
 
+/// A value Emission said, as text (a string as it is, null as None, anything else as JSON).
+fn text_of(v: &Value) -> String {
+    if v.is_null() {
+        "None".to_owned()
+    } else {
+        crate::text::str_of(v)
+    }
+}
+
 /// result as MCP content: its picture, then its JSON; a page's text, a scroll's view or an action's change as text.
-fn content(tool: &str, result: Value) -> Vec<Value> {
-    let mut result = result;
-    let map = result.as_object_mut();
-    let Some(map) = map else {
-        return vec![json!({"type": "text", "text": crate::text::json_str(&result)})];
-    };
+fn content(tool: &str, result: Free) -> Vec<Content> {
+    let mut map = result;
+    let json = |m: &Free| crate::text::json_str(&Value::Object(m.clone()));
     if matches!(tool, "screenshot" | "zoom") && map.get("image").is_some_and(truthy) {
         let image = map.shift_remove("image").unwrap();
         let mime = map
             .shift_remove("mime")
             .map_or("image/jpeg".to_owned(), |m| crate::text::str_of(&m));
         return vec![
-            mcp::image(&image, &mime),
-            json!({"type": "text", "text": crate::text::json_str(&Value::Object(map.clone()))}),
+            Content::image(crate::text::str_of(&image), mime),
+            Content::text(json(&map)),
         ];
     }
     let mut text = None;
@@ -167,25 +177,65 @@ fn content(tool: &str, result: Value) -> Vec<Value> {
     } else if map.contains_key("changed") {
         text = map.shift_remove("changed");
     }
-    let mut out =
-        vec![json!({"type": "text", "text": crate::text::json_str(&Value::Object(map.clone()))})];
+    let mut out = vec![Content::text(json(&map))];
     if let Some(text) = text {
-        let t = crate::text::str_of(&text);
-        let t = if text.is_null() { "None".to_owned() } else { t };
-        out.push(
-            json!({"type": "text", "text": if t.chars().count() > 60000 { cut(&[&t]) } else { t }}),
-        );
+        let t = text_of(&text);
+        out.push(Content::text(if t.chars().count() > 60000 {
+            cut(&[&t])
+        } else {
+            t
+        }));
     }
     out
 }
 
+/// What a step's answer says of its picture's size, and whether it failed.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Shown {
+    #[serde(deserialize_with = "args::whole")]
+    width: Option<i64>,
+    #[serde(deserialize_with = "args::whole")]
+    height: Option<i64>,
+    #[serde(deserialize_with = "args::truthy")]
+    error: bool,
+    #[serde(rename = "tabId", deserialize_with = "args::string")]
+    tab: Option<String>,
+}
+
+impl Shown {
+    fn of(result: &Free) -> Shown {
+        Shown::deserialize(Value::Object(result.clone())).unwrap_or_default()
+    }
+}
+
+/// A browser_batch step as given: {name, input}.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Step {
+    /// The tool's name; anything else shown as it's given.
+    name: Option<Value>,
+    /// The tool's own arguments: its free-form input.
+    input: Option<Value>,
+}
+
 impl Browser {
-    fn identity(&self) -> Value {
+    fn identity(&self) -> wire::BotRef {
         match &self.as_ {
-            Some(as_) => {
-                json!({"id": as_["id"], "name": if truthy(&as_["name"]) { as_["name"].clone() } else { json!("Chats") }})
-            }
-            None => json!({"id": self.me, "name": self.bot_name()}),
+            Some(as_) => wire::BotRef {
+                id: as_.id.clone(),
+                name: Some(Some(
+                    as_.name
+                        .clone()
+                        .flatten()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "Chats".into()),
+                )),
+            },
+            None => wire::BotRef {
+                id: self.me.clone().unwrap_or_default(),
+                name: Some(Some(self.bot_name())),
+            },
         }
     }
 
@@ -204,41 +254,49 @@ impl Browser {
         name.clone().unwrap_or_else(|| "Bot".into())
     }
 
-    fn call(&self, tool: &str, args: &Value) -> R<Value> {
+    /// call made of Emission on place: its answer's result.
+    fn emission(&self, place: &super::client::Where, call: Free) -> R<Free> {
+        let got: wire::EmissionReply = self.mesh.request_as(
+            place,
+            wire::Emission {
+                bot: Some(self.identity()),
+                call: Some(call.into_iter().collect()),
+                ..Default::default()
+            },
+            WAIT_S,
+        )?;
+        Ok(got.result.unwrap_or_default().into_iter().collect())
+    }
+
+    /// A tool's call (its arguments: the tool's free-form input, passed on to Emission's op as they are).
+    fn call(&self, tool: &str, args: &Value) -> R<Free> {
         if self.me.as_deref().is_none_or(str::is_empty) && self.as_.is_none() {
             return Err(Error::value(
                 "these tools are a chat's (its chat's id wasn't given)",
             ));
         }
-        let mut args = args.as_object().cloned().unwrap_or_default();
+        let mut args: Free = args.as_object().cloned().unwrap_or_default();
         let host = args.shift_remove("host");
         let place = self.mesh.where_(host.as_ref().and_then(Value::as_str))?;
         let key = place.key();
         let mine = self.tabs.lock().unwrap().get(&key).cloned();
-        let has_tab = props(tool).is_some_and(|p| p.contains_key("tabId"));
+        let has_tab = self::tool(tool).is_some_and(|t| t.takes("tabId"));
         let injected = has_tab
             && !args.get("tabId").is_some_and(truthy)
             && mine.is_some()
             && tool != "tabs_close";
         if injected {
-            args.insert("tabId".into(), mine.clone().unwrap());
+            args.insert("tabId".into(), Value::String(mine.clone().unwrap()));
         }
-        let ask = |args: &Map<String, Value>| {
-            self.mesh.request(
-                &place,
-                json!({"op": "emission", "bot": self.identity(), "call": request(tool, args)?}),
-                WAIT_S,
-            )
-        };
-        let no_tab = format!(
-            "no tab {}",
-            mine.as_ref().map(crate::text::str_of).unwrap_or_default()
-        );
+        let ask = |args: &Free| self.emission(&place, request(tool, args)?);
+        let no_tab = format!("no tab {}", mine.clone().unwrap_or_default());
         let (mut got, gone) = match ask(&args) {
             Ok(got) => {
                 let gone = injected
-                    && crate::text::str_of(&got["result"]["error"]).contains(&no_tab)
-                    && truthy(&got["result"]["error"]);
+                    && got
+                        .get("error")
+                        .filter(|e| truthy(e))
+                        .is_some_and(|e| crate::text::str_of(e).contains(&no_tab));
                 (Some(got), gone)
             }
             Err(e) if injected && e.text.contains(&no_tab) => (None, true),
@@ -249,52 +307,46 @@ impl Browser {
             args.shift_remove("tabId");
             got = Some(ask(&args)?);
         }
-        let got = got.unwrap();
-        let mut result = answered(if truthy(&got["result"]) {
-            got["result"].clone()
-        } else {
-            json!({})
-        });
+        let mut result = answered(got.unwrap());
         {
             let mut tabs = self.tabs.lock().unwrap();
             if tool == "tabs_close" {
-                if args.get("tabId").is_some_and(|t| Some(t) == tabs.get(&key)) {
+                let closed = args.get("tabId").and_then(Value::as_str);
+                if closed.is_some() && closed == tabs.get(&key).map(String::as_str) {
                     tabs.remove(&key);
                 }
-            } else if tool != "tabs_context" && result["tabId"].is_string() {
-                tabs.insert(key.clone(), result["tabId"].clone());
+            } else if tool != "tabs_context"
+                && let Some(tab) = Shown::of(&result).tab
+            {
+                tabs.insert(key.clone(), tab);
             }
         }
         if tool == "tabs_context" && args.get("sites").is_some_and(truthy) {
-            let sites = self.mesh.request(
-                &place,
-                json!({"op": "emission", "bot": self.identity(), "call": {"op": "sites"}}),
-                WAIT_S,
-            )?;
-            let sites = if truthy(&sites["result"]) {
-                sites["result"].clone()
-            } else {
-                json!({})
-            };
-            result["sites"] = sites.get("sites").cloned().unwrap_or(json!([]));
+            let mut call = Map::new();
+            call.insert("op".into(), Value::String("sites".into()));
+            let sites = self.emission(&place, call)?;
+            result.insert(
+                "sites".into(),
+                sites
+                    .get("sites")
+                    .cloned()
+                    .unwrap_or(Value::Array(Vec::new())),
+            );
         }
         Ok(result)
     }
 
     /// result with its tab's description cut to what's changed since the last one given.
-    fn brief(&self, result: Value) -> Value {
-        let mut result = result;
-        let Some(map) = result.as_object_mut() else {
-            return result;
-        };
+    fn brief(&self, result: Free) -> Free {
+        let mut map = result;
         if !map.contains_key("tabId") {
-            return result;
+            return map;
         }
         let mut said = self.said.lock().unwrap();
         if said.get("tabId") != map.get("tabId") {
             said.clear();
         }
-        let now: Map<String, Value> = SAID
+        let now: Free = SAID
             .iter()
             .filter_map(|k| map.get(*k).map(|v| ((*k).to_owned(), v.clone())))
             .collect();
@@ -304,60 +356,60 @@ impl Browser {
             }
         }
         said.extend(now);
-        result
+        map
     }
 
     /// browser_batch: each action called as that tool would be, in order, till one fails.
-    fn batch(&self, actions: &Value, cancel: &Cancel) -> R<Option<(Vec<Value>, bool)>> {
-        let Some(actions) = actions.as_array().filter(|a| !a.is_empty()) else {
+    fn batch(&self, actions: Vec<Value>, cancel: &Cancel) -> R<Option<(Vec<Content>, bool)>> {
+        if actions.is_empty() {
             return Err(Error::value(
                 "browser_batch needs actions: a list of {name, input}",
             ));
-        };
+        }
         let max = constants::BATCH_MAX as usize;
         if actions.len() > max {
             return Err(Error::value(format!("a batch takes {max} actions at most")));
         }
+        let prefix = format!("mcp__{NAME}__");
         let mut steps = Vec::new();
-        for (i, a) in actions.iter().enumerate() {
+        for (i, a) in actions.into_iter().enumerate() {
             let i = i + 1;
-            let name = a["name"].as_str().map(|n| {
-                n.strip_prefix(&format!("mcp__{NAME}__"))
-                    .unwrap_or(n)
-                    .to_owned()
-            });
+            let a: Step = Step::deserialize(a).unwrap_or_default();
+            let name = a
+                .name
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(|n| n.strip_prefix(&prefix).unwrap_or(n).to_owned());
             if let Some(n) = name.as_deref().filter(|n| NOT_BATCHED.contains(n)) {
                 return Err(Error::value(format!(
                     "action {i}: {n} isn't done in a batch: call it on its own"
                 )));
             }
-            let Some(name) = name.filter(|n| props(n).is_some()) else {
+            let Some(name) = name.filter(|n| tool(n).is_some()) else {
                 let names: Vec<&str> = tools()
                     .iter()
-                    .filter_map(|t| t["name"].as_str())
+                    .map(|t| t.name.as_str())
                     .filter(|n| !NOT_BATCHED.contains(n))
                     .collect();
-                let shown = match a.get("name") {
-                    Some(Value::String(s)) => {
-                        format!(
-                            "{:?}",
-                            s.strip_prefix(&format!("mcp__{NAME}__")).unwrap_or(s)
-                        )
-                    }
-                    Some(other) if a.is_object() => crate::text::json_str(other),
-                    _ => "null".into(),
+                let shown = match &a.name {
+                    Some(Value::String(s)) => format!("{:?}", s.strip_prefix(&prefix).unwrap_or(s)),
+                    Some(other) => crate::text::json_str(other),
+                    None => "null".into(),
                 };
                 return Err(Error::value(format!(
                     "action {i}: no tool {shown} (the tools: {})",
                     names.join(", ")
                 )));
             };
-            let input = a.get("input").cloned().unwrap_or(json!({}));
-            if !input.is_object() {
-                return Err(Error::value(format!(
-                    "action {i}: its input is an object of {name}'s arguments"
-                )));
-            }
+            let input = match a.input {
+                None => Map::new(),
+                Some(Value::Object(input)) => input,
+                Some(_) => {
+                    return Err(Error::value(format!(
+                        "action {i}: its input is an object of {name}'s arguments"
+                    )));
+                }
+            };
             steps.push((name, input));
         }
         let (mut out, mut room, mut trimmed, mut failed, mut done) =
@@ -370,53 +422,46 @@ impl Browser {
             }
             let mut args = args.clone();
             if matches!(name.as_str(), "read_page" | "get_page_text") {
-                let cap = if truthy(&args["max_chars"]) {
-                    args["max_chars"].as_f64().map_or(30000, |f| f as i64)
-                } else {
-                    30000
+                let cap = match args.get("max_chars") {
+                    Some(m) if truthy(m) => m.as_f64().map_or(30000, |f| f as i64),
+                    _ => 30000,
                 };
                 if room - 600 < cap {
-                    args["max_chars"] = json!(1.max(cap.min(room - 600)));
+                    args.insert("max_chars".into(), 1.max(cap.min(room - 600)).into());
                 }
             }
-            let result = match self.call(name, &args) {
+            let result = match self.call(name, &Value::Object(args)) {
                 Ok(r) => r,
                 Err(e) => {
                     let said = e.said();
-                    out.push(
-                        json!({"type": "text", "text": format!("{i}. {name} failed: {said}")}),
-                    );
+                    out.push(Content::text(format!("{i}. {name} failed: {said}")));
                     failed = Some(said);
                     break;
                 }
             };
             done = i;
             let result = self.brief(result);
-            let size = result["width"].as_i64().unwrap_or(0)
-                * result["height"].as_i64().unwrap_or(0)
-                / 750
-                * 4;
-            let had = result.as_object().is_some_and(|m| !m.is_empty());
+            let shown = Shown::of(&result);
+            let size = shown.width.unwrap_or(0) * shown.height.unwrap_or(0) / 750 * 4;
+            let had = !result.is_empty();
             let got = content(name, result);
-            let mut texts: Vec<Value> = got
+            let mut texts: Vec<String> = got
                 .iter()
-                .filter(|c| c["type"] == "text")
-                .cloned()
+                .filter_map(Content::as_text)
+                .map(str::to_owned)
                 .collect();
-            let first = texts[0]["text"].as_str().unwrap_or_default().to_owned();
-            texts[0]["text"] = json!(format!(
+            let first = std::mem::take(&mut texts[0]);
+            texts[0] = format!(
                 "{i}. {name}{}",
                 if had {
                     format!(": {first}")
                 } else {
                     String::new()
                 }
-            ));
-            for (j, c) in texts.iter_mut().enumerate() {
-                let t = c["text"].as_str().unwrap_or_default().to_owned();
-                let mut t2 = t.clone();
+            );
+            for (j, t) in texts.iter_mut().enumerate() {
                 if t.chars().count() as i64 > room {
-                    t2 = if room > 0 {
+                    *t = if room > 0 {
                         t.chars().take(room as usize).collect()
                     } else if j == 0 {
                         format!("{i}. {name}")
@@ -424,22 +469,20 @@ impl Browser {
                         String::new()
                     };
                     if !trimmed {
-                        t2.push_str(trim_note);
+                        t.push_str(trim_note);
                     }
                     trimmed = true;
                 }
-                room -= t2.chars().count() as i64;
-                c["text"] = json!(t2);
+                room -= t.chars().count() as i64;
             }
-            texts.retain(|c| !c["text"].as_str().unwrap_or_default().is_empty());
-            let mut pictures: Vec<Value> = got
-                .iter()
-                .filter(|c| c["type"] == "image")
-                .cloned()
+            texts.retain(|t| !t.is_empty());
+            let mut pictures: Vec<Content> = got
+                .into_iter()
+                .filter(|c| matches!(c, Content::Image { .. }))
                 .collect();
             if !pictures.is_empty() && size > room {
                 if !trimmed {
-                    texts.push(json!({"type": "text", "text": "(… the rest trimmed: the batch's answer is at its limit)"}));
+                    texts.push("(… the rest trimmed: the batch's answer is at its limit)".into());
                 }
                 pictures.clear();
                 trimmed = true;
@@ -447,15 +490,10 @@ impl Browser {
             if !pictures.is_empty() {
                 room -= size;
             }
-            let mut rest = texts.clone();
-            let head: Vec<Value> = if rest.is_empty() {
-                vec![]
-            } else {
-                vec![rest.remove(0)]
-            };
-            out.extend(head);
+            let mut texts = texts.into_iter().map(Content::text);
+            out.extend(texts.next());
             out.extend(pictures);
-            out.extend(rest);
+            out.extend(texts);
         }
         let names: Vec<&str> = steps.iter().map(|(n, _)| n.as_str()).collect();
         let mut summary = format!("Done {done} of {}", steps.len());
@@ -469,16 +507,22 @@ impl Browser {
             summary += "; later answers trimmed";
         }
         summary += ".";
-        out.push(json!({"type": "text", "text": summary}));
+        out.push(Content::text(summary));
         Ok(Some((out, failed.is_some())))
     }
 }
 
+/// browser_batch's arguments: its steps, each {name, input} (any JSON: a step that isn't one is said so).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Batch {
+    #[serde(deserialize_with = "args::each")]
+    actions: Vec<Value>,
+}
+
 pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
-    let as_: Option<Value> =
-        serde_json::from_str::<Value>(&std::env::var("BAUDE_BROWSER_AS").unwrap_or_default())
-            .ok()
-            .filter(|v| v["id"].is_string());
+    let as_: Option<wire::BotRef> =
+        serde_json::from_str(&std::env::var("BAUDE_BROWSER_AS").unwrap_or_default()).ok();
     let browser = Arc::new(Browser {
         me: me.clone(),
         mesh: Mesh::new(me, socket, false, None),
@@ -487,37 +531,30 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
         tabs: Mutex::default(),
         as_,
     });
-    let list = Value::Array(tools().clone());
     mcp::serve(
         NAME,
         "Emission",
-        list,
-        Arc::new(move |name: &str, args: Value, cancel: Cancel| {
+        tools().clone(),
+        Arc::new(move |name: &str, a: Value, cancel: Cancel| {
             CALL.with(|c| *c.borrow_mut() = Some(cancel.clone()));
-            if props(name).is_none() {
+            if tool(name).is_none() {
                 return Err(Error::value(format!("no tool {name}")));
             }
             if name == "browser_batch" {
+                let batch: Batch = args::read(&a)?;
                 return Ok(browser
-                    .batch(&args["actions"], &cancel)?
-                    .map(|(got, failed)| {
-                        let mut out = json!({"content": got});
-                        if failed {
-                            out["isError"] = json!(true);
-                        }
-                        out
-                    }));
+                    .batch(batch.actions, &cancel)?
+                    .map(|(got, failed)| ToolResult::of(got, failed)));
             }
             if cancel.load(Ordering::SeqCst) {
                 return Ok(None);
             }
-            let result = browser.call(name, &args)?;
-            let failed = result.is_object() && truthy(&result["error"]);
-            let mut out = json!({"content": content(name, browser.brief(result))});
-            if failed {
-                out["isError"] = json!(true);
-            }
-            Ok(Some(out))
+            let result = browser.call(name, &a)?;
+            let failed = Shown::of(&result).error;
+            Ok(Some(ToolResult::of(
+                content(name, browser.brief(result)),
+                failed,
+            )))
         }),
     );
 }

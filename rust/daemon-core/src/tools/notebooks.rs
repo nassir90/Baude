@@ -5,56 +5,54 @@
 
 use std::collections::BTreeMap;
 
+use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Error, mesh::Mesh};
+use super::{
+    Error, args,
+    mesh::{Mesh, Told},
+};
 
 type R<T> = Result<T, Error>;
 
 const HOME: &str = "Home";
 
-#[derive(Deserialize)]
+/// A notebook as the tools read it: its id, its name, its pages.
 struct Notebook {
     id: String,
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     pages: BTreeMap<String, String>,
 }
 
-#[derive(Deserialize)]
-struct Notebooks {
-    #[serde(default)]
-    notebooks: Vec<Notebook>,
+impl From<wire::Notebook> for Notebook {
+    fn from(nb: wire::Notebook) -> Self {
+        Notebook {
+            id: nb.id.flatten().unwrap_or_default(),
+            name: nb.name,
+            pages: nb.pages.unwrap_or_default(),
+        }
+    }
 }
 
-#[derive(Deserialize)]
-struct Edit {
-    id: String,
-    page: String,
-    old: String,
-    new: String,
-    #[serde(default)]
-    by: Option<String>,
-    status: String,
-    #[serde(default)]
-    gone: bool,
-}
-
-#[derive(Deserialize)]
-struct Edits {
-    #[serde(default)]
-    edits: Vec<Edit>,
-    #[serde(default)]
-    decided: Vec<Edit>,
-}
-
-#[derive(Deserialize)]
-struct EditDone {
-    edit: Edit,
-    #[serde(default)]
-    took_in: Vec<String>,
+/// A notebook tool's arguments.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Args {
+    #[serde(deserialize_with = "args::text")]
+    host: Option<String>,
+    #[serde(deserialize_with = "args::given")]
+    notebook: Option<String>,
+    #[serde(deserialize_with = "args::given")]
+    page: Option<String>,
+    #[serde(deserialize_with = "args::given")]
+    id: Option<String>,
+    #[serde(deserialize_with = "args::given")]
+    old_text: Option<String>,
+    #[serde(deserialize_with = "args::given")]
+    new_text: Option<String>,
+    #[serde(deserialize_with = "args::given")]
+    all: Option<bool>,
 }
 
 /// An edit as a tool gives it.
@@ -72,16 +70,16 @@ struct EditSaid {
     note: Option<&'static str>,
 }
 
-impl From<Edit> for EditSaid {
-    fn from(e: Edit) -> Self {
+impl From<wire::Edit> for EditSaid {
+    fn from(e: wire::Edit) -> Self {
         EditSaid {
             id: e.id,
             page: e.page,
             old_text: e.old,
             new_text: e.new,
             by: e.by,
-            status: (e.status != "pending").then_some(e.status),
-            note: e.gone.then_some(
+            status: (e.status != wire::EditStatus::Pending).then(|| super::mesh::tag(&e.status)),
+            note: (e.gone == Some(true)).then_some(
                 "what it replaces isn't on the page any more: revise its old_text, or withdraw it",
             ),
         }
@@ -154,13 +152,25 @@ fn sorted_pages(pages: &BTreeMap<String, String>) -> Vec<&str> {
     out
 }
 
-fn edit_answer(got: EditDone) -> Value {
+/// An edit as propose_edit, revise_edit and withdraw_edit give it.
+#[derive(Serialize)]
+struct EditDone {
+    id: String,
+    page: String,
+    status: wire::EditStatus,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    took_in: Option<Vec<String>>,
+}
+
+fn edit_answer(got: wire::EditReply) -> EditDone {
     let e = got.edit;
-    let text = if e.status == "pending" {
-        let joined = if got.took_in.is_empty() {
+    let took_in = got.took_in.unwrap_or_default();
+    let text = if e.status == wire::EditStatus::Pending {
+        let joined = if took_in.is_empty() {
             String::new()
         } else {
-            format!(" It took in {}, now taken back.", got.took_in.join(", "))
+            format!(" It took in {}, now taken back.", took_in.join(", "))
         };
         format!(
             "Edit {} waits on {} for the user to accept or reject in Record; nothing is written until they accept \
@@ -170,121 +180,188 @@ fn edit_answer(got: EditDone) -> Value {
     } else {
         format!("Edit {} is taken back.", e.id)
     };
-    let mut out = json!({"id": e.id, "page": e.page, "status": e.status, "text": text});
-    if !got.took_in.is_empty() {
-        out["took_in"] = json!(got.took_in);
+    EditDone {
+        id: e.id,
+        page: e.page,
+        status: e.status,
+        text,
+        took_in: (!took_in.is_empty()).then_some(took_in),
     }
-    out
 }
 
-fn typed<T: serde::de::DeserializeOwned>(v: Value) -> R<T> {
-    serde_json::from_value(v)
-        .map_err(|e| Error::value(format!("the host's answer wasn't as expected: {e}")))
+#[derive(Serialize)]
+struct EditsListed {
+    notebook: Option<String>,
+    waiting: Vec<EditSaid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decided: Option<Vec<EditSaid>>,
 }
 
-/// The fields of args that are given (null: not given).
-fn given(args: &Value, keys: &[&str]) -> serde_json::Map<String, Value> {
-    keys.iter()
-        .filter_map(|k| {
-            args.get(*k)
-                .filter(|v| !v.is_null())
-                .map(|v| ((*k).to_owned(), v.clone()))
-        })
-        .collect()
+#[derive(Serialize)]
+struct NotebookListed {
+    name: String,
+    pages: usize,
 }
 
-/// One notebook tool's call; by: who's proposing edits.
-pub(crate) fn call(mesh: &Mesh, by: &str, name: &str, args: &Value) -> R<Value> {
-    let place = mesh.where_(args["host"].as_str())?;
-    let ask = |op: &str, mut fields: serde_json::Map<String, Value>, timeout: f64| -> R<Value> {
-        fields.insert("op".into(), json!(op));
-        let got = mesh.request(&place, Value::Object(fields), timeout)?;
-        match got["error"].as_str() {
-            Some(e) => Err(Error::value(e)),
-            None => Ok(got),
-        }
-    };
-    let with_by = |mut f: serde_json::Map<String, Value>| {
-        f.insert("by".into(), json!(by));
-        f
+#[derive(Serialize)]
+struct NotebooksListed {
+    host: Option<String>,
+    notebooks: Vec<NotebookListed>,
+}
+
+#[derive(Serialize)]
+struct PageListed<'a> {
+    page: &'a str,
+    chars: usize,
+}
+
+#[derive(Serialize)]
+struct PagesListed<'a> {
+    notebook: String,
+    pages: Vec<PageListed<'a>>,
+}
+
+#[derive(Serialize)]
+struct PageRead<'a> {
+    notebook: String,
+    page: &'a str,
+    text: &'a str,
+    edits_waiting: Vec<EditSaid>,
+}
+
+fn needs(v: &Option<String>, key: &str) -> R<String> {
+    v.clone().ok_or_else(|| Error::key(key))
+}
+
+/// One notebook tool's call (its arguments: its agent's, any JSON object); by: who's proposing edits.
+pub(crate) fn call(mesh: &Mesh, by: &str, name: &str, a: &Value) -> R<Told> {
+    let a: Args = args::read(a)?;
+    let place = mesh.where_(a.host.as_deref())?;
+    let edits = |notebook: Option<String>,
+                 page: Option<String>,
+                 all: Option<bool>|
+     -> R<wire::EditsReply> {
+        mesh.request_as(
+            &place,
+            wire::Edits {
+                notebook,
+                page,
+                all,
+                ..Default::default()
+            },
+            30.0,
+        )
     };
     match name {
         "propose_edit" => {
-            let f = with_by(given(args, &["notebook", "page", "old_text", "new_text"]));
-            return Ok(edit_answer(typed(ask("edit_propose", f, 30.0)?)?));
+            let got = mesh.request_as(
+                &place,
+                wire::EditPropose {
+                    notebook: needs(&a.notebook, "notebook")?,
+                    page: needs(&a.page, "page")?,
+                    old_text: a.old_text.clone(),
+                    new_text: needs(&a.new_text, "new_text")?,
+                    by: by.to_owned(),
+                    ..Default::default()
+                },
+                30.0,
+            )?;
+            return Ok(Told::json(&edit_answer(got)));
         }
         "revise_edit" => {
-            let f = with_by(given(args, &["notebook", "id", "new_text", "old_text"]));
-            return Ok(edit_answer(typed(ask("edit_revise", f, 30.0)?)?));
+            let got = mesh.request_as(
+                &place,
+                wire::EditRevise {
+                    notebook: needs(&a.notebook, "notebook")?,
+                    id: needs(&a.id, "id")?,
+                    new_text: needs(&a.new_text, "new_text")?,
+                    old_text: a.old_text.clone(),
+                    by: by.to_owned(),
+                    ..Default::default()
+                },
+                30.0,
+            )?;
+            return Ok(Told::json(&edit_answer(got)));
         }
         "withdraw_edit" => {
-            return Ok(edit_answer(typed(ask(
-                "edit_withdraw",
-                given(args, &["notebook", "id"]),
+            let got = mesh.request_as(
+                &place,
+                wire::EditWithdraw {
+                    notebook: needs(&a.notebook, "notebook")?,
+                    id: needs(&a.id, "id")?,
+                    ..Default::default()
+                },
                 30.0,
-            )?)?));
+            )?;
+            return Ok(Told::json(&edit_answer(got)));
         }
         "list_edits" => {
-            let got: Edits = typed(ask(
-                "edits",
-                given(args, &["notebook", "page", "all"]),
-                30.0,
-            )?)?;
-            let mut out = json!({
-                "notebook": args["notebook"],
-                "waiting": got.edits.into_iter().map(EditSaid::from).collect::<Vec<_>>(),
-            });
-            if args["all"] == true {
-                out["decided"] = json!(
+            let got = edits(a.notebook.clone(), a.page.clone(), a.all)?;
+            return Ok(Told::json(&EditsListed {
+                notebook: a.notebook.clone(),
+                waiting: got.edits.into_iter().map(EditSaid::from).collect(),
+                decided: (a.all == Some(true)).then(|| {
                     got.decided
+                        .unwrap_or_default()
                         .into_iter()
                         .map(EditSaid::from)
-                        .collect::<Vec<_>>()
-                );
-            }
-            return Ok(out);
+                        .collect()
+                }),
+            }));
         }
         _ => {}
     }
-    let books: Notebooks = typed(ask("notes", serde_json::Map::new(), 60.0)?)?;
-    if name == "list_notebooks" {
-        let notebooks: Vec<Value> = books
-            .notebooks
-            .iter()
-            .map(|t| json!({"name": full_name(t), "pages": t.pages.len()}))
-            .collect();
-        return Ok(json!({"host": mesh.named(&place)["host_name"], "notebooks": notebooks}));
+    let got: wire::NotesReply = mesh.request_as(&place, wire::Notes::default(), 60.0)?;
+    if let Some(e) = got.error {
+        return Err(Error::value(e));
     }
-    let nb = notebook_named(
-        &books.notebooks,
-        args["notebook"].as_str().unwrap_or_default(),
-    )?;
+    let books: Vec<Notebook> = got
+        .notebooks
+        .unwrap_or_default()
+        .into_iter()
+        .map(Notebook::from)
+        .collect();
+    if name == "list_notebooks" {
+        return Ok(Told::json(&NotebooksListed {
+            host: mesh.named(&place).host_name,
+            notebooks: books
+                .iter()
+                .map(|t| NotebookListed {
+                    name: full_name(t),
+                    pages: t.pages.len(),
+                })
+                .collect(),
+        }));
+    }
+    let nb = notebook_named(&books, a.notebook.as_deref().unwrap_or_default())?;
     if name == "list_pages" {
-        let pages: Vec<Value> = sorted_pages(&nb.pages)
-            .into_iter()
-            .map(|p| json!({"page": p, "chars": nb.pages[p].chars().count()}))
-            .collect();
-        return Ok(json!({"notebook": full_name(nb), "pages": pages}));
+        return Ok(Told::json(&PagesListed {
+            notebook: full_name(nb),
+            pages: sorted_pages(&nb.pages)
+                .into_iter()
+                .map(|p| PageListed {
+                    page: p,
+                    chars: nb.pages[p].chars().count(),
+                })
+                .collect(),
+        }));
     }
     if name != "read_page" {
         return Err(Error::value(format!("no tool {name}")));
     }
-    let asked = args["page"].as_str().unwrap_or_default();
+    let asked = a.page.as_deref().unwrap_or_default();
     let page = page_named(&nb.pages, asked).ok_or_else(|| {
         Error::value(format!(
             "There's no page {asked:?} in {}: list_pages lists them.",
             full_name(nb)
         ))
     })?;
-    let mut f = serde_json::Map::new();
-    f.insert("notebook".into(), json!(nb.id));
-    f.insert("page".into(), json!(page));
-    let waiting: Edits = typed(ask("edits", f, 30.0)?)?;
-    Ok(json!({
-        "notebook": full_name(nb),
-        "page": page,
-        "text": nb.pages[page],
-        "edits_waiting": waiting.edits.into_iter().map(EditSaid::from).collect::<Vec<_>>(),
+    let waiting = edits(Some(nb.id.clone()), Some(page.to_owned()), None)?;
+    Ok(Told::json(&PageRead {
+        notebook: full_name(nb),
+        page,
+        text: &nb.pages[page],
+        edits_waiting: waiting.edits.into_iter().map(EditSaid::from).collect(),
     }))
 }
 

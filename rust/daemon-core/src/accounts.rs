@@ -19,12 +19,13 @@ use std::{
 use baude_accounts::{self as store, Error as StoreError, Limit};
 use regex::Regex;
 use baude_wire::types::{self as wire, AccountsProvider, AccountsWhat, ChatLoginMethod as Method, ChatLoginState as LoginState};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use baude_wire::Outgoing;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::{
-    server::{Host, Sender, Server},
-    state::{encode, now, number, os_text},
+    server::{Host, Sender, Server, send_on},
+    state::{now, number, os_text},
     wording,
 };
 
@@ -140,7 +141,7 @@ fn tell(server: &mut Server, sid: &str, login: Option<wire::ChatLogin>) {
             login: Some(shown(server, conn, login.as_ref())),
             ..Default::default()
         };
-        server.send(conn, encode(told));
+        server.send_out(conn, told);
     }
 }
 
@@ -438,13 +439,14 @@ fn no_browser(env: &mut BTreeMap<String, String>) {
 
 // ---- the login and login_code ops (hostlogin)
 
-pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::Login, msg: &Value) -> Option<Value> {
+pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::Login) -> Option<Outgoing> {
     let key = ("login", conn);
-    if server.setup.running.get(&key).is_some_and(Running::live) {
-        return Some(crate::server::error(msg, "this connection runs a sign-in already"));
-    }
     let req = asked.req.clone();
-    let failed = |why: String| encode(wire::LoginEnd { req: req.clone(), code: Some(None), why: Some(why), ..Default::default() });
+    if server.setup.running.get(&key).is_some_and(Running::live) {
+        return Some(crate::server::failed(req, "this connection runs a sign-in already").into());
+    }
+    let failed =
+        |why: String| Outgoing::from(wire::LoginEnd { req: req.clone(), code: Some(None), why: Some(why), ..Default::default() });
     let sid = chat_of(server, conn, asked.session.as_ref().and_then(|s| s.as_deref()));
     if let Some(dep) = crate::deps::missing("claude") {
         let why = crate::deps::say(&dep, "report.claude");
@@ -474,7 +476,7 @@ pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::L
         lines(out, |line| {
             let text = ESCAPES.replace_all(&line, "").replace(PROMPT, "");
             let text = text.trim().to_owned();
-            let _ = tx.send(encode(wire::LoginSaid { req: req.clone(), line, ..Default::default() }));
+            send_on(&tx, wire::LoginSaid { req: req.clone(), line, ..Default::default() });
             if !text.is_empty() && !text.starts_with("Opening browser") && !text.contains("https://") {
                 said_lines.push(text);
             }
@@ -482,12 +484,10 @@ pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::L
         let code = child.wait().map(returncode).unwrap_or(-1);
         done.store(true, Ordering::SeqCst);
         let who = if code == 0 { signed_in_as(&auth_status(&exe, &env)) } else { None };
-        let _ = tx.send(encode(wire::LoginEnd {
-            req: req.clone(),
-            code: Some(Some(code.into())),
-            who: Some(who.clone()),
-            ..Default::default()
-        }));
+        send_on(
+            &tx,
+            wire::LoginEnd { req: req.clone(), code: Some(Some(code.into())), who: Some(who.clone()), ..Default::default() },
+        );
         let mut server = host.lock().unwrap();
         let gone = !server.connections.contains_key(&conn);
         if code == 0 {
@@ -511,7 +511,7 @@ pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::L
     None
 }
 
-pub(crate) fn login_code(server: &mut Server, conn: u64, asked: &wire::LoginCode) -> Option<Value> {
+pub(crate) fn login_code(server: &mut Server, conn: u64, asked: &wire::LoginCode) -> Option<Outgoing> {
     if let Some(r) = server.setup.running.get(&("login", conn)).filter(|r| r.live())
         && let Some(stdin) = &r.stdin
     {
@@ -611,23 +611,33 @@ fn plan_usage(profile: &str, provider: &str) -> Result<Option<Vec<Limit>>, Store
     Ok(limits.filter(|l| !l.is_empty()))
 }
 
-/// One window of a subscription's limits as claude says it: how much is used, and when it resets (an ISO time, or
-/// seconds or milliseconds since 1970: store::reset_time reads either).
+/// One window of a subscription's limits as claude says it: how much is used, and when it resets.
 #[derive(Deserialize)]
 struct Window {
     utilization: f64,
-    #[serde(default, alias = "resetsAt")]
-    resets_at: Value,
+    #[serde(default, alias = "resetsAt", deserialize_with = "resets")]
+    resets_at: Option<f64>,
 }
 
-/// The limits of a subscription that's used windows, by name, as claude says them: each that reads as one.
-fn windows(said: &Map<String, Value>) -> Vec<Limit> {
-    said.iter()
+/// When a window resets, as claude says it: an ISO time, or seconds or milliseconds since 1970 (store::reset_time
+/// reads either); none for anything else.
+fn resets<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    Ok(store::reset_time(&Value::deserialize(d)?))
+}
+
+/// The limits of a subscription that's used windows, by name, as claude says them (an object of windows): each that
+/// reads as one.
+fn windows<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Limit>, D::Error> {
+    let said = Value::deserialize(d)?;
+    Ok(said
+        .as_object()
+        .into_iter()
+        .flatten()
         .filter_map(|(name, w)| {
-            let w: Window = serde_json::from_value(w.clone()).ok()?;
-            Some((name.clone(), w.utilization, store::reset_time(&w.resets_at)))
+            let w = Window::deserialize(w).ok()?;
+            Some((name.clone(), w.utilization, w.resets_at))
         })
-        .collect()
+        .collect())
 }
 
 /// The subscription's limits as Claude Code's get_usage says them without a turn; None where it can't say.
@@ -657,8 +667,8 @@ fn claude_plan_usage(profile: &str) -> Result<Option<Vec<Limit>>, StoreError> {
     }
     #[derive(Default, Deserialize)]
     struct Usage {
-        #[serde(default)]
-        rate_limits: Map<String, Value>,
+        #[serde(default, deserialize_with = "windows")]
+        rate_limits: Vec<Limit>,
     }
     if !profile.is_empty() && store::account(profile).is_none_or(|a| a.kind != "folder") {
         return Ok(None);
@@ -705,7 +715,7 @@ fn claude_plan_usage(profile: &str) -> Result<Option<Vec<Limit>>, StoreError> {
                 continue;
             };
             if answered.request_id.as_deref() == Some("usage") {
-                let found = windows(&answered.response.rate_limits);
+                let found = answered.response.rate_limits;
                 return Ok((!found.is_empty()).then_some(found));
             }
         }
@@ -815,32 +825,29 @@ fn update_seen(
 /// What a claude chat's rate_limit_event says of its subscription's limits (its fields read here).
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RateLimits {
+pub(crate) struct RateLimits {
     rate_limit_type: Option<String>,
     status: Option<String>,
     is_using_overage: Option<bool>,
     overage_in_use: Option<bool>,
-    #[serde(default)]
-    unified_windows: Map<String, Value>,
+    #[serde(default, deserialize_with = "windows")]
+    unified_windows: Vec<Limit>,
     /// The window rate_limit_type names: these are its.
     utilization: Option<f64>,
-    #[serde(default)]
-    resets_at: Value,
+    #[serde(default, deserialize_with = "resets")]
+    resets_at: Option<f64>,
 }
 
 /// A claude chat's rate_limit_event kept for usage key key; whether it says the subscription's exhausted.
-pub(crate) fn note_limits(dir: &Path, key: &str, info: &Value) -> bool {
-    let Ok(info) = serde_json::from_value::<RateLimits>(info.clone()) else {
-        return false;
-    };
+pub(crate) fn note_limits(dir: &Path, key: &str, info: &RateLimits) -> bool {
     let kind = info.rate_limit_type.as_deref();
     let spent = info.status.as_deref() == Some("rejected") && !kind.is_some_and(|k| k.starts_with("seven_day_"))
         || info.is_using_overage == Some(true)
         || info.overage_in_use == Some(true);
     let mut found: BTreeMap<String, (f64, Option<f64>)> = BTreeMap::new();
-    let mut said: Vec<(String, f64, Option<f64>)> = windows(&info.unified_windows);
+    let mut said: Vec<(String, f64, Option<f64>)> = info.unified_windows.clone();
     if let (Some(k), Some(used)) = (kind, info.utilization) {
-        said.push((k.to_owned(), used, store::reset_time(&info.resets_at)));
+        said.push((k.to_owned(), used, info.resets_at));
     }
     for (name, used, resets) in said {
         if name.contains("overage") || found.contains_key(&name) {
@@ -956,13 +963,13 @@ fn with_state(host: &Host, out: Said) -> Said {
 }
 
 /// An answer to a, as sent.
-fn sent(a: &wire::Accounts, said: Said) -> Value {
-    let what = serde_json::to_value(a.what).ok().and_then(|w| w.as_str().map(str::to_owned));
-    encode(Said { req: a.req.clone(), what, ..said })
+fn sent(a: &wire::Accounts, said: Said) -> Said {
+    let what = Some(crate::state::tag(&a.what)).filter(|w| !w.is_empty());
+    Said { req: a.req.clone(), what, ..said }
 }
 
 /// An accounts request, answered on a blocking task of its own (Python answers it on its connection's thread).
-pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, a: &wire::Accounts) -> Option<Value> {
+pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, a: &wire::Accounts) -> Option<Outgoing> {
     let tx: Sender = server.connections[&conn].tx.clone();
     match a.what {
         AccountsWhat::Code => {
@@ -1110,7 +1117,7 @@ fn answer(host: &Host, conn: u64, a: &wire::Accounts, tx: &Sender) {
 
 /// The accounts reply with the state, for a request answered later (usage, a sign-in's end).
 fn finish(host: &Host, tx: &Sender, a: &wire::Accounts, said: Said) {
-    let _ = tx.send(sent(a, with_state(host, said)));
+    send_on(&tx, sent(a, with_state(host, said)));
 }
 
 fn exhausted_now(host: &Host, key: &str, limits: &[Limit], provider: &str) {
@@ -1323,7 +1330,7 @@ fn claude_sign_in(host: &Host, conn: u64, a: &wire::Accounts, tx: &Sender) -> Re
                 .to_owned();
             if !line.is_empty() {
                 got.push(line.clone());
-                let _ = tx.send(sent(&a, Said { line: Some(line), ..Default::default() }));
+                send_on(&tx, sent(&a, Said { line: Some(line), ..Default::default() }));
             }
         });
         let code = child.wait().map(returncode).unwrap_or(-1);
@@ -1464,7 +1471,7 @@ fn run_codex_login(
             .insert(key, running(&mut child, &done_flag));
     }
     let login = move |state: LoginState| wire::ChatLogin { state, method: Some(method), ..Default::default() };
-    let _ = tx.send(sent(&a, Said { login: Some(login(LoginState::SigningIn)), ..Default::default() }));
+    send_on(&tx, sent(&a, Said { login: Some(login(LoginState::SigningIn)), ..Default::default() }));
     std::thread::spawn(move || {
         let (mut got, mut page, mut code, mut port): (
             Vec<String>,
@@ -1511,7 +1518,7 @@ fn run_codex_login(
                     opened: port.map(|_| cfg!(target_os = "macos")),
                     ..login(LoginState::SigningIn)
                 };
-                let _ = tx.send(sent(&a, Said { login: Some(login), ..Default::default() }));
+                send_on(&tx, sent(&a, Said { login: Some(login), ..Default::default() }));
             }
         });
         let rc = child.wait().map(returncode).unwrap_or(-1);
@@ -1617,7 +1624,7 @@ fn callback(server: &Server, conn: u64, a: &wire::Accounts, tx: Sender) {
         .filter(|r| r.live());
     let port = running.and_then(|r| r.port);
     let Some(port) = port else {
-        let _ = tx.send(say(failed(wording::say("subscriptions.no_sign_in", &[]))));
+        send_on(&tx, say(failed(wording::say("subscriptions.no_sign_in", &[]))));
         return;
     };
     let given = url::Url::parse(a.url.as_deref().unwrap_or_default().trim()).ok();
@@ -1625,7 +1632,7 @@ fn callback(server: &Server, conn: u64, a: &wire::Accounts, tx: Sender) {
         .filter(|s| s.path().ends_with("/auth/callback"))
         .and_then(|s| s.query().filter(|q| !q.is_empty()).map(str::to_owned))
     else {
-        let _ = tx.send(say(failed(wording::say("subscriptions.not_callback", &[]))));
+        send_on(&tx, say(failed(wording::say("subscriptions.not_callback", &[]))));
         return;
     };
     let a = a.clone();
@@ -1643,7 +1650,7 @@ fn callback(server: &Server, conn: u64, a: &wire::Accounts, tx: Sender) {
             let mut r = match got {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(say(failed(e.to_string())));
+                    send_on(&tx, say(failed(e.to_string())));
                     return;
                 }
             };
@@ -1688,10 +1695,10 @@ fn callback(server: &Server, conn: u64, a: &wire::Accounts, tx: Sender) {
                 body: String::from_utf8_lossy(&body).into_owned(),
                 location,
             };
-            let _ = tx.send(say(Said { page: Some(page), ..Default::default() }));
+            send_on(&tx, say(Said { page: Some(page), ..Default::default() }));
             return;
         }
-        let _ = tx.send(say(failed(wording::say("host_status.no_answer", &[]))));
+        send_on(&tx, say(failed(wording::say("host_status.no_answer", &[]))));
     });
 }
 
@@ -2060,7 +2067,8 @@ pub(crate) fn claude_message(
         let key = store::usage_key("claude", &profile);
         let reset = server.setup.limit_resets.get(&sid).copied();
         let until = reset.map(crate::hostresume::after);
-        if note_limits(&server.dir, &key, &msg["rate_limit_info"]) && store::exhausted(&key, until)
+        let info = crate::given::read_as::<RateLimits>(&msg["rate_limit_info"]);
+        if info.is_ok_and(|info| note_limits(&server.dir, &key, &info)) && store::exhausted(&key, until)
         {
             limit_reached(server, session, &key, reset);
         }
@@ -2271,7 +2279,7 @@ pub(crate) fn antigravity_sign_in(
             let line = ESCAPES.replace_all(&line, "").trim().to_owned();
             if !line.is_empty() {
                 got.push(line.clone());
-                let _ = tx.send(sent(&a, Said { line: Some(line), ..Default::default() }));
+                send_on(&tx, sent(&a, Said { line: Some(line), ..Default::default() }));
             }
         });
         let rc = child.wait().map(returncode).unwrap_or(-1);
@@ -2307,4 +2315,28 @@ pub(crate) fn antigravity_sign_in(
         finish(&host, &tx, &a, Said { signed_in: Some(true), who: Some(shown), ..Default::default() });
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rate_limit_event_reads_its_windows() {
+        let info: RateLimits = crate::given::parse(
+            br#"{"rateLimitType":"five_hour","status":"allowed","utilization":0.25,"resetsAt":1800000000,
+                "unifiedWindows":{"seven_day":{"utilization":0.5,"resets_at":"2027-01-15T10:00:00Z"},
+                                  "odd":{"utilization":"x"},"opus":{"utilization":1,"resetsAt":1800000000000}}}"#,
+        )
+        .unwrap();
+        let mut got = info.unified_windows.clone();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], ("opus".to_owned(), 1.0, Some(1_800_000_000.0)));
+        assert_eq!(got[1].0, "seven_day");
+        assert!(got[1].2.is_some());
+        assert_eq!(got[1].2, store::reset_time(&serde_json::json!("2027-01-15T10:00:00Z")));
+        assert_eq!(info.utilization, Some(0.25));
+        assert_eq!(info.resets_at, Some(1_800_000_000.0));
+    }
 }

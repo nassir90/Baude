@@ -93,15 +93,15 @@ pub(crate) fn handle(
         }
         "trust_folder" => Some(crate::claudetrust::handle(server, msg)),
         "accounts" => match request {
-            baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a),
+            baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a).map(|o| o.to_json()),
             _ => None,
         },
         "login" => match request {
-            baude_wire::Request::Login(asked) => crate::accounts::login(host, server, conn, asked, msg),
+            baude_wire::Request::Login(asked) => crate::accounts::login(host, server, conn, asked).map(|o| o.to_json()),
             _ => None,
         },
         "login_code" => match request {
-            baude_wire::Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
+            baude_wire::Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked).map(|o| o.to_json()),
             _ => None,
         },
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(request).to_json()),

@@ -811,6 +811,11 @@ pub(crate) fn req_of(message: &Value) -> Option<Option<baude_wire::Integer>> {
 /// A request's number, as its answers carry it back.
 pub(crate) type Req = Option<Option<baude_wire::Integer>>;
 
+/// m sent on a connection's channel: whether it's still open.
+pub(crate) fn send_on(tx: &Sender, m: impl Into<baude_wire::Outgoing>) -> bool {
+    tx.send(m.into().to_json()).is_ok()
+}
+
 /// The error reply to the request numbered req.
 pub(crate) fn failed(req: Req, detail: impl Into<String>) -> wire::Error {
     wire::Error { req, error: detail.into(), ..Default::default() }

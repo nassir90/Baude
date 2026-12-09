@@ -822,8 +822,9 @@ fn log(msg: &Value, context: &str) -> Result<Map<String, Value>, KErr> {
 
 /// hostdocker.run_command, for a command run in a pod.
 fn run_command(argv: &[String], timeout: Option<&Value>) -> Map<String, Value> {
-    match crate::hostdocker::run_command(argv, timeout.unwrap_or(&Value::Null)) {
-        Value::Object(m) => m,
+    let ran = crate::hostdocker::run_command(argv, timeout.and_then(Value::as_f64));
+    match serde_json::to_value(ran) {
+        Ok(Value::Object(m)) => m,
         _ => Map::new(),
     }
 }

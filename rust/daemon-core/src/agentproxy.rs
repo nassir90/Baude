@@ -428,17 +428,18 @@ fn close_relay(server: &mut Server, relay: u64) {
 }
 
 /// mcp_relay: a relay of a run's program connected, for its server name: Some(its number) if it's the run's.
-pub(crate) fn relay(server: &mut Server, conn: u64, msg: &Value) -> Option<u64> {
-    let id = msg["run"].as_str()?.to_owned();
+pub(crate) fn relay(server: &mut Server, conn: u64, asked: &wire::McpRelay) -> Option<u64> {
+    let id = asked.run.clone()?;
     let run = server.setup.agents.runs.get_mut(&id)?;
-    if msg["token"].as_str() != Some(run.token.as_str()) || is_id(&msg["name"]).is_none() {
+    let name = asked.name.as_deref().filter(|n| crate::state::is_id(n));
+    if asked.token.as_deref() != Some(run.token.as_str()) || name.is_none() {
         return None;
     }
     let n = RELAY_NUMBERS.fetch_add(1, Ordering::Relaxed);
     run.relays.insert(n, conn);
     let _ = run
         .tx
-        .send(json!({"op": "mcp_open", "conn": n, "name": msg["name"]}));
+        .send(json!({"op": "mcp_open", "conn": n, "name": name}));
     server.setup.agents.relays.insert(conn, (id, n));
     Some(n)
 }

@@ -111,7 +111,7 @@ pub(crate) fn handle(
         "catalogue" => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
             if server.connections[&conn].origin.is_some()
-                && !crate::hostops::managed_folder(server, conn, &msg["cwd"])
+                && !crate::hostops::managed_folder(server, conn, msg["cwd"].as_str())
             {
                 return Some(Some(deny(msg, "manage_read")));
             }
@@ -142,7 +142,7 @@ pub(crate) fn handle(
         }
         "update" => {
             // (☰ → Mesh's Update: on a thread of its own, as it fetches and builds)
-            crate::selfupdate::update(host, server, tx, msg);
+            crate::selfupdate::update(host, server, tx, req_of(msg));
             None
         }
         "agent" => {
@@ -150,7 +150,9 @@ pub(crate) fn handle(
             Some(crate::agentproxy::start(host, server, conn, &socket, msg))
         }
         "infer" => {
-            crate::infer::infer(tx, server.name().to_owned(), msg.clone());
+            if let baude_wire::Request::Infer(asked) = request {
+                crate::infer::infer(tx, server.name().to_owned(), asked.clone());
+            }
             None
         }
         "telemetry" => {

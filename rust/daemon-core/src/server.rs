@@ -942,7 +942,7 @@ fn restored(
             true
         }
         Err(gone) => {
-            server.send(conn, crate::worktree::refused(msg, &gone));
+            server.send_out(conn, crate::worktree::refused(req_of(msg), &gone));
             false
         }
     }
@@ -1034,8 +1034,6 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             return Dispatch::Continue;
         }
     }
-    let op = msg["op"].as_str().unwrap().to_owned();
-    let op = op.as_str();
     let cap = needs(&request);
     if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
         server.send(conn, deny(&msg, cap));
@@ -1230,7 +1228,9 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::tasks::script_op(&mut server, conn, &request).map(|o| o.to_json())
         }
         Request::TaskOutput(o) => Some(crate::tasks::task_output(&server, conn, o).to_json()),
-        _ if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
+        _ if crate::hostops::handles(&request) => {
+            crate::hostops::handle(host, &mut server, conn, &request, req_of(&msg)).map(|o| o.to_json())
+        }
         _ => sessions::handle(&mut server, conn, &request, &msg),
     };
     if let Some(result) = result {

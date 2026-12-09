@@ -5,73 +5,61 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use base64::Engine;
-use baude_wire::types as wire;
-use serde_json::{Value, json};
+use baude_wire::{Outgoing, types as wire};
+use serde_json::Value;
 
 use crate::{
     mlxserver, providers,
-    server::{Sender, error, req_of},
-    state::encode,
+    server::{Req, Sender, failed, send_on},
 };
 
 const INFER_S: u64 = 600;
 const CHUNK: usize = 64 << 10;
 
 /// infer, answered on tx as it comes.
-pub(crate) fn infer(tx: Sender, host_name: String, msg: Value) {
-    tokio::task::spawn_blocking(move || run(&tx, &host_name, &msg));
+pub(crate) fn infer(tx: Sender, host_name: String, asked: wire::Infer) {
+    tokio::task::spawn_blocking(move || run(&tx, &host_name, &asked));
 }
 
-fn run(tx: &Sender, me: &str, msg: &Value) {
-    let send = |v: Value| {
-        let _ = tx.send(v);
+fn run(tx: &Sender, me: &str, asked: &wire::Infer) {
+    let req = asked.req.clone();
+    let send = |m: Outgoing| {
+        send_on(tx, m);
     };
+    let error = |said: String| -> Outgoing { failed(req.clone(), said).into() };
     let local = providers::local_providers();
     let p = local.iter().find(|p| {
-        msg["provider"].as_str() == Some(p.id.as_str())
+        asked.provider.as_deref() == Some(p.id.as_str())
             && p.base_url
                 .as_ref()
                 .and_then(|u| u.as_deref())
                 .is_some_and(|s| !s.is_empty())
     });
-    let path = match &msg["path"] {
-        v if crate::state::truthy(v) => v.clone(),
-        _ => json!("/"),
-    };
-    let method = if crate::state::truthy(&msg["method"]) {
-        crate::text::str_of(&msg["method"])
-    } else {
-        "POST".into()
-    }
-    .to_uppercase();
+    let path = asked.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/");
+    let method = asked.method.as_deref().filter(|m| !m.is_empty()).unwrap_or("POST").to_uppercase();
     let Some(p) = p else {
-        let said = msg
-            .get("provider")
-            .map_or("None".to_owned(), crate::text::json_str);
-        return send(error(msg, format!("no provider {said} on {me}")));
+        let said = asked.provider.as_ref().map_or("None".to_owned(), |p| serde_json::to_string(p).unwrap_or_default());
+        return send(error(format!("no provider {said} on {me}")));
     };
-    let ok_path = path.as_str().is_some_and(|s| {
-        s.starts_with('/') && !s.contains("..") && !s.contains('\\') && !s.contains("://")
-    });
+    let ok_path = path.starts_with('/') && !path.contains("..") && !path.contains('\\') && !path.contains("://");
     if !ok_path || !matches!(method.as_str(), "GET" | "POST") {
-        return send(error(msg, "not a request for a provider"));
+        return send(error("not a request for a provider".into()));
     }
-    let path = path.as_str().unwrap();
-    let mut headers: Vec<(String, String)> = msg["headers"]
-        .as_object()
-        .into_iter()
+    let mut headers: Vec<(String, String)> = asked
+        .headers
+        .iter()
         .flatten()
         .filter(|(k, _)| matches!(k.to_lowercase().as_str(), "content-type" | "accept"))
-        .map(|(k, v)| (k.clone(), crate::text::str_of(v)))
+        .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let pid = p.id.as_str();
     if let Some(key) = providers::endpoint_key(pid) {
         headers.push(("Authorization".into(), format!("Bearer {key}")));
     }
     let body = if method == "POST" {
-        match crate::text::b64_decode(msg["body"].as_str().unwrap_or("")) {
+        match crate::text::b64_decode(asked.body.as_deref().unwrap_or("")) {
             Ok(b) => Some(b),
-            Err(_) => return send(error(msg, "its body isn't base64")),
+            Err(_) => return send(error("its body isn't base64".into())),
         }
     } else {
         None
@@ -97,22 +85,16 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
             .flatten()
             .any(|m| want.as_str().is_some() && m.id.as_deref() == want.as_str());
         if !has {
-            return send(error(
-                msg,
-                format!(
-                    "{name} on {me} has no model {}",
-                    crate::text::json_str(&want)
-                ),
-            ));
+            return send(error(format!("{name} on {me} has no model {}", crate::text::json_str(&want))));
         }
         let mark = format!("mesh{}", hex::encode(rand_bytes()));
         if let Err(e) = mlxserver::join(Some(&mark), |_| {}, || tx.is_closed()) {
             mlxserver::leave(Some(&mark));
-            return send(error(msg, format!("{name} on {me}: {e}")));
+            return send(error(format!("{name} on {me}: {e}")));
         }
         user = Some(mark);
     }
-    forward(tx, msg, p, me, &name, &method, path, body, &headers);
+    forward(tx, req, p, me, &name, &method, path, body, &headers);
     if let Some(mark) = user {
         mlxserver::leave(Some(&mark));
     }
@@ -127,7 +109,7 @@ fn rand_bytes() -> [u8; 6] {
 #[allow(clippy::too_many_arguments)]
 fn forward(
     tx: &Sender,
-    msg: &Value,
+    asked: Req,
     p: &wire::Provider,
     me: &str,
     name: &str,
@@ -136,9 +118,10 @@ fn forward(
     body: Option<Vec<u8>>,
     headers: &[(String, String)],
 ) {
-    let send = |v: Value| {
-        let _ = tx.send(v);
+    let send = |m: Outgoing| {
+        send_on(tx, m);
     };
+    let error = |said: String| -> Outgoing { failed(asked.clone(), said).into() };
     let url = format!(
         "{}{path}",
         p.base_url
@@ -159,15 +142,12 @@ fn forward(
     }
     let got = match req.body(body.unwrap_or_default()) {
         Ok(r) => agent.run(r),
-        Err(e) => return send(error(msg, format!("{name} on {me}: {e}"))),
+        Err(e) => return send(error(format!("{name} on {me}: {e}"))),
     };
     let resp = match got {
         Ok(r) => r,
         Err(e) => {
-            return send(error(
-                msg,
-                format!("{name} on {me}: <urlopen error {}>", providers::reason(&e)),
-            ));
+            return send(error(format!("{name} on {me}: <urlopen error {}>", providers::reason(&e))));
         }
     };
     let mut head = BTreeMap::new();
@@ -179,8 +159,8 @@ fn forward(
     {
         head.insert("Content-Type".into(), Value::String(v.to_owned()));
     }
-    send(encode(wire::InferHead {
-        req: req_of(msg),
+    send(Outgoing::from(wire::InferHead {
+        req: asked.clone(),
         status: Some(i64::from(resp.status().as_u16()).into()),
         headers: Some(head),
         ..Default::default()
@@ -193,22 +173,16 @@ fn forward(
                 if tx.is_closed() {
                     return; // (whoever asked has gone: the provider's let go of)
                 }
-                send(encode(wire::InferData {
-                    req: req_of(msg),
+                send(Outgoing::from(wire::InferData {
+                    req: asked.clone(),
                     data: Some(base64::engine::general_purpose::STANDARD.encode(chunk)),
                     ..Default::default()
                 }));
             }
             Err(e) => {
-                return send(error(
-                    msg,
-                    format!("{name} on {me}: {}", crate::state::os_text(&e, None)),
-                ));
+                return send(error(format!("{name} on {me}: {}", crate::state::os_text(&e, None))));
             }
         }
     }
-    send(encode(wire::InferEnd {
-        req: req_of(msg),
-        ..Default::default()
-    }));
+    send(wire::InferEnd { req: asked, ..Default::default() }.into());
 }

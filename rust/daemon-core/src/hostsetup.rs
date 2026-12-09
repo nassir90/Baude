@@ -429,7 +429,7 @@ pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Sessio
 
 /// Its sessions running on a local model (MLX's, Ollama's), for telemetry's local_models: [{session, title, model,
 /// tokens, pid}].
-fn local_chats(server: &Server) -> Vec<Value> {
+fn local_chats(server: &Server) -> Vec<crate::localmodels::LocalChat> {
     server
         .sessions
         .values()
@@ -440,9 +440,13 @@ fn local_chats(server: &Server) -> Vec<Value> {
                 return None;
             }
             let used = s.meta.context_usage.as_ref().and_then(|c| c.total_tokens.clone().flatten());
-            Some(serde_json::json!({"session": s.session_id(), "title": s.name(), "model": model,
-                                    "tokens": used,
-                                    "pid": proc.os_pid()}))
+            Some(crate::localmodels::LocalChat {
+                session: s.session_id().to_owned(),
+                title: s.name(),
+                model: model.to_owned(),
+                tokens: used.and_then(|u| u.as_i64()),
+                pid: proc.os_pid(),
+            })
         })
         .collect()
 }

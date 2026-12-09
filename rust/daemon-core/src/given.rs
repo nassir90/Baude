@@ -346,3 +346,9 @@ impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
         lenient(d).map(Lenient)
     }
 }
+
+/// Bytes of JSON another program wrote, read as T (through a JSON value first, so numbers read as T's own: an
+/// untagged enum's included).
+pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    T::deserialize(serde_json::from_slice::<Value>(bytes).ok()?).ok()
+}

@@ -74,8 +74,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use std::collections::BTreeMap;
+
 use baude_wire::types as wire;
-use serde_json::{Map, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::given::Scalar;
 
 use crate::{
     models::{self, ModelEntry},
@@ -117,37 +121,25 @@ fn re(pattern: &'static str) -> regex::Regex {
     regex::Regex::new(pattern).unwrap()
 }
 
-fn settings() -> Value {
-    crate::state::read_json(&models::settings_path())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+fn settings() -> models::Settings {
+    models::settings()
 }
 
 /// settings.json's endpoints, those with an id and a url.
-pub(crate) fn endpoints(st: &Value) -> Vec<EndpointConfig> {
+pub(crate) fn endpoints(st: &models::Settings) -> Vec<EndpointConfig> {
     let id_re = re(r"^[a-z0-9][a-z0-9_-]{0,30}$");
-    st["endpoints"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    st.endpoints
+        .iter()
         .filter_map(|e| {
-            let id = e["id"].as_str().filter(|i| id_re.is_match(i))?;
-            let url = e["url"]
-                .as_str()
-                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))?;
-            let name = if models::truthy(&e["name"]) {
-                crate::text::str_of(&e["name"])
-            } else {
-                id.to_owned()
-            };
+            let id = e.id.as_deref().filter(|i| id_re.is_match(i))?;
+            let url = e.url.as_deref().filter(|u| u.starts_with("http://") || u.starts_with("https://"))?;
+            let name = e.name.as_ref().filter(|n| n.truthy()).map_or_else(|| id.to_owned(), |n| n.py_str());
             Some(EndpointConfig {
                 id: id.to_owned(),
                 name,
                 url: url.trim_end_matches('/').to_owned(),
-                key: e["key"].as_str().map(str::to_owned),
-                window: e["window"]
-                    .as_i64()
-                    .filter(|w| *w > 0 && !e["window"].is_boolean()),
+                key: e.key.clone(),
+                window: e.window.filter(|w| *w > 0),
             })
         })
         .collect()
@@ -172,11 +164,11 @@ pub(crate) fn endpoint_key(pid: &str) -> Option<String> {
 }
 
 /// Where Ollama is: settings.json's ollama_url, else OLLAMA_HOST, else 127.0.0.1:11434, read as Ollama reads it.
-pub(crate) fn ollama_url(st: &Value) -> String {
-    let raw = st["ollama_url"]
-        .as_str()
+pub(crate) fn ollama_url(st: &models::Settings) -> String {
+    let raw = st
+        .ollama_url
+        .clone()
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
         .or_else(|| std::env::var("OLLAMA_HOST").ok().filter(|s| !s.is_empty()))
         .unwrap_or_default();
     let raw = raw.trim().trim_end_matches('/').to_owned();
@@ -230,6 +222,10 @@ fn local_url(url: &str) -> bool {
     matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") || host.ends_with(".localhost")
 }
 
+/// A server's answer nothing's read of (it said it, and that's all).
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub(crate) struct Nothing {}
+
 /// A fetch's failure: Os (Python's OSError, as it reads) or Value (its answer isn't JSON).
 #[derive(Debug)]
 pub(crate) enum Fetch {
@@ -265,14 +261,14 @@ pub(crate) fn agent(timeout: Duration, url: &str) -> ureq::Agent {
     b.build().new_agent()
 }
 
-/// A server's JSON answer to url (body: JSON POSTed; method: another verb).
-pub(crate) fn fetch(
+/// A server's JSON answer to url, as T (body: JSON POSTed; method: another verb); an empty answer is T's default.
+pub(crate) fn fetch<T: DeserializeOwned + Default>(
     url: &str,
-    body: Option<&Value>,
+    body: Option<&impl Serialize>,
     timeout: Duration,
     key: Option<&str>,
     method: Option<&str>,
-) -> Result<Value, Fetch> {
+) -> Result<T, Fetch> {
     let agent = agent(timeout, url);
     let method = method.unwrap_or(if body.is_some() { "POST" } else { "GET" });
     let mut req = ureq::http::Request::builder()
@@ -282,9 +278,7 @@ pub(crate) fn fetch(
     if let Some(key) = key {
         req = req.header("Authorization", format!("Bearer {key}"));
     }
-    let data = body
-        .map(|b| serde_json::to_vec(b).unwrap())
-        .unwrap_or_default();
+    let data = body.map(|b| serde_json::to_vec(b).unwrap()).unwrap_or_default();
     let req = req.body(data).map_err(|e| Fetch::Os(e.to_string()))?;
     let mut resp = agent.run(req).map_err(|e| Fetch::Os(reason(&e)))?;
     let status = resp.status();
@@ -295,26 +289,33 @@ pub(crate) fn fetch(
         .read_to_vec()
         .map_err(|e| Fetch::Os(reason(&e)))?;
     if status.as_u16() >= 400 {
-        let said = serde_json::from_slice::<Value>(if bytes.is_empty() { b"{}" } else { &bytes })
-            .ok()
-            .map(|v| v["error"].clone())
-            .unwrap_or(Value::Null);
-        let said = if said.is_object() {
-            said["message"].clone()
-        } else {
-            said
-        };
-        let said = if models::truthy(&said) {
-            crate::text::str_of(&said)
-        } else {
-            status.canonical_reason().unwrap_or("").to_owned()
-        };
+        /// A server's error, as an OpenAI-compatible one or Ollama says it.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Failed {
+            error: Option<Said>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Said {
+            Object { message: Option<Scalar> },
+            Plain(Scalar),
+        }
+        let said = crate::given::parse::<Failed>(if bytes.is_empty() { b"{}" } else { &bytes })
+            .and_then(|f| f.error)
+            .and_then(|e| match e {
+                Said::Object { message } => message,
+                Said::Plain(s) => Some(s),
+            })
+            .filter(Scalar::truthy)
+            .map_or_else(|| status.canonical_reason().unwrap_or("").to_owned(), |s| s.py_str());
         return Err(Fetch::Os(format!("{}: {said}", status.as_u16())));
     }
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Value::Null);
+        return Ok(T::default());
     }
-    serde_json::from_slice(&bytes).map_err(|_| Fetch::Value)
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Fetch::Value)?;
+    Ok(T::deserialize(parsed).unwrap_or_default())
 }
 
 fn unreachable(url: &str, e: &Fetch) -> String {
@@ -337,99 +338,118 @@ fn unreachable(url: &str, e: &Fetch) -> String {
 
 // ---- Ollama
 
-static SHOWN: Mutex<Option<std::collections::HashMap<String, Value>>> = Mutex::new(None);
+static SHOWN: Mutex<Option<std::collections::HashMap<String, OllamaShow>>> = Mutex::new(None);
 
-/// Ollama's /api/show for a model (kept by digest), {} if it didn't say.
-pub(crate) fn ollama_show(url: &str, name: &str, digest: Option<&str>, timeout: Duration) -> Value {
+/// Ollama's /api/show for a model, as far as it's read.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct OllamaShow {
+    #[serde(deserialize_with = "crate::given::lenient")]
+    capabilities: Option<Vec<Scalar>>,
+    /// Its model's parameters, each by its name (general.architecture, <arch>.context_length, …).
+    #[serde(deserialize_with = "crate::given::lenient")]
+    pub model_info: BTreeMap<String, crate::localmodels::InfoValue>,
+    #[serde(deserialize_with = "crate::given::string")]
+    parameters: Option<String>,
+}
+
+/// A model Ollama lists (its /api/tags or /api/ps).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct OllamaModel {
+    #[serde(deserialize_with = "crate::given::text")]
+    name: Option<String>,
+    #[serde(deserialize_with = "crate::given::text")]
+    model: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    pub digest: Option<String>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    pub size: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    pub size_vram: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    pub context_length: Option<i64>,
+}
+
+impl OllamaModel {
+    /// Its name (its model's where it has none).
+    pub fn name(&self) -> Option<String> {
+        self.name.clone().or_else(|| self.model.clone())
+    }
+}
+
+/// Ollama's /api/ps: the models loaded now.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct OllamaPs {
+    #[serde(deserialize_with = "crate::given::each")]
+    pub models: Vec<OllamaModel>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OllamaVersion {
+    #[serde(deserialize_with = "crate::given::string")]
+    version: Option<String>,
+}
+
+/// What /api/show is asked for.
+#[derive(Serialize)]
+struct Show<'a> {
+    model: &'a str,
+}
+
+/// Ollama's /api/show for a model (kept by digest), nothing if it didn't say.
+pub(crate) fn ollama_show(url: &str, name: &str, digest: Option<&str>, timeout: Duration) -> OllamaShow {
     if let Some(d) = digest
         && let Some(v) = SHOWN.lock().unwrap().as_ref().and_then(|m| m.get(d))
     {
         return v.clone();
     }
-    let Ok(shown) = fetch(
-        &format!("{url}/api/show"),
-        Some(&json!({"model": name})),
-        timeout,
-        None,
-        None,
-    ) else {
-        return json!({});
-    };
-    let shown = if models::truthy(&shown) {
-        shown
-    } else {
-        json!({})
+    let Ok(shown) = fetch::<OllamaShow>(&format!("{url}/api/show"), Some(&Show { model: name }), timeout, None, None) else {
+        return OllamaShow::default();
     };
     if let Some(d) = digest {
-        SHOWN
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Default::default)
-            .insert(d.to_owned(), shown.clone());
+        SHOWN.lock().unwrap().get_or_insert_with(Default::default).insert(d.to_owned(), shown.clone());
     }
     shown
 }
 
-pub(crate) fn ollama_loaded(url: &str, timeout: Duration) -> Map<String, Value> {
-    let Ok(ps) = fetch(&format!("{url}/api/ps"), None, timeout, None, None) else {
-        return Map::new();
+/// Each model Ollama has loaded now, by its name: the window it's loaded with.
+pub(crate) fn ollama_loaded(url: &str, timeout: Duration) -> BTreeMap<String, Option<i64>> {
+    let Ok(ps) = fetch::<OllamaPs>(&format!("{url}/api/ps"), None::<&()>, timeout, None, None) else {
+        return BTreeMap::new();
     };
-    ps["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|m| m.is_object())
-        .map(|m| {
-            let name = if models::truthy(&m["name"]) {
-                &m["name"]
-            } else {
-                &m["model"]
-            };
-            (crate::text::str_of(name), m["context_length"].clone())
-        })
-        .collect()
+    ps.models.into_iter().map(|m| (m.name().unwrap_or_default(), m.context_length)).collect()
 }
 
-fn int(v: &Value) -> Option<i64> {
-    (!v.is_boolean()).then(|| v.as_i64()).flatten()
-}
-
-fn ollama_window(shown: &Value, loaded: &Value) -> i64 {
-    let trained = shown["model_info"].as_object().and_then(|i| {
-        i.iter()
-            .find(|(k, v)| k.ends_with(".context_length") && int(v).is_some())
-            .and_then(|(_, v)| int(v))
+fn ollama_window(shown: &OllamaShow, loaded: Option<i64>) -> i64 {
+    let trained = shown.model_info.iter().find_map(|(k, v)| match v {
+        crate::localmodels::InfoValue::Int(n) if k.ends_with(".context_length") => Some(*n),
+        _ => None,
     });
-    if let Some(l) = int(loaded).filter(|l| *l > 0) {
+    if let Some(l) = loaded.filter(|l| *l > 0) {
         return l;
     }
     let num_ctx = re(r"(?m)^num_ctx\s+(\d+)")
-        .captures(shown["parameters"].as_str().unwrap_or(""))
+        .captures(shown.parameters.as_deref().unwrap_or(""))
         .and_then(|c| c[1].parse::<i64>().ok());
-    let env = std::env::var("OLLAMA_CONTEXT_LENGTH")
-        .ok()
-        .and_then(|e| e.parse::<i64>().ok())
-        .filter(|e| *e > 0);
+    let env = std::env::var("OLLAMA_CONTEXT_LENGTH").ok().and_then(|e| e.parse::<i64>().ok()).filter(|e| *e > 0);
     let window = num_ctx.or(env).unwrap_or(OLLAMA_WINDOW);
-    trained
-        .filter(|t| *t != 0)
-        .map_or(window, |t| window.min(t))
+    trained.filter(|t| *t != 0).map_or(window, |t| window.min(t))
 }
 
-pub(crate) fn ollama_entry(
-    name: &str,
-    shown: &Value,
-    loaded: &Value,
-    size: Option<i64>,
-) -> Option<ModelEntry> {
-    let caps: Vec<&str> = shown["capabilities"]
-        .as_array()
+pub(crate) fn ollama_entry(name: &str, shown: &OllamaShow, loaded: Option<i64>, size: Option<i64>) -> Option<ModelEntry> {
+    let caps: Vec<String> = shown
+        .capabilities
+        .as_ref()
         .filter(|c| !c.is_empty())
         .map_or_else(
-            || vec!["completion"],
-            |c| c.iter().filter_map(Value::as_str).collect(),
+            || vec!["completion".to_owned()],
+            |c| c.iter().filter_map(|x| if let Scalar::Text(t) = x { Some(t.clone()) } else { None }).collect(),
         );
-    if !caps.contains(&"completion") {
+    let has = |c: &str| caps.iter().any(|x| x == c);
+    if !has("completion") {
         return None;
     }
     let mut entry = ModelEntry {
@@ -438,24 +458,20 @@ pub(crate) fn ollama_entry(
         display_name: Some(name.to_owned()),
         provider: Some("ollama".into()),
         provider_name: Some("Ollama".into()),
-        tools: Some(caps.contains(&"tools")),
-        input: Some(if caps.contains(&"vision") {
-            vec!["text".into(), "image".into()]
-        } else {
-            vec!["text".into()]
-        }),
+        tools: Some(has("tools")),
+        input: Some(if has("vision") { vec!["text".into(), "image".into()] } else { vec!["text".into()] }),
         window: Some(ollama_window(shown, loaded)),
         size: size.filter(|s| *s != 0),
         ..Default::default()
     };
-    if caps.contains(&"thinking") {
+    if has("thinking") {
         entry.thinking = Some(true);
         entry = entry.with_effort();
     }
     Some(entry)
 }
 
-fn ollama(st: &Value, timeout: Duration) -> FoundProvider {
+fn ollama(st: &models::Settings, timeout: Duration) -> FoundProvider {
     let url = ollama_url(st);
     let mut out = FoundProvider {
         id: "ollama".into(),
@@ -463,11 +479,11 @@ fn ollama(st: &Value, timeout: Duration) -> FoundProvider {
         url: Some(url.clone()),
         ..Default::default()
     };
-    let tags = fetch(&format!("{url}/api/version"), None, timeout, None, None)
+    let tags = fetch::<OllamaVersion>(&format!("{url}/api/version"), None::<&()>, timeout, None, None)
         .map(|v| {
-            out.version = v["version"].as_str().map(str::to_owned);
+            out.version = v.version;
         })
-        .and_then(|()| fetch(&format!("{url}/api/tags"), None, timeout, None, None));
+        .and_then(|()| fetch::<OllamaPs>(&format!("{url}/api/tags"), None::<&()>, timeout, None, None));
     let tags = match tags {
         Ok(t) => t,
         Err(e) => {
@@ -476,26 +492,16 @@ fn ollama(st: &Value, timeout: Duration) -> FoundProvider {
         }
     };
     let loaded = ollama_loaded(&url, timeout);
-    for m in tags["models"].as_array().into_iter().flatten() {
-        let name = if models::truthy(&m["name"]) {
-            &m["name"]
-        } else {
-            &m["model"]
-        };
-        let Some(name) = name.as_str().filter(|n| !n.is_empty()) else {
+    for m in tags.models {
+        let Some(name) = m.name() else {
             continue;
         };
-        let shown = ollama_show(&url, name, m["digest"].as_str(), timeout);
-        let Some(mut entry) = ollama_entry(
-            name,
-            &shown,
-            loaded.get(name).unwrap_or(&Value::Null),
-            int(&m["size"]),
-        ) else {
+        let shown = ollama_show(&url, &name, m.digest.as_deref(), timeout);
+        let Some(mut entry) = ollama_entry(&name, &shown, loaded.get(&name).copied().flatten(), m.size) else {
             continue;
         };
-        if let Some(digest) = m["digest"].as_str() {
-            entry.digest = Some(digest.to_owned());
+        if let Some(digest) = m.digest.clone() {
+            entry.digest = Some(digest);
         }
         out.models.push(entry);
     }
@@ -504,24 +510,63 @@ fn ollama(st: &Value, timeout: Duration) -> FoundProvider {
 
 // ---- OpenAI-compatible servers
 
-fn endpoint_window(listed: &Value, ep: &EndpointConfig, props: &Value) -> i64 {
+/// A model an OpenAI-compatible server lists (its /models' data), with the windows such servers say.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Listed {
+    #[serde(deserialize_with = "crate::given::string")]
+    id: Option<String>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    loaded_context_length: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    max_model_len: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    context_length: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    context_window: Option<i64>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    max_context_length: Option<i64>,
+}
+
+/// An OpenAI-compatible server's /models: its data (None: it isn't one).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Models {
+    #[serde(deserialize_with = "crate::given::lenient")]
+    data: Option<Vec<crate::given::Lenient<Listed>>>,
+}
+
+/// llama.cpp's /props: the window it runs with.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Props {
+    #[serde(deserialize_with = "crate::given::lenient")]
+    default_generation_settings: Generation,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Generation {
+    #[serde(deserialize_with = "crate::given::whole")]
+    n_ctx: Option<i64>,
+}
+
+fn endpoint_window(listed: &Listed, ep: &EndpointConfig, props: &Props) -> i64 {
     if let Some(w) = ep.window.filter(|w| *w != 0) {
         return w;
     }
-    for k in [
-        "loaded_context_length",
-        "max_model_len",
-        "context_length",
-        "context_window",
-        "max_context_length",
-    ] {
-        if let Some(n) = int(&listed[k]).filter(|n| *n > 0) {
-            return n;
-        }
-    }
-    int(&props["default_generation_settings"]["n_ctx"])
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_WINDOW)
+    [
+        listed.loaded_context_length,
+        listed.max_model_len,
+        listed.context_length,
+        listed.context_window,
+        listed.max_context_length,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|n| *n > 0)
+    .or(props.default_generation_settings.n_ctx.filter(|n| *n > 0))
+    .unwrap_or(DEFAULT_WINDOW)
 }
 
 pub(crate) fn endpoint(ep: &EndpointConfig, timeout: Duration) -> FoundProvider {
@@ -533,50 +578,28 @@ pub(crate) fn endpoint(ep: &EndpointConfig, timeout: Duration) -> FoundProvider 
         url: Some(ep.url.clone()),
         ..Default::default()
     };
-    let listed = match fetch(
-        &format!("{url}/models"),
-        None,
-        timeout,
-        key_of(ep).as_deref(),
-        None,
-    ) {
-        Ok(l) => {
-            if models::truthy(&l) {
-                l
-            } else {
-                json!({})
-            }
-        }
+    let listed = match fetch::<Models>(&format!("{url}/models"), None::<&()>, timeout, key_of(ep).as_deref(), None) {
+        Ok(l) => l,
         Err(e) => {
             out.error = Some(unreachable(url, &e));
             return out;
         }
     };
-    if !listed["data"].is_array() {
+    let Some(data) = listed.data else {
         out.error = Some(say_with("model_providers.not_openai", &[("url", url.into())]));
         return out;
-    }
+    };
     let props = if url.ends_with("/v1") && ep.window.is_none() {
-        fetch(
-            &format!("{}/props", &url[..url.len() - 3]),
-            None,
-            timeout,
-            None,
-            None,
-        )
-        .unwrap_or(Value::Null)
+        fetch::<Props>(&format!("{}/props", &url[..url.len() - 3]), None::<&()>, timeout, None, None).unwrap_or_default()
     } else {
-        Value::Null
+        Props::default()
     };
     let embed = regex::RegexBuilder::new("embed|rerank|whisper|tts")
         .case_insensitive(true)
         .build()
         .unwrap();
-    for m in listed["data"].as_array().unwrap() {
-        let Some(mid) = m["id"]
-            .as_str()
-            .filter(|i| !i.is_empty() && !embed.is_match(i))
-        else {
+    for m in data.iter().map(|m| &m.0) {
+        let Some(mid) = m.id.as_deref().filter(|i| !i.is_empty() && !embed.is_match(i)) else {
             continue;
         };
         out.models.push(ModelEntry {
@@ -894,19 +917,8 @@ pub(crate) fn local_providers() -> Vec<wire::Provider> {
 /// A deps probe's count (ollama: its models while it answers; mlx: the MLX models downloaded here), None: not ready.
 pub(crate) fn probe(name: &str) -> Option<i64> {
     match name {
-        "ollama" => match fetch(
-            &format!("{}/api/tags", ollama_url(&settings())),
-            None,
-            TIMEOUT,
-            None,
-            None,
-        ) {
-            Ok(tags) => Some(
-                tags["models"]
-                    .as_array()
-                    .map_or(0, |m| m.iter().filter(|m| m.is_object()).count())
-                    as i64,
-            ),
+        "ollama" => match fetch::<OllamaPs>(&format!("{}/api/tags", ollama_url(&settings())), None::<&()>, TIMEOUT, None, None) {
+            Ok(tags) => Some(tags.models.len() as i64),
             Err(Fetch::Os(e)) if e.starts_with("401") => Some(WANTS_KEY),
             Err(_) => None,
         },
@@ -918,8 +930,8 @@ pub(crate) fn probe(name: &str) -> Option<i64> {
 }
 
 /// Every local model loaded on this machine now (localmodels.loaded's: MLX's first), each with its chats.
-pub(crate) fn local_models(chats: &[Value]) -> Vec<baude_wire::types::TelemetryLocalModel> {
-    crate::state::from_json(crate::localmodels::loaded(chats))
+pub(crate) fn local_models(chats: &[crate::localmodels::LocalChat]) -> Vec<baude_wire::types::TelemetryLocalModel> {
+    crate::localmodels::loaded(chats)
 }
 
 /// A body read in chunks of at most `size` (a provider's answer, as it comes).
@@ -980,7 +992,9 @@ pub(crate) struct MeshModel {
     pub window: Option<i64>,
     pub tools: Option<bool>,
     pub input: Option<Vec<String>>,
-    pub thinking: Option<Value>,
+    /// Whether it thinks (only true says so).
+    #[serde(deserialize_with = "crate::given::flag")]
+    pub thinking: Option<bool>,
 }
 
 /// Another member's provider that serves no API (Apple's), its models run there as agents.
@@ -997,8 +1011,10 @@ pub(crate) struct MeshAgents {
 #[serde(default)]
 struct MeshKept {
     pid: Option<i32>,
-    endpoints: Vec<Value>,
-    agents: Vec<Value>,
+    #[serde(deserialize_with = "crate::given::each")]
+    endpoints: Vec<MeshEndpoint>,
+    #[serde(deserialize_with = "crate::given::each")]
+    agents: Vec<MeshAgents>,
 }
 
 /// mesh-endpoints.json in this machine's runtime folder, while the host process that keeps it is alive.
@@ -1025,7 +1041,6 @@ pub(crate) fn mesh_endpoints() -> Vec<MeshEndpoint> {
     mesh_kept()
         .endpoints
         .into_iter()
-        .filter_map(|e| serde_json::from_value::<MeshEndpoint>(e).ok())
         .filter(|e| {
             id_re.is_match(&e.id) && (e.url.starts_with("http://") || e.url.starts_with("https://"))
         })
@@ -1049,9 +1064,6 @@ pub(crate) fn mesh_endpoints() -> Vec<MeshEndpoint> {
 fn mesh_agents() -> Vec<MeshAgents> {
     mesh_kept()
         .agents
-        .into_iter()
-        .filter_map(|a| serde_json::from_value(a).ok())
-        .collect()
 }
 
 fn provider_names(inner: &str) -> &str {
@@ -1116,13 +1128,7 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
             api_key: "ollama".into(),
             error: None,
         };
-        let shown = match fetch(
-            &format!("{url}/api/show"),
-            Some(&json!({"model": name})),
-            timeout,
-            None,
-            None,
-        ) {
+        let shown = match fetch::<OllamaShow>(&format!("{url}/api/show"), Some(&Show { model: name }), timeout, None, None) {
             Ok(s) => s,
             Err(e) => {
                 let lacks = matches!(&e, Fetch::Os(t) if t.contains("not found"));
@@ -1137,14 +1143,8 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
                 return Some(out);
             }
         };
-        let shown = if shown.is_object() { shown } else { json!({}) };
         let loaded = ollama_loaded(&url, timeout);
-        let Some(entry) = ollama_entry(
-            name,
-            &shown,
-            loaded.get(name).unwrap_or(&Value::Null),
-            None,
-        ) else {
+        let Some(entry) = ollama_entry(name, &shown, loaded.get(name).copied().flatten(), None) else {
             out.error = Some(say_with("model_providers.only_embeds", &[("name", name.into())]));
             return Some(out);
         };
@@ -1210,7 +1210,7 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
             if let Some(i) = m.input.clone().filter(|i| !i.is_empty()) {
                 out.input = i;
             }
-            out.thinking = m.thinking == Some(json!(true));
+            out.thinking = m.thinking == Some(true);
             out.tools = m.tools.unwrap_or(true);
             out.window = m.window.filter(|w| *w != 0).unwrap_or(DEFAULT_WINDOW);
         }

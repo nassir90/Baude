@@ -578,7 +578,7 @@ pub(crate) async fn serve() -> std::io::Result<()> {
             // (nothing asked of it for a while: the memory back)
             let url = format!("http://127.0.0.1:{inner}/unload");
             let _ = tokio::task::spawn_blocking(move || {
-                crate::providers::fetch(&url, None, Duration::from_secs(30), None, Some("POST"))
+                crate::providers::fetch::<crate::providers::Nothing>(&url, None::<&()>, Duration::from_secs(30), None, Some("POST"))
             })
             .await;
         }

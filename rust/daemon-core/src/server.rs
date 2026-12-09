@@ -186,8 +186,8 @@ pub(crate) struct Connection {
     pub head: Option<(String, Option<String>)>,
     /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
     pub acting: Option<String>,
-    /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
-    pub task: Option<Value>,
+    /// A task's script's connection: its run, and the Bot it acts as.
+    pub task: Option<crate::tasks::ScriptConn>,
 }
 
 pub(crate) struct Server {
@@ -248,6 +248,11 @@ impl Server {
 
     pub fn name(&self) -> &str {
         self.identity["name"].as_str().expect("host name")
+    }
+
+    /// One of the wire's replies or events sent to the connection conn.
+    pub fn send_out(&self, conn: u64, message: impl Into<baude_wire::Outgoing>) {
+        self.send(conn, message.into().to_json());
     }
 
     pub fn send(&self, conn: u64, message: Value) {
@@ -788,6 +793,32 @@ pub(crate) fn req_of(message: &Value) -> Option<Option<baude_wire::Integer>> {
     serde_json::from_value(message["req"].clone()).ok()
 }
 
+/// A request's number, as its answers carry it back.
+pub(crate) type Req = Option<Option<baude_wire::Integer>>;
+
+/// The error reply to the request numbered req.
+pub(crate) fn failed(req: Req, detail: impl Into<String>) -> wire::Error {
+    wire::Error { req, error: detail.into(), ..Default::default() }
+}
+
+/// The refusal of the request numbered req: code, what it is, and why.
+pub(crate) fn refusal(req: Req, code: ErrorCode, description: &str, detail: impl Into<String>) -> wire::Error {
+    wire::Error { req, error: description.into(), code: Some(code), detail: Some(detail.into()), ..Default::default() }
+}
+
+/// The request numbered req denied: what its asker isn't allowed (capability).
+pub(crate) fn denied(req: Req, capability: &str) -> wire::Error {
+    let title = access::label(capability);
+    wire::Error {
+        req,
+        error: "access denied".into(),
+        code: Some(ErrorCode::AccessDenied),
+        detail: Some(title.into()),
+        denied: serde_json::from_value(Value::String(capability.to_owned())).ok(),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
     encode(wire::Error {
         req: req_of(message),
@@ -920,18 +951,20 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     let op = msg["op"].as_str().unwrap().to_owned();
     let op = op.as_str();
     if op == "hello" && server.connections[&conn].origin.is_none() {
-        if msg["task"].is_object() && server.connections[&conn].task.is_none() {
+        if let Request::Hello(wire::Hello { task: Some(task), req, .. }) = &request
+            && server.connections[&conn].task.is_none()
+        {
             // A task's script: its run's Bot's from now on, judged as the Bot's own tools are.
-            match crate::tasks::hello(&mut server, conn, &msg) {
+            match crate::tasks::hello(&mut server, conn, task, req.clone()) {
                 Err(refusal) => {
-                    server.send(conn, refusal);
+                    server.send_out(conn, refusal);
                     return Dispatch::Continue;
                 }
                 Ok(started) => {
-                    if let Some(member) = id(&started["id"]) {
+                    if let Some(started) = started.filter(|s| crate::state::is_id(&s.id)) {
                         let origin = Origin {
-                            member: member.to_owned(),
-                            verified: started["verified"] == true,
+                            member: started.id,
+                            verified: started.verified,
                             sender: Value::Null,
                         };
                         server.connections.get_mut(&conn).unwrap().origin = Some(origin);
@@ -965,7 +998,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             server.send(conn, crate::emission::task_default(&msg));
             return Dispatch::Continue;
         }
-        msg["bot"] = task["bot"].clone();
+        msg["bot"] = serde_json::to_value(&task.bot).unwrap_or_default();
     }
     let op = msg["op"].as_str().unwrap().to_owned();
     let op = op.as_str();
@@ -1155,8 +1188,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             None
         }
         Request::Multiplex(_) => multiplex(&mut server, conn, &msg),
-        Request::TaskReport(_) | Request::TaskAsk(_) => crate::tasks::script_op(&mut server, conn, &msg),
-        Request::TaskOutput(_) => Some(crate::tasks::task_output(&server, conn, &msg)),
+        Request::TaskReport(_) | Request::TaskAsk(_) => {
+            crate::tasks::script_op(&mut server, conn, &request).map(|o| o.to_json())
+        }
+        Request::TaskOutput(o) => Some(crate::tasks::task_output(&server, conn, o).to_json()),
         _ if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
         _ => sessions::handle(&mut server, conn, &request, &msg),
     };

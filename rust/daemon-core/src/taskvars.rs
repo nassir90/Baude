@@ -7,9 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value, json};
+use baude_wire::types as wire;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::{server::Server, state::text, wording::say};
+use crate::{given, server::Server, wording::say};
 
 pub(crate) const TYPES: [&str; 10] = [
     "model",
@@ -22,16 +24,6 @@ pub(crate) const TYPES: [&str; 10] = [
     "container",
     "database",
     "text",
-];
-const FIELDS: [&str; 8] = [
-    "value",
-    "label",
-    "effort",
-    "host",
-    "model",
-    "context",
-    "namespace",
-    "container",
 ];
 const VARIABLES_MAX: usize = 30;
 const NAME_MAX: usize = 60;
@@ -74,144 +66,276 @@ fn cut(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
 }
 
-fn clean_variable(v: &Value) -> Result<Value, String> {
-    let name = v["name"].as_str().map(words);
+/// A variable in a task's variables as a head gives it: one, or something that isn't one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum VariableGiven {
+    Variable(GivenVariable),
+    Not(serde::de::IgnoredAny),
+}
+
+/// A variable as a head gives it (what isn't a variable's field is left out).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct GivenVariable {
+    #[serde(deserialize_with = "given::string")]
+    name: Option<String>,
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    description: Option<String>,
+}
+
+fn clean_variable(v: &VariableGiven) -> Result<wire::TaskVariable, String> {
+    let none = GivenVariable::default();
+    let v = match v {
+        VariableGiven::Variable(v) => v,
+        VariableGiven::Not(_) => &none,
+    };
+    let name = v.name.as_deref().map(words);
     let Some(name) = name.filter(|n| {
         let count = n.chars().count();
         (1..=NAME_MAX).contains(&count) && !n.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
     }) else {
         return Err(say("tasks.variable_needs_name", &[]));
     };
-    let kind = v["type"]
-        .as_str()
+    let kind = v
+        .kind
+        .as_deref()
         .filter(|t| TYPES.contains(t))
-        .unwrap_or("text");
-    let mut out = json!({"name": name, "type": kind});
-    if let Some(d) = v["description"].as_str().filter(|d| !d.trim().is_empty()) {
-        out["description"] = json!(cut(&words(d), DESCRIPTION_MAX));
-    }
-    Ok(out)
+        .and_then(|t| wire::TaskVariableType::deserialize(Value::String(t.to_owned())).ok())
+        .unwrap_or(wire::TaskVariableType::Text);
+    Ok(wire::TaskVariable {
+        name,
+        r#type: kind,
+        description: v
+            .description
+            .clone()
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| Some(cut(&words(&d), DESCRIPTION_MAX))),
+    })
 }
 
-pub(crate) fn clean_variables(given: &Value) -> Result<Vec<Value>, String> {
+/// A task's variables as a head gives them (a list of them, any JSON), as they're kept, or what's wrong.
+pub(crate) fn clean_variables(given: &[VariableGiven]) -> Result<Vec<wire::TaskVariable>, String> {
     let out = given
-        .as_array()
-        .into_iter()
-        .flatten()
+        .iter()
         .take(VARIABLES_MAX)
         .map(clean_variable)
         .collect::<Result<Vec<_>, _>>()?;
-    let keys: std::collections::BTreeSet<_> = out
-        .iter()
-        .map(|v| key(v["name"].as_str().unwrap()))
-        .collect();
+    let keys: std::collections::BTreeSet<_> = out.iter().map(|v| key(&v.name)).collect();
     if keys.len() != out.len() {
-        return Err(say("tasks.variables_one_name", &[]));
+        return Err(say("tasks.variable_names_clash", &[]));
     }
     Ok(out)
 }
 
-/// A binding as it's given (TaskBinding, or just its value as text) as it's kept, or None: nothing bound.
-pub(crate) fn clean_binding(b: &Value) -> Option<Value> {
-    let b = if b.is_string() {
-        json!({"value": b})
-    } else {
-        b.clone()
-    };
-    if !b["value"].as_str().is_some_and(|v| !v.trim().is_empty()) {
-        return None;
-    }
-    let mut out = Map::new();
-    for k in FIELDS {
-        if let Some(v) = b[k].as_str().filter(|v| !v.trim().is_empty()) {
-            out.insert(k.to_owned(), json!(cut(v.trim(), VALUE_MAX)));
-        }
-    }
-    Some(Value::Object(out))
+/// A binding as it's kept: its value (and each of its fields) trimmed, cut short, left out if blank; None if it has
+/// no value.
+pub(crate) fn clean_binding(b: &wire::TaskBinding) -> Option<wire::TaskBinding> {
+    let tidy = |v: &str| Some(v.trim()).filter(|v| !v.is_empty()).map(|v| cut(v, VALUE_MAX));
+    let field = |f: &Option<Option<String>>| f.clone().flatten().as_deref().and_then(tidy).map(Some);
+    Some(wire::TaskBinding {
+        value: tidy(&b.value)?,
+        label: field(&b.label),
+        effort: field(&b.effort),
+        host: field(&b.host),
+        model: field(&b.model),
+        context: field(&b.context),
+        namespace: field(&b.namespace),
+        container: field(&b.container),
+    })
 }
 
-/// {name: binding} for a task's variables (those named, that are bound), as given.
-pub(crate) fn clean_bindings(given: &Value, variables: &[Value]) -> Value {
-    let names: Vec<_> = variables
+/// A binding as a head gives it in a task's bindings: its value, or an object of its fields (any JSON: what isn't a
+/// text is left out).
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum GivenBinding {
+    Value(String),
+    Fields(GivenFields),
+    Not(serde::de::IgnoredAny),
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct GivenFields {
+    #[serde(deserialize_with = "given::string")]
+    value: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    label: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    effort: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    host: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    model: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    context: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    namespace: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    container: Option<String>,
+}
+
+fn binding_given(b: &GivenBinding) -> Option<wire::TaskBinding> {
+    let fields = match b {
+        GivenBinding::Value(value) => GivenFields { value: Some(value.clone()), ..Default::default() },
+        GivenBinding::Fields(f) => f.clone(),
+        GivenBinding::Not(_) => return None,
+    };
+    clean_binding(&wire::TaskBinding {
+        value: fields.value?,
+        label: Some(fields.label),
+        effort: Some(fields.effort),
+        host: Some(fields.host),
+        model: Some(fields.model),
+        context: Some(fields.context),
+        namespace: Some(fields.namespace),
+        container: Some(fields.container),
+    })
+}
+
+/// A task's bindings as a head gives them ({name: binding}, any JSON), those of its variables that bind to something.
+pub(crate) fn clean_bindings(
+    given: &BTreeMap<String, GivenBinding>,
+    variables: &[wire::TaskVariable],
+) -> BTreeMap<String, wire::TaskBinding> {
+    given
         .iter()
-        .filter_map(|v| v["name"].as_str())
-        .collect();
-    let mut out = Map::new();
-    for (name, b) in given.as_object().into_iter().flatten() {
-        if names.contains(&name.as_str())
-            && let Some(b) = clean_binding(b)
-        {
-            out.insert(name.clone(), b);
-        }
-    }
-    Value::Object(out)
+        .filter(|(name, _)| variables.iter().any(|v| v.name == **name))
+        .filter_map(|(name, b)| Some((name.clone(), binding_given(b)?)))
+        .collect()
+}
+
+/// Something this host has of a variable's type, as it's offered for one.
+#[derive(Clone, Debug, Default)]
+struct Item {
+    value: String,
+    label: Option<String>,
+    detail: Option<String>,
+    host: Option<String>,
+    efforts: Option<Vec<String>>,
+    gone: bool,
+}
+
+/// What this host has of a type: its items, or why they aren't listed.
+#[derive(Clone, Debug)]
+enum Listed {
+    Items(Vec<Item>),
+    Unlisted,
 }
 
 /// What this host has of each type, each looked at once and kept for LISTS_S.
 #[derive(Default)]
 pub(crate) struct Lists {
-    kept: BTreeMap<&'static str, (Instant, Value)>,
+    kept: BTreeMap<&'static str, (Instant, Listed)>,
 }
 
 impl Lists {
-    pub fn get(&mut self, server: &Server, kind: &'static str) -> Value {
+    fn get(&mut self, server: &Server, kind: &'static str) -> Listed {
         if let Some((at, got)) = self.kept.get(kind)
             && at.elapsed() <= LISTS_S
         {
             return got.clone();
         }
         let got = match kind {
-            "models" => models(server),
-            "hosts" => hosts(server),
-            _ => json!({"error": format!("{kind}: not listed by this host")}),
+            "models" => Listed::Items(models(server)),
+            "hosts" => Listed::Items(hosts(server)),
+            _ => Listed::Unlisted,
         };
         self.kept.insert(kind, (Instant::now(), got.clone()));
         got
     }
 }
 
-/// [{value, label, detail, efforts}]: what this host runs (as its hello lists them).
-fn models(server: &Server) -> Value {
+/// A model as the host's hello lists it: what's read of it here (the list is the providers' own JSON).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ModelListed {
+    #[serde(deserialize_with = "given::string")]
+    value: Option<String>,
+    #[serde(rename = "displayName", deserialize_with = "given::text")]
+    display_name: Option<String>,
+    #[serde(rename = "providerName", deserialize_with = "given::text")]
+    provider_name: Option<String>,
+    #[serde(deserialize_with = "given::text")]
+    host: Option<String>,
+    #[serde(rename = "supportedEffortLevels", deserialize_with = "efforts")]
+    efforts: Option<Vec<String>>,
+}
+
+/// A model's effort levels: those of a list that are texts (none for anything but a list).
+fn efforts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(items) => Some(items.into_iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+        _ => None,
+    })
+}
+
+/// The models the host's hello lists, each read for what's read of it.
+pub(crate) fn models_listed(server: &Server) -> Vec<(String, Option<String>)> {
+    server
+        .models
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let m = ModelListed::deserialize(m).ok()?;
+            Some((m.value?, m.host))
+        })
+        .collect()
+}
+
+/// What this host runs (as its hello lists them).
+fn models(server: &Server) -> Vec<Item> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for m in server.models.as_array().into_iter().flatten() {
-        let Some(v) = m["value"].as_str() else {
+        let Some(m) = ModelListed::deserialize(m).ok() else {
             continue;
         };
-        if !seen.insert(v.to_owned()) {
+        let Some(v) = m.value.clone() else {
+            continue;
+        };
+        if !seen.insert(v.clone()) {
             continue;
         }
-        let levels = &m["supportedEffortLevels"];
-        out.push(json!({
-            "value": v,
-            "label": text(&m["displayName"]).unwrap_or(v),
-            "detail": text(&m["providerName"]).or(text(&m["host"])),
-            "host": text(&m["host"]),
-            "efforts": levels.as_array().map(|l| l.iter().filter(|x| x.is_string()).cloned().collect::<Vec<_>>()),
-        }));
+        let total = m.efforts.is_some();
+        out.push(Item {
+            label: Some(m.display_name.unwrap_or_else(|| v.clone())),
+            detail: m.provider_name.or(m.host.clone()),
+            host: m.host,
+            efforts: total.then(|| m.efforts.unwrap_or_default()),
+            value: v,
+            gone: false,
+        });
     }
-    json!({"items": out})
+    out
 }
 
-/// [{value (id), label (name), detail, gone}]: this host, the mesh's members, and those reached lately but not now.
-fn hosts(server: &Server) -> Value {
+/// This host, the mesh's members, and those reached lately but not now.
+fn hosts(server: &Server) -> Vec<Item> {
     let view = server.mesh.view(server);
     let inactive = view.inactive.unwrap_or_default();
-    let mut out = vec![
-        json!({"value": server.id(), "label": server.name(), "detail": say("tasks.this_host", &[])}),
-    ];
+    let mut out = vec![Item {
+        value: server.id().to_owned(),
+        label: Some(server.name().to_owned()),
+        detail: Some(say("tasks.this_host", &[])),
+        ..Default::default()
+    }];
     for m in view.members.iter().flatten() {
         if !m.id.is_empty() && !inactive.contains(&m.id) {
             let label = m.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&m.id);
-            out.push(json!({"value": m.id, "label": label}));
+            out.push(Item { value: m.id.clone(), label: Some(label.to_owned()), ..Default::default() });
         }
     }
     for m in view.gone.iter().flatten() {
         let id = m.id.as_deref().unwrap_or_default();
         let label = m.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(id);
-        out.push(json!({"value": id, "label": label, "gone": true}));
+        out.push(Item { value: id.to_owned(), label: Some(label.to_owned()), gone: true, ..Default::default() });
     }
-    json!({"items": out})
+    out
 }
 
 fn list_of(kind: &str) -> Option<&'static str> {
@@ -237,111 +361,74 @@ pub(crate) fn needs(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// What a variable of kind could be bound to here: [TaskChoice], best first.
-pub(crate) fn choices(lists: &mut Lists, server: &Server, kind: &str) -> Vec<Value> {
+/// What a variable of kind could be bound to here, best first.
+pub(crate) fn choices(lists: &mut Lists, server: &Server, kind: &str) -> Vec<wire::TaskChoice> {
     let Some(list) = list_of(kind) else {
         return Vec::new();
     };
+    let Listed::Items(items) = lists.get(server, list) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for it in lists.get(server, list)["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let mut b = Map::new();
-        for k in FIELDS {
-            if let Some(v) = text(&it[k]) {
-                b.insert(k.to_owned(), json!(v));
-            }
-        }
-        if HOSTS.contains(&kind)
-            && let Some(label) = text(&it["label"])
+    for it in items {
+        let text = |v: &Option<String>| v.clone().filter(|v| !v.is_empty()).map(Some);
+        let binding = if HOSTS.contains(&kind)
+            && let Some(label) = it.label.clone().filter(|l| !l.is_empty())
         {
-            b = Map::new();
-            b.insert("value".to_owned(), json!(label));
-            b.insert("label".to_owned(), json!(label));
-        }
-        let detail = if it["gone"] == true {
-            Some(json!(say(
-                if kind == "decider" {
-                    "tasks.unreachable"
-                } else {
-                    "tasks.out_of_reach"
-                },
-                &[]
-            )))
+            wire::TaskBinding { value: label.clone(), label: Some(Some(label)), ..Default::default() }
         } else {
-            Some(it["detail"].clone()).filter(crate::state::truthy)
+            wire::TaskBinding { value: it.value.clone(), label: text(&it.label), host: text(&it.host), ..Default::default() }
         };
-        let mut choice = json!({"binding": b});
-        if let Some(detail) = detail {
-            choice["detail"] = detail;
-        }
-        if crate::state::truthy(&it["efforts"]) {
-            choice["efforts"] = it["efforts"].clone();
-        }
-        out.push(choice);
+        let detail = if it.gone {
+            Some(say(if kind == "decider" { "tasks.unreachable" } else { "tasks.out_of_reach" }, &[]))
+        } else {
+            it.detail.clone().filter(|d| !d.is_empty())
+        };
+        out.push(wire::TaskChoice {
+            binding,
+            detail: detail.map(Some),
+            efforts: it.efforts.clone().filter(|e| !e.is_empty()).map(Some),
+        });
     }
     out.truncate(CHOICES_MAX);
     out
 }
 
 /// Why what a variable of kind is bound to (b) isn't there now (its copy's key), or None.
-fn warning(server: &Server, lists: &mut Lists, kind: &str, b: &Value) -> Option<&'static str> {
-    if !crate::state::truthy(b) || kind == "text" {
+fn warning(server: &Server, lists: &mut Lists, kind: &str, b: Option<&wire::TaskBinding>) -> Option<&'static str> {
+    let b = b?;
+    if kind == "text" {
         return None;
     }
-    let value = &b["value"];
+    let value = b.value.as_str();
     if kind == "model" {
-        let ok = server
-            .models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|m| m["value"] == *value)
-            || value
-                .as_str()
-                .is_some_and(|v| !v.contains('/') && crate::sessions::program(value.as_str()) == "claude");
+        let ok = models_listed(server).iter().any(|(m, _)| m == value)
+            || !value.contains('/') && crate::sessions::program(Some(value)) == "claude";
         return (!ok).then_some("tasks.model_missing");
     }
-    let got = lists.get(server, list_of(kind)?);
-    if !got["error"].is_null() {
+    let Listed::Items(items) = lists.get(server, list_of(kind)?) else {
         return None;
-    }
-    let items: Vec<&Value> = got["items"].as_array().into_iter().flatten().collect();
+    };
     if kind == "decider" {
-        let hit = items.iter().find(|it| it["value"] == *value);
-        return match hit {
+        return match items.iter().find(|it| it.value == value) {
             None => Some("tasks.no_decider"),
-            Some(it) if it["gone"] == true => Some("tasks.unreachable"),
+            Some(it) if it.gone => Some("tasks.unreachable"),
             _ => None,
         };
     }
     if HOSTS.contains(&kind) {
-        let hit = items
-            .iter()
-            .find(|it| it["value"] == *value || it["label"] == *value);
+        let hit = items.iter().find(|it| it.value == value || it.label.as_deref() == Some(value));
         return match hit {
             None => Some("tasks.no_host"),
-            Some(it) if it["gone"] == true => Some("tasks.out_of_reach"),
+            Some(it) if it.gone => Some("tasks.out_of_reach"),
             _ => None,
         };
     }
-    let has = |pred: &dyn Fn(&Value) -> bool| items.iter().any(|it| pred(it));
+    let has = |pred: &dyn Fn(&Item) -> bool| items.iter().any(pred);
     match kind {
-        "pod" => (!has(&|it| {
-            it["value"] == *value
-                && (!crate::state::truthy(&b["context"]) || it["context"] == b["context"])
-                && (!crate::state::truthy(&b["namespace"]) || it["namespace"] == b["namespace"])
-        }))
-        .then_some("common.not_running"),
-        "container" => (!has(&|it| it["value"] == *value)).then_some("common.not_running"),
-        "kube_context" => (!has(&|it| it["value"] == *value)).then_some("tasks.no_context"),
-        "database" => (!has(&|it| {
-            it["value"] == *value
-                && (!crate::state::truthy(&b["container"]) || it["container"] == b["container"])
-        }))
-        .then_some("tasks.no_database"),
+        "pod" | "container" => (!has(&|it| it.value == value)).then_some("common.not_running"),
+        "kube_context" => (!has(&|it| it.value == value)).then_some("tasks.no_context"),
+        "database" => (!has(&|it| it.value == value)).then_some("tasks.no_database"),
         _ => None,
     }
 }
@@ -354,26 +441,35 @@ pub(crate) fn warnings(
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for v in &task.variables {
-        // (a binding as warning reads it, till this module's on the wire's TaskBinding: BaudeInternal#618)
-        let b = task.bindings.get(&v.name).map_or(Value::Null, |b| serde_json::json!(b));
-        let kind = serde_json::to_value(v.r#type).ok().and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
-        if let Some(w) = warning(server, lists, &kind, &b) {
+        let kind = crate::state::tag(&v.r#type);
+        if let Some(w) = warning(server, lists, &kind, task.bindings.get(&v.name)) {
             out.insert(v.name.clone(), say(w, &[]));
         }
     }
     out
 }
 
+/// A variable as a run's script reads it (BAUDE_TASK_VARS).
+#[derive(Serialize)]
+pub(crate) struct ScriptVariable<'a> {
+    r#type: wire::TaskVariableType,
+    binding: Option<&'a wire::TaskBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'a String>,
+}
+
 /// What a run's script reads its variables from (BAUDE_TASK_VARS): {name: {type, binding, warning}}.
-pub(crate) fn for_script(task: &crate::tasks::KeptTask, said: &BTreeMap<String, String>) -> Value {
-    // (what a script's baudetask.vars reads: a JSON object of its variables, by name)
-    let mut out = Map::new();
-    for v in &task.variables {
-        let mut entry = json!({"type": v.r#type, "binding": task.bindings.get(&v.name)});
-        if let Some(w) = said.get(&v.name) {
-            entry["warning"] = json!(w);
-        }
-        out.insert(v.name.clone(), entry);
-    }
-    Value::Object(out)
+pub(crate) fn for_script<'a>(
+    task: &'a crate::tasks::KeptTask,
+    said: &'a BTreeMap<String, String>,
+) -> BTreeMap<&'a str, ScriptVariable<'a>> {
+    task.variables
+        .iter()
+        .map(|v| {
+            (
+                v.name.as_str(),
+                ScriptVariable { r#type: v.r#type, binding: task.bindings.get(&v.name), warning: said.get(&v.name) },
+            )
+        })
+        .collect()
 }

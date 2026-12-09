@@ -178,8 +178,8 @@ pub(crate) struct SessionMeta {
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub codex_started: bool,
     /// A Bot's routines from before tasks: moved to its tasks once read.
-    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
-    pub routines: Vec<Value>, // (typed as tasks.rs moves onto its own types: BaudeInternal#618)
+    #[serde(default, deserialize_with = "crate::given::each", skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<crate::tasks::Routine>,
 }
 
 impl SessionMeta {

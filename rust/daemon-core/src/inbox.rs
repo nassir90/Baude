@@ -1012,7 +1012,7 @@ fn run_ask(server: &Server, run: &Run, aid: &str) -> Result<(String, String)> {
 }
 
 /// A line in the asking run's log, for an ask of a task's run.
-fn run_log(server: &Server, ask: &KeptAsk, kind: &str, said: &str, values: Value) {
+fn run_log(server: &Server, ask: &KeptAsk, kind: wire::TaskLogLineKind, said: &str, values: Option<BTreeMap<String, Value>>) {
     if let Some(rid) = ask.run.as_deref().filter(|r| !r.is_empty()) {
         crate::tasks::run_log(server, &ask.session, rid, kind, said, values);
     }
@@ -1060,9 +1060,16 @@ pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
         let versions: Vec<KeptVersion> = server.inbox.asks[aid]
             .versions
             .iter()
-            .map(|v| {
-                let masked = crate::tasks::mask_ask(server, sid, rid, &json!(v));
-                serde_json::from_value(masked).unwrap_or_else(|_| v.clone())
+            .map(|v| match crate::tasks::ask_mask(server, sid, rid) {
+                Some(m) => KeptVersion {
+                    title: v.title.as_deref().map(|t| m.text(t)),
+                    body: m.body(&v.body, v.pictures.iter().map(|p| p.name.as_str())),
+                    pictures: v.pictures.iter().map(|p| KeptPicture { name: m.name(&p.name), ..p.clone() }).collect(),
+                    buttons: v.buttons.iter().map(|b| m.button(b)).collect(),
+                    form: m.form(&v.form),
+                    ..v.clone()
+                },
+                None => v.clone(),
             })
             .collect();
         server.inbox.asks.get_mut(aid).unwrap().versions = versions;
@@ -1079,8 +1086,22 @@ pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
 fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(String, i64)> {
     let (sid, task, name) = crate::tasks::run_held(server, run.run, run.token)
         .ok_or_else(|| say("host_errors.no_run", &[]))?;
-    let masked = crate::tasks::mask_ask(server, &sid, run.run, &json!(r));
-    let masked: wire::InboxRaise = serde_json::from_value(masked).map_err(|e| e.to_string())?;
+    let masked = match crate::tasks::ask_mask(server, &sid, run.run) {
+        Some(m) => {
+            let pictures = r.pictures.clone().flatten().unwrap_or_default();
+            wire::InboxRaise {
+                title: r.title.clone().map(|t| t.map(|t| m.text(&t))),
+                body: m.body(&r.body, pictures.iter().map(|p| p.name.as_str())),
+                buttons: r.buttons.iter().map(|b| m.button(b)).collect(),
+                form: r.form.clone().map(|f| f.map(|f| m.form(&f))),
+                pictures: r.pictures.clone().map(|p| {
+                    p.map(|p| p.into_iter().map(|p| wire::InboxPictureData { name: m.name(&p.name), ..p }).collect())
+                }),
+                ..r.clone()
+            }
+        }
+        None => r.clone(),
+    };
     let version = server.inbox.version(Given::raised(&masked), None, None)?;
     let aid = new_ask_id();
     let said = title_of(&version);
@@ -1098,7 +1119,7 @@ fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(St
     };
     server.inbox.asks.insert(aid.clone(), ask);
     server.inbox.save();
-    crate::tasks::run_log(server, &sid, run.run, "ask", &said, Value::Null);
+    crate::tasks::run_log(server, &sid, run.run, wire::TaskLogLineKind::Ask, &said, None);
     tell(server, &aid, false);
     Ok((aid, 1))
 }
@@ -1239,7 +1260,7 @@ fn picked(
         for (k, val) in values.into_iter().flatten() {
             given.insert(k.clone(), val.clone());
         }
-        picked_values = forms::answered(&Value::Object(given), &v.form)?
+        picked_values = forms::wire_values(&forms::answered(&Value::Object(given), &v.form)?)
             .into_iter()
             .collect();
     }
@@ -1368,8 +1389,8 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Result<String>
         } else {
             format!("{label} {}", crate::text::json_str(&json!(values)))
         };
-        let values = if values.is_empty() { Value::Null } else { json!(values) };
-        run_log(server, &ask, "answer", &said, values);
+        let values = (!values.is_empty()).then(|| values.clone().into_iter().collect());
+        run_log(server, &ask, wire::TaskLogLineKind::Answer, &said, values);
     }
     tell(server, &aid, false);
     Ok(aid)
@@ -1381,8 +1402,22 @@ fn revise(server: &mut Server, conn: u64, r: &wire::InboxRevise) -> Result<(Stri
     let scripts = run.is_some();
     let (aid, by, given) = if let Some(run) = run.as_deref() {
         let (aid, sid) = run_ask(server, &Run { run, token: token.as_deref() }, &r.ask)?;
-        let masked = crate::tasks::mask_ask(server, &sid, run, &json!(r));
-        let masked: wire::InboxRevise = serde_json::from_value(masked).map_err(|e| e.to_string())?;
+        let masked = match crate::tasks::ask_mask(server, &sid, run) {
+            Some(m) => {
+                let pictures = r.pictures.clone().flatten().unwrap_or_default();
+                wire::InboxRevise {
+                    title: r.title.clone().map(|t| t.map(|t| m.text(&t))),
+                    body: r.body.clone().map(|b| b.map(|b| m.body(&b, pictures.iter().map(|p| p.name.as_str())))),
+                    buttons: r.buttons.clone().map(|b| b.map(|b| b.iter().map(|b| m.button(b)).collect())),
+                    form: r.form.clone().map(|f| f.map(|f| m.form(&f))),
+                    pictures: r.pictures.clone().map(|p| {
+                        p.map(|p| p.into_iter().map(|p| wire::InboxPictureData { name: m.name(&p.name), ..p }).collect())
+                    }),
+                    ..r.clone()
+                }
+            }
+            None => r.clone(),
+        };
         (aid, None, Given::revised(&masked))
     } else {
         if server.inbox.get(&r.ask).is_some_and(|a| a.question.is_some()) {
@@ -1578,7 +1613,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Result<String> 
     a.tell = true;
     a.comment = Some(cid);
     let said: String = written.chars().take(200).collect();
-    run_log(server, &ask, "answer", &said, Value::Null);
+    run_log(server, &ask, wire::TaskLogLineKind::Answer, &said, None);
     server.inbox.save();
     tell(server, &aid, false);
     // (delivered once its chat's idle: the watch, woken)
@@ -1608,7 +1643,7 @@ fn dismiss(server: &mut Server, conn: u64, d: &wire::InboxDismiss) -> Result<Str
         at,
     );
     a.tell = !hush;
-    run_log(server, &ask, "answer", if hush { "dismissed quietly" } else { "dismissed" }, Value::Null);
+    run_log(server, &ask, wire::TaskLogLineKind::Answer, if hush { "dismissed quietly" } else { "dismissed" }, None);
     server.inbox.save();
     tell(server, &aid, false);
     server.inbox.woken = true;
@@ -1808,7 +1843,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
             let values: BTreeMap<String, Value> = if v.form.is_empty() {
                 BTreeMap::new()
             } else {
-                forms::answered(&got["values"], &v.form).unwrap_or_else(|_| {
+                forms::answered(&got["values"], &v.form).map(|v| forms::wire_values(&v)).unwrap_or_else(|_| {
                     let mut fit = BTreeMap::new();
                     for f in &v.form {
                         let name = f.name.as_str();
@@ -1816,7 +1851,7 @@ fn proposed(server: &mut Server, aid: &str, said_text: Option<&str>, failed: Opt
                             && let Ok(mut one) = forms::answered(&json!({name: given}), std::slice::from_ref(f))
                             && let Some(val) = one.remove(name)
                         {
-                            fit.insert(name.to_owned(), val);
+                            fit.insert(name.to_owned(), val.to_value());
                         }
                     }
                     fit

@@ -5,7 +5,56 @@
 use std::collections::BTreeMap;
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::given::{self, Scalar};
+
+/// A form field's value: what its type takes (true or false, a number, a text).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum FieldValue {
+    Flag(bool),
+    Number(serde_json::Number),
+    Text(String),
+}
+
+impl FieldValue {
+    /// As the wire has a form's values: any JSON, in the schema.
+    pub fn to_value(&self) -> Value {
+        match self {
+            FieldValue::Flag(b) => Value::Bool(*b),
+            FieldValue::Number(n) => Value::Number(n.clone()),
+            FieldValue::Text(t) => Value::String(t.clone()),
+        }
+    }
+}
+
+/// A form's values, by field.
+pub(crate) type Values = BTreeMap<String, FieldValue>;
+
+/// Values as the wire has them (each any JSON, in the schema).
+pub(crate) fn wire_values(values: &Values) -> BTreeMap<String, Value> {
+    values.iter().map(|(k, v)| (k.clone(), v.to_value())).collect()
+}
+
+/// A form field as a head or a Bot gives it (any JSON: each of its fields read as the host always took it).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct GivenField {
+    #[serde(deserialize_with = "given::string")]
+    name: Option<String>,
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    label: Option<String>,
+    #[serde(deserialize_with = "given::each")]
+    choices: Vec<Scalar>,
+    /// Its default: any JSON, as the value given for it is (coerce says if it isn't its type's).
+    default: Option<Value>,
+    #[serde(deserialize_with = "given::truthy")]
+    required: bool,
+}
 
 /// The fields a form has, at most.
 pub(crate) const FIELDS_MAX: usize = 30;
@@ -25,31 +74,28 @@ fn tidy(text: &str, n: usize) -> String {
 }
 
 /// A form field as an ask takes it, or what's wrong.
-pub(crate) fn clean_field(f: &Value) -> Result<wire::TaskField, String> {
-    let Some(name) = f["name"].as_str().filter(|n| field_name(n)) else {
+pub(crate) fn clean_field(f: &GivenField) -> Result<wire::TaskField, String> {
+    let Some(name) = f.name.as_deref().filter(|n| field_name(n)) else {
         return Err("a form field needs a name (letters, digits, _)".into());
     };
-    let kind = match f["type"].as_str() {
+    let kind = match f.kind.as_deref() {
         Some("number") => wire::TaskFieldType::Number,
         Some("bool") => wire::TaskFieldType::Bool,
         Some("choice") => wire::TaskFieldType::Choice,
         _ => wire::TaskFieldType::Text,
     };
-    let label = f["label"]
-        .as_str()
+    let label = f
+        .label
+        .as_deref()
         .filter(|l| !str::trim(l).is_empty())
         .map(|l| Some(tidy(l, 80)));
     let choices = if kind == wire::TaskFieldType::Choice {
-        let choices: Vec<String> = f["choices"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let choices: Vec<String> = f
+            .choices
+            .iter()
             // (Python's isinstance(c, (str, int, float)): a bool's an int there, said True or False)
-            .filter(|c| c.is_string() || c.is_number() || c.is_boolean())
-            .map(|c| match c {
-                Value::Bool(b) => if *b { "True" } else { "False" }.chars().take(80).collect(),
-                other => crate::text::str_of(other).chars().take(80).collect(),
-            })
+            .filter(|c| !matches!(c, Scalar::Other(_)))
+            .map(|c| c.py_str().chars().take(80).collect())
             .take(50)
             .collect();
         if choices.is_empty() {
@@ -65,10 +111,10 @@ pub(crate) fn clean_field(f: &Value) -> Result<wire::TaskField, String> {
         r#type: kind,
         choices,
         default: None,
-        required: crate::state::truthy(&f["required"]).then_some(Some(true)),
+        required: f.required.then_some(Some(true)),
     };
-    if !f["default"].is_null() {
-        out.default = Some(coerce(&out, &f["default"])?);
+    if let Some(default) = f.default.as_ref().filter(|d| !d.is_null()) {
+        out.default = Some(coerce(&out, default)?.to_value());
     }
     Ok(out)
 }
@@ -110,13 +156,13 @@ pub(crate) fn clean_typed_field(f: &wire::TaskField) -> Result<wire::TaskField, 
         required: (f.required == Some(Some(true))).then_some(Some(true)),
     };
     if let Some(def) = f.default.as_ref().filter(|v| !v.is_null()) {
-        out.default = Some(coerce(&out, def)?);
+        out.default = Some(coerce(&out, def)?.to_value());
     }
     Ok(out)
 }
 
 /// text as a number (an int when it's whole), None when it's empty, Err when it isn't plain finite digits.
-fn number_of(text: &str) -> Result<Option<Value>, ()> {
+fn number_of(text: &str) -> Result<Option<serde_json::Number>, ()> {
     let text = str::trim(text);
     if text.is_empty() {
         return Ok(None);
@@ -160,15 +206,15 @@ fn number_of(text: &str) -> Result<Option<Value>, ()> {
     }
     Ok(Some(
         if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
-            json!(n as i64)
+            (n as i64).into()
         } else {
-            serde_json::Value::from(n)
+            crate::state::number(n)
         },
     ))
 }
 
-/// value as field takes it, or what's wrong.
-pub(crate) fn coerce(field: &wire::TaskField, value: &Value) -> Result<Value, String> {
+/// value (as it's given: any JSON a head or an agent typed for it) as field takes it, or what's wrong.
+pub(crate) fn coerce(field: &wire::TaskField, value: &Value) -> Result<FieldValue, String> {
     let name = field.name.as_str();
     match field.r#type {
         wire::TaskFieldType::Number => {
@@ -180,18 +226,18 @@ pub(crate) fn coerce(field: &wire::TaskField, value: &Value) -> Result<Value, St
                 other => crate::text::json_str(other),
             };
             match number_of(&text) {
-                Ok(Some(n)) => Ok(n),
+                Ok(Some(n)) => Ok(FieldValue::Number(n)),
                 _ => Err(format!("{name} is a number")),
             }
         }
         wire::TaskFieldType::Bool => {
             if let Value::Bool(b) = value {
-                return Ok(json!(b));
+                return Ok(FieldValue::Flag(*b));
             }
             let said = crate::text::str_of(value).to_lowercase();
             match said.as_str() {
-                "true" | "yes" | "1" | "on" => Ok(json!(true)),
-                "false" | "no" | "0" | "off" | "" => Ok(json!(false)),
+                "true" | "yes" | "1" | "on" => Ok(FieldValue::Flag(true)),
+                "false" | "no" | "0" | "off" | "" => Ok(FieldValue::Flag(false)),
                 _ => Err(format!("{name} is true or false")),
             }
         }
@@ -212,13 +258,14 @@ pub(crate) fn coerce(field: &wire::TaskField, value: &Value) -> Result<Value, St
                     return Err(format!("{name} is one of {}", choices.join(", ")));
                 }
             }
-            Ok(json!(text.chars().take(20000).collect::<String>()))
+            Ok(FieldValue::Text(text.chars().take(20000).collect()))
         }
     }
 }
 
-/// The values of an answer to an ask with a form (an object of its fields, or that as JSON), or what's wrong.
-pub(crate) fn answered(got: &Value, form: &[wire::TaskField]) -> Result<BTreeMap<String, Value>, String> {
+/// The values of an answer to an ask with a form (an object of its fields, or that as JSON: any JSON its answerer
+/// gave), or what's wrong.
+pub(crate) fn answered(got: &Value, form: &[wire::TaskField]) -> Result<Values, String> {
     let parsed;
     let got = match got {
         Value::String(s) => match serde_json::from_str::<Value>(s) {
@@ -246,7 +293,7 @@ pub(crate) fn answered(got: &Value, form: &[wire::TaskField]) -> Result<BTreeMap
         };
         match coerce(f, value) {
             Ok(v) => {
-                if req && v == json!("") {
+                if req && v == FieldValue::Text(String::new()) {
                     wrong.push(format!("{name} is required: it can't be empty"));
                 }
                 values.insert(name.to_owned(), v);
@@ -276,7 +323,7 @@ pub(crate) fn field_said(f: &wire::TaskField) -> String {
                 .and_then(|o| o.as_deref())
                 .unwrap_or(&[])
                 .iter()
-                .map(|c| crate::text::json_str(&json!(c)))
+                .map(|c| serde_json::to_string(c).unwrap_or_default())
                 .collect();
             format!("one of {}", choices.join(", "))
         }

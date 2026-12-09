@@ -24,26 +24,26 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ring::digest;
 use baude_wire::{Request, types as wire};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
     time::sleep,
 };
 
-use crate::forms::{answered, clean_field, coerce, field_said};
+use crate::forms::{self, answered, clean_field, coerce, field_said};
 use crate::imagehead;
 
 use crate::{
-    server::{Host, Server, error, refused, req_of},
+    given::{self, Scalar},
+    server::{Host, Server},
     sessions,
-    state::{
-        Session, bot_dir, encode, expand, from_json, id, new_id, now, number, os_text, text, truthy,
-        write_json_indented,
-    },
+    state::{Session, bot_dir, expand, from_json, new_id, now, number, os_text, write_json_indented},
     taskvars,
     wording::{say, say_with},
 };
+
+use wire::TaskLogLineKind as LogKind;
 
 const TASKS_MAX: usize = 50;
 use crate::forms::FIELDS_MAX;
@@ -75,7 +75,7 @@ pub(crate) const INLINE: &str = "inline";
 const STOP_ON_MAX: usize = 20;
 const STOP_ON_LEN: usize = 500;
 const STOP_ON_SEEN: usize = 2000;
-const WATCHED: [&str; 3] = ["out", "err", "say"];
+const WATCHED: [LogKind; 3] = [LogKind::Out, LogKind::Err, LogKind::Say];
 const SECRETS_MAX: usize = 50;
 const SECRET_MIN: usize = 3;
 const MASK: &str = "[secret]";
@@ -99,39 +99,9 @@ fn not_as_asked(wrong: &str) -> String {
 
 // ---------------------------------------------------------------------------------------------------- Python's ways
 
-/// A value as Python's str() says it.
-fn py_str(value: &Value) -> String {
-    match value {
-        Value::Null => "None".to_owned(),
-        Value::Bool(true) => "True".to_owned(),
-        Value::Bool(false) => "False".to_owned(),
-        other => crate::text::str_of(other),
-    }
-}
-
-/// A value as Python's str() says it (for other modules).
+/// An agent's result (any JSON its agent said) as Python's str() says it, for other modules.
 pub(crate) fn text_of(value: &Value) -> String {
-    py_str(value)
-}
-
-fn py_int(value: &Value) -> Result<i64, String> {
-    match value {
-        Value::Bool(b) => Ok(i64::from(*b)),
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| {
-                n.as_f64()
-                    .filter(|f| f.is_finite())
-                    .map(|f| f.trunc() as i64)
-            })
-            .ok_or_else(|| "cannot convert non-finite float to integer".to_owned()),
-        Value::String(s) => {
-            let t = s.trim().replace('_', "");
-            t.parse::<i64>()
-                .map_err(|_| format!("invalid integer: {s:?}"))
-        }
-        other => Err(format!("expected an integer, got {other}")),
-    }
+    given::py_str(value)
 }
 
 fn words(text: &str) -> String {
@@ -160,8 +130,9 @@ fn is_field_name(name: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
-fn short_id(given: &Value) -> String {
-    match id(given) {
+/// The id a head gave, if it's one the host takes (and not the inline task's), else a new one.
+fn short_id(given: Option<&str>) -> String {
+    match given.filter(|g| crate::state::is_id(g)) {
         Some(given) if given != INLINE => given.to_owned(),
         _ => uuid::Uuid::new_v4().simple().to_string()[..12].to_owned(),
     }
@@ -171,16 +142,13 @@ pub(crate) fn version_of(script: &str) -> String {
     hex::encode(digest::digest(&digest::SHA256, script.as_bytes()).as_ref())[..12].to_owned()
 }
 
-fn dumps(value: &Value) -> String {
-    crate::text::json_str(value)
-}
 
 // ------------------------------------------------------------------------------------------------- time of day
 
 /// The host's clock, as its times of day are: its zone's name and how far ahead of UTC it is now (seconds).
-pub(crate) fn clock() -> Value {
+pub(crate) fn clock() -> wire::Clock {
     let (zone, offset) = local(now() as i64);
-    json!({"zone": zone, "offset": offset})
+    wire::Clock { zone: Some(Some(zone)), offset: Some(offset.into()) }
 }
 
 /// (the zone's name, its offset in seconds) at t.
@@ -189,12 +157,6 @@ fn local(t: i64) -> (String, i64) {
 }
 
 /// When a schedule t fires next after after: every's from after; at's the next time of day it's on (local).
-/// When a schedule trigger is next due after after (a JSON trigger, as clean checks one a head gave).
-fn next_run_given(t: &Value, after: f64) -> f64 {
-    let days: Vec<i64> = t["days"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-    next_run_at(t["every"].as_i64(), t["at"].as_str(), &days, after)
-}
-
 /// When a kept schedule trigger is next due after after.
 fn next_run(t: &KeptTrigger, after: f64) -> f64 {
     next_run_at(t.every, t.at.as_deref(), t.days.as_deref().unwrap_or_default(), after)
@@ -291,149 +253,196 @@ fn valid_at(at: &str) -> bool {
         && m.as_bytes()[1].is_ascii_digit()
 }
 
+/// A trigger as a head gives it (each field read as Python's int() and str() took it).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct GivenTrigger {
+    #[serde(deserialize_with = "given::string")]
+    kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    id: Option<String>,
+    every: Option<Scalar>,
+    at: Option<Scalar>,
+    days: Option<Days>,
+    repo: Option<Scalar>,
+    branch: Option<Scalar>,
+    poll_s: Option<Scalar>,
+    /// {field: the event's field it's filled from}: those that are texts.
+    #[serde(deserialize_with = "texts")]
+    fills: BTreeMap<String, String>,
+}
+
+/// A schedule's days as given: a list of them, or something that isn't one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Days {
+    List(Vec<Scalar>),
+    Not(serde::de::IgnoredAny),
+}
+
+/// A trigger in a task's triggers as given: one, or something that isn't one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TriggerGiven {
+    Trigger(GivenTrigger),
+    Not(serde::de::IgnoredAny),
+}
+
+/// An object's fields that are texts, not empty (anything else: none).
+fn texts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Object(m) => m
+            .into_iter()
+            .filter_map(|(k, v)| match v {
+                Value::String(s) if !s.is_empty() => Some((k, s)),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    })
+}
+
 /// A trigger as it's given made one to keep (old: the same one as it was), or its error.
-fn clean_trigger(t: &Value, old: Option<&Value>, fields: &[&str]) -> Result<Value, String> {
-    let kind = t["kind"]
-        .as_str()
-        .filter(|k| matches!(*k, "schedule" | "git_push"));
-    let (Some(kind), true) = (kind, t.is_object()) else {
-        return Err("a trigger is a schedule or a git push".to_owned());
+fn clean_trigger(t: &TriggerGiven, old: Option<&KeptTrigger>, fields: &[&str]) -> Result<KeptTrigger, String> {
+    let wrong = || "a trigger is a schedule or a git push".to_owned();
+    let TriggerGiven::Trigger(given) = t else {
+        return Err(wrong());
     };
-    let old = old.filter(|o| o["kind"] == kind);
-    let tid = old
-        .and_then(|o| text(&o["id"]).map(str::to_owned))
-        .unwrap_or_else(|| short_id(&t["id"]));
-    let mut out = json!({"id": tid, "kind": kind});
-    if kind == "schedule" {
-        if !(t["every"].is_null() || t["every"] == "") {
-            let every = py_int(&t["every"])?;
+    let kind = match given.kind.as_deref() {
+        Some("schedule") => wire::TaskTriggerKind::Schedule,
+        Some("git_push") => wire::TaskTriggerKind::GitPush,
+        _ => return Err(wrong()),
+    };
+    let old = old.filter(|o| o.kind == kind);
+    let mut out = KeptTrigger {
+        id: old.map(|o| o.id.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| short_id(given.id.as_deref())),
+        kind,
+        ..Default::default()
+    };
+    if kind == wire::TaskTriggerKind::Schedule {
+        if let Some(every) = given.every.as_ref().filter(|e| **e != Scalar::Text(String::new())) {
+            let every = every.py_int()?;
             if !(MIN_EVERY..=MAX_EVERY).contains(&every) {
                 return Err(format!(
                     "every is in minutes, {MIN_EVERY} at least and a month at most"
                 ));
             }
-            out["every"] = json!(every);
-        } else if truthy(&t["at"]) {
-            let at = py_str(&t["at"]);
+            out.every = Some(every);
+        } else if let Some(at) = given.at.as_ref().filter(|a| a.truthy()).map(Scalar::py_str) {
             if !valid_at(&at) {
                 return Err("at is a time of day, HH:MM".to_owned());
             }
-            let given = if t["days"].is_null() {
-                json!([0, 1, 2, 3, 4, 5, 6])
-            } else {
-                t["days"].clone()
+            let days: Vec<i64> = match &given.days {
+                None => (0..7).collect(),
+                Some(Days::List(days)) => days.iter().map(Scalar::py_int).collect::<Result<_, _>>()?,
+                Some(Days::Not(_)) => Vec::new(),
             };
-            let mut days = BTreeSet::new();
-            for d in given.as_array().into_iter().flatten() {
-                let d = py_int(d)?;
-                if (0..7).contains(&d) {
-                    days.insert(d);
-                }
-            }
+            let days: BTreeSet<i64> = days.into_iter().filter(|d| (0..7).contains(d)).collect();
             if days.is_empty() {
                 return Err("at needs a day to be on".to_owned());
             }
             let (h, m) = at.split_once(':').unwrap();
-            out["at"] = json!(format!("{:02}:{m}", h.parse::<i64>().unwrap_or(0)));
-            out["days"] = json!(days);
+            out.at = Some(format!("{:02}:{m}", h.parse::<i64>().unwrap_or(0)));
+            out.days = Some(days.into_iter().collect());
         } else {
             return Err(
                 "a schedule runs every so many minutes (every), or at a time of day (at)"
                     .to_owned(),
             );
         }
-        let get = |v: &Value, k: &str| v.get(k).cloned().unwrap_or(Value::Null);
-        let same = old.is_some_and(|o| {
-            ["every", "at", "days"]
-                .iter()
-                .all(|k| get(o, k) == get(&out, k))
-        });
-        out["next"] = match old {
-            Some(o) if same && truthy(&o["next"]) => o["next"].clone(),
-            _ => json!(next_run_given(&out, now())),
+        let same = old.is_some_and(|o| o.every == out.every && o.at == out.at && o.days == out.days);
+        out.next = match old.and_then(|o| o.next) {
+            Some(next) if same && next != 0.0 => Some(next),
+            _ => Some(next_run(&out, now())),
         };
     } else {
-        let repo = expand(
-            t["repo"]
-                .as_str()
-                .map_or_else(
-                    || {
-                        if truthy(&t["repo"]) {
-                            py_str(&t["repo"])
-                        } else {
-                            String::new()
-                        }
-                    },
-                    str::to_owned,
-                )
-                .trim(),
-        )
-        .to_string_lossy()
-        .into_owned();
+        let repo = match &given.repo {
+            Some(Scalar::Text(s)) => s.clone(),
+            Some(r) if r.truthy() => r.py_str(),
+            _ => String::new(),
+        };
+        let repo = expand(repo.trim())
+            .to_string_lossy()
+            .into_owned();
         if repo.is_empty() || !repo.starts_with('/') {
             return Err("a git push trigger needs a repo: a folder on the host".to_owned());
         }
-        let branch = if truthy(&t["branch"]) {
-            py_str(&t["branch"]).trim().to_owned()
-        } else {
-            "main".to_owned()
-        };
+        let branch = given
+            .branch
+            .as_ref()
+            .filter(|b| b.truthy())
+            .map_or_else(|| "main".to_owned(), |b| b.py_str().trim().to_owned());
         if !valid_branch(&branch) {
             return Err("not a branch's name".to_owned());
         }
-        out["repo"] = json!(repo);
-        out["branch"] = json!(branch);
-        let poll = if truthy(&t["poll_s"]) {
-            py_int(&t["poll_s"])?
-        } else {
-            POLL_S
+        let poll = match given.poll_s.as_ref().filter(|p| p.truthy()) {
+            Some(p) => p.py_int()?,
+            None => POLL_S,
         };
-        out["poll_s"] = json!(poll.clamp(POLL_MIN, POLL_MAX));
+        out.poll_s = Some(poll.clamp(POLL_MIN, POLL_MAX));
         if let Some(o) = old
-            && o["repo"] == out["repo"]
-            && o["branch"] == out["branch"]
-            && truthy(&o["seen"])
+            && o.repo.as_deref() == Some(repo.as_str())
+            && o.branch.as_deref() == Some(branch.as_str())
+            && o.seen.as_deref().is_some_and(|s| !s.is_empty())
         {
-            out["seen"] = o["seen"].clone();
+            out.seen = o.seen.clone();
         }
+        out.repo = Some(repo);
+        out.branch = Some(branch);
     }
-    let mut fills = Map::new();
-    for (k, v) in t["fills"].as_object().into_iter().flatten() {
-        if fields.contains(&k.as_str())
-            && let Some(v) = text(v)
-        {
-            fills.insert(k.clone(), json!(cut(v, 80)));
-        }
-    }
-    if !fills.is_empty() {
-        out["fills"] = Value::Object(fills);
-    }
-    if let Some(o) = old
-        && truthy(&o["fired"])
-    {
-        out["fired"] = o["fired"].clone();
-    }
+    let fills: BTreeMap<String, String> = given
+        .fills
+        .clone()
+        .into_iter()
+        .filter(|(k, _)| fields.contains(&k.as_str()))
+        .map(|(k, v)| (k, cut(&v, 80)))
+        .collect();
+    out.fills = (!fills.is_empty()).then_some(fills);
+    out.fired = old.and_then(|o| o.fired).filter(|f| *f != 0.0);
     Ok(out)
 }
 
-/// stop_on as given (a text, or a list of them) as it's kept, or its error.
-fn clean_stop_on(given: &Value) -> Result<Vec<String>, String> {
-    if given.is_null() {
-        return Ok(Vec::new());
-    }
-    let list = if given.is_string() {
-        vec![given.clone()]
-    } else {
-        given
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| vec![Value::Null; STOP_ON_MAX + 1])
+/// stop_on as a head gives it: a text, a list of them, or something that isn't either.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum StopOnGiven {
+    One(String),
+    Many(Vec<Scalar>),
+    Not(serde::de::IgnoredAny),
+}
+
+/// stop_on as given as it's kept, or its error.
+fn clean_stop_on(given: Option<&StopOnGiven>) -> Result<Vec<String>, String> {
+    let list: Vec<Option<&str>> = match given {
+        None => return Ok(Vec::new()),
+        Some(StopOnGiven::One(s)) => vec![Some(s.as_str())],
+        Some(StopOnGiven::Many(items)) => items
+            .iter()
+            .map(|i| match i {
+                Scalar::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect(),
+        Some(StopOnGiven::Not(_)) => vec![None],
     };
+    stop_on_list(list)
+}
+
+/// A run_task's stop_on, as it's kept, or its error.
+fn clean_run_stop_on(given: Option<&wire::RunTaskStopOn>) -> Result<Vec<String>, String> {
+    match given {
+        None => Ok(Vec::new()),
+        Some(wire::RunTaskStopOn::String(s)) => stop_on_list(vec![Some(s.as_str())]),
+        Some(wire::RunTaskStopOn::Array(items)) => stop_on_list(items.iter().map(|s| Some(s.as_str())).collect()),
+    }
+}
+
+/// stop_on's texts as they're kept (each once), or its error: a text that isn't one, an empty or long one, too many.
+fn stop_on_list(list: Vec<Option<&str>>) -> Result<Vec<String>, String> {
     let ok = list.len() <= STOP_ON_MAX
-        && list.iter().all(|p| {
-            p.as_str()
-                .is_some_and(|p| !p.is_empty() && p.chars().count() <= STOP_ON_LEN)
-        });
+        && list
+            .iter()
+            .all(|p| p.is_some_and(|p| !p.is_empty() && p.chars().count() <= STOP_ON_LEN));
     if !ok {
         return Err(say_with(
             "host_errors.stop_on_list",
@@ -441,44 +450,116 @@ fn clean_stop_on(given: &Value) -> Result<Vec<String>, String> {
         ));
     }
     let mut out: Vec<String> = Vec::new();
-    for p in list {
-        let p = p.as_str().unwrap().to_owned();
-        if !out.contains(&p) {
-            out.push(p);
+    for p in list.into_iter().flatten() {
+        if !out.iter().any(|o| o == p) {
+            out.push(p.to_owned());
         }
     }
     Ok(out)
 }
 
-/// (task as it's kept, its script if one was given) for a task as it's given (old: the same one as it was).
-/// A task as a head gives it (any of its fields: its set), checked and cleaned against the one it replaces.
-fn clean(task: &Value, old: Option<&KeptTask>) -> Result<(KeptTask, Option<String>), String> {
-    let (task, script) = clean_given(task, old.map(|o| json!(o)).as_ref())?;
-    let task = serde_json::from_value(task).map_err(|e| format!("a task that isn't one: {e}"))?;
-    Ok((task, script))
+/// A task as a head gives it (its set; each field read as the host always took it).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct GivenTask {
+    #[serde(deserialize_with = "given::string")]
+    id: Option<String>,
+    name: Option<Scalar>,
+    #[serde(deserialize_with = "given::text")]
+    runtime: Option<String>,
+    /// Its script: a text, or something said not to be one (absent or null: none given).
+    script: Option<Scalar>,
+    #[serde(deserialize_with = "given::every")]
+    form: Vec<forms::GivenField>,
+    #[serde(deserialize_with = "triggers_given")]
+    triggers: Vec<TriggerGiven>,
+    /// Its variables; none given (null): those it had.
+    #[serde(deserialize_with = "variables_given")]
+    variables: Option<Vec<taskvars::VariableGiven>>,
+    /// Its bindings, {name: binding}; none given (null): those it had.
+    #[serde(deserialize_with = "bindings_given")]
+    bindings: Option<BTreeMap<String, taskvars::GivenBinding>>,
+    #[serde(deserialize_with = "flag_given")]
+    notify_failure: Option<bool>,
+    /// (an older head's name for notify_failure)
+    #[serde(deserialize_with = "flag_given")]
+    fallback: Option<bool>,
+    #[serde(deserialize_with = "flag_given")]
+    notify_exit: Option<bool>,
+    #[serde(deserialize_with = "given::py_int_truthy")]
+    timeout_s: Option<i64>,
+    /// stop_on, if it's given at all (null: none).
+    #[serde(deserialize_with = "given::present")]
+    stop_on: Option<Option<StopOnGiven>>,
+    #[serde(deserialize_with = "given::truthy")]
+    paused: bool,
 }
 
-/// clean's checks, on the JSON a head gave (BaudeInternal#618: typed with the request's set).
-fn clean_given(task: &Value, old: Option<&Value>) -> Result<(Value, Option<String>), String> {
-    if !task.is_object() {
-        return Err("a task is {name, runtime, script}".to_owned());
+/// A task's triggers as given (anything but a list: none).
+fn triggers_given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<TriggerGiven>, D::Error> {
+    Ok(match Option::<Listed<TriggerGiven>>::deserialize(d)? {
+        Some(Listed::List(items)) => items,
+        _ => Vec::new(),
+    })
+}
+
+/// A task's variables as given (null: none given; anything else not a list: an empty one).
+fn variables_given<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<taskvars::VariableGiven>>, D::Error> {
+    Ok(match Option::<Listed<taskvars::VariableGiven>>::deserialize(d)? {
+        None => None,
+        Some(Listed::List(items)) => Some(items),
+        Some(Listed::Not(_)) => Some(Vec::new()),
+    })
+}
+
+/// A task's bindings as given (null: none given; anything else not an object: an empty one).
+fn bindings_given<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BTreeMap<String, taskvars::GivenBinding>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Bindings {
+        Map(BTreeMap<String, taskvars::GivenBinding>),
+        Not(serde::de::IgnoredAny),
     }
-    let oldv = old.cloned().unwrap_or_else(|| json!({}));
-    let runtime = text(&task["runtime"])
-        .or(text(&oldv["runtime"]))
-        .unwrap_or("python")
-        .to_owned();
-    if !RUNTIMES.contains(&runtime.as_str()) {
-        return Err("a task's runtime is python, shell or bot".to_owned());
-    }
-    let script = match &task["script"] {
-        Value::Null => {
+    Ok(match Option::<Bindings>::deserialize(d)? {
+        None => None,
+        Some(Bindings::Map(m)) => Some(m),
+        Some(Bindings::Not(_)) => Some(BTreeMap::new()),
+    })
+}
+
+/// A list given, or something that isn't one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Listed<T> {
+    List(Vec<T>),
+    Not(serde::de::IgnoredAny),
+}
+
+/// A flag given (null too), by its truthiness; none if it isn't given at all.
+fn flag_given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(Some(Scalar::deserialize(d)?.truthy()))
+}
+
+/// (task as it's kept, its script if one was given) for a task as a head gives it (its set: any of its fields),
+/// checked and cleaned against the one it replaces.
+fn clean(task: GivenTask, old: Option<&KeptTask>) -> Result<(KeptTask, Option<String>), String> {
+    let runtime = match task.runtime.as_deref() {
+        Some(r) if RUNTIMES.contains(&r) => given::read_as(&Value::String(r.to_owned()))?,
+        Some(_) => return Err("a task's runtime is python, shell or bot".to_owned()),
+        None => old.map_or(wire::TaskRuntime::Python, |o| o.runtime),
+    };
+    let script = match &task.script {
+        None => {
             if old.is_none() {
                 return Err("a task needs a script".to_owned());
             }
             None
         }
-        Value::String(s) if !s.trim().is_empty() => {
+        Some(Scalar::Text(s)) if !s.trim().is_empty() => {
             if s.len() > SCRIPT_MAX {
                 return Err("its script is too long".to_owned());
             }
@@ -486,10 +567,9 @@ fn clean_given(task: &Value, old: Option<&Value>) -> Result<(Value, Option<Strin
         }
         _ => return Err("a task needs a script".to_owned()),
     };
-    let form = task["form"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let form = task
+        .form
+        .iter()
         .take(FIELDS_MAX)
         .map(clean_field)
         .collect::<Result<Vec<_>, _>>()?;
@@ -498,98 +578,124 @@ fn clean_given(task: &Value, old: Option<&Value>) -> Result<(Value, Option<Strin
         return Err("two form fields have one name".to_owned());
     }
     let names: Vec<&str> = names.into_iter().collect();
-    let olds: Vec<&Value> = oldv["triggers"].as_array().into_iter().flatten().collect();
-    let triggers = task["triggers"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let olds: &[KeptTrigger] = old.map_or(&[], |o| &o.triggers);
+    let mut triggers = task
+        .triggers
+        .iter()
         .take(TRIGGERS_MAX)
         .map(|t| {
-            let old = t
-                .is_object()
-                .then(|| olds.iter().find(|o| o["id"] == t["id"]).copied())
-                .flatten();
+            let id = match t {
+                TriggerGiven::Trigger(t) => t.id.as_deref(),
+                TriggerGiven::Not(_) => None,
+            };
+            let old = olds.iter().find(|o| Some(o.id.as_str()) == id);
             clean_trigger(t, old, &names)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let variables = if task["variables"].is_null() {
-        oldv["variables"].as_array().cloned().unwrap_or_default()
-    } else {
-        taskvars::clean_variables(&task["variables"])?
+    let variables = match &task.variables {
+        None => old.map(|o| o.variables.clone()).unwrap_or_default(),
+        Some(given) => taskvars::clean_variables(given)?,
     };
-    let bindings = taskvars::clean_bindings(
-        if task["bindings"].is_null() {
-            &oldv["bindings"]
-        } else {
-            &task["bindings"]
-        },
-        &variables,
-    );
-    let given_name = if truthy(&task["name"]) {
-        cut(&words(&py_str(&task["name"])), 80)
-    } else {
-        String::new()
+    let bindings = match &task.bindings {
+        Some(given) => taskvars::clean_bindings(given, &variables),
+        None => old
+            .map(|o| o.bindings.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(name, _)| variables.iter().any(|v| v.name == *name))
+            .collect(),
     };
+    let given_name = task
+        .name
+        .as_ref()
+        .filter(|n| n.truthy())
+        .map(|n| cut(&words(&n.py_str()), 80))
+        .unwrap_or_default();
     let name = if !given_name.is_empty() {
         given_name
     } else if let Some(script) = &script {
         cut(script.trim().lines().next().unwrap_or_default(), 40)
     } else {
-        text(&oldv["name"]).unwrap_or_default().to_owned()
+        old.map(|o| o.name.clone()).unwrap_or_default()
     };
-    let name = if name.is_empty() {
-        "Task".to_owned()
-    } else {
-        name
-    };
-    let tid = text(&oldv["id"])
-        .map(str::to_owned)
-        .unwrap_or_else(|| short_id(&task["id"]));
+    let name = if name.is_empty() { "Task".to_owned() } else { name };
+    let id = old
+        .map(|o| o.id.clone())
+        .filter(|i| !i.is_empty())
+        .unwrap_or_else(|| short_id(task.id.as_deref()));
     let version = match &script {
         Some(s) => version_of(s),
-        None => py_str(&oldv["version"]),
+        None => old.map(|o| o.version.clone()).unwrap_or_default(),
     };
-    let notify_failure = if let Some(v) = task.get("notify_failure") {
-        truthy(v)
-    } else if let Some(v) = task.get("fallback") {
-        truthy(v)
-    } else {
-        oldv.get("notify_failure").is_none_or(truthy)
+    let notify_failure = task
+        .notify_failure
+        .or(task.fallback)
+        .unwrap_or_else(|| old.is_none_or(|o| o.notify_failure));
+    let notify_exit = task.notify_exit.unwrap_or_else(|| old.is_some_and(|o| o.notify_exit));
+    let timeout = task
+        .timeout_s
+        .or(old.and_then(|o| o.timeout_s).filter(|t| *t != 0))
+        .unwrap_or(TIMEOUT_S);
+    let stop_on = match &task.stop_on {
+        Some(v) => clean_stop_on(v.as_ref())?,
+        None => old.map(|o| o.stop_on.clone()).unwrap_or_default(),
     };
-    let notify_exit = task
-        .get("notify_exit")
-        .or(oldv.get("notify_exit"))
-        .is_some_and(truthy);
-    let timeout = if truthy(&task["timeout_s"]) {
-        py_int(&task["timeout_s"])?
-    } else if truthy(&oldv["timeout_s"]) {
-        py_int(&oldv["timeout_s"])?
-    } else {
-        TIMEOUT_S
-    };
-    let mut out = json!({"id": tid, "name": name, "runtime": runtime, "version": version, "form": form,
-        "triggers": triggers, "variables": variables, "bindings": bindings, "notify_failure": notify_failure,
-        "notify_exit": notify_exit, "timeout_s": timeout.clamp(10, TIMEOUT_MAX), "paused": truthy(&task["paused"])});
-    let stop_on = if let Some(v) = task.get("stop_on") {
-        json!(clean_stop_on(v)?)
-    } else {
-        oldv["stop_on"].clone()
-    };
-    if truthy(&stop_on) {
-        out["stop_on"] = stop_on;
-    }
-    if oldv["paused"] == true && out["paused"] == false {
+    if old.is_some_and(|o| o.paused) && !task.paused {
         let at = now();
-        for t in out["triggers"].as_array_mut().unwrap() {
-            if t["kind"] == "schedule" {
-                t["next"] = json!(next_run_given(t, at));
+        for t in &mut triggers {
+            if t.kind == wire::TaskTriggerKind::Schedule {
+                t.next = Some(next_run(t, at));
             }
         }
     }
-    Ok((out, script))
+    Ok((
+        KeptTask {
+            id,
+            name,
+            runtime,
+            version,
+            form,
+            triggers,
+            variables,
+            bindings,
+            notify_failure,
+            notify_exit,
+            timeout_s: Some(timeout.clamp(10, TIMEOUT_MAX)),
+            stop_on,
+            paused: task.paused,
+        },
+        script,
+    ))
 }
 
-/// value (text, or a form's values) with each of secrets in it masked, the longest first.
+/// A line of a run's log: what it says, of what kind (its time put on as it's written).
+fn log_line(kind: LogKind, text: &str) -> wire::TaskLogLine {
+    wire::TaskLogLine { kind, text: text.to_owned(), ..Default::default() }
+}
+
+/// A form's values as a log line keeps them (the wire's: each any JSON, in the schema).
+fn values_of(v: Option<&forms::Values>) -> Option<Option<BTreeMap<String, Value>>> {
+    v.map(|v| Some(forms::wire_values(v)))
+}
+
+/// A form's values said as JSON.
+fn values_said(v: Option<&forms::Values>) -> String {
+    v.map_or_else(|| "null".to_owned(), |v| serde_json::to_string(v).unwrap_or_default())
+}
+
+/// A form with each of secrets masked in what it shows: its labels, defaults and choices.
+fn mask_form(form: &[wire::TaskField], secrets: &[String]) -> Vec<wire::TaskField> {
+    form.iter()
+        .map(|f| wire::TaskField {
+            label: f.label.clone().map(|l| l.map(|l| mask_text(&l, secrets))),
+            default: f.default.as_ref().map(|d| masked(d, secrets)),
+            choices: f.choices.clone().map(|c| c.map(|c| c.iter().map(|c| mask_text(c, secrets)).collect())),
+            ..f.clone()
+        })
+        .collect()
+}
+
+/// A field's default (the schema's any JSON) with each of secrets in what it says masked, the longest first.
 fn masked(value: &Value, secrets: &[String]) -> Value {
     if secrets.is_empty() {
         return value.clone();
@@ -617,52 +723,71 @@ fn mask_text(text: &str, secrets: &[String]) -> String {
 /// A script run once (run_task's script) as a task that isn't kept.
 fn inline(r: &wire::RunTask, script: &str, waited: bool) -> Result<(KeptTask, Option<String>), String> {
     let name = r.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| copy("tasks.inline_name"));
-    let asked = json!({"runtime": r.runtime, "script": script, "timeout_s": r.timeout_s,
-                       "stop_on": r.stop_on, "name": name});
-    let (mut task, script) = clean(&asked, None)?;
+    let asked = GivenTask {
+        runtime: r.runtime.map(|r| crate::state::tag(&r)),
+        script: Some(Scalar::Text(script.to_owned())),
+        timeout_s: r.timeout_s.as_ref().and_then(baude_wire::Integer::as_i64).filter(|t| *t != 0),
+        stop_on: r.stop_on.as_ref().map(|s| {
+            Some(match s {
+                wire::RunTaskStopOn::String(s) => StopOnGiven::One(s.clone()),
+                wire::RunTaskStopOn::Array(a) => StopOnGiven::Many(a.iter().cloned().map(Scalar::Text).collect()),
+            })
+        }),
+        name: Some(Scalar::Text(name)),
+        ..Default::default()
+    };
+    let (mut task, script) = clean(asked, None)?;
     task.id = INLINE.into();
     task.notify_failure = false;
     task.notify_exit = !waited;
     Ok((task, script))
 }
 
+/// What a trigger's event says (a push's, a schedule's), each of its fields a text: a run's payload.
+pub(crate) type Event = BTreeMap<String, String>;
+
+/// A run's inputs as a head gives them: the schema's object of any JSON (coerce reads each as its field takes it).
+type Given = BTreeMap<String, Value>;
+
 /// An inline run's inputs: each named as a form field is, a text, number or true or false as given, else JSON.
-fn loose(given: &Value) -> Value {
-    let mut out = Map::new();
-    for (k, v) in given.as_object().into_iter().flatten().take(FIELDS_MAX) {
+fn loose(given: &Given) -> forms::Values {
+    let mut out = forms::Values::new();
+    for (k, v) in given.iter().take(FIELDS_MAX) {
         if is_field_name(k) {
             out.insert(
                 k.clone(),
-                if v.is_string() || v.is_number() || v.is_boolean() {
-                    v.clone()
-                } else {
-                    json!(cut(&dumps(v), 20000))
+                match v {
+                    Value::String(s) => forms::FieldValue::Text(s.clone()),
+                    Value::Number(n) => forms::FieldValue::Number(n.clone()),
+                    Value::Bool(b) => forms::FieldValue::Flag(*b),
+                    other => forms::FieldValue::Text(cut(&other.to_string(), 20000)),
                 },
             );
         }
     }
-    Value::Object(out)
+    out
 }
 
 /// (inputs, what's missing) for a run of task.
 fn fill(
     task: &KeptTask,
-    payload: &Value,
+    payload: &Event,
     fills: Option<&BTreeMap<String, String>>,
-    given: &Value,
-) -> Result<(Value, Vec<String>), String> {
-    let mut out = Map::new();
+    given: &Given,
+) -> Result<(forms::Values, Vec<String>), String> {
+    let mut out = forms::Values::new();
+    let text = |v: &String| Value::String(v.clone());
     let mut missing = Vec::new();
     for f in &task.form {
         let name = f.name.as_str();
         if let Some(v) = given.get(name) {
             out.insert(name.to_owned(), coerce(f, v)?);
         } else if let Some(v) = fills.and_then(|f| f.get(name)).and_then(|k| payload.get(k)) {
-            out.insert(name.to_owned(), coerce(f, v)?);
+            out.insert(name.to_owned(), coerce(f, &text(v))?);
         } else if let Some(v) = payload.get(name) {
-            out.insert(name.to_owned(), coerce(f, v)?);
-        } else if let Some(d) = &f.default {
-            out.insert(name.to_owned(), d.clone());
+            out.insert(name.to_owned(), coerce(f, &text(v))?);
+        } else if let Some(d) = f.default.as_ref().filter(|d| !d.is_null()) {
+            out.insert(name.to_owned(), coerce(f, d)?);
         } else if f.required == Some(Some(true)) {
             let label = f
                 .label
@@ -675,18 +800,18 @@ fn fill(
             out.insert(
                 name.to_owned(),
                 if f.r#type == wire::TaskFieldType::Bool {
-                    json!(false)
+                    forms::FieldValue::Flag(false)
                 } else {
-                    json!("")
+                    forms::FieldValue::Text(String::new())
                 },
             );
         }
     }
-    Ok((Value::Object(out), missing))
+    Ok((out, missing))
 }
 
 /// answered for a Bot with no answer_task tool: the JSON object in what it said.
-fn in_reply(text: &str, form: &[wire::TaskField]) -> (Option<Value>, Option<String>) {
+fn in_reply(text: &str, form: &[wire::TaskField]) -> (Option<forms::Values>, Option<String>) {
     let (start, end) = (text.find('{'), text.rfind('}'));
     let got = match (start, end) {
         (Some(s), Some(e)) if s < e => serde_json::from_str::<Value>(&text[s..=e]).ok(),
@@ -694,7 +819,7 @@ fn in_reply(text: &str, form: &[wire::TaskField]) -> (Option<Value>, Option<Stri
     };
     match got {
         Some(got) if got.is_object() => match answered(&got, form) {
-            Ok(values) => (Some(Value::Object(values.into_iter().collect())), None),
+            Ok(values) => (Some(values), None),
             Err(wrong) => (None, Some(wrong)),
         },
         _ => (None, Some("the answer has no JSON object".to_owned())),
@@ -713,44 +838,67 @@ fn form_said(form: &[wire::TaskField], tool: bool) -> String {
     format!("{}\n{fields}", copy("tasks.answer_with"))
 }
 
+/// A routine as an older host kept it (a Bot's prompt on a schedule), each field read as it was written.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Routine {
+    #[serde(deserialize_with = "given::string")]
+    id: Option<String>,
+    #[serde(deserialize_with = "given::truthy_as")]
+    name: Option<String>,
+    #[serde(deserialize_with = "given::truthy_as")]
+    every: Option<i64>,
+    #[serde(deserialize_with = "given::truthy_as")]
+    at: Option<String>,
+    #[serde(deserialize_with = "given::truthy_as")]
+    days: Option<Vec<i64>>,
+    #[serde(deserialize_with = "given::given")]
+    next: Option<f64>,
+    #[serde(deserialize_with = "given::said_opt")]
+    prompt: Option<String>,
+    #[serde(deserialize_with = "given::truthy")]
+    paused: bool,
+}
+
 /// (a task, its script) for a routine as it was kept (a Bot's prompt on a schedule).
-fn from_routine(r: &Value) -> (Value, String) {
-    let tid = match id(&r["id"]) {
-        Some(tid) => tid.to_owned(),
+fn from_routine(routine: &Routine) -> (KeptTask, String) {
+    let routine = routine.clone();
+    let id = match routine.id.as_deref().filter(|i| crate::state::is_id(i)) {
+        Some(id) => id.to_owned(),
         None => {
-            let sorted = crate::text::sort_keys(r);
-            hex::encode(digest::digest(&digest::SHA256, dumps(&sorted).as_bytes()).as_ref())[..12]
-                .to_owned()
+            let said = serde_json::to_string(&routine).unwrap_or_default();
+            hex::encode(digest::digest(&digest::SHA256, said.as_bytes()).as_ref())[..12].to_owned()
         }
     };
-    let mut trigger =
-        json!({"id": format!("{}-s", cut(&tid, 10)), "kind": "schedule", "next": r["next"]});
-    if truthy(&r["every"]) {
-        trigger["every"] = r["every"].clone();
-    } else {
-        trigger["at"] = if truthy(&r["at"]) {
-            r["at"].clone()
-        } else {
-            json!("09:00")
-        };
-        trigger["days"] = if truthy(&r["days"]) {
-            r["days"].clone()
-        } else {
-            json!([0, 1, 2, 3, 4, 5, 6])
-        };
-    }
-    if trigger["next"].is_null() {
-        trigger["next"] = json!(next_run_given(&trigger, now()));
-    }
-    let prompt = if r["prompt"].is_null() {
-        String::new()
-    } else {
-        py_str(&r["prompt"])
+    let mut trigger = KeptTrigger {
+        id: format!("{}-s", cut(&id, 10)),
+        kind: wire::TaskTriggerKind::Schedule,
+        next: routine.next,
+        ..Default::default()
     };
+    if routine.every.is_some() {
+        trigger.every = routine.every;
+    } else {
+        trigger.at = Some(routine.at.unwrap_or_else(|| "09:00".into()));
+        trigger.days = Some(routine.days.unwrap_or_else(|| (0..7).collect()));
+    }
+    if trigger.next.is_none() {
+        trigger.next = Some(next_run(&trigger, now()));
+    }
+    let prompt = routine.prompt.clone().unwrap_or_default();
     (
-        json!({"id": tid, "name": if truthy(&r["name"]) { r["name"].clone() } else { json!("Task") },
-            "runtime": "bot", "version": version_of(&prompt), "form": [], "triggers": [trigger],
-            "notify_failure": false, "notify_exit": false, "timeout_s": TIMEOUT_S, "paused": truthy(&r["paused"])}),
+        KeptTask {
+            id,
+            name: routine.name.unwrap_or_else(|| "Task".into()),
+            runtime: wire::TaskRuntime::Bot,
+            version: version_of(&prompt),
+            triggers: vec![trigger],
+            notify_failure: false,
+            notify_exit: false,
+            timeout_s: Some(TIMEOUT_S),
+            paused: routine.paused,
+            ..Default::default()
+        },
         prompt,
     )
 }
@@ -782,7 +930,7 @@ fn git(repo: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// (a git push trigger's) (the branch's head now, its payload if it's moved since it was seen).
-fn pushed(t: &KeptTrigger) -> Result<(String, Option<Value>), String> {
+fn pushed(t: &KeptTrigger) -> Result<(String, Option<Event>), String> {
     let repo = t.repo.as_deref().unwrap_or_default();
     let branch = t.branch.as_deref().unwrap_or_default();
     let head = git(
@@ -800,8 +948,18 @@ fn pushed(t: &KeptTrigger) -> Result<(String, Option<Value>), String> {
     let said = git(repo, &["log", "-1", "--format=%an%x00%s", &head])?;
     let (author, message) = said.split_once('\0').unwrap_or((&said, ""));
     // (a push's event, as its run's payload has it)
-    let payload = json!({"repo": repo, "branch": branch, "before": seen, "after": head, "commit": head,
-        "author": author, "message": message});
+    let payload: Event = [
+        ("repo", repo),
+        ("branch", branch),
+        ("before", seen),
+        ("after", head.as_str()),
+        ("commit", head.as_str()),
+        ("author", author),
+        ("message", message),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
     Ok((head, Some(payload)))
 }
 
@@ -933,20 +1091,12 @@ fn picture_name_ok(name: &str) -> bool {
 }
 
 /// A picture given ({name, mime?, data}), checked: (its listing, its bytes), or why it can't be shown.
-fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
-    let name = p["name"].as_str().filter(|n| picture_name_ok(n));
-    let Some(name) = name else {
-        return Err(say_with(
-            "inbox.bad_name",
-            &[("name", (py_str(&p["name"])).into())],
-        ));
+fn picture(p: &wire::InboxPictureData) -> Result<(wire::InboxPicture, Vec<u8>), String> {
+    let Some(name) = Some(p.name.as_str()).filter(|n| picture_name_ok(n)) else {
+        return Err(say_with("inbox.bad_name", &[("name", p.name.as_str().into())]));
     };
     let bad = || say_with("inbox.bad_picture", &[("name", name.into())]);
-    let given = match &p["data"] {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        _ => return Err(bad()),
-    };
+    let given = &p.data;
     let data = STANDARD.decode(given.as_bytes()).map_err(|_| bad())?;
     let mime = imagehead::mime_of(&data).ok_or_else(bad)?;
     let limit = if mime == "video/mp4" {
@@ -962,8 +1112,13 @@ fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
     }
     let size = imagehead::size_of(&data, mime);
     Ok((
-        json!({"name": name, "mime": mime, "size": data.len(), "width": size.map(|s| s.0),
-            "height": size.map(|s| s.1)}),
+        wire::InboxPicture {
+            name: name.to_owned(),
+            mime: mime.to_owned(),
+            size: (data.len() as i64).into(),
+            width: Some(size.map(|s| (s.0 as i64).into())),
+            height: Some(size.map(|s| (s.1 as i64).into())),
+        },
         data,
     ))
 }
@@ -1048,12 +1203,12 @@ pub(crate) struct KeptRun {
     #[serde(default)]
     pub trigger: Option<String>,
     pub kind: wire::TaskRunKind,
-    /// Its trigger's event (a push's, a schedule's: any JSON its trigger had).
-    #[serde(default)]
-    pub payload: Option<Map<String, Value>>,
-    /// Its form as filled (each field's value the JSON its type has).
-    #[serde(default)]
-    pub inputs: Option<Map<String, Value>>,
+    /// Its trigger's event (a push's, a schedule's).
+    #[serde(default, deserialize_with = "given::lenient")]
+    pub payload: Option<Event>,
+    /// Its form as filled.
+    #[serde(default, deserialize_with = "given::lenient")]
+    pub inputs: Option<forms::Values>,
     pub status: wire::TaskRunStatus,
     pub started: f64,
     #[serde(default)]
@@ -1102,10 +1257,17 @@ pub(crate) struct Store {
 
 impl Store {
     fn open(folder: PathBuf) -> Self {
+        /// A task as tasks.json has it: one, or one this version can't read (left out, not the rest with it).
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Read {
+            Task(Box<KeptTask>),
+            Not(serde::de::IgnoredAny),
+        }
         #[derive(Deserialize)]
         struct Kept {
             #[serde(default)]
-            tasks: Vec<Value>,
+            tasks: Vec<Read>,
         }
         let kept: Kept = fs::read(folder.join("tasks.json"))
             .ok()
@@ -1115,7 +1277,10 @@ impl Store {
         let tasks: Vec<KeptTask> = kept
             .tasks
             .into_iter()
-            .filter_map(|t| serde_json::from_value::<KeptTask>(t).ok())
+            .filter_map(|t| match t {
+                Read::Task(t) => Some(*t),
+                Read::Not(_) => None,
+            })
             .filter(|t| !t.id.is_empty())
             .collect();
         let mut runs = BTreeMap::new();
@@ -1193,14 +1358,20 @@ impl Store {
             return run;
         };
         let text = |t: String| mask_text(&t, secrets);
-        let map = |m: Map<String, Value>| match masked(&Value::Object(m), secrets) {
-            Value::Object(m) => m,
-            _ => Map::new(),
-        };
         run.name = run.name.map(text);
         run.error = run.error.map(text);
-        run.inputs = run.inputs.map(map);
-        run.payload = run.payload.map(map);
+        run.inputs = run.inputs.map(|v| {
+            v.into_iter()
+                .map(|(k, v)| {
+                    let v = match v {
+                        forms::FieldValue::Text(t) => forms::FieldValue::Text(text(t)),
+                        other => other,
+                    };
+                    (k, v)
+                })
+                .collect()
+        });
+        run.payload = run.payload.map(|e| e.into_iter().map(|(k, v)| (k, text(v))).collect());
         if let Some(on) = run.stopped_on.as_mut() {
             on.pattern = mask_text(&on.pattern, secrets);
             on.line = mask_text(&on.line, secrets);
@@ -1241,7 +1412,8 @@ impl Store {
         self.folder.join("runs").join(format!("{rid}.pictures"))
     }
 
-    fn keep_pictures(&self, rid: &str, given: &Value) -> Result<Vec<Value>, String> {
+    /// A script's pictures (a list of them, any JSON) kept with its run: their listings, or why they can't be.
+    fn keep_pictures(&self, rid: &str, given: &[wire::InboxPictureData]) -> Result<Vec<wire::InboxPicture>, String> {
         let folder = self.pictures_dir(rid);
         let mut have: BTreeSet<String> = fs::read_dir(&folder)
             .into_iter()
@@ -1249,21 +1421,14 @@ impl Store {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        let Some(given) = given
-            .as_array()
-            .filter(|g| have.len() + g.len() <= PICTURES_KEPT)
-        else {
+        let Some(given) = Some(given).filter(|g| have.len() + g.len() <= PICTURES_KEPT) else {
             return Err(say_with("tasks.pictures_max", &[("n", PICTURES_KEPT.into())]));
         };
         let mut out = Vec::new();
         for p in given {
             let (mut listed, data) = picture(p)?;
-            let original = listed["name"].as_str().unwrap().to_owned();
-            if !listed["mime"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("image/")
-            {
+            let original = listed.name.clone();
+            if !listed.mime.starts_with("image/") {
                 return Err(say_with("inbox.bad_picture", &[("name", original.into())]));
             }
             let (mut name, mut n) = (original.clone(), 1);
@@ -1276,33 +1441,34 @@ impl Store {
                 .map_err(|e| os_text(&e, Some(&folder)))?;
             crate::state::write_strict(&folder.join(&name), &data, None)
                 .map_err(|e| os_text(&e, None))?;
-            listed["name"] = json!(name);
+            listed.name = name;
             out.push(listed);
         }
         Ok(out)
     }
 
-    fn pictures(&self, rid: &str) -> Vec<Value> {
-        let listed: Vec<Value> = self
+    fn pictures(&self, rid: &str) -> Vec<wire::InboxPictureData> {
+        let listed: Vec<wire::InboxPicture> = self
             .read_log(rid, LOG_SHOWN)
-            .iter()
-            .flat_map(|x| x["pictures"].as_array().cloned().unwrap_or_default())
+            .into_iter()
+            .flat_map(|x| x.pictures.unwrap_or_default())
             .collect();
         let listed = &listed[listed.len().saturating_sub(PICTURES_GIVEN)..];
         let mut out = Vec::new();
         let mut room = GIVEN_BYTES;
         for p in listed.iter().rev() {
-            if p["size"].as_u64().unwrap_or(0) > room {
+            if p.size.as_i64().unwrap_or(0).max(0) as u64 > room {
                 break;
             }
-            let Ok(data) = fs::read(
-                self.pictures_dir(rid)
-                    .join(p["name"].as_str().unwrap_or_default()),
-            ) else {
+            let Ok(data) = fs::read(self.pictures_dir(rid).join(&p.name)) else {
                 continue;
             };
             room = room.saturating_sub(data.len() as u64);
-            out.push(json!({"name": p["name"], "mime": p["mime"], "data": STANDARD.encode(&data)}));
+            out.push(wire::InboxPictureData {
+                name: p.name.clone(),
+                mime: Some(Some(p.mime.clone())),
+                data: STANDARD.encode(&data),
+            });
         }
         out.reverse();
         out
@@ -1341,11 +1507,8 @@ impl Store {
         }
     }
 
-    fn keep_secret(&mut self, rid: &str, value: &Value) -> Result<bool, String> {
-        let Some(value) = value
-            .as_str()
-            .filter(|v| v.trim().chars().count() >= SECRET_MIN)
-        else {
+    fn keep_secret(&mut self, rid: &str, value: &str) -> Result<bool, String> {
+        let Some(value) = Some(value).filter(|v| v.trim().chars().count() >= SECRET_MIN) else {
             return Ok(false);
         };
         let mut parts = vec![value.to_owned()];
@@ -1375,59 +1538,39 @@ impl Store {
     }
 
     fn mask_form(&self, rid: &str, form: &[wire::TaskField]) -> Vec<wire::TaskField> {
-        if self.secrets.get(rid).is_none_or(Vec::is_empty) {
-            return form.to_vec();
-        }
-        form.iter()
-            .map(|f| {
-                let mut f = f.clone();
-                if let Some(Some(l)) = &f.label {
-                    f.label = Some(Some(self.mask_str(rid, l)));
-                }
-                if let Some(d) = &f.default {
-                    f.default = Some(self.mask(rid, d));
-                }
-                if let Some(Some(cs)) = &f.choices {
-                    f.choices = Some(Some(cs.iter().map(|c| self.mask_str(rid, c)).collect()));
-                }
-                f
-            })
-            .collect()
-    }
-
-    pub fn mask(&self, rid: &str, value: &Value) -> Value {
-        masked(value, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
+        mask_form(form, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
     }
 
     fn mask_str(&self, rid: &str, text: &str) -> String {
         mask_text(text, self.secrets.get(rid).map_or(&[][..], Vec::as_slice))
     }
 
-    fn log(&self, rid: &str, kind: &str, text: &str, more: &[(&str, Value)]) {
+    /// A line in the run rid's log, written as it's said now: its text (and its values) masked.
+    fn log(&self, rid: &str, line: wire::TaskLogLine) {
         let path = self.folder.join("runs").join(format!("{rid}.log"));
         if fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
             return;
         }
-        let mut line = json!({"at": round3(now()), "kind": kind, "text": cut(&self.mask_str(rid, text), 20000)});
-        for (k, v) in more {
-            if !v.is_null() {
-                line[*k] = if *k == "values" {
-                    self.mask(rid, v)
-                } else {
-                    v.clone()
-                };
-            }
-        }
+        let secrets = self.secrets.get(rid).map_or(&[][..], Vec::as_slice);
+        let line = wire::TaskLogLine {
+            at: number(round3(now())),
+            text: cut(&self.mask_str(rid, &line.text), 20000),
+            values: line.values.map(|v| {
+                v.map(|v| v.into_iter().map(|(k, v)| (k, masked(&v, secrets))).collect())
+            }),
+            ..line
+        };
         let _ = crate::platform::mkdir_mode(path.parent().unwrap(), true, 0o700);
         let mut opts = fs::OpenOptions::new();
         opts.append(true).create(true);
         crate::platform::open_mode(&mut opts, 0o666);
         if let Ok(mut f) = opts.open(&path) {
-            let _ = f.write_all(format!("{}\n", crate::text::json_str(&line)).as_bytes());
+            let _ = f.write_all(format!("{}\n", serde_json::to_string(&line).unwrap_or_default()).as_bytes());
         }
     }
 
-    fn read_log(&self, rid: &str, limit: usize) -> Vec<Value> {
+    /// The run rid's log's last limit lines (those that are its lines).
+    fn read_log(&self, rid: &str, limit: usize) -> Vec<wire::TaskLogLine> {
         let Ok(text) = fs::read_to_string(self.folder.join("runs").join(format!("{rid}.log")))
         else {
             return Vec::new();
@@ -1459,7 +1602,8 @@ struct Held {
     started: f64,
     token: String,
     stop: Option<String>,
-    by: Value,
+    /// Who ran it (a mesh member), if one did.
+    by: Option<crate::meta::StartedBy>,
     waited: bool,
     stop_on: Vec<String>,
     stopped_on: Option<wire::TaskRunStoppedOn>,
@@ -1480,7 +1624,7 @@ struct Wait {
     tool: bool,
     form: Vec<wire::TaskField>,
     answered: bool,
-    values: Value,
+    values: Option<forms::Values>,
     refused: Option<String>,
     queued: bool,
 }
@@ -1615,11 +1759,8 @@ fn store<'a>(tasks: &'a mut Tasks, dir: &Path, s: &mut Session) -> &'a mut Store
     let st = tasks.stores.get_mut(&sid).unwrap();
     if !s.meta.routines.is_empty() {
         let routines = std::mem::take(&mut s.meta.routines);
-        for r in routines.iter().filter(|r| r.is_object()) {
+        for r in &routines {
             let (task, prompt) = from_routine(r);
-            let Ok(task) = serde_json::from_value::<KeptTask>(task) else {
-                continue;
-            };
             if st.find(&task.id).is_none() && st.tasks.len() < TASKS_MAX {
                 let _ = st.put_script(&task, &prompt);
                 st.tasks.push(task);
@@ -1681,7 +1822,7 @@ fn listing(tasks: &Tasks, st: &Store, sid: &str, saved: Option<String>) -> wire:
         session: sid.to_owned(),
         tasks: Some(st.tasks.iter().map(|t| shown(tasks, st, t, false)).collect()),
         inline: Some(st.latest(Some(INLINE), INLINE_LISTED).iter().map(KeptRun::shown).collect()),
-        clock: Some(from_json(clock())),
+        clock: Some(clock()),
         saved: saved.map(Some),
         ..Default::default()
     }
@@ -1712,16 +1853,16 @@ pub(crate) fn reads(request: &Request) -> bool {
 }
 
 /// A Bot's tasks' request on its chat s (removed from the server's sessions as it's answered).
-pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, msg: &Value, s: &mut Session) -> Value {
+pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, s: &mut Session) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
     let result = match request {
-        Request::TaskBind(b) => bind(server, s, b, req),
-        Request::TaskChoices(c) => choices(server, conn, s, c, req),
-        Request::AnswerTask(_) => {
+        Request::TaskBind(b) => bind(server, s, b, req.clone()),
+        Request::TaskChoices(c) => choices(server, conn, s, c, req.clone()),
+        Request::AnswerTask(a) => {
             if s.meta.bot.is_none() {
                 Err(copy("host_errors.tasks_bot_only"))
             } else {
-                answer(server, s, msg, req)
+                answer(server, s, a, req.clone())
             }
         }
         _ => {
@@ -1729,30 +1870,36 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, msg:
                 .connections
                 .get(&conn)
                 .and_then(|c| c.origin.as_ref())
-                .map(|o| json!({"id": o.member, "verified": o.verified}));
-            task_op(server, s, request, by.unwrap_or(Value::Null), req)
+                .map(|o| crate::meta::StartedBy { id: o.member.clone(), verified: o.verified });
+            task_op(server, s, request, by, req.clone())
         }
     };
-    result.unwrap_or_else(|e| error(msg, e))
+    result.unwrap_or_else(|e| crate::server::failed(req, e).into())
 }
 
 /// A task as task and task_bind answer it: with its latest runs.
-fn task_reply(server: &Server, sid: &str, task: &KeptTask, script: bool, req: Req) -> Value {
+fn task_reply(server: &Server, sid: &str, task: &KeptTask, script: bool, req: Req) -> baude_wire::Outgoing {
     let st = &server.tasks.stores[sid];
-    encode(wire::TaskReply {
+    baude_wire::Outgoing::from(wire::TaskReply {
         req,
         session: sid.to_owned(),
         task: Some(shown(&server.tasks, st, task, script)),
         runs: Some(st.latest(Some(&task.id), RUNS_SHOWN).iter().map(KeptRun::shown).collect()),
-        clock: Some(from_json(clock())),
+        clock: Some(clock()),
         ..Default::default()
     })
 }
 
-type Req = Option<Option<baude_wire::Integer>>;
+use crate::server::Req;
 
 /// tasks, task, run_task, task_run, task_stop for the Bot s.
-fn task_op(server: &mut Server, s: &mut Session, request: &Request, by: Value, req: Req) -> Result<Value, String> {
+fn task_op(
+    server: &mut Server,
+    s: &mut Session,
+    request: &Request,
+    by: Option<crate::meta::StartedBy>,
+    req: Req,
+) -> Result<baude_wire::Outgoing, String> {
     if s.meta.bot.is_none() {
         return Err(copy("host_errors.tasks_bot_only"));
     }
@@ -1778,13 +1925,13 @@ fn task_op(server: &mut Server, s: &mut Session, request: &Request, by: Value, r
                 st.forget(gone);
             } else if let Some(given) = &t.set {
                 // (a task as a head gives it: any of its fields, checked and cleaned by clean)
-                let given = Value::Object(given.clone().into_iter().collect());
+                let given: GivenTask = given::read_as(&Value::Object(given.clone().into_iter().collect()))?;
                 let st = server.tasks.stores.get_mut(&sid).unwrap();
-                let old = given["id"].as_str().and_then(|id| st.find(id)).map(|i| st.tasks[i].clone());
+                let old = given.id.as_deref().and_then(|id| st.find(id)).map(|i| st.tasks[i].clone());
                 if old.is_none() && st.tasks.len() >= TASKS_MAX {
                     return Err(copy("host_errors.task_limit"));
                 }
-                let (task, script) = clean(&given, old.as_ref())?;
+                let (task, script) = clean(given, old.as_ref())?;
                 if let Some(script) = &script {
                     st.put_script(&task, script).map_err(|e| os_text(&e, None))?;
                 }
@@ -1799,7 +1946,7 @@ fn task_op(server: &mut Server, s: &mut Session, request: &Request, by: Value, r
                 changed(server);
             }
             let st = &server.tasks.stores[&sid];
-            Ok(encode(wire::TasksReply { req, ..listing(&server.tasks, st, &sid, saved) }))
+            Ok(baude_wire::Outgoing::from(wire::TasksReply { req, ..listing(&server.tasks, st, &sid, saved) }))
         }
         Request::TaskGet(g) => {
             let st = &server.tasks.stores[&sid];
@@ -1818,16 +1965,16 @@ fn task_op(server: &mut Server, s: &mut Session, request: &Request, by: Value, r
                 let (task, script) = inline(r, script, waited)?;
                 (task, script, Vec::new())
             } else {
-                let stop_on = clean_stop_on(&json!(r.stop_on))?;
+                let stop_on = clean_run_stop_on(r.stop_on.as_ref())?;
                 let st = &server.tasks.stores[&sid];
                 let Some(i) = r.id.as_deref().and_then(|id| st.find(id)).filter(|_| !s.meta.archived) else {
                     return Err(copy("host_errors.no_task"));
                 };
                 (st.tasks[i].clone(), None, stop_on)
             };
-            let inputs = Value::Object(r.inputs.clone().unwrap_or_default().into_iter().collect());
-            let run = begin(server, s, &task, None, wire::TaskRunKind::Manual, Value::Null, &inputs, by, waited, script, stop_on)?;
-            Ok(encode(wire::TaskStarted { req, session: sid, run: run.shown(), ..Default::default() }))
+            let inputs: Given = r.inputs.clone().unwrap_or_default();
+            let run = begin(server, s, &task, None, wire::TaskRunKind::Manual, Event::new(), &inputs, by, waited, script, stop_on)?;
+            Ok(baude_wire::Outgoing::from(wire::TaskStarted { req, session: sid, run: run.shown(), ..Default::default() }))
         }
         Request::TaskRunGet(_) | Request::TaskStop(_) => {
             let (rid, pictures) = match request {
@@ -1842,14 +1989,14 @@ fn task_op(server: &mut Server, s: &mut Session, request: &Request, by: Value, r
                 stop(server, &rid, &copy("task_notes.stopped"));
             }
             let st = &server.tasks.stores[&sid];
-            Ok(encode(wire::TaskRunReply {
+            Ok(baude_wire::Outgoing::from(wire::TaskRunReply {
                 req,
                 session: sid.clone(),
                 run: st.runs[&rid].shown(),
                 // (each line as its run wrote it: its log's lines are the wire's TaskLogLine)
-                log: Some(st.read_log(&rid, LOG_SHOWN).into_iter().map(from_json).collect()),
+                log: Some(st.read_log(&rid, LOG_SHOWN)),
                 bot: Some(s.meta.bot_name().map(str::to_owned)),
-                pictures: pictures.then(|| st.pictures(&rid).into_iter().map(from_json).collect()),
+                pictures: pictures.then(|| st.pictures(&rid)),
                 ..Default::default()
             }))
         }
@@ -1858,7 +2005,7 @@ fn task_op(server: &mut Server, s: &mut Session, request: &Request, by: Value, r
 }
 
 /// task_bind for the Bot s: one of a task's variables bound (or not), and looked at at once for its warning.
-fn bind(server: &mut Server, s: &mut Session, b: &wire::TaskBind, req: Req) -> Result<Value, String> {
+fn bind(server: &mut Server, s: &mut Session, b: &wire::TaskBind, req: Req) -> Result<baude_wire::Outgoing, String> {
     if s.meta.bot.is_none() {
         return Err(copy("host_errors.tasks_bot_only"));
     }
@@ -1872,14 +2019,12 @@ fn bind(server: &mut Server, s: &mut Session, b: &wire::TaskBind, req: Req) -> R
     if !task.variables.iter().any(|v| v.name == b.name) {
         return Err(copy("tasks.no_variable"));
     }
-    match b.binding.clone().flatten().and_then(|given| taskvars::clean_binding(&json!(given))) {
+    match b.binding.clone().flatten().and_then(|given| taskvars::clean_binding(&given)) {
         None => {
             task.bindings.remove(&b.name);
         }
         Some(clean) => {
-            if let Ok(clean) = serde_json::from_value(clean) {
-                task.bindings.insert(b.name.clone(), clean);
-            }
+            task.bindings.insert(b.name.clone(), clean);
         }
     }
     let task = task.clone();
@@ -1893,8 +2038,8 @@ fn bind(server: &mut Server, s: &mut Session, b: &wire::TaskBind, req: Req) -> R
 }
 
 /// task_choices for the Bot s: what a variable of its type could be bound to here.
-fn choices(server: &mut Server, conn: u64, s: &Session, c: &wire::TaskChoices, req: Req) -> Result<Value, String> {
-    let kind = serde_json::to_value(c.r#type).ok().and_then(|k| k.as_str().map(str::to_owned)).unwrap_or_default();
+fn choices(server: &mut Server, conn: u64, s: &Session, c: &wire::TaskChoices, req: Req) -> Result<baude_wire::Outgoing, String> {
+    let kind = crate::state::tag(&c.r#type);
     if s.meta.bot.is_none() {
         return Err(copy("host_errors.tasks_bot_only"));
     }
@@ -1907,11 +2052,11 @@ fn choices(server: &mut Server, conn: u64, s: &Session, c: &wire::TaskChoices, r
     } else {
         Vec::new()
     };
-    Ok(encode(wire::TaskChoicesReply {
+    Ok(baude_wire::Outgoing::from(wire::TaskChoicesReply {
         req,
         session: s.session_id().to_owned(),
         r#type: Some(kind),
-        choices: Some(got.into_iter().map(from_json).collect()),
+        choices: Some(got),
         ..Default::default()
     }))
 }
@@ -1966,22 +2111,21 @@ fn begin(
     task: &KeptTask,
     trigger: Option<&KeptTrigger>,
     kind: wire::TaskRunKind,
-    payload: Value,
-    given: &Value,
-    by: Value,
+    payload: Event,
+    given: &Given,
+    by: Option<crate::meta::StartedBy>,
     waited: bool,
     script: Option<String>,
     stop_on: Vec<String>,
 ) -> Result<KeptRun, String> {
     let sid = s.session_id().to_owned();
-    let started_by = json!(s.meta.started_by);
+    let started_by = s.meta.started_by.clone();
     let dir = server.dir.clone();
     store(&mut server.tasks, &dir, s);
-    let empty = json!({});
     let (inputs, missing) = if task.id == INLINE {
         (loose(given), Vec::new())
     } else {
-        fill(task, if payload.is_null() { &empty } else { &payload }, trigger.and_then(|t| t.fills.as_ref()), given)?
+        fill(task, &payload, trigger.and_then(|t| t.fills.as_ref()), given)?
     };
     if !missing.is_empty() {
         return Err(say_with("tasks.missing", &[("fields", (missing.join(", ")).into())]));
@@ -2012,8 +2156,8 @@ fn begin(
         version: Some(task.version.clone()),
         trigger: trigger.map(|t| t.id.clone()),
         kind,
-        payload: payload.as_object().filter(|p| !p.is_empty()).cloned(),
-        inputs: inputs.as_object().cloned(),
+        payload: (!payload.is_empty()).then_some(payload),
+        inputs: Some(inputs),
         status: wire::TaskRunStatus::Running,
         started: at,
         offset: Some(local(at as i64).1),
@@ -2140,7 +2284,7 @@ async fn go(host: Host, sid: String, task: KeptTask, run: KeptRun, token: String
             let tail = st
                 .read_log(&rid, 40)
                 .iter()
-                .map(|x| format!("{}: {}", py_str(&x["kind"]), py_str(&x["text"])))
+                .map(|x| format!("{}: {}", crate::state::tag(&x.kind), x.text))
                 .collect::<Vec<_>>()
                 .join("\n");
             say_with("tasks.handed", &[("error", why.clone().unwrap_or_default().into()), ("log", tail.into())])
@@ -2178,9 +2322,13 @@ fn warn(server: &mut Server, sid: &str, task: &KeptTask, rid: &str) -> BTreeMap<
         for (name, w) in &said {
             st.log(
                 rid,
-                "warning",
-                &say_with("tasks.variable_warning", &[("name", name.into()), ("warning", w.into())]),
-                &[("variable", json!(name))],
+                wire::TaskLogLine {
+                    variable: Some(name.clone()),
+                    ..log_line(
+                        LogKind::Warning,
+                        &say_with("tasks.variable_warning", &[("name", name.into()), ("warning", w.into())]),
+                    )
+                },
             );
         }
     }
@@ -2190,18 +2338,16 @@ fn warn(server: &mut Server, sid: &str, task: &KeptTask, rid: &str) -> BTreeMap<
 /// What a run that finished says to its Bot: the head and table, that nothing's asked, then its last say(), else
 /// the end of its output.
 fn finished_text(st: &Store, task: &KeptTask, rid: &str) -> String {
-    // (its log's lines, as they're kept: TaskLogLine's)
-    let log: Vec<Value> = st
+    let log: Vec<wire::TaskLogLine> = st
         .read_log(rid, 200)
         .into_iter()
-        .filter(|x| matches!(x["kind"].as_str(), Some("say" | "out" | "err")))
+        .filter(|x| matches!(x.kind, LogKind::Say | LogKind::Out | LogKind::Err))
         .collect();
-    let said: Vec<&Value> = log.iter().filter(|x| x["kind"] == "say").collect();
-    let end = if let Some(last) = said.last() {
-        say_with("tasks.finished_said", &[("text", (tail(&py_str(&last["text"]), ENDING_MAX)).into())])
+    let end = if let Some(last) = log.iter().rfind(|x| x.kind == LogKind::Say) {
+        say_with("tasks.finished_said", &[("text", tail(&last.text, ENDING_MAX).into())])
     } else if !log.is_empty() {
-        let lines: Vec<String> = log[log.len().saturating_sub(LOG_ENDING)..].iter().map(|x| py_str(&x["text"])).collect();
-        say_with("tasks.finished_output", &[("text", (tail(&lines.join("\n"), ENDING_MAX)).into())])
+        let lines: Vec<&str> = log[log.len().saturating_sub(LOG_ENDING)..].iter().map(|x| x.text.as_str()).collect();
+        say_with("tasks.finished_output", &[("text", tail(&lines.join("\n"), ENDING_MAX).into())])
     } else {
         String::new()
     };
@@ -2223,8 +2369,16 @@ fn notify(server: &mut Server, sid: &str, task: &KeptTask, rid: &str) {
         return;
     }
     let text = finished_text(st, task, rid);
-    let sender = json!({"kind": "host", "name": sender_name(&task.name), "host": server.id(),
-        "host_name": server.name(), "session": sid, "task": task.id, "run": rid});
+    let sender = wire::StoredSender {
+        kind: wire::StoredSenderKind::Host,
+        name: Some(sender_name(&task.name)),
+        host: Some(server.id().to_owned()),
+        host_name: Some(server.name().to_owned()),
+        session: Some(sid.to_owned()),
+        task: Some(task.id.clone()),
+        run: Some(rid.to_owned()),
+        ..Default::default()
+    };
     let key = format!("task:{}", if task.id == INLINE { rid } else { task.id.as_str() });
     crate::reports::add(server, sid, &text, sender, Some(key));
 }
@@ -2254,8 +2408,8 @@ async fn run_script(
             .map(|s| PathBuf::from(&s.meta.cwd))
             .filter(|c| c.is_dir())
             .unwrap_or(st_folder);
-        let bot = bot_of(&server, &json!({"run": rid, "token": token}));
-        let bot_json = dumps(&bot);
+        let bot = bot_of(&server, &rid, token);
+        let bot_json = serde_json::to_string(&bot).unwrap_or_default();
         // (the SDK's place since the Python sunset; an older checkout's, baudelib/script, else)
         let script_dir = [server.checkout.join("sdk/python"), server.checkout.join("baudelib/script")]
             .into_iter()
@@ -2281,17 +2435,21 @@ async fn run_script(
             .env("BAUDE_TASK_BOT", &bot_json)
             .env("BAUDE_BOT_OF", &bot_json)
             .env("BAUDE_TASK_TOKEN", token)
-            .env("BAUDE_TASK_INPUTS", dumps(&Value::Object(inputs.clone())))
-            .env("BAUDE_TASK_PAYLOAD", dumps(&Value::Object(run.payload.clone().unwrap_or_default())))
+            .env("BAUDE_TASK_INPUTS", serde_json::to_string(&inputs).unwrap_or_default())
+            .env("BAUDE_TASK_PAYLOAD", serde_json::to_string(&run.payload.clone().unwrap_or_default()).unwrap_or_default())
             .env("BAUDE_TASK_NAME", &task.name)
             .env("BAUDE_WIRE_VERSION", baude_wire::constants::VERSION.to_string())
-            .env("BAUDE_TASK_VARS", dumps(&taskvars::for_script(task, said)))
+            .env("BAUDE_TASK_VARS", serde_json::to_string(&taskvars::for_script(task, said)).unwrap_or_default())
             .env("PYTHONPATH", python_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for (k, v) in &inputs {
-            command.env(format!("BAUDE_IN_{}", k.to_uppercase()), v.as_str().map_or_else(|| dumps(v), str::to_owned));
+            let said = match v {
+                forms::FieldValue::Text(t) => t.clone(),
+                other => serde_json::to_string(other).unwrap_or_default(),
+            };
+            command.env(format!("BAUDE_IN_{}", k.to_uppercase()), said);
         }
         // (start_new_session: its own session and process group, killed as one)
         crate::platform::detach_session_tokio(&mut command);
@@ -2315,10 +2473,10 @@ async fn run_script(
     let readers =
         [
             child.stdout.take().map(|out| {
-                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), "out", out))
+                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), LogKind::Out, out))
             }),
             child.stderr.take().map(|err| {
-                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), "err", err))
+                tokio::spawn(read(host.clone(), sid.to_owned(), rid.clone(), LogKind::Err, err))
             }),
         ];
     let begun = Instant::now();
@@ -2402,7 +2560,7 @@ async fn read(
     host: Host,
     sid: String,
     rid: String,
-    kind: &'static str,
+    kind: LogKind,
     pipe: impl tokio::io::AsyncRead + Unpin,
 ) {
     let mut reader = BufReader::new(pipe);
@@ -2418,7 +2576,7 @@ async fn read(
             text.pop();
         }
         let mut server = host.lock().unwrap();
-        line(&mut server, &sid, &rid, kind, &text, &[]);
+        line(&mut server, &sid, &rid, log_line(kind, &text));
     }
 }
 
@@ -2433,11 +2591,13 @@ fn input_s(h: &Held) -> f64 {
 }
 
 /// A line in the run rid's log; one of WATCHED with one of its stop_on texts in it, the run stopped.
-fn line(server: &mut Server, sid: &str, rid: &str, kind: &str, text: &str, more: &[(&str, Value)]) {
+fn line(server: &mut Server, sid: &str, rid: &str, said: wire::TaskLogLine) {
     let Some(st) = server.tasks.stores.get(sid) else {
         return;
     };
-    st.log(rid, kind, text, more);
+    let (kind, text) = (said.kind, said.text.clone());
+    let text = text.as_str();
+    st.log(rid, said);
     if !WATCHED.contains(&kind) {
         return;
     }
@@ -2563,118 +2723,66 @@ pub(crate) fn run_stopping(server: &Server, rid: &str) -> bool {
         .is_none_or(|h| h.stop.is_some())
 }
 
-/// An Inbox ask's request (inbox_raise, inbox_revise) of the run rid with its secrets masked in all it shows: its
-/// body, title, buttons, form and its pictures' names (Store.mask_ask).
-pub(crate) fn mask_ask(server: &Server, sid: &str, rid: &str, msg: &Value) -> Value {
-    let Some(st) = server
-        .tasks
-        .stores
-        .get(sid)
-        .filter(|st| st.secrets.get(rid).is_some_and(|s| !s.is_empty()))
-    else {
-        return msg.clone();
-    };
-    let named = |name: &Value| match name.as_str() {
-        Some(n) => json!(st.mask_str(rid, n).replace(MASK, "secret")),
-        None => name.clone(),
-    };
-    let mut out = msg.clone();
-    for k in ["body", "title"] {
-        if !msg[k].is_null() {
-            out[k] = st.mask(rid, &msg[k]);
-        }
+/// What masks a run's secrets in an Inbox ask of its: its body, title, buttons, form and its pictures' names.
+pub(crate) struct AskMask {
+    secrets: Vec<String>,
+}
+
+/// The mask for the asks of the Bot sid's run rid, if it has secrets.
+pub(crate) fn ask_mask(server: &Server, sid: &str, rid: &str) -> Option<AskMask> {
+    let secrets = server.tasks.stores.get(sid)?.secrets.get(rid).filter(|s| !s.is_empty())?;
+    Some(AskMask { secrets: secrets.clone() })
+}
+
+impl AskMask {
+    pub fn text(&self, text: &str) -> String {
+        mask_text(text, &self.secrets)
     }
-    if let Some(body) = msg["body"].as_str() {
+
+    /// A picture's name: its secrets said as "secret", not masked out.
+    pub fn name(&self, name: &str) -> String {
+        self.text(name).replace(MASK, "secret")
+    }
+
+    /// A body, its pictures' links (named) renamed as they are, then masked.
+    pub fn body<'a>(&self, body: &str, names: impl Iterator<Item = &'a str>) -> String {
         let mut body = body.to_owned();
-        for p in msg["pictures"].as_array().into_iter().flatten() {
-            if let Some(name) = p["name"].as_str()
-                && named(&p["name"]) != json!(name)
-            {
-                body = body.replace(
-                    &format!("]({name})"),
-                    &format!("]({})", py_str(&named(&p["name"]))),
-                );
+        for name in names {
+            let named = self.name(name);
+            if named != name {
+                body = body.replace(&format!("]({name})"), &format!("]({named})"));
             }
         }
-        out["body"] = json!(st.mask_str(rid, &body));
+        self.text(&body)
     }
-    if let Some(buttons) = msg["buttons"].as_array() {
-        out["buttons"] = json!(
-            buttons
-                .iter()
-                .map(|b| {
-                    if !b.is_object() {
-                        return st.mask(rid, b);
-                    }
-                    let mut b = b.clone();
-                    if b.get("label").is_some() {
-                        b["label"] = st.mask(rid, &b["label"]);
-                    }
-                    if b.get("picture").is_some() {
-                        b["picture"] = named(&b["picture"]);
-                    }
-                    b
-                })
-                .collect::<Vec<_>>()
-        );
+
+    pub fn button(&self, b: &wire::InboxButton) -> wire::InboxButton {
+        wire::InboxButton {
+            label: self.text(&b.label),
+            picture: b.picture.clone().map(|p| p.map(|p| self.name(&p))),
+            ..b.clone()
+        }
     }
-    if let Some(form) = msg["form"].as_array() {
-        let masked: Vec<Value> = form
-            .iter()
-            .map(|f| {
-                if let Ok(typed) = serde_json::from_value::<wire::TaskField>(f.clone()) {
-                    json!(st.mask_form(rid, &[typed])[0])
-                } else {
-                    match f.as_object() {
-                        Some(map) => Value::Object(
-                            map.iter()
-                                .map(|(k, v)| {
-                                    let v = if matches!(k.as_str(), "label" | "default" | "choices") {
-                                        st.mask(rid, v)
-                                    } else {
-                                        v.clone()
-                                    };
-                                    (k.clone(), v)
-                                })
-                                .collect(),
-                        ),
-                        None => f.clone(),
-                    }
-                }
-            })
-            .collect();
-        out["form"] = json!(masked);
+
+    pub fn form(&self, form: &[wire::TaskField]) -> Vec<wire::TaskField> {
+        mask_form(form, &self.secrets)
     }
-    if let Some(pictures) = msg["pictures"].as_array() {
-        out["pictures"] = json!(
-            pictures
-                .iter()
-                .map(|p| {
-                    let mut p = p.clone();
-                    if p.is_object() {
-                        p["name"] = named(&p["name"]);
-                    }
-                    p
-                })
-                .collect::<Vec<_>>()
-        );
-    }
-    out
 }
 
 /// A line in the run rid's log, if it's one of the Bot sid's runs.
+/// values: an answer's, as the wire's TaskLogLine has them (the schema's any JSON).
 pub(crate) fn run_log(
     server: &Server,
     sid: &str,
     rid: &str,
-    kind: &str,
+    kind: LogKind,
     text: &str,
-    values: Value,
+    values: Option<BTreeMap<String, Value>>,
 ) {
     if let Some(st) = server.tasks.stores.get(sid)
         && st.runs.contains_key(rid)
     {
-        st.log(rid, kind, text, &[("values", values)]);
+        st.log(rid, wire::TaskLogLine { values: values.map(Some), ..log_line(kind, text) });
     }
 }
 
@@ -2686,168 +2794,156 @@ pub(crate) fn run_waiting(server: &mut Server, rid: &str, on: bool) {
 // ---------------------------------------------------------------------------------------------------- a script's
 
 /// The run a script names, if its token is right: its Bot's id.
-fn held_sid(server: &Server, msg: &Value) -> Option<String> {
-    let h = server.tasks.running.get(msg["run"].as_str()?)?;
-    let given = match &msg["token"] {
-        Value::Null => String::new(),
-        v => py_str(v),
-    };
+fn held_sid(server: &Server, run: &str, token: &str) -> Option<String> {
+    let h = server.tasks.running.get(run)?;
     // (compared in constant time, as secrets.compare_digest)
-    let (a, b) = (given.as_bytes(), h.token.as_bytes());
+    let (a, b) = (token.as_bytes(), h.token.as_bytes());
     let differ = a.len() != b.len() || a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) != 0;
     (!differ).then(|| h.sid.clone())
 }
 
-/// Is msg's run going here, its token right (decide's check)?
+/// Is a run going here, its token right (decide's check)?
 #[allow(dead_code)] // (decide's, when its module is ported: BaudeInternal#603)
-pub(crate) fn held(server: &Server, msg: &Value) -> bool {
-    held_sid(server, msg).is_some()
+pub(crate) fn held(server: &Server, run: &str, token: &str) -> bool {
+    held_sid(server, run, token).is_some()
 }
 
-/// The Bot ({id, name, host}) whose run given ({run, token}) names, if it's going here and its token's right.
-pub(crate) fn bot_of(server: &Server, given: &Value) -> Value {
-    if !given.is_object() {
-        return Value::Null;
-    }
-    let Some(sid) = held_sid(server, given) else {
-        return Value::Null;
-    };
+/// The Bot whose run a task's script names (by its run and token), if it's going here and its token's right.
+pub(crate) fn bot_of(server: &Server, run: &str, token: &str) -> Option<RunBot> {
+    let sid = held_sid(server, run, token)?;
     let name = server
         .sessions
         .get(&sid)
         .and_then(|s| s.meta.bot_name().filter(|n| !n.is_empty()).map(str::to_owned))
         .unwrap_or_else(|| "Bot".to_owned());
-    json!({"id": sid, "name": name, "host": server.id()})
+    Some(RunBot { id: sid, name, host: server.id().to_owned() })
 }
 
-/// A hello with a task's {run, token}: the connection its run's Bot's from now on (Some(started_by) to judge it
-/// as), or refused.
-pub(crate) fn hello(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Value> {
-    let bot = bot_of(server, &msg["task"]);
-    if bot.is_null() {
-        return Err(refused(
-            msg,
+/// The Bot a task's run is of: its script's (BAUDE_TASK_BOT), and its connection's own browser and terminals.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct RunBot {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+}
+
+/// A connection that's a task's script: its run, and the Bot it acts as.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ScriptConn {
+    pub run: String,
+    pub bot: RunBot,
+}
+
+/// A hello with a task's {run, token}: the connection its run's Bot's from now on (who started its Bot's chat, to
+/// judge it as), or refused.
+pub(crate) fn hello(
+    server: &mut Server,
+    conn: u64,
+    task: &wire::HelloTask,
+    req: Req,
+) -> Result<Option<crate::meta::StartedBy>, wire::Error> {
+    let Some(bot) = bot_of(server, &task.run, &task.token) else {
+        return Err(crate::server::refusal(
+            req,
             wire::ErrorCode::AccessDenied,
             "access denied",
             say("host_errors.no_task_token", &[]),
         ));
-    }
-    let sid = bot["id"].as_str().unwrap_or_default().to_owned();
+    };
+    let sid = bot.id.clone();
     if let Some(c) = server.connections.get_mut(&conn) {
-        c.task = Some(json!({"run": msg["task"]["run"], "bot": bot}));
+        c.task = Some(ScriptConn { run: task.run.clone(), bot });
         c.acting = Some(sid.clone());
     }
-    Ok(server
-        .sessions
-        .get(&sid)
-        .map_or(Value::Null, |s| json!(s.meta.started_by)))
+    Ok(server.sessions.get(&sid).and_then(|s| s.meta.started_by.clone()))
 }
 
-/// task_report and task_ask, a task's script's on this machine's socket.
-pub(crate) fn script_op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
+/// task_report and task_ask, a task's script's on this machine's socket (None: answered later, by itself).
+pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Option<baude_wire::Outgoing> {
+    let req = request.req().cloned().map(Some);
     if server
         .connections
         .get(&conn)
         .is_some_and(|c| c.origin.is_some())
     {
-        return Some(crate::server::deny(msg, "shell"));
+        return Some(crate::server::denied(req, "shell").into());
     }
-    if msg["op"] == "task_report" {
-        return Some(match report(server, msg) {
-            Ok(()) => encode(wire::TaskReported {
-                req: req_of(msg),
-                ..Default::default()
-            }),
-            Err(e) => error(msg, e),
-        });
-    }
+    let ask = match request {
+        Request::TaskReport(r) => {
+            return Some(match report(server, r) {
+                Ok(()) => wire::TaskReported { req, ..Default::default() }.into(),
+                Err(e) => crate::server::failed(req, e).into(),
+            });
+        }
+        Request::TaskAsk(a) => a.clone(),
+        _ => return None,
+    };
     let host = host_of(server)?;
-    let msg = msg.clone();
     tokio::spawn(async move {
-        let answer = match script_ask(&host, &msg).await {
-            Ok((said, values)) => encode(wire::TaskAnswer {
-                req: req_of(&msg),
+        let answer: baude_wire::Outgoing = match script_ask(&host, &ask).await {
+            Ok((said, values)) => wire::TaskAnswer {
+                req,
                 text: said,
-                values: Some(
-                    values
-                        .as_object()
-                        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
-                ),
+                values: Some(values.as_ref().map(forms::wire_values)),
                 ..Default::default()
-            }),
-            Err(e) => error(&msg, e),
+            }
+            .into(),
+            Err(e) => crate::server::failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        host.lock().unwrap().send_out(conn, answer);
     });
     None
 }
 
-fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
-    let sid = held_sid(server, msg).ok_or_else(|| copy("host_errors.no_run"))?;
-    let rid = msg["run"].as_str().unwrap_or_default().to_owned();
+fn report(server: &mut Server, r: &wire::TaskReport) -> Result<(), String> {
+    let sid = held_sid(server, &r.run, &r.token).ok_or_else(|| copy("host_errors.no_run"))?;
+    let rid = r.run.clone();
     let Some(st) = server.tasks.stores.get_mut(&sid) else {
         return Err(copy("host_errors.no_run"));
     };
-    if let Some(secret) = msg.get("secret") {
+    if let Some(secret) = &r.secret {
         if st.keep_secret(&rid, secret)? {
             crate::inbox::masked(server, &sid, &rid);
         } else {
-            st.log(
-                &rid,
-                "warning",
-                &say_with("tasks.secret_short", &[("n", SECRET_MIN.into())]),
-                &[],
-            );
+            st.log(&rid, log_line(LogKind::Warning, &say_with("tasks.secret_short", &[("n", SECRET_MIN.into())])));
         }
     }
     let Some(st) = server.tasks.stores.get_mut(&sid) else {
         return Err(copy("host_errors.no_run"));
     };
-    if msg.get("say").is_none() && !truthy(&msg["pictures"]) {
+    let pictures = r.pictures.clone().unwrap_or_default();
+    if r.say.is_none() && pictures.is_empty() {
         return Ok(());
     }
-    let (mut shown, mut why) = (Value::Null, None);
-    if truthy(&msg["pictures"]) {
-        match st.keep_pictures(&rid, &msg["pictures"]) {
-            Ok(got) => shown = json!(got),
+    let (mut shown, mut why) = (None, None);
+    if !pictures.is_empty() {
+        match st.keep_pictures(&rid, &pictures) {
+            Ok(got) => shown = Some(got),
             Err(e) => why = Some(e),
         }
     }
-    let said = if truthy(&msg["say"]) {
-        py_str(&msg["say"])
-    } else {
-        String::new()
-    };
-    line(server, &sid, &rid, "say", &said, &[("pictures", shown)]);
+    let text = r.say.clone().unwrap_or_default();
+    line(server, &sid, &rid, wire::TaskLogLine { pictures: shown, ..log_line(LogKind::Say, &text) });
     if let (Some(why), Some(st)) = (why, server.tasks.stores.get(&sid)) {
-        st.log(
-            &rid,
-            "warning",
-            &say_with("tasks.pictures_not_kept", &[("why", why.into())]),
-            &[],
-        );
+        st.log(&rid, log_line(LogKind::Warning, &say_with("tasks.pictures_not_kept", &[("why", why.into())])));
     }
     Ok(())
 }
 
 /// task_ask's answer (text, values), once its Bot's answered it.
-async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String> {
-    let rid = msg["run"].as_str().unwrap_or_default().to_owned();
+async fn script_ask(host: &Host, a: &wire::TaskAsk) -> Result<(String, Option<forms::Values>), String> {
+    let rid = a.run.clone();
+    let error = a.error == Some(true);
     let (sid, form, text, name, tool) = {
         let mut server = host.lock().unwrap();
-        let sid = held_sid(&server, msg).ok_or_else(|| copy("host_errors.no_run"))?;
-        let form = match msg["form"].as_array() {
-            Some(form) => form
-                .iter()
-                .map(clean_field)
-                .collect::<Result<Vec<_>, _>>()?,
-            None => Vec::new(),
-        };
-        let text = if truthy(&msg["text"]) {
-            py_str(&msg["text"])
-        } else {
-            String::new()
-        };
+        let sid = held_sid(&server, &a.run, &a.token).ok_or_else(|| copy("host_errors.no_run"))?;
+        let form = a
+            .form
+            .iter()
+            .flatten()
+            .map(forms::clean_typed_field)
+            .collect::<Result<Vec<_>, _>>()?;
+        let text = a.text.clone();
         let held_task = server.tasks.running[&rid].task.clone();
         let held_name = server.tasks.running[&rid].name.clone();
         let st = server
@@ -2860,7 +2956,7 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
             notify_failure: false,
             ..Default::default()
         });
-        if truthy(&msg["error"]) {
+        if error {
             if !task.notify_failure {
                 return Err(copy("host_errors.task_no_fallback"));
             }
@@ -2880,7 +2976,7 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
         text,
         &name,
         form.clone(),
-        truthy(&msg["error"]),
+        error,
         None,
         tool,
     )
@@ -2893,7 +2989,7 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
         });
     }
     if tool || form.is_empty() {
-        return Ok((said, if form.is_empty() { Value::Null } else { values }));
+        return Ok((said, if form.is_empty() { None } else { values }));
     }
     let (mut values, mut wrong) = in_reply(&said, &form);
     let mut said = said;
@@ -2910,14 +3006,11 @@ async fn script_ask(host: &Host, msg: &Value) -> Result<(String, Value), String>
             return Err(not_as_asked(&w));
         }
     }
-    let values = values.unwrap_or(Value::Null);
     let server = host.lock().unwrap();
     if let Some(st) = server.tasks.stores.get(&sid) {
         st.log(
             &rid,
-            "answer",
-            &dumps(&values),
-            &[("values", values.clone())],
+            wire::TaskLogLine { values: values_of(values.as_ref()), ..log_line(LogKind::Answer, &values_said(values.as_ref())) },
         );
     }
     Ok((said, values))
@@ -2944,7 +3037,7 @@ async fn ask(
     error: bool,
     handed: Option<(String, String)>,
     tool: bool,
-) -> (String, bool, Value) {
+) -> (String, bool, Option<forms::Values>) {
     let live = handed.is_none();
     let (sid, tid) = {
         let mut server = host.lock().unwrap();
@@ -2957,7 +3050,7 @@ async fn ask(
                 .map(|h| (h.sid.clone(), h.task.clone())),
         };
         let Some(ctx) = ctx else {
-            return (copy("host_errors.no_run"), true, Value::Null);
+            return (copy("host_errors.no_run"), true, None);
         };
         if live {
             waiting(&mut server, rid, true);
@@ -2976,7 +3069,7 @@ async fn ask(
                 break Some((
                     stop.unwrap_or_else(|| copy("tasks.no_answer")),
                     true,
-                    Value::Null,
+                    None,
                 ));
             }
         }
@@ -3040,7 +3133,7 @@ async fn ask_turn(
     live: bool,
     end: Instant,
     tool: bool,
-) -> (String, bool, Value) {
+) -> (String, bool, Option<forms::Values>) {
     let (key, mut said) = {
         let mut server = host.lock().unwrap();
         let stop = stop_of(&server, rid, live);
@@ -3051,18 +3144,13 @@ async fn ask_turn(
             return (
                 stop.unwrap_or_else(|| copy("host_errors.no_run")),
                 true,
-                Value::Null,
+                None,
             );
         }
         let st = server.tasks.stores.get_mut(sid).unwrap();
         let text = st.mask_str(rid, &text);
         let form = st.mask_form(rid, &form);
-        st.log(
-            rid,
-            "ask",
-            &text,
-            &[("error", if error { json!(true) } else { Value::Null })],
-        );
+        st.log(rid, wire::TaskLogLine { error: error.then_some(Some(true)), ..log_line(LogKind::Ask, &text) });
         if live {
             st.update(rid, |r| r.asks = Some(r.asks.unwrap_or(0) + 1));
         }
@@ -3091,7 +3179,7 @@ async fn ask_turn(
                 tool,
                 form,
                 answered: false,
-                values: Value::Null,
+                values: None,
                 refused: None,
                 queued: false,
             },
@@ -3102,7 +3190,7 @@ async fn ask_turn(
     loop {
         if let Some((why, failed)) = send(host, sid, rid, tid, key, &said, name, live, end).await {
             host.lock().unwrap().tasks.waits.remove(&key);
-            return (why, failed, Value::Null);
+            return (why, failed, None);
         }
         let mut server = host.lock().unwrap();
         let w = server.tasks.waits.get_mut(&key).unwrap();
@@ -3127,16 +3215,18 @@ async fn ask_turn(
         if w.failed || w.form.is_empty() {
             st.log(
                 rid,
-                "answer",
-                w.text.as_deref().unwrap_or_default(),
-                &[("error", if w.failed { json!(true) } else { Value::Null })],
+                wire::TaskLogLine {
+                    error: w.failed.then_some(Some(true)),
+                    ..log_line(LogKind::Answer, w.text.as_deref().unwrap_or_default())
+                },
             );
         } else if tool {
             st.log(
                 rid,
-                "answer",
-                &dumps(&w.values),
-                &[("values", w.values.clone())],
+                wire::TaskLogLine {
+                    values: values_of(w.values.as_ref()),
+                    ..log_line(LogKind::Answer, &values_said(w.values.as_ref()))
+                },
             );
         }
     }
@@ -3192,7 +3282,7 @@ async fn send(
                     list.retain(|k| *k != key);
                 }
                 if let Some(st) = server.tasks.stores.get(sid) {
-                    st.log(rid, "answer", &e, &[]);
+                    st.log(rid, log_line(LogKind::Answer, &e));
                 }
                 publish(&server.tasks);
                 return Some((e, true));
@@ -3256,28 +3346,30 @@ async fn send(
 }
 
 /// answer_task: the ask of the run msg names that's waiting on the Bot s, answered, its run going on at once.
-fn answer(server: &mut Server, s: &Session, msg: &Value, req: Req) -> Result<Value, String> {
+fn answer(server: &mut Server, s: &Session, a: &wire::AnswerTask, req: Req) -> Result<baude_wire::Outgoing, String> {
     let sid = s.session_id();
-    let rid = &msg["run"];
+    let rid = a.run.as_str();
     let key = server.tasks.waiting.get(sid).and_then(|keys| {
         keys.iter().copied().find(|k| {
             server
                 .tasks
                 .waits
                 .get(k)
-                .is_some_and(|w| *rid == w.run.as_str() && w.tool)
+                .is_some_and(|w| rid == w.run && w.tool)
         })
     });
     let Some(key) = key else {
         return Err(say_with(
             "host_errors.task_not_asking",
-            &[("run", (py_str(rid)).into())],
+            &[("run", rid.into())],
         ));
     };
     let w = server.tasks.waits.get_mut(&key).unwrap();
     let (mut values_map, mut said) = (None, String::new());
     if !w.form.is_empty() {
-        let got = answered(&msg["answer"], &w.form);
+        // (the answer as given: the schema's object of any JSON, read field by field as the form takes it)
+        let given = Value::Object(a.answer.clone().unwrap_or_default().into_iter().collect());
+        let got = answered(&given, &w.form);
         if let Err(wrong) = &got {
             let wrong = wrong.clone();
             w.refused = Some(wrong.clone());
@@ -3289,18 +3381,14 @@ fn answer(server: &mut Server, s: &Session, msg: &Value, req: Req) -> Result<Val
         }
         values_map = got.ok();
     } else {
-        said = msg["text"].as_str().unwrap_or_default().to_owned();
+        said = a.text.clone().unwrap_or_default();
         if said.trim().is_empty() {
             w.refused = Some(copy("tasks.answer_no_text"));
             return Err(not_as_asked(&copy("tasks.answer_no_text")));
         }
     }
     w.answered = true;
-    w.values = values_map
-        .as_ref()
-        .map_or(Value::Null, |m| {
-            Value::Object(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        });
+    w.values = values_map.clone();
     w.text = Some(said.clone());
     w.done = true;
     let name = w.name.clone();
@@ -3308,15 +3396,16 @@ fn answer(server: &mut Server, s: &Session, msg: &Value, req: Req) -> Result<Val
         list.retain(|k| *k != key);
     }
     publish(&server.tasks);
-    Ok(encode(wire::TaskAnswered {
+    Ok(wire::TaskAnswered {
         req,
         session: sid.to_owned(),
-        run: rid.as_str().unwrap_or_default().to_owned(),
+        run: rid.to_owned(),
         task: name,
         text: values_map.is_none().then_some(said),
-        values: values_map,
+        values: values_map.as_ref().map(forms::wire_values),
         ..Default::default()
-    }))
+    }
+    .into())
 }
 
 /// Is a run of a task going for the chat sid (its Bot's, or one it ran)?
@@ -3338,13 +3427,8 @@ pub(crate) fn agent_gone(server: &mut Server, sid: &str) {
 }
 
 /// s's turn ended (its result, msg): the ask it was sent for, answered with what it said.
-pub(crate) fn turn_over(server: &mut Server, sid: &str, msg: &Value) {
-    let result = if truthy(&msg["result"]) {
-        py_str(&msg["result"])
-    } else {
-        String::new()
-    };
-    let failed = truthy(&msg["is_error"]);
+pub(crate) fn turn_over(server: &mut Server, sid: &str, result: &str, failed: bool) {
+    let result = result.to_owned();
     settle(server, sid, |w| {
         w.text = Some(result.clone());
         w.failed = failed;
@@ -3372,10 +3456,10 @@ fn settle(server: &mut Server, sid: &str, mut how: impl FnMut(&mut Wait)) {
 }
 
 /// Tasks' asks its Bot's queue held (their ids), sent it now: its turn's end is their answer from here.
-pub(crate) fn unqueued(server: &mut Server, sid: &str, ids: &[Value]) {
+pub(crate) fn unqueued(server: &mut Server, sid: &str, ids: &[String]) {
     for k in server.tasks.waiting.get(sid).cloned().unwrap_or_default() {
         if let Some(w) = server.tasks.waits.get_mut(&k)
-            && ids.iter().any(|i| *i == w.said.as_str())
+            && ids.iter().any(|i| *i == w.said)
         {
             w.queued = false;
         }
@@ -3391,8 +3475,8 @@ pub(crate) struct Came {
     pub task: String,
     pub run: String,
     pub name: String,
-    /// Who ran it ({id, verified}: a mesh member's), as its Held keeps it.
-    pub by: Value,
+    /// Who ran it (a mesh member), as its Held keeps it.
+    pub by: Option<crate::meta::StartedBy>,
 }
 
 pub(crate) fn run_came(server: &Server, rid: &str, token: &str) -> Option<Came> {
@@ -3417,7 +3501,7 @@ pub(crate) fn add_chat(server: &mut Server, rid: &str, sid: &str, chat: &str) {
 }
 
 /// s, a chat a task's run started, at a turn's end: its Bot told, as a message from it.
-pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, over: &str) {
+pub(crate) fn chat_over(server: &mut Server, s: &mut Session, said: &str, over: &str) {
     let Some(came) = s.meta.task_run.clone().filter(|c| !c.ended && !c.told) else {
         return;
     };
@@ -3436,11 +3520,6 @@ pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, ov
     };
     let st = store(tasks, dir, b);
     let rid = came.run.run.clone();
-    let said = if truthy(result) {
-        py_str(result)
-    } else {
-        String::new()
-    };
     let mut text = st.mask_str(&rid, said.trim());
     if text.is_empty() {
         text = copy("tasks.agent_said_nothing");
@@ -3453,20 +3532,12 @@ pub(crate) fn chat_over(server: &mut Server, s: &mut Session, result: &Value, ov
     if st.runs.contains_key(&rid) {
         st.log(
             &rid,
-            "agent",
-            &text,
-            &[
-                ("session", json!(s.session_id())),
-                ("over", json!(over)),
-                (
-                    "error",
-                    if over != "finished" {
-                        json!(true)
-                    } else {
-                        Value::Null
-                    },
-                ),
-            ],
+            wire::TaskLogLine {
+                session: Some(s.session_id().to_owned()),
+                over: given::read_as(&Value::String(over.to_owned())).ok(),
+                error: (over != "finished").then_some(Some(true)),
+                ..log_line(LogKind::Agent, &text)
+            },
         );
     }
     if let Some(run) = s.meta.task_run.as_mut() {
@@ -3619,7 +3690,7 @@ async fn tell(host: &Host, cid: &str) {
 fn said_on_run(server: &mut Server, bot: &str, rid: &str, note: &str) {
     if let Some(st) = store_of(server, bot) {
         if st.runs.contains_key(rid) {
-            st.log(rid, "status", note, &[]);
+            st.log(rid, log_line(LogKind::Status, note));
         }
     }
 }
@@ -3668,7 +3739,7 @@ fn due(server: &mut Server) {
             for t in &mut task.triggers {
                 if t.kind == wire::TaskTriggerKind::Schedule && let Some(next) = t.next {
                     if next <= at {
-                        let payload = json!({"time": iso_minutes(at)});
+                        let payload: Event = [("time".to_owned(), iso_minutes(at))].into_iter().collect();
                         t.fired = Some(at);
                         t.next = Some(next_run(t, at));
                         changed_any = true;
@@ -3705,8 +3776,8 @@ fn due(server: &mut Server) {
                     Some(&trigger),
                     wire::TaskRunKind::Schedule,
                     payload,
-                    &json!({}),
-                    Value::Null,
+                    &Given::new(),
+                    None,
                     false,
                     None,
                     Vec::new(),
@@ -3785,8 +3856,8 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
                     Some(&trig),
                     wire::TaskRunKind::GitPush,
                     payload,
-                    &json!({}),
-                    Value::Null,
+                    &Given::new(),
+                    None,
                     false,
                     None,
                     Vec::new(),
@@ -3861,11 +3932,9 @@ fn output_files(transcript: Option<&Path>) -> BTreeSet<String> {
 }
 
 /// task_output: the last part of a background task's output file, one its chat's transcript names, not any file.
-pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
-    let path = &msg["path"];
-    let session = msg["session"]
-        .as_str()
-        .and_then(|sid| server.sessions.get(sid));
+pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> baude_wire::Outgoing {
+    let req = o.req.clone();
+    let session = server.sessions.get(&o.session);
     if let Some(s) = session
         && server
             .connections
@@ -3873,28 +3942,20 @@ pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
             .is_some_and(|c| c.origin.is_some())
         && !server.allowed(conn, "manage_read", Some(s))
     {
-        return crate::server::deny(msg, "manage_read");
+        return crate::server::denied(req, "manage_read").into();
     }
-    let named = session.is_some_and(|s| {
-        path.as_str()
-            .is_some_and(|p| output_files(s.transcript(&server.dir).as_deref()).contains(p))
-    });
-    let req = req_of(msg);
-    let path_str = path.as_str().map(str::to_owned);
+    let named = session.is_some_and(|s| output_files(s.transcript(&server.dir).as_deref()).contains(&o.path));
+    let path_str = Some(o.path.clone());
     if !named {
-        return encode(wire::File {
+        return baude_wire::Outgoing::from(wire::File {
             req,
             path: path_str,
             error: Some("not a background task's output in that session".into()),
             ..Default::default()
         });
     }
-    let p = PathBuf::from(path.as_str().unwrap());
-    let limit = if truthy(&msg["limit"]) {
-        py_int(&msg["limit"]).unwrap_or(4000)
-    } else {
-        4000
-    };
+    let p = PathBuf::from(&o.path);
+    let limit = o.limit.as_ref().and_then(baude_wire::Integer::as_i64).filter(|l| *l != 0).unwrap_or(4000);
     let n = limit.min(4 << 20).max(0) as u64;
     let got = (|| -> io::Result<(u64, Vec<u8>)> {
         use std::io::{Read, Seek, SeekFrom};
@@ -3906,7 +3967,7 @@ pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
         Ok((size, data))
     })();
     match got {
-        Ok((size, data)) => encode(wire::File {
+        Ok((size, data)) => baude_wire::Outgoing::from(wire::File {
             req,
             path: path_str,
             size: Some((size as i64).into()),
@@ -3920,7 +3981,7 @@ pub(crate) fn task_output(server: &Server, conn: u64, msg: &Value) -> Value {
                 .split_once("] ")
                 .map_or(text.as_str(), |(_, s)| s)
                 .to_owned();
-            encode(wire::File {
+            baude_wire::Outgoing::from(wire::File {
                 req,
                 path: path_str,
                 error: Some(strerror),

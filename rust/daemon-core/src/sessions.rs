@@ -439,7 +439,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     if let Some(origin) = origin_member {
         meta.started_by = Some(crate::meta::StartedBy { id: origin.member.clone(), verified: origin.verified });
     } else if let Some(c) = &came {
-        meta.started_by = serde_json::from_value(c.by.clone()).ok();
+        meta.started_by = c.by.clone();
     }
     if let Some(c) = &came {
         meta.task_run = Some(crate::meta::TaskRunKept {
@@ -598,7 +598,7 @@ fn session_request(
         return Ok(Some(deny(msg, capability)));
     }
     if crate::tasks::takes(request) {
-        return Ok(Some(crate::tasks::session_op(server, conn, request, msg, session)));
+        return Ok(Some(crate::tasks::session_op(server, conn, request, session).to_json()));
     }
     let bad = |detail: &str| Ok(Some(error(msg, detail)));
     let mut changed = false;
@@ -1949,7 +1949,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 if kind == "result" {
                     ask_context(server, &mut session);
                     // (its tasks' asks it took: answered; a task's run's chat: its Bot told)
-                    crate::tasks::turn_over(server, &sid, &msg);
+                    let said = if truthy(&msg["result"]) { crate::tasks::text_of(&msg["result"]) } else { String::new() };
+                    crate::tasks::turn_over(server, &sid, &said, truthy(&msg["is_error"]));
                     let over = if msg["subtype"] == "error_during_execution" {
                         "stopped"
                     } else if truthy(&msg["is_error"]) {
@@ -1957,7 +1958,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     } else {
                         "finished"
                     };
-                    crate::tasks::chat_over(server, &mut session, &msg["result"], over);
+                    let said = if truthy(&msg["result"]) { crate::tasks::text_of(&msg["result"]) } else { String::new() };
+                    crate::tasks::chat_over(server, &mut session, &said, over);
                     let followed = std::mem::take(&mut session.sent_at_turn)
                         || server
                             .setup
@@ -1994,12 +1996,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             if session.busy && !server.stopped && !restarting {
                 // (a task's run's chat, stopped or gone before its turn's end: its Bot told)
                 let said = if stopping {
-                    json!("stopped")
+                    "stopped".to_owned()
                 } else {
-                    json!(format!(
-                        "claude exited ({})",
-                        code.map_or_else(|| "None".to_owned(), |c| c.to_string())
-                    ))
+                    format!("claude exited ({})", code.map_or_else(|| "None".to_owned(), |c| c.to_string()))
                 };
                 crate::tasks::chat_over(
                     server,
@@ -2851,7 +2850,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             break;
         }
         // (a task's asks it held: sent, their waits on, joined in one message or not)
-        let ids: Vec<Value> = run.iter().map(|t| t["id"].clone()).collect();
+        let ids: Vec<String> = run.iter().filter_map(|t| t["id"].as_str().map(str::to_owned)).collect();
         crate::tasks::unqueued(server, session.session_id(), &ids);
         offset += run.len();
     }

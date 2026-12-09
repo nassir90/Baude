@@ -2,7 +2,7 @@
 //! events, links, counts, line profiles, memory snapshots and errors), samples of its machine every SAMPLE_S while
 //! it's on (or the machine alone every MACHINE_S), all read back by telemetry_read and switched by telemetry_set.
 //! Kept in the host's state folder only: telemetry/<kind>/YYYY-MM-DD.jsonl (the day of each row's time, this
-//! machine's), telemetry/errors.json and telemetry/state.json, written as Python writes them.
+//! machine's: a row of the wire's type a line), telemetry/errors.json and telemetry/state.json.
 //!
 //! This process isn't Python: there's nothing of its own to line-profile by name, trace or snapshot (lineprofile's,
 //! funccount's, memsnap's), so the host's row of profiling says what Python's would (its defaults, or what's named);
@@ -10,7 +10,7 @@
 //! the apps (Baude's, Record's) still profile and send theirs, kept as Python keeps them.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -18,9 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Number;
 
-use baude_wire::types as wire;
+use baude_wire::{Integer, types as wire};
 
 use crate::machine::{self, round};
 use crate::state::number;
@@ -50,37 +51,10 @@ pub(crate) const LIMIT: usize = 5000;
 const EVENTS_MAX: usize = 1000;
 const COUNTS_FLUSH_S: f64 = 60.0;
 
-// (the wire's enums: schema/types, checked against it by the tests)
+// (the wire's enums of apps, as names: schema/types, checked against it by the tests)
 const APPS: &[&str] = &["baude", "record", "phone", "emission"];
 const PROCS: &[&str] = &["host", "baude", "record", "emission", "multiplex", "phone"];
 const PROFILED: &[&str] = &["host", "baude", "record"];
-const WHAT: &[&str] = &[
-    "events",
-    "metrics",
-    "profiles",
-    "usage",
-    "errors",
-    "counters",
-    "counted",
-    "links",
-    "memory",
-    "local_models",
-];
-const ERROR_APPS: &[&str] = &["host", "baude", "record", "phone", "emission"];
-const ERROR_KINDS: &[&str] = &[
-    "exception",
-    "thread",
-    "callback",
-    "log",
-    "wire",
-    "agent_exit",
-    "draft_save",
-    "send",
-    "page_load",
-    "crash",
-    "stall",
-];
-const CRUMB_ACTIONS: &[&str] = &["click", "menu", "open"];
 const LINK_APPS: &[&str] = &["phone", "baude", "record"];
 const LINK_PLACES: &[&str] = &["direct", "lan", "relay", "mesh"];
 const LINK_REASONS: &[&str] = &[
@@ -106,32 +80,6 @@ const LINK_CAUSES: &[&str] = &[
     "screen_off",
 ];
 const TEXT_MAX: usize = 200;
-const TOKENS: &[&str] = &[
-    "tokens_input",
-    "tokens_cache_write",
-    "tokens_cache_read",
-    "tokens_out",
-];
-const USAGE_KINDS: &[(&str, &str)] = &[
-    ("tokens_input", "input"),
-    ("tokens_cache_write", "cache_write"),
-    ("tokens_cache_read", "cache_read"),
-    ("tokens_out", "output"),
-    ("tokens_in", "input_with_cache"),
-];
-const ERROR_TEXT: &[&str] = &[
-    "file",
-    "function",
-    "commit",
-    "first_commit",
-    "screen",
-    "part",
-    "wire_op",
-];
-const ERROR_LATEST: &[&str] = &[
-    "message", "file", "line", "function", "stack", "commit", "wire", "screen", "part", "wire_op",
-    "code", "crumbs", "trace",
-];
 const ERROR_TEXT_MAX: usize = 300; // (errorbook.TEXT_MAX)
 const STACK_MAX: usize = 20;
 const PENDING_MAX: usize = 500;
@@ -152,7 +100,6 @@ const ROTATE_S: f64 = 600.0;
 const SINCE_S: f64 = 86400.0;
 const WEIGHT_S: f64 = 0.1;
 const WEIGHT_MAX: f64 = 10.0;
-const WITHIN_KINDS: &[&str] = &["part", "menu", "op"];
 const OWN: &[&str] = &[
     "telemetryview",
     "uitrack",
@@ -186,24 +133,16 @@ fn kept_days(kind: &str) -> i32 {
         .map_or(90, |(_, d)| *d)
 }
 
-// ---- Python's types, as the telling has them
+// ---- what's told, as it's kept
 
-/// _num: an int or float, not a bool.
-fn num(v: &Value) -> Option<f64> {
-    v.as_f64().filter(|_| v.is_number())
+/// A told number as f64 (0 if it isn't one f64 can hold).
+fn f(n: &Number) -> f64 {
+    n.as_f64().unwrap_or(0.0)
 }
 
-/// isinstance(v, int) and not a bool.
-fn int(v: &Value) -> Option<i64> {
-    v.as_i64().filter(|_| v.is_i64() || v.is_u64())
-}
-
-/// _text: a non-empty string, its first n characters.
-fn text(v: &Value, n: usize) -> Value {
-    match v.as_str() {
-        Some(s) if !s.is_empty() => json!(cut(s, n)),
-        _ => Value::Null,
-    }
+/// A told integer as i64 (0 if it's past i64).
+fn n(i: &Integer) -> i64 {
+    i.as_i64().unwrap_or(0)
 }
 
 fn cut(s: &str, n: usize) -> String {
@@ -216,81 +155,32 @@ fn cut_end(s: &str, n: usize) -> String {
     s.chars().skip(count.saturating_sub(n)).collect()
 }
 
-fn list(v: &Value) -> &[Value] {
-    v.as_array().map_or(&[], Vec::as_slice)
+/// One of the wire's enums as the name it has on the wire.
+fn name_of<T: Serialize>(v: &T) -> String {
+    serde_json::to_string(v)
+        .map(|s| s.trim_matches('"').to_owned())
+        .unwrap_or_default()
 }
 
-fn has(set: &[&str], v: &Value) -> bool {
-    v.as_str().is_some_and(|s| set.contains(&s))
-}
-
-
-/// A row's version fields: the commit (its first 12 characters) and wire version of the code that made it.
-pub(crate) fn version(commit: &Value, wire: &Value) -> Map<String, Value> {
-    let mut out = Map::new();
-    out.insert(
-        "commit".into(),
-        match commit.as_str() {
-            Some(c) if !c.is_empty() => json!(cut(c, 12)),
-            _ => Value::Null,
-        },
-    );
-    out.insert("wire".into(), int(wire).map_or(Value::Null, |w| json!(w)));
-    out
-}
-
-
-/// A turn's result's tokens, each kind apart (TOKENS).
-pub(crate) fn tokens_of(msg: &Value) -> Map<String, Value> {
-    let (parts, keys): (Vec<&Value>, [&str; 4]) =
-        if let Some(by) = msg["model_usage_since_last_result"].as_object() {
-            (
-                by.values().filter(|m| m.is_object()).collect(),
-                [
-                    "inputTokens",
-                    "cacheCreationInputTokens",
-                    "cacheReadInputTokens",
-                    "outputTokens",
-                ],
-            )
-        } else {
-            (
-                if msg["usage"].is_object() {
-                    vec![&msg["usage"]]
-                } else {
-                    vec![]
-                },
-                [
-                    "input_tokens",
-                    "cache_creation_input_tokens",
-                    "cache_read_input_tokens",
-                    "output_tokens",
-                ],
-            )
-        };
-    let mut out = Map::new();
-    for (name, key) in TOKENS.iter().zip(keys) {
-        let sum: i64 = parts
-            .iter()
-            .filter_map(|p| num(&p[key]))
-            .map(|n| (n.trunc() as i64).max(0))
-            .sum();
-        out.insert((*name).into(), json!(sum));
-    }
-    out
+/// A name as one of the wire's enums (each row type has its own enum of the apps it can be from).
+fn as_enum<T: DeserializeOwned>(name: &str) -> Option<T> {
+    T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name)).ok()
 }
 
 /// The commit (its first 12 characters) and wire version of the code that made a row.
 #[derive(Clone, Default)]
 pub(crate) struct Ver {
     commit: Option<String>,
-    wire: Option<baude_wire::Integer>,
+    wire: Option<Integer>,
 }
 
 impl Ver {
-    fn of(commit: Option<Option<String>>, wire: Option<Option<baude_wire::Integer>>) -> Self {
+    fn of(commit: Option<Option<String>>, wire: Option<Option<Integer>>) -> Self {
         Ver {
-            commit: commit.flatten().filter(|c| !c.is_empty()).map(|c| cut(&c, 12)),
+            commit: commit
+                .flatten()
+                .filter(|c| !c.is_empty())
+                .map(|c| cut(&c, 12)),
             wire: wire.flatten(),
         }
     }
@@ -298,26 +188,33 @@ impl Ver {
 
 /// A told text as it's kept: none if it's empty, else its first n characters.
 fn kept_text(v: Option<Option<String>>, n: usize) -> Option<Option<String>> {
-    v.flatten().filter(|s| !s.is_empty()).map(|s| Some(cut(&s, n)))
+    v.flatten()
+        .filter(|s| !s.is_empty())
+        .map(|s| Some(cut(&s, n)))
+}
+
+/// A told text as it's kept where it's always there: null if it's empty, else its first n characters.
+fn text_or_null(v: &Option<Option<String>>, n: usize) -> Option<Option<String>> {
+    Some(kept_text(v.clone(), n).flatten())
 }
 
 /// A told number of seconds as it's kept: none if it's below 0, else rounded to places.
-fn kept_seconds(v: Option<Option<serde_json::Number>>, places: usize) -> Option<Option<serde_json::Number>> {
-    v.flatten().and_then(|n| n.as_f64()).filter(|s| *s >= 0.0).map(|s| Some(number(round(s, places))))
+fn kept_seconds(v: Option<Option<Number>>, places: usize) -> Option<Option<Number>> {
+    v.flatten()
+        .and_then(|n| n.as_f64())
+        .filter(|s| *s >= 0.0)
+        .map(|s| Some(number(round(s, places))))
 }
 
 /// A told count as it's kept: none if it's below 0.
-fn kept_count(v: Option<Option<baude_wire::Integer>>) -> Option<Option<baude_wire::Integer>> {
-    v.flatten().filter(|n| n.as_i64().is_some_and(|n| n >= 0)).map(Some)
+fn kept_count(v: Option<Option<Integer>>) -> Option<Option<Integer>> {
+    v.flatten()
+        .filter(|n| n.as_i64().is_some_and(|n| n >= 0))
+        .map(Some)
 }
 
-fn rounded(n: &serde_json::Number, places: usize) -> serde_json::Number {
-    number(round(n.as_f64().unwrap_or(0.0), places))
-}
-
-/// An app's name as a row's app field has it (its own enum of the apps it can be).
-fn app_as<T: serde::de::DeserializeOwned>(app: &str) -> Option<T> {
-    serde_json::from_value(json!(app)).ok()
+fn rounded(n: &Number, places: usize) -> Number {
+    number(round(f(n), places))
 }
 
 /// A told event as it's kept, or None (one with no host or session).
@@ -327,7 +224,7 @@ fn event_of(e: &wire::TelemetryEvent, app: &str, ver: &Ver) -> Option<wire::Tele
     }
     Some(wire::TelemetryEvent {
         at: rounded(&e.at, 3),
-        app: app_as(app),
+        app: as_enum(app),
         kind: e.kind,
         host: cut(&e.host, TEXT_MAX),
         session: cut(&e.session, TEXT_MAX),
@@ -347,10 +244,14 @@ fn event_of(e: &wire::TelemetryEvent, app: &str, ver: &Ver) -> Option<wire::Tele
 
 /// A told link row as it's kept.
 fn link_of(x: &wire::TelemetryLink, app: &str, ver: &Ver) -> wire::TelemetryLink {
-    let app = if LINK_APPS.contains(&app) { app } else { "phone" };
+    let app = if LINK_APPS.contains(&app) {
+        app
+    } else {
+        "phone"
+    };
     wire::TelemetryLink {
         at: rounded(&x.at, 3),
-        app: app_as(app),
+        app: as_enum(app),
         kind: x.kind,
         host: kept_text(x.host.clone(), TEXT_MAX),
         name: kept_text(x.name.clone(), TEXT_MAX),
@@ -359,9 +260,24 @@ fn link_of(x: &wire::TelemetryLink, app: &str, ver: &Ver) -> wire::TelemetryLink
         network: kept_text(x.network.clone(), TEXT_MAX),
         network_before: kept_text(x.network_before.clone(), TEXT_MAX),
         trace: kept_text(x.trace.clone(), TEXT_MAX),
-        place: x.place.clone().flatten().filter(|p| LINK_PLACES.contains(&p.as_str())).map(Some),
-        reason: x.reason.clone().flatten().filter(|r| LINK_REASONS.contains(&r.as_str())).map(Some),
-        cause: x.cause.clone().flatten().filter(|c| LINK_CAUSES.contains(&c.as_str())).map(Some),
+        place: x
+            .place
+            .clone()
+            .flatten()
+            .filter(|p| LINK_PLACES.contains(&p.as_str()))
+            .map(Some),
+        reason: x
+            .reason
+            .clone()
+            .flatten()
+            .filter(|r| LINK_REASONS.contains(&r.as_str()))
+            .map(Some),
+        cause: x
+            .cause
+            .clone()
+            .flatten()
+            .filter(|c| LINK_CAUSES.contains(&c.as_str()))
+            .map(Some),
         up_seconds: kept_seconds(x.up_seconds.clone(), 3),
         down_seconds: kept_seconds(x.down_seconds.clone(), 3),
         frozen_seconds: kept_seconds(x.frozen_seconds.clone(), 3),
@@ -399,14 +315,17 @@ fn profile_of(p: &wire::TelemetryProfile, app: &str, ver: &Ver) -> Option<wire::
             function: cut(&x.function, 400),
             from: x.from.clone().filter(|_| x.to.is_some()),
             to: x.to.clone().filter(|_| x.from.is_some()),
-            within: x.within.clone().map(|w| wire::TelemetryPickWithin { name: cut(&w.name, 400), ..w }),
+            within: x.within.clone().map(|w| wire::TelemetryPickWithin {
+                name: cut(&w.name, 400),
+                ..w
+            }),
             ..x.clone()
         })
         .collect();
     Some(wire::TelemetryProfile {
         at: p.at.clone(),
         from: p.from.clone(),
-        app: app_as(app)?,
+        app: as_enum(app)?,
         lines,
         picked: Some(picked),
         commit: Some(ver.commit.clone()),
@@ -415,7 +334,11 @@ fn profile_of(p: &wire::TelemetryProfile, app: &str, ver: &Ver) -> Option<wire::
 }
 
 /// A told row of counts as it's kept, or None (one with none).
-fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wire::TelemetryCounters> {
+fn counters_of(
+    row: &wire::TelemetryCounters,
+    app: &str,
+    ver: &Ver,
+) -> Option<wire::TelemetryCounters> {
     let counts: Vec<wire::TelemetryCount> = row
         .counts
         .iter()
@@ -423,7 +346,10 @@ fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wi
         .filter(|c| !c.name.is_empty() && c.count.as_i64().is_some_and(|n| n >= 0))
         .map(|c| {
             let mut name = cut(&c.name, NAME_MAX);
-            let named = matches!(c.kind, wire::TelemetryCountKind::Part | wire::TelemetryCountKind::Menu);
+            let named = matches!(
+                c.kind,
+                wire::TelemetryCountKind::Part | wire::TelemetryCountKind::Menu
+            );
             if named && let Some((entity, key)) = name.split_once("|copy:") {
                 name = match crate::uiindex::part_by_copy(entity, key) {
                     Some(part) => format!("{entity}/{part}"),
@@ -438,7 +364,11 @@ fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wi
                 count: c.count.clone(),
                 seconds: rounded(&c.seconds, 6),
                 max: Some(c.max.clone().flatten().map(|m| rounded(&m, 6))),
-                own: c.own.as_ref().filter(|_| function).map(|o| number(round(o.as_f64().unwrap_or(0.0).max(0.0), 6))),
+                own: c
+                    .own
+                    .as_ref()
+                    .filter(|_| function)
+                    .map(|o| number(round(f(o).max(0.0), 6))),
                 within: c.own.as_ref().filter(|_| function).map(|_| {
                     c.within
                         .iter()
@@ -451,7 +381,10 @@ fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wi
                         })
                         .collect()
                 }),
-                failures: c.failures.clone().filter(|_| c.kind == wire::TelemetryCountKind::Subprocess),
+                failures: c
+                    .failures
+                    .clone()
+                    .filter(|_| c.kind == wire::TelemetryCountKind::Subprocess),
             }
         })
         .collect();
@@ -461,7 +394,7 @@ fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wi
     Some(wire::TelemetryCounters {
         at: rounded(&row.at, 3),
         from: rounded(&row.from, 3),
-        app: app_as(app)?,
+        app: as_enum(app)?,
         counts,
         commit: Some(ver.commit.clone()),
         wire: Some(ver.wire.clone()),
@@ -473,7 +406,7 @@ fn counters_of(row: &wire::TelemetryCounters, app: &str, ver: &Ver) -> Option<wi
 fn memory_of(r: &wire::TelemetryMemory, app: &str, ver: &Ver) -> Option<wire::TelemetryMemory> {
     Some(wire::TelemetryMemory {
         at: rounded(&r.at, 3),
-        app: app_as(app)?,
+        app: as_enum(app)?,
         pid: r.pid.clone(),
         took: kept_seconds(r.took.clone(), 4),
         objects: r.objects.clone(),
@@ -483,7 +416,10 @@ fn memory_of(r: &wire::TelemetryMemory, app: &str, ver: &Ver) -> Option<wire::Te
                 .iter()
                 .flatten()
                 .take(40)
-                .map(|t| wire::TelemetryTotal { name: cut(&t.name, MEM_NAME_MAX), ..t.clone() })
+                .map(|t| wire::TelemetryTotal {
+                    name: cut(&t.name, MEM_NAME_MAX),
+                    ..t.clone()
+                })
                 .collect(),
         ),
         held: Some(
@@ -491,14 +427,20 @@ fn memory_of(r: &wire::TelemetryMemory, app: &str, ver: &Ver) -> Option<wire::Te
                 .iter()
                 .flatten()
                 .take(MEM_TOP * 2 + MEM_GROWERS)
-                .map(|h| wire::TelemetryHeld { name: cut(&h.name, MEM_NAME_MAX), ..h.clone() })
+                .map(|h| wire::TelemetryHeld {
+                    name: cut(&h.name, MEM_NAME_MAX),
+                    ..h.clone()
+                })
                 .collect(),
         ),
         sites: r.sites.as_ref().map(|sites| {
             sites
                 .iter()
                 .take(MEM_SITES)
-                .map(|x| wire::TelemetrySite { r#where: cut_end(&x.r#where, MEM_NAME_MAX), ..x.clone() })
+                .map(|x| wire::TelemetrySite {
+                    r#where: cut_end(&x.r#where, MEM_NAME_MAX),
+                    ..x.clone()
+                })
                 .collect()
         }),
         commit: Some(ver.commit.clone()),
@@ -507,309 +449,352 @@ fn memory_of(r: &wire::TelemetryMemory, app: &str, ver: &Ver) -> Option<wire::Te
     })
 }
 
-fn crumb_of(c: &Value) -> Option<Value> {
-    let at = num(&c["at"]).filter(|_| c.is_object())?;
-    if !has(CRUMB_ACTIONS, &c["action"]) {
-        return None;
+fn crumb_of(c: &wire::TelemetryCrumb) -> wire::TelemetryCrumb {
+    wire::TelemetryCrumb {
+        at: rounded(&c.at, 3),
+        action: c.action,
+        screen: text_or_null(&c.screen, TEXT_MAX),
+        part: text_or_null(&c.part, TEXT_MAX),
+        widget: text_or_null(&c.widget, TEXT_MAX),
     }
-    let mut out = Map::new();
-    out.insert("at".into(), json!(round(at, 3)));
-    out.insert("action".into(), c["action"].clone());
-    for k in ["screen", "part", "widget"] {
-        out.insert(k.into(), text(&c[k], TEXT_MAX));
-    }
-    Some(Value::Object(out))
 }
 
 /// wire.is_trace_id: lowercase hex of a trace's (32) or a span's (16) length, not all zeros.
-fn is_trace_id(v: &Value, span: bool) -> bool {
+fn is_trace_id(s: &str, span: bool) -> bool {
     let n = if span { 16 } else { 32 };
-    v.as_str().is_some_and(|s| {
-        s.len() == n
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            && s.bytes().any(|b| b != b'0')
+    s.len() == n
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && s.bytes().any(|b| b != b'0')
+}
+
+/// Who sent a trace, as it's kept: its app ("?" if it hasn't one), host, pid and commit.
+fn from_of(f: Option<&wire::TraceFrom>) -> wire::TraceFrom {
+    let f = f.cloned().unwrap_or_default();
+    wire::TraceFrom {
+        app: if f.app.is_empty() {
+            "?".into()
+        } else {
+            cut(&f.app, TEXT_MAX)
+        },
+        host: text_or_null(&f.host, TEXT_MAX),
+        pid: Some(f.pid.flatten()),
+        commit: text_or_null(&f.commit, 12),
+        additional: Default::default(),
+    }
+}
+
+/// A told error's trace as it's kept, or None (one whose ids aren't ids).
+fn trace_of(t: &wire::Trace) -> Option<wire::Trace> {
+    if !is_trace_id(&t.id, false) || !is_trace_id(&t.span, true) {
+        return None;
+    }
+    Some(wire::Trace {
+        id: t.id.clone(),
+        span: t.span.clone(),
+        parent: Some(t.parent.clone().flatten().filter(|p| is_trace_id(p, true))),
+        from: Some(from_of(t.from.as_ref())),
+        additional: Default::default(),
     })
 }
 
-fn from_of(f: &Value) -> Value {
-    let pid = int(&f["pid"]).map_or(Value::Null, |p| json!(p));
-    let app = text(&f["app"], TEXT_MAX);
-    json!({"app": if app.is_null() { json!("?") } else { app }, "host": text(&f["host"], TEXT_MAX), "pid": pid,
-           "commit": text(&f["commit"], 12)})
-}
-
-fn trace_of(t: &Value) -> Value {
-    if !t.is_object() || !is_trace_id(&t["id"], false) || !is_trace_id(&t["span"], true) {
-        return Value::Null;
+/// A sender as who sent it (from_of's) and its trace, count and last time.
+fn sender(
+    from: wire::TraceFrom,
+    trace: Option<String>,
+    count: Integer,
+    last: Number,
+) -> wire::TelemetrySender {
+    wire::TelemetrySender {
+        app: from.app,
+        host: from.host,
+        pid: from.pid,
+        commit: from.commit,
+        trace: Some(trace),
+        count,
+        last,
     }
-    json!({"id": t["id"], "span": t["span"],
-           "parent": if is_trace_id(&t["parent"], true) { t["parent"].clone() } else { Value::Null },
-           "from": from_of(&t["from"])})
 }
 
-fn sender_key(s: &Value) -> (String, String, String) {
-    (
-        s["app"].to_string(),
-        s["host"].to_string(),
-        s["commit"].to_string(),
-    )
-}
-
-fn senders_of(rows: &Value) -> Vec<Value> {
-    let told: Vec<Value> = list(rows)
+fn senders_of(rows: &[wire::TelemetrySender]) -> Vec<wire::TelemetrySender> {
+    let told: Vec<wire::TelemetrySender> = rows
         .iter()
         .take(50)
-        .filter_map(|s| {
-            let count = int(&s["count"]).filter(|c| *c > 0)?;
-            let last = num(&s["last"])?;
-            let mut out = from_of(s);
-            out["trace"] = if is_trace_id(&s["trace"], false) {
-                s["trace"].clone()
-            } else {
-                Value::Null
-            };
-            out["count"] = json!(count);
-            out["last"] = json!(round(last, 3));
-            Some(out)
+        .filter(|s| n(&s.count) > 0)
+        .map(|s| {
+            let from = from_of(Some(&wire::TraceFrom {
+                app: s.app.clone(),
+                host: s.host.clone(),
+                pid: s.pid.clone(),
+                commit: s.commit.clone(),
+                additional: Default::default(),
+            }));
+            let trace = s.trace.clone().flatten().filter(|t| is_trace_id(t, false));
+            sender(from, trace, s.count.clone(), rounded(&s.last, 3))
         })
         .collect();
     merge_senders(&[], &told)
 }
 
 /// Two lists of senders as one: each sender's counts added, its latest pid and trace, the latest SENDERS_KEPT.
-fn merge_senders(old: &[Value], new: &[Value]) -> Vec<Value> {
-    let mut out: Vec<((String, String, String), Value)> = Vec::new();
+fn merge_senders(
+    old: &[wire::TelemetrySender],
+    new: &[wire::TelemetrySender],
+) -> Vec<wire::TelemetrySender> {
+    type Key = (String, Option<String>, Option<String>);
+    let key = |s: &wire::TelemetrySender| -> Key {
+        (
+            s.app.clone(),
+            s.host.clone().flatten(),
+            s.commit.clone().flatten(),
+        )
+    };
+    let mut out: Vec<(Key, wire::TelemetrySender)> = Vec::new();
     for s in new.iter().rev().chain(old) {
-        let key = sender_key(s);
-        match out.iter_mut().find(|(k, _)| *k == key) {
-            None => out.push((key, s.clone())),
+        let k = key(s);
+        match out.iter_mut().find(|(got, _)| *got == k) {
+            None => out.push((k, s.clone())),
             Some((_, got)) => {
-                if s["last"].as_f64() > got["last"].as_f64() {
-                    got["pid"] = s["pid"].clone();
-                    got["trace"] = s["trace"].clone();
-                    got["last"] = s["last"].clone();
+                if f(&s.last) > f(&got.last) {
+                    got.pid = s.pid.clone();
+                    got.trace = s.trace.clone();
+                    got.last = s.last.clone();
                 }
-                got["count"] =
-                    json!(got["count"].as_i64().unwrap_or(0) + s["count"].as_i64().unwrap_or(0));
+                got.count = (n(&got.count) + n(&s.count)).into();
             }
         }
     }
-    let mut out: Vec<Value> = out.into_iter().map(|(_, v)| v).collect();
-    out.sort_by(|a, b| {
-        b["last"]
-            .as_f64()
-            .partial_cmp(&a["last"].as_f64())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let mut out: Vec<wire::TelemetrySender> = out.into_iter().map(|(_, s)| s).collect();
+    out.sort_by(|a, b| f(&b.last).total_cmp(&f(&a.last)));
     out.truncate(SENDERS_KEPT);
     out
 }
 
-/// A told error as it's kept, or None.
-fn error_of(e: &Value, app: &str, ver: Option<&Map<String, Value>>) -> Option<Value> {
-    if !e.is_object() || !has(ERROR_KINDS, &e["kind"]) {
+/// A told error as it's kept, or None (one without a fingerprint, type or count).
+fn error_of(
+    e: &wire::TelemetryError,
+    app: &str,
+    ver: Option<&Ver>,
+) -> Option<wire::TelemetryError> {
+    if e.fingerprint.is_empty() || e.r#type.is_empty() || n(&e.count) < 1 {
         return None;
     }
-    let (fingerprint, type_) = (e["fingerprint"].as_str()?, e["type"].as_str()?);
-    if fingerprint.is_empty() || type_.is_empty() {
-        return None;
-    }
-    let (first, last) = (num(&e["first"])?, num(&e["last"])?);
-    let count = int(&e["count"]).filter(|c| *c >= 1)?;
-    let app = if has(ERROR_APPS, &e["app"]) && app == "host" {
-        e["app"].as_str().unwrap_or(app)
-    } else {
-        app
-    };
-    let message = text(&e["message"], ERROR_TEXT_MAX);
-    let mut out = Map::new();
-    out.insert("app".into(), json!(app));
-    out.insert("kind".into(), e["kind"].clone());
-    out.insert("fingerprint".into(), json!(cut(fingerprint, TEXT_MAX)));
-    out.insert("type".into(), json!(cut(type_, TEXT_MAX)));
-    out.insert(
-        "message".into(),
-        if message.is_null() {
-            json!("")
-        } else {
-            message
-        },
-    );
-    out.insert("count".into(), json!(count));
-    out.insert("first".into(), json!(round(first, 3)));
-    out.insert("last".into(), json!(round(last, 3)));
-    for k in ERROR_TEXT {
-        out.insert((*k).into(), text(&e[*k], TEXT_MAX));
-    }
-    out.insert(
-        "line".into(),
-        int(&e["line"]).map_or(Value::Null, |n| json!(n)),
-    );
-    out.insert(
-        "wire".into(),
-        int(&e["wire"]).map_or(Value::Null, |n| json!(n)),
-    );
-    out.insert(
-        "code".into(),
-        if e["code"].is_string() || int(&e["code"]).is_some() {
-            e["code"].clone()
-        } else {
-            Value::Null
-        },
-    );
-    let stack: Vec<String> = list(&e["stack"])
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|x| cut(x, TEXT_MAX))
-        .collect();
+    // (the host's own say which app they're of; an app's are its own)
+    let app = if app == "host" { e.app } else { as_enum(app)? };
+    let last = rounded(&e.last, 3);
+    let stack: Vec<String> = e.stack.iter().flatten().map(|x| cut(x, TEXT_MAX)).collect();
     let stack = stack[stack.len().saturating_sub(STACK_MAX)..].to_vec();
-    out.insert("stack".into(), json!(stack));
-    let crumbs = list(&e["crumbs"]);
-    let crumbs: Vec<Value> = crumbs[crumbs.len().saturating_sub(CRUMBS_MAX)..]
+    let crumbs = e.crumbs.as_deref().unwrap_or_default();
+    let crumbs = crumbs[crumbs.len().saturating_sub(CRUMBS_MAX)..]
         .iter()
-        .filter_map(crumb_of)
+        .map(crumb_of)
         .collect();
-    out.insert("crumbs".into(), json!(crumbs));
-    out.insert("trace".into(), trace_of(&e["trace"]));
-    out.insert("senders".into(), json!(senders_of(&e["senders"])));
-    if list(&out["senders"]).is_empty() && app == "host" && e["trace"].get("from").is_some() {
-        let mut s = from_of(&e["trace"]["from"]);
-        s["trace"] = out["trace"].get("id").cloned().unwrap_or(Value::Null);
-        s["count"] = out["count"].clone();
-        s["last"] = out["last"].clone();
-        out.insert("senders".into(), json!([s]));
-    }
-    if let Some(ver) = ver
-        && out["commit"].is_null()
-        && out["wire"].is_null()
+    let told_trace = e.trace.clone().flatten();
+    let trace = told_trace.as_ref().and_then(trace_of);
+    let mut senders = senders_of(e.senders.as_deref().unwrap_or_default());
+    if senders.is_empty()
+        && app == wire::TelemetryErrorApp::Host
+        && let Some(from) = told_trace.as_ref().and_then(|t| t.from.as_ref())
     {
-        for (k, v) in ver {
-            out.insert(k.clone(), v.clone());
-        }
+        let id = trace.as_ref().map(|t| t.id.clone());
+        senders.push(sender(
+            from_of(Some(from)),
+            id,
+            e.count.clone(),
+            last.clone(),
+        ));
     }
-    if out["first_commit"].is_null() {
-        out.insert("first_commit".into(), out["commit"].clone());
+    let mut out = wire::TelemetryError {
+        app,
+        kind: e.kind,
+        fingerprint: cut(&e.fingerprint, TEXT_MAX),
+        r#type: cut(&e.r#type, TEXT_MAX),
+        message: cut(&e.message, ERROR_TEXT_MAX),
+        file: text_or_null(&e.file, TEXT_MAX),
+        line: Some(e.line.clone().flatten()),
+        function: text_or_null(&e.function, TEXT_MAX),
+        stack: Some(stack),
+        count: e.count.clone(),
+        first: rounded(&e.first, 3),
+        last,
+        commit: text_or_null(&e.commit, TEXT_MAX),
+        wire: Some(e.wire.clone().flatten()),
+        first_commit: text_or_null(&e.first_commit, TEXT_MAX),
+        screen: text_or_null(&e.screen, TEXT_MAX),
+        part: text_or_null(&e.part, TEXT_MAX),
+        wire_op: text_or_null(&e.wire_op, TEXT_MAX),
+        code: Some(e.code.clone().flatten()),
+        trace: Some(trace),
+        senders: Some(senders),
+        crumbs: Some(crumbs),
+    };
+    if let Some(ver) = ver
+        && out.commit.clone().flatten().is_none()
+        && out.wire.clone().flatten().is_none()
+    {
+        out.commit = Some(ver.commit.clone());
+        out.wire = Some(ver.wire.clone());
     }
-    Some(Value::Object(out))
+    if out.first_commit.clone().flatten().is_none() {
+        out.first_commit = out.commit.clone();
+    }
+    Some(out)
+}
+
+/// An error of this process's own (a panic, a crash, a refused op), as error_of takes it: count, first and last
+/// are now's.
+pub(crate) fn own_error(
+    kind: wire::TelemetryErrorKind,
+    r#type: &str,
+    message: String,
+    fingerprint: String,
+) -> wire::TelemetryError {
+    wire::TelemetryError {
+        app: wire::TelemetryErrorApp::Host,
+        kind,
+        r#type: r#type.to_owned(),
+        message,
+        fingerprint,
+        stack: Some(vec![]),
+        ..Default::default()
+    }
 }
 
 // ---- added up
 
-type CountKey = (Value, String, String);
+/// A process, kind and name counts are added up by.
+type CountKey = (String, wire::TelemetryCountKind, String);
+
+#[derive(Default)]
+struct Tally {
+    count: i64,
+    seconds: f64,
+    max: f64,
+    /// (own seconds, within each (kind, name): seconds), if it's a function's
+    own: Option<(
+        f64,
+        Vec<((wire::TelemetryCountWithinItemKind, String), f64)>,
+    )>,
+    failures: Option<wire::TelemetryCountFailures>,
+}
 
 /// Rows of counts added up: by process, kind and name, the most times first; legacy added in.
-pub(crate) fn counted(rows: &[Value], legacy: &[(String, &str, String, i64, f64)]) -> Vec<Value> {
-    let mut out: Vec<(CountKey, (i64, f64, f64))> = Vec::new();
+pub(crate) fn counted(
+    rows: &[wire::TelemetryCounters],
+    legacy: &[(String, wire::TelemetryCountKind, String, i64, f64)],
+) -> Vec<wire::TelemetryCount> {
+    let mut out: Vec<(CountKey, Tally)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
-    let mut own: HashMap<String, (f64, Vec<((String, String), f64)>)> = HashMap::new();
-    let mut failed: HashMap<String, Map<String, Value>> = HashMap::new();
-    let key_text = |k: &CountKey| format!("{}\u{0}{}\u{0}{}", k.0, k.1, k.2);
-    let mut slot = |key: CountKey, out: &mut Vec<(CountKey, (i64, f64, f64))>| -> usize {
-        let t = key_text(&key);
-        *index.entry(t).or_insert_with(|| {
-            out.push((key, (0, 0.0, 0.0)));
-            out.len() - 1
-        })
+    let mut slot = |key: CountKey, out: &mut Vec<(CountKey, Tally)>| -> usize {
+        *index
+            .entry(format!("{}\u{0}{:?}\u{0}{}", key.0, key.1, key.2))
+            .or_insert_with(|| {
+                out.push((key, Tally::default()));
+                out.len() - 1
+            })
+    };
+    let add = |a: &Option<Integer>, b: &Option<Integer>| match (a, b) {
+        (None, None) => None,
+        _ => Some(Integer::from(
+            a.as_ref().map_or(0, n) + b.as_ref().map_or(0, n),
+        )),
     };
     for r in rows {
-        for c in list(&r["counts"]) {
-            let key: CountKey = (
-                r["app"].clone(),
-                c["kind"].as_str().unwrap_or("").into(),
-                c["name"].as_str().unwrap_or("").into(),
-            );
-            let kt = key_text(&key);
-            let i = slot(key, &mut out);
+        let app = name_of(&r.app);
+        for c in &r.counts {
+            let i = slot((app.clone(), c.kind, c.name.clone()), &mut out);
             let got = &mut out[i].1;
-            got.0 += c["count"].as_i64().unwrap_or(0);
-            got.1 += c["seconds"].as_f64().unwrap_or(0.0);
-            got.2 = got.2.max(c["max"].as_f64().unwrap_or(0.0));
-            for (how, n) in c["failures"].as_object().into_iter().flatten() {
-                let mine = failed.entry(kt.clone()).or_default();
-                let before = mine.get(how).and_then(Value::as_i64).unwrap_or(0);
-                mine.insert(how.clone(), json!(before + n.as_i64().unwrap_or(0)));
+            got.count += n(&c.count);
+            got.seconds += f(&c.seconds);
+            got.max = got.max.max(c.max.clone().flatten().as_ref().map_or(0.0, f));
+            if let Some(told) = &c.failures {
+                let mine = got.failures.get_or_insert_with(Default::default);
+                mine.nonzero = add(&mine.nonzero, &told.nonzero);
+                mine.signal = add(&mine.signal, &told.signal);
+                mine.timeout = add(&mine.timeout, &told.timeout);
+                mine.unstarted = add(&mine.unstarted, &told.unstarted);
             }
-            if c.get("own").is_some() {
-                let mine = own.entry(kt.clone()).or_insert((0.0, Vec::new()));
-                mine.0 += c["own"].as_f64().unwrap_or(0.0);
-                for w in list(&c["within"]) {
-                    let wk = (
-                        w["kind"].as_str().unwrap_or("").to_owned(),
-                        w["name"].as_str().unwrap_or("").to_owned(),
-                    );
-                    let s = w["seconds"].as_f64().unwrap_or(0.0);
+            if let Some(own) = &c.own {
+                let mine = got.own.get_or_insert_with(|| (0.0, Vec::new()));
+                mine.0 += f(own);
+                for w in c.within.iter().flatten() {
+                    let wk = (w.kind, w.name.clone());
                     match mine.1.iter_mut().find(|(k, _)| *k == wk) {
-                        Some((_, total)) => *total += s,
-                        None => mine.1.push((wk, s)),
+                        Some((_, total)) => *total += f(&w.seconds),
+                        None => mine.1.push((wk, f(&w.seconds))),
                     }
                 }
             }
         }
     }
     for (app, kind, name, count, seconds) in legacy {
-        let i = slot((json!(app), (*kind).into(), name.clone()), &mut out);
-        out[i].1.0 += count;
-        out[i].1.1 += seconds;
+        let i = slot((app.clone(), *kind, name.clone()), &mut out);
+        out[i].1.count += count;
+        out[i].1.seconds += seconds;
     }
-    let mut order: Vec<usize> = (0..out.len()).collect();
-    order.sort_by(|&a, &b| {
-        let (ka, va) = &out[a];
-        let (kb, vb) = &out[b];
-        (ka.1 == "function")
-            .cmp(&(kb.1 == "function"))
-            .then(vb.0.cmp(&va.0))
-            .then(vb.1.partial_cmp(&va.1).unwrap_or(std::cmp::Ordering::Equal))
+    let function = |k: &CountKey| k.1 == wire::TelemetryCountKind::Function;
+    out.sort_by(|(ka, a), (kb, b)| {
+        function(ka)
+            .cmp(&function(kb))
+            .then(b.count.cmp(&a.count))
+            .then(b.seconds.total_cmp(&a.seconds))
             .then(ka.2.cmp(&kb.2))
     });
-    order
-        .into_iter()
-        .map(|i| {
-            let ((a, k, n), (c, s, m)) = &out[i];
-            let kt = key_text(&(a.clone(), k.clone(), n.clone()));
-            let mut row = Map::new();
-            row.insert("app".into(), a.clone());
-            row.insert("kind".into(), json!(k));
-            row.insert("name".into(), json!(n));
-            row.insert("count".into(), json!(c));
-            row.insert("seconds".into(), json!(round(*s, 6)));
-            row.insert(
-                "max".into(),
-                if *m != 0.0 {
-                    json!(round(*m, 6))
-                } else {
-                    Value::Null
-                },
-            );
-            if let Some((own_s, within)) = own.get(&kt) {
-                // (counters.own_of: the most first, WITHIN_MAX of them, those above 0)
-                let mut within = within.clone();
-                within.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                within.truncate(WITHIN_MAX);
-                row.insert("own".into(), json!(round(*own_s, 6)));
-                row.insert(
-                    "within".into(),
-                    json!(
-                        within
-                            .iter()
-                            .filter(|(_, s)| *s > 0.0)
-                            .map(
-                                |((k, n), s)| json!({"kind": k, "name": n, "seconds": round(*s, 6)})
-                            )
-                            .collect::<Vec<_>>()
-                    ),
-                );
+    out.into_iter()
+        .map(|((app, kind, name), t)| {
+            let (own, within) = match t.own {
+                Some((own, mut within)) => {
+                    // (counters.own_of: the most first, WITHIN_MAX of them, those above 0)
+                    within.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    within.truncate(WITHIN_MAX);
+                    let within = within
+                        .into_iter()
+                        .filter(|(_, s)| *s > 0.0)
+                        .map(|((kind, name), s)| wire::TelemetryCountWithinItem {
+                            kind,
+                            name,
+                            seconds: number(round(s, 6)),
+                        })
+                        .collect();
+                    (Some(number(round(own, 6))), Some(within))
+                }
+                None => (None, None),
+            };
+            wire::TelemetryCount {
+                app: as_enum(&app),
+                kind,
+                name,
+                count: t.count.into(),
+                seconds: number(round(t.seconds, 6)),
+                max: Some((t.max != 0.0).then(|| number(round(t.max, 6)))),
+                own,
+                within,
+                failures: t.failures,
             }
-            if let Some(f) = failed.get(&kt) {
-                row.insert("failures".into(), Value::Object(f.clone()));
-            }
-            Value::Object(row)
         })
         .collect()
 }
 
+/// A kind of count as what a function's time was within (part, menu, op), or None.
+fn within_kind(k: wire::TelemetryCountKind) -> Option<wire::TelemetryPickWithinKind> {
+    match k {
+        wire::TelemetryCountKind::Part => Some(wire::TelemetryPickWithinKind::Part),
+        wire::TelemetryCountKind::Menu => Some(wire::TelemetryPickWithinKind::Menu),
+        wire::TelemetryCountKind::Op => Some(wire::TelemetryPickWithinKind::Op),
+        _ => None,
+    }
+}
+
+fn pick_kind(k: wire::TelemetryCountWithinItemKind) -> wire::TelemetryPickWithinKind {
+    match k {
+        wire::TelemetryCountWithinItemKind::Part => wire::TelemetryPickWithinKind::Part,
+        wire::TelemetryCountWithinItemKind::Menu => wire::TelemetryPickWithinKind::Menu,
+        wire::TelemetryCountWithinItemKind::Op => wire::TelemetryPickWithinKind::Op,
+    }
+}
+
 /// aim.picks: what app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
-fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<wire::TelemetryPick> {
+fn aim_picks(app: &str, counted: &[wire::TelemetryCount], now: f64) -> Vec<wire::TelemetryPick> {
     let ours = |name: &str| {
         let (module, qual) = name.split_once(':').unwrap_or((name, ""));
         OWN.contains(&module)
@@ -819,78 +804,63 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<wire::TelemetryPick>
                 .unwrap_or("")
                 .starts_with("telemetry")
     };
+    let of_app = |c: &wire::TelemetryCount| c.app.as_ref().is_some_and(|a| name_of(a) == app);
     let mut each: HashMap<(String, String), f64> = HashMap::new();
     for c in counted {
-        if c["app"] == app && has(WITHIN_KINDS, &c["kind"]) && c["count"].as_i64().unwrap_or(0) != 0
+        if of_app(c)
+            && let Some(kind) = within_kind(c.kind)
+            && n(&c.count) != 0
         {
             each.insert(
-                (
-                    c["kind"].as_str().unwrap_or("").into(),
-                    c["name"].as_str().unwrap_or("").into(),
-                ),
-                c["seconds"].as_f64().unwrap_or(0.0) / c["count"].as_f64().unwrap_or(1.0),
+                (name_of(&kind), c.name.clone()),
+                f(&c.seconds) / n(&c.count) as f64,
             );
         }
     }
     let mut scored: Vec<(f64, wire::TelemetryPick)> = Vec::new();
     for c in counted {
-        let name = c["name"].as_str().unwrap_or("");
-        if c["app"] != app
-            || c["kind"] != "function"
+        let name = c.name.as_str();
+        if !of_app(c)
+            || c.kind != wire::TelemetryCountKind::Function
             || !name.contains(':')
             || name.contains('<')
             || ours(name)
         {
             continue;
         }
-        let own = c["own"].as_f64().unwrap_or(0.0);
+        let own = c.own.as_ref().map_or(0.0, f);
         if own <= 0.0 {
             continue;
         }
         let (mut score, mut most, mut most_w): (f64, Option<wire::TelemetryPickWithin>, f64) =
             (own, None, 0.0);
-        for w in list(&c["within"]) {
-            let wkind = w["kind"].as_str().unwrap_or("");
-            let Some(kind) = (match wkind {
-                "part" => Some(wire::TelemetryPickWithinKind::Part),
-                "menu" => Some(wire::TelemetryPickWithinKind::Menu),
-                "op" => Some(wire::TelemetryPickWithinKind::Op),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let wname = w["name"].as_str().unwrap_or("");
-            let wsecs = w["seconds"].as_f64().unwrap_or(0.0);
-            let mean = *each
-                .get(&(wkind.into(), wname.into()))
-                .unwrap_or(&0.0);
+        for w in c.within.iter().flatten() {
+            let kind = pick_kind(w.kind);
+            let wsecs = f(&w.seconds);
+            let mean = *each.get(&(name_of(&kind), w.name.clone())).unwrap_or(&0.0);
             let weighted = wsecs * (mean / WEIGHT_S).min(WEIGHT_MAX);
             score += weighted;
             if most.is_none() || weighted > most_w {
                 most = Some(wire::TelemetryPickWithin {
                     kind,
-                    name: wname.to_owned(),
-                    seconds: crate::state::number(wsecs),
-                    each: crate::state::number(round(mean, 6)),
+                    name: w.name.clone(),
+                    seconds: number(wsecs),
+                    each: number(round(mean, 6)),
                 });
                 most_w = weighted;
             }
         }
         let pick = wire::TelemetryPick {
             function: name.to_owned(),
-            count: c["count"].as_i64().unwrap_or(0).into(),
-            seconds: crate::state::number(round(own, 6)),
+            count: c.count.clone(),
+            seconds: number(round(own, 6)),
             from: None,
             to: None,
             within: most,
         };
         scored.push((score, pick));
     }
-    scored.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.1.function.cmp(&b.1.function))
-    });
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.function.cmp(&b.1.function)));
     let mut found: Vec<wire::TelemetryPick> = scored
         .into_iter()
         .take(CANDIDATES)
@@ -906,8 +876,7 @@ fn aim_picks(app: &str, counted: &[Value], now: f64) -> Vec<wire::TelemetryPick>
 }
 
 /// The family a model name is of (opus, from opus, opus[1m] or claude-opus-5-5[1m]), or None.
-fn family_of(model: &Value) -> Option<&'static str> {
-    let model = model.as_str()?;
+fn family_of(model: &str) -> Option<&'static str> {
     let mut plain = String::new();
     let mut depth = false;
     for c in model.chars() {
@@ -927,36 +896,110 @@ fn family_of(model: &Value) -> Option<&'static str> {
     ALIASES.iter().find(|a| parts.contains(a)).copied()
 }
 
-/// The model a turn ran on, as one name for it.
-pub(crate) fn model_of(msg: &Value, model: &Value) -> Value {
-    for key in ["model_usage_since_last_result", "modelUsage"] {
-        let Some(by) = msg[key].as_object().filter(|b| !b.is_empty()) else {
-            continue;
-        };
-        let used: Vec<(&String, &Value)> = by.iter().filter(|(k, _)| !k.is_empty()).collect();
-        let out = |v: &Value| v["outputTokens"].as_f64().unwrap_or(0.0);
-        let fam = family_of(model);
-        let same: Vec<&(&String, &Value)> = used
+/// A model's tokens in a turn's result (its modelUsage's, by model).
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ModelTokens {
+    #[serde(default)]
+    input_tokens: Option<f64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<f64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<f64>,
+    #[serde(default)]
+    output_tokens: Option<f64>,
+}
+
+/// A turn's tokens as a result's usage has them.
+#[derive(Deserialize, Default)]
+struct UsageTokens {
+    #[serde(default)]
+    input_tokens: Option<f64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<f64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<f64>,
+    #[serde(default)]
+    output_tokens: Option<f64>,
+}
+
+/// What telemetry reads of the result a turn ended with (claude's stream-json result message).
+#[derive(Deserialize, Default)]
+pub(crate) struct TurnResult {
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(default)]
+    duration_ms: Option<f64>,
+    #[serde(default)]
+    usage: Option<UsageTokens>,
+    #[serde(default)]
+    model_usage_since_last_result: Option<BTreeMap<String, ModelTokens>>,
+    #[serde(default, rename = "modelUsage")]
+    model_usage: Option<BTreeMap<String, ModelTokens>>,
+}
+
+/// A turn's result's tokens, each kind apart: input, cache write, cache read, output.
+fn tokens_of(result: &TurnResult) -> [i64; 4] {
+    let each: Vec<[Option<f64>; 4]> = match (&result.model_usage_since_last_result, &result.usage) {
+        (Some(by), _) => by
+            .values()
+            .map(|m| {
+                [
+                    m.input_tokens,
+                    m.cache_creation_input_tokens,
+                    m.cache_read_input_tokens,
+                    m.output_tokens,
+                ]
+            })
+            .collect(),
+        (None, Some(u)) => vec![[
+            u.input_tokens,
+            u.cache_creation_input_tokens,
+            u.cache_read_input_tokens,
+            u.output_tokens,
+        ]],
+        (None, None) => vec![],
+    };
+    let mut out = [0i64; 4];
+    for part in each {
+        for (o, t) in out.iter_mut().zip(part) {
+            *o += t.map_or(0, |t| (t.trunc() as i64).max(0));
+        }
+    }
+    out
+}
+
+/// The model a turn ran on, as one name for it: of those its result says it used, the one of the chat's model's
+/// family that wrote the most (or of any, if none is), else the chat's model.
+fn model_of(result: &TurnResult, model: Option<&str>) -> Option<String> {
+    for by in [&result.model_usage_since_last_result, &result.model_usage]
+        .into_iter()
+        .flatten()
+    {
+        let used: Vec<(&String, &ModelTokens)> = by.iter().filter(|(k, _)| !k.is_empty()).collect();
+        let fam = model.and_then(family_of);
+        let same: Vec<&(&String, &ModelTokens)> = used
             .iter()
-            .filter(|(k, _)| family_of(&json!(k)).is_some() && family_of(&json!(k)) == fam)
+            .filter(|(k, _)| family_of(k).is_some() && family_of(k) == fam)
             .collect();
-        let pool: Vec<&(&String, &Value)> = if same.is_empty() {
+        let pool: Vec<&(&String, &ModelTokens)> = if same.is_empty() {
             used.iter().collect()
         } else {
             same
         };
+        let out = |m: &ModelTokens| m.output_tokens.unwrap_or(0.0);
         // (max: the first of the most)
-        let mut best: Option<&(&String, &Value)> = None;
+        let mut best: Option<&(&String, &ModelTokens)> = None;
         for kv in pool {
             if best.is_none_or(|b| out(kv.1) > out(b.1)) {
                 best = Some(kv);
             }
         }
         if let Some(best) = best {
-            return json!(best.0);
+            return Some(best.0.clone());
         }
     }
-    model.clone()
+    model.map(str::to_owned)
 }
 
 /// The day a time is on this machine (datetime.date.fromtimestamp's), as YYYY-MM-DD.
@@ -971,161 +1014,199 @@ fn local_date(at: f64) -> jiff::civil::Date {
         .date()
 }
 
-/// The hosts' own turn_ended events added up (TelemetryUsage).
-pub(crate) fn usage(events: &[Value]) -> Value {
-    let mut ids: HashMap<&str, Vec<(f64, String)>> = HashMap::new();
-    let mut sorted: Vec<&Value> = events.iter().collect();
-    sorted.sort_by(|a, b| {
-        a["at"]
-            .as_f64()
-            .unwrap_or(0.0)
-            .partial_cmp(&b["at"].as_f64().unwrap_or(0.0))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    for e in sorted {
-        if let Some(m) = e["model"].as_str().filter(|m| m.starts_with("claude-"))
-            && let Some(f) = family_of(&e["model"])
-        {
-            ids.entry(f)
-                .or_default()
-                .push((e["at"].as_f64().unwrap_or(0.0), m.to_owned()));
+/// Turns and tokens added up (a TelemetryDay's or TelemetryModel's).
+#[derive(Default, Clone, Copy)]
+struct Turns {
+    turns: i64,
+    tokens: i64,
+    input: i64,
+    cache_write: i64,
+    cache_read: i64,
+    output: i64,
+    input_with_cache: i64,
+}
+
+impl Turns {
+    fn add(&mut self, e: &wire::TelemetryEvent) {
+        self.turns += 1;
+        let told = |v: &Option<Option<Integer>>| {
+            v.clone()
+                .flatten()
+                .map_or(0, |n| n.as_i64().unwrap_or(0))
+                .max(0)
+        };
+        for (to, v) in [
+            (&mut self.input, &e.tokens_input),
+            (&mut self.cache_write, &e.tokens_cache_write),
+            (&mut self.cache_read, &e.tokens_cache_read),
+            (&mut self.output, &e.tokens_out),
+            (&mut self.input_with_cache, &e.tokens_in),
+        ] {
+            let n = told(v);
+            *to += n;
+            self.tokens += n;
         }
     }
-    let name = |model: &Value, at: f64| -> Value {
-        let Some(m) = model.as_str() else {
-            return model.clone();
-        };
-        if m.starts_with("claude-") {
-            return model.clone();
+
+    fn model(self, model: String, effort: Option<String>) -> wire::TelemetryModel {
+        wire::TelemetryModel {
+            model,
+            effort: Some(effort),
+            turns: self.turns.into(),
+            tokens: self.tokens.into(),
+            input: self.input.into(),
+            cache_write: self.cache_write.into(),
+            cache_read: self.cache_read.into(),
+            output: self.output.into(),
+            input_with_cache: self.input_with_cache.into(),
         }
-        let Some(f) = family_of(model) else {
-            return model.clone();
+    }
+}
+
+/// The hosts' own turn_ended events added up (TelemetryUsage).
+pub(crate) fn usage(events: &[wire::TelemetryEvent]) -> wire::TelemetryUsage {
+    // (each family's full model ids, as the turns that ran on them said, in time order)
+    let mut sorted: Vec<&wire::TelemetryEvent> = events.iter().collect();
+    sorted.sort_by(|a, b| f(&a.at).total_cmp(&f(&b.at)));
+    let mut ids: HashMap<&str, Vec<(f64, String)>> = HashMap::new();
+    for e in sorted {
+        if let Some(m) = e
+            .model
+            .clone()
+            .flatten()
+            .filter(|m| m.starts_with("claude-"))
+            && let Some(fam) = family_of(&m)
+        {
+            ids.entry(fam).or_default().push((f(&e.at), m));
+        }
+    }
+    // (an alias, as the full id the next turn of its family ran on)
+    let name = |m: String, at: f64| -> String {
+        let Some(fam) = family_of(&m).filter(|_| !m.starts_with("claude-")) else {
+            return m;
         };
         let later: Vec<&String> = ids
-            .get(f)
+            .get(fam)
             .into_iter()
             .flatten()
             .filter(|(t, _)| *t >= at)
             .map(|(_, m)| m)
             .collect();
-        let long: Vec<&String> = later
-            .iter()
-            .filter(|m| m.contains("[1m]"))
-            .copied()
-            .collect();
-        let pick: String = if m.contains("[1m]") && !long.is_empty() {
-            long[0].clone()
-        } else {
-            later.first().map_or_else(|| m.to_owned(), |s| (*s).clone())
-        };
-        json!(pick)
+        let long = later.iter().find(|x| x.contains("[1m]"));
+        match long {
+            Some(l) if m.contains("[1m]") => (*l).clone(),
+            _ => later.first().map_or(m, |s| (*s).clone()),
+        }
     };
-    type Table = Vec<(Value, Map<String, Value>)>;
-    fn add(table: &mut Table, k: Value, e: &Value) {
-        let i = match table.iter().position(|(key, _)| *key == k) {
-            Some(i) => i,
-            None => {
-                let mut t = Map::new();
-                t.insert("turns".into(), json!(0));
-                t.insert("tokens".into(), json!(0));
-                for (_, n) in USAGE_KINDS {
-                    t.insert((*n).into(), json!(0));
+    let mut seen = HashSet::new();
+    let mut days: BTreeMap<String, Turns> = BTreeMap::new();
+    let (mut models, mut combos): (
+        Vec<((String, Option<String>), Turns)>,
+        Vec<((String, Option<String>), Turns)>,
+    ) = (vec![], vec![]);
+    let tally =
+        |table: &mut Vec<((String, Option<String>), Turns)>, k: (String, Option<String>), e| {
+            match table.iter_mut().find(|(key, _)| *key == k) {
+                Some((_, t)) => t.add(e),
+                None => {
+                    let mut t = Turns::default();
+                    t.add(e);
+                    table.push((k, t));
                 }
-                table.push((k, t));
-                table.len() - 1
             }
         };
-        let t = &mut table[i].1;
-        t["turns"] = json!(t["turns"].as_i64().unwrap_or(0) + 1);
-        for (field, name) in USAGE_KINDS {
-            if let Some(n) = int(&e[*field]).filter(|n| *n > 0) {
-                t[*name] = json!(t[*name].as_i64().unwrap_or(0) + n);
-                t["tokens"] = json!(t["tokens"].as_i64().unwrap_or(0) + n);
-            }
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    let (mut days, mut models, mut combos): (Table, Table, Table) = (vec![], vec![], vec![]);
     for e in events {
-        if e["kind"] != "turn_ended" || e["app"] != "host" {
+        if e.kind != wire::TelemetryEventKind::TurnEnded
+            || e.app != Some(wire::TelemetryEventApp::Host)
+        {
             continue;
         }
-        let at = e["at"].as_f64().unwrap_or(0.0);
-        let turn = match e.get("turn") {
-            Some(t) if crate::state::truthy(t) => t.clone(),
-            _ => json!(at.round_ties_even() as i64),
-        };
-        let key = json!([e["host"], e["session"], turn]).to_string();
-        if !seen.insert(key) {
+        let at = f(&e.at);
+        let turn = e
+            .turn
+            .clone()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| (at.round_ties_even() as i64).to_string());
+        if !seen.insert((e.host.clone(), e.session.clone(), turn)) {
             continue;
         }
-        add(&mut days, json!(day_of(at)), e);
-        if e.get("model").is_some_and(crate::state::truthy) {
-            let model = name(&e["model"], at);
-            add(&mut models, json!([model, null]), e);
-            add(
-                &mut combos,
-                json!([model, e.get("effort").cloned().unwrap_or(Value::Null)]),
-                e,
-            );
+        days.entry(day_of(at)).or_default().add(e);
+        if let Some(model) = e.model.clone().flatten().filter(|m| !m.is_empty()) {
+            let model = name(model, at);
+            tally(&mut models, (model.clone(), None), e);
+            tally(&mut combos, (model, e.effort.clone().flatten()), e);
         }
     }
-    days.sort_by(|a, b| a.0.as_str().cmp(&b.0.as_str()));
-    let ranked = |mut table: Table| -> Vec<Value> {
-        // (str of the (model, effort) tuple: Python's repr of it)
-        let repr = |k: &Value| {
-            let r = |v: &Value| match v {
-                Value::Null => "None".to_owned(),
-                Value::String(s) => format!("'{s}'"),
-                other => other.to_string(),
-            };
-            format!("({}, {})", r(&k[0]), r(&k[1]))
-        };
-        table.sort_by(|a, b| {
-            b.1["turns"]
-                .as_i64()
-                .cmp(&a.1["turns"].as_i64())
-                .then(b.1["tokens"].as_i64().cmp(&a.1["tokens"].as_i64()))
-                .then(repr(&a.0).cmp(&repr(&b.0)))
+    let ranked = |mut table: Vec<((String, Option<String>), Turns)>| -> Vec<wire::TelemetryModel> {
+        // (the most turns, then tokens, first; then by model and effort, one with an effort before one without)
+        table.sort_by(|(ka, a), (kb, b)| {
+            b.turns
+                .cmp(&a.turns)
+                .then(b.tokens.cmp(&a.tokens))
+                .then(ka.0.cmp(&kb.0))
+                .then(ka.1.is_none().cmp(&kb.1.is_none()))
+                .then(ka.1.cmp(&kb.1))
         });
-        table
-            .into_iter()
-            .map(|(k, t)| {
-                let mut row = Map::new();
-                row.insert("model".into(), k[0].clone());
-                row.insert("effort".into(), k[1].clone());
-                row.extend(t);
-                Value::Object(row)
-            })
-            .collect()
+        table.into_iter().map(|((m, e), t)| t.model(m, e)).collect()
     };
-    json!({
-        "days": days.into_iter().map(|(d, t)| { let mut row = Map::new(); row.insert("day".into(), d); row.extend(t); Value::Object(row) }).collect::<Vec<_>>(),
-        "models": ranked(models),
-        "combos": ranked(combos),
-    })
+    wire::TelemetryUsage {
+        days: days
+            .into_iter()
+            .map(|(day, t)| wire::TelemetryDay {
+                day,
+                turns: t.turns.into(),
+                tokens: t.tokens.into(),
+                input: t.input.into(),
+                cache_write: t.cache_write.into(),
+                cache_read: t.cache_read.into(),
+                output: t.output.into(),
+                input_with_cache: t.input_with_cache.into(),
+            })
+            .collect(),
+        models: ranked(models),
+        combos: ranked(combos),
+    }
 }
+// ---- rolled up
 
-fn mean(xs: impl Iterator<Item = Value>) -> Option<f64> {
-    let xs: Vec<f64> = xs.filter_map(|x| num(&x)).collect();
+fn mean(xs: impl Iterator<Item = f64>) -> Option<f64> {
+    let xs: Vec<f64> = xs.collect();
     (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64)
 }
 
-/// Samples rolled up, a row each span seconds (and each version of the code in it).
-fn roll_samples(rows: &[Value], span: i64) -> Vec<Value> {
-    let mut groups: Vec<((i64, Value, Value), Vec<&Value>)> = Vec::new();
+fn bucket(at: &Number, span: i64) -> i64 {
+    (f(at) / span as f64).floor() as i64
+}
+
+/// Rows grouped by key, in the order each key was first seen.
+fn grouped<'a, T, K: PartialEq>(rows: &'a [T], key: impl Fn(&T) -> K) -> Vec<(K, Vec<&'a T>)> {
+    let mut groups: Vec<(K, Vec<&T>)> = Vec::new();
     for r in rows {
-        let key = (
-            (r["at"].as_f64().unwrap_or(0.0) / span as f64).floor() as i64,
-            r.get("commit").cloned().unwrap_or(Value::Null),
-            r.get("wire").cloned().unwrap_or(Value::Null),
-        );
-        match groups.iter_mut().find(|(k, _)| *k == key) {
+        let k = key(r);
+        match groups.iter_mut().find(|(g, _)| *g == k) {
             Some((_, g)) => g.push(r),
-            None => groups.push((key, vec![r])),
+            None => groups.push((k, vec![r])),
         }
     }
-    groups.sort_by_key(|((b, _, _), _)| *b);
+    groups
+}
+
+/// The version fields of a row, as rows are rolled up by them.
+fn ver_key(
+    commit: &Option<Option<String>>,
+    wire: &Option<Option<Integer>>,
+) -> (Option<String>, Option<i64>) {
+    (
+        commit.clone().flatten(),
+        wire.clone().flatten().and_then(|w| w.as_i64()),
+    )
+}
+
+/// Samples rolled up, a row each span seconds (and each version of the code in it).
+fn roll_samples(rows: &[wire::TelemetrySample], span: i64) -> Vec<wire::TelemetrySample> {
+    let mut groups = grouped(rows, |r| (bucket(&r.at, span), ver_key(&r.commit, &r.wire)));
+    groups.sort_by_key(|((b, _), _)| *b);
     let level = |p: &str| match p {
         "normal" => Some(0),
         "warning" => Some(1),
@@ -1134,304 +1215,397 @@ fn roll_samples(rows: &[Value], span: i64) -> Vec<Value> {
     };
     groups
         .into_iter()
-        .map(|((bucket, commit, wire), these)| {
-            let loads: Vec<&Vec<Value>> =
-                these.iter().filter_map(|r| r["load"].as_array()).filter(|l| l.len() == 3).collect();
-            let mut row = Map::new();
-            row.insert("at".into(), json!(bucket * span));
-            row.insert("span".into(), json!(span));
-            row.insert("commit".into(), commit);
-            row.insert("wire".into(), wire);
-            row.insert(
-                "load".into(),
-                if loads.is_empty() {
-                    Value::Null
-                } else {
-                    json!((0..3)
-                        .map(|i| round(loads.iter().map(|l| l[i].as_f64().unwrap_or(0.0)).sum::<f64>() / loads.len() as f64, 2))
-                        .collect::<Vec<_>>())
-                },
-            );
-            for k in ["memory_total", "memory_used", "swap_total", "swap_used"] {
-                row.insert(k.into(), mean(these.iter().map(|r| r[k].clone())).map_or(Value::Null, |m| json!(m.trunc() as i64)));
-            }
-            row.insert(
-                "memory_stall".into(),
-                mean(these.iter().map(|r| r["memory_stall"].clone())).map_or(Value::Null, |m| json!(round(m, 2))),
-            );
-            let mut worst: Option<&str> = None;
-            for r in &these {
-                if let Some(p) = r["memory_pressure"].as_str().filter(|p| level(p).is_some())
-                    && worst.is_none_or(|w| level(p) > level(w))
-                {
+        .map(|((bucket, _), these)| {
+            let first = these[0];
+            let loads: Vec<Vec<f64>> = these
+                .iter()
+                .filter_map(|r| r.load.clone().flatten())
+                .filter(|l| l.len() == 3)
+                .map(|l| l.iter().map(f).collect())
+                .collect();
+            let load = (!loads.is_empty()).then(|| {
+                (0..3)
+                    .map(|i| {
+                        number(round(
+                            loads.iter().map(|l| l[i]).sum::<f64>() / loads.len() as f64,
+                            2,
+                        ))
+                    })
+                    .collect()
+            });
+            let bytes = |field: fn(&wire::TelemetrySample) -> &Option<Option<Integer>>| {
+                Some(
+                    mean(
+                        these
+                            .iter()
+                            .filter_map(|r| field(r).clone().flatten())
+                            .map(|n| n.as_i64().unwrap_or(0) as f64),
+                    )
+                    .map(|m| Integer::from(m.trunc() as i64)),
+                )
+            };
+            let mut worst: Option<String> = None;
+            for p in these
+                .iter()
+                .filter_map(|r| r.memory_pressure.clone().flatten())
+            {
+                if level(&p).is_some() && worst.as_deref().is_none_or(|w| level(&p) > level(w)) {
                     worst = Some(p);
                 }
             }
-            row.insert("memory_pressure".into(), worst.map_or(Value::Null, |w| json!(w)));
-            let mut procs: Vec<((Value, Value), Vec<&Value>)> = Vec::new();
-            for r in &these {
-                for p in list(&r["procs"]) {
-                    let key = (p["app"].clone(), p["pid"].clone());
-                    match procs.iter_mut().find(|(k, _)| *k == key) {
-                        Some((_, g)) => g.push(p),
-                        None => procs.push((key, vec![p])),
-                    }
-                }
+            let procs = grouped(
+                &these
+                    .iter()
+                    .flat_map(|r| r.procs.iter().flatten().cloned())
+                    .collect::<Vec<_>>(),
+                |p| (p.app, n(&p.pid)),
+            )
+            .into_iter()
+            .map(|((app, pid), ps)| wire::TelemetryProc {
+                app,
+                pid: pid.into(),
+                cpu: Some(
+                    mean(
+                        ps.iter()
+                            .filter_map(|p| p.cpu.clone().flatten())
+                            .map(|c| f(&c)),
+                    )
+                    .map(|c| number(round(c, 1))),
+                ),
+                rss: Some(
+                    mean(
+                        ps.iter()
+                            .filter_map(|p| p.rss.clone().flatten())
+                            .map(|r| n(&r) as f64),
+                    )
+                    .map(|m| Integer::from(m.trunc() as i64)),
+                ),
+            })
+            .collect::<Vec<_>>();
+            wire::TelemetrySample {
+                at: Number::from(bucket * span),
+                span: Some(Some(Number::from(span))),
+                commit: Some(first.commit.clone().flatten()),
+                wire: Some(first.wire.clone().flatten()),
+                load: Some(load),
+                memory_total: bytes(|r| &r.memory_total),
+                memory_used: bytes(|r| &r.memory_used),
+                swap_total: bytes(|r| &r.swap_total),
+                swap_used: bytes(|r| &r.swap_used),
+                memory_stall: Some(
+                    mean(
+                        these
+                            .iter()
+                            .filter_map(|r| r.memory_stall.clone().flatten())
+                            .map(|m| f(&m)),
+                    )
+                    .map(|m| number(round(m, 2))),
+                ),
+                memory_pressure: Some(worst),
+                procs: (!procs.is_empty()).then_some(procs),
+                ..Default::default()
             }
-            if !procs.is_empty() {
-                row.insert(
-                    "procs".into(),
-                    json!(procs
-                        .into_iter()
-                        .map(|((a, pid), ps)| json!({
-                            "app": a, "pid": pid,
-                            "cpu": mean(ps.iter().map(|p| p["cpu"].clone())).map(|c| round(c, 1)),
-                            "rss": mean(ps.iter().map(|p| p["rss"].clone())).map(|m| m.trunc() as i64),
-                        }))
-                        .collect::<Vec<_>>()),
-                );
-            }
-            Value::Object(row)
         })
         .collect()
 }
 
 /// Rows of counts rolled up, a row each span seconds a process (and each version of its code).
-fn roll_counts(rows: &[Value], span: i64) -> Vec<Value> {
-    let mut groups: Vec<((i64, Value, Value, Value), Vec<&Value>)> = Vec::new();
-    for r in rows {
-        let key = (
-            (r["at"].as_f64().unwrap_or(0.0) / span as f64).floor() as i64,
-            r.get("app").cloned().unwrap_or(Value::Null),
-            r.get("commit").cloned().unwrap_or(Value::Null),
-            r.get("wire").cloned().unwrap_or(Value::Null),
-        );
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, g)) => g.push(r),
-            None => groups.push((key, vec![r])),
-        }
-    }
+fn roll_counts(rows: &[wire::TelemetryCounters], span: i64) -> Vec<wire::TelemetryCounters> {
+    let mut groups = grouped(rows, |r| {
+        (bucket(&r.at, span), r.app, ver_key(&r.commit, &r.wire))
+    });
     groups.sort_by_key(|((b, ..), _)| *b);
     groups
         .into_iter()
-        .map(|((_, app, commit, wire), these)| {
-            let with_app: Vec<Value> = these
-                .iter()
-                .map(|r| {
-                    let mut r = (*r).clone();
-                    r["app"] = app.clone();
-                    r
-                })
-                .collect();
-            let summed = counted(&with_app, &[]);
+        .map(|(_, these)| {
+            let first = these[0];
+            let owned: Vec<wire::TelemetryCounters> = these.iter().map(|r| (*r).clone()).collect();
             let at = these
                 .iter()
-                .filter_map(|r| r["at"].as_f64())
-                .fold(f64::MIN, f64::max);
+                .map(|r| &r.at)
+                .max_by(|a, b| f(a).total_cmp(&f(b)))
+                .unwrap_or(&first.at)
+                .clone();
             let from = these
                 .iter()
-                .filter_map(|r| r["from"].as_f64())
-                .fold(f64::MAX, f64::min);
-            let pick = |r: &Value, v: f64| {
-                these
-                    .iter()
-                    .find(|x| x[if r.is_null() { "at" } else { "from" }].as_f64() == Some(v))
-                    .map(|x| x[if r.is_null() { "at" } else { "from" }].clone())
-            };
-            let mut row = Map::new();
-            row.insert("at".into(), pick(&Value::Null, at).unwrap_or(json!(at)));
-            row.insert("from".into(), pick(&json!(1), from).unwrap_or(json!(from)));
-            row.insert("span".into(), json!(span));
-            row.insert("app".into(), app);
-            row.insert("commit".into(), commit);
-            row.insert("wire".into(), wire);
-            row.insert(
-                "counts".into(),
-                json!(
-                    summed
-                        .into_iter()
-                        .map(|c| {
-                            let mut out = Map::new();
-                            for k in [
-                                "kind", "name", "count", "seconds", "max", "failures", "own",
-                                "within",
-                            ] {
-                                if let Some(v) = c.get(k) {
-                                    out.insert(k.into(), v.clone());
-                                }
-                            }
-                            Value::Object(out)
-                        })
-                        .collect::<Vec<_>>()
-                ),
-            );
-            Value::Object(row)
+                .map(|r| &r.from)
+                .min_by(|a, b| f(a).total_cmp(&f(b)))
+                .unwrap_or(&first.from)
+                .clone();
+            wire::TelemetryCounters {
+                at,
+                from,
+                span: Some(Some(Number::from(span))),
+                app: first.app,
+                commit: Some(first.commit.clone().flatten()),
+                wire: Some(first.wire.clone().flatten()),
+                counts: counted(&owned, &[])
+                    .into_iter()
+                    .map(|c| wire::TelemetryCount { app: None, ..c })
+                    .collect(),
+            }
         })
         .collect()
 }
 
-/// memsnap._summed: kept items over rows in time order, each as the last row it's in had it, its changes added up.
-fn summed(lists: &[&[Value]], key: &str) -> Vec<Value> {
-    let mut out: Vec<(Value, Value)> = Vec::new();
+/// Items kept over rows in time order (memsnap._summed): each as the last row it's in had it, its changes added up.
+trait Changes: Clone {
+    fn key(&self) -> &str;
+    fn changes(&mut self) -> [&mut Option<Option<Integer>>; 2];
+}
+
+impl Changes for wire::TelemetryHeld {
+    fn key(&self) -> &str {
+        &self.name
+    }
+    fn changes(&mut self) -> [&mut Option<Option<Integer>>; 2] {
+        [&mut self.count_change, &mut self.bytes_change]
+    }
+}
+
+impl Changes for wire::TelemetrySite {
+    fn key(&self) -> &str {
+        &self.r#where
+    }
+    fn changes(&mut self) -> [&mut Option<Option<Integer>>; 2] {
+        [&mut self.count_change, &mut self.bytes_change]
+    }
+}
+
+fn summed<T: Changes>(lists: &[&[T]]) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
     for items in lists {
         for x in *items {
             let mut x = x.clone();
-            let i = out.iter().position(|(k, _)| *k == x[key]);
-            if let Some(i) = i {
-                for k in ["count_change", "bytes_change"] {
-                    if let Some(g) = out[i].1.get(k).and_then(Value::as_i64) {
-                        x[k] = json!(g + x.get(k).and_then(Value::as_i64).unwrap_or(0));
+            if let Some(got) = out.iter_mut().find(|g| g.key() == x.key()) {
+                for (was, now) in got.changes().into_iter().zip(x.changes()) {
+                    if let Some(was) = was.clone().flatten().and_then(|w| w.as_i64()) {
+                        let now_n = now.clone().flatten().and_then(|n| n.as_i64()).unwrap_or(0);
+                        *now = Some(Some((was + now_n).into()));
                     }
                 }
-                out[i].1 = x;
+                *got = x;
             } else {
-                out.push((x[key].clone(), x));
+                out.push(x);
             }
         }
     }
-    out.into_iter().map(|(_, v)| v).collect()
+    out
 }
 
 /// memsnap.roll: snapshots rolled up, a row each span seconds a process (and each version of its code).
-fn roll_memory(rows: &[Value], span: i64) -> Vec<Value> {
-    let mut groups: Vec<((i64, Value, Value, Value, Value), Vec<&Value>)> = Vec::new();
-    for r in rows {
-        let key = (
-            (r["at"].as_f64().unwrap_or(0.0) / span as f64).floor() as i64,
-            r.get("app").cloned().unwrap_or(Value::Null),
-            r.get("pid").cloned().unwrap_or(Value::Null),
-            r.get("commit").cloned().unwrap_or(Value::Null),
-            r.get("wire").cloned().unwrap_or(Value::Null),
-        );
-        match groups.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, g)) => g.push(r),
-            None => groups.push((key, vec![r])),
-        }
-    }
-    let repr = |k: &(i64, Value, Value, Value, Value)| {
-        let r = |v: &Value| match v {
-            Value::Null => "None".to_owned(),
-            Value::String(s) => format!("'{s}'"),
-            other => other.to_string(),
-        };
-        format!("({}, {}, {}, {})", r(&k.1), r(&k.2), r(&k.3), r(&k.4))
-    };
-    groups.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(repr(&a.0).cmp(&repr(&b.0))));
+fn roll_memory(rows: &[wire::TelemetryMemory], span: i64) -> Vec<wire::TelemetryMemory> {
+    let mut groups = grouped(rows, |r| {
+        (
+            bucket(&r.at, span),
+            r.app,
+            r.pid.clone().flatten().and_then(|p| p.as_i64()),
+            ver_key(&r.commit, &r.wire),
+        )
+    });
+    groups.sort_by(|(a, _), (b, _)| {
+        a.0.cmp(&b.0)
+            .then(name_of(&a.1).cmp(&name_of(&b.1)))
+            .then(a.2.cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
     groups
         .into_iter()
-        .map(|((bucket, app, pid, commit, wire), mut these)| {
-            these.sort_by(|a, b| a["at"].as_f64().partial_cmp(&b["at"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-            let mut row = Map::new();
-            row.insert("at".into(), json!(bucket * span));
-            row.insert("span".into(), json!(span));
-            row.insert("app".into(), app);
-            row.insert("commit".into(), commit);
-            row.insert("wire".into(), wire);
-            if !pid.is_null() {
-                row.insert("pid".into(), pid);
-            }
-            if let Some(m) = mean(these.iter().map(|r| r["objects"].clone())) {
-                row.insert("objects".into(), json!(m.trunc() as i64));
-            }
-            if let Some(m) = mean(these.iter().map(|r| r["took"].clone())) {
-                row.insert("took".into(), json!(round(m, 4)));
-            }
-            let trims: Vec<&Value> = these.iter().map(|r| &r["trim"]).filter(|t| num(t).is_some()).collect();
-            if let Some(t) = trims.iter().copied().fold(None::<&Value>, |best, t| {
-                if best.is_none_or(|b| t.as_f64() > b.as_f64()) { Some(t) } else { best }
-            }) {
-                row.insert("trim".into(), t.clone());
-            }
+        .map(|((bucket, app, pid, _), mut these)| {
+            these.sort_by(|a, b| f(&a.at).total_cmp(&f(&b.at)));
+            let first = these[0];
+            let last_row = these[these.len() - 1];
             let mut by: Vec<(String, Vec<f64>)> = Vec::new();
-            for r in &these {
-                for t in list(&r["totals"]) {
-                    let name = t["name"].as_str().unwrap_or("").to_owned();
-                    let b = t["bytes"].as_f64().unwrap_or(0.0);
-                    match by.iter_mut().find(|(n, _)| *n == name) {
-                        Some((_, bs)) => bs.push(b),
-                        None => by.push((name, vec![b])),
-                    }
+            for t in these.iter().flat_map(|r| r.totals.iter().flatten()) {
+                match by.iter_mut().find(|(name, _)| *name == t.name) {
+                    Some((_, bs)) => bs.push(n(&t.bytes) as f64),
+                    None => by.push((t.name.clone(), vec![n(&t.bytes) as f64])),
                 }
             }
-            row.insert(
-                "totals".into(),
-                json!(by
+            let last: Vec<&str> = last_row
+                .held
+                .iter()
+                .flatten()
+                .map(|h| h.name.as_str())
+                .collect();
+            let helds: Vec<&[wire::TelemetryHeld]> = these
+                .iter()
+                .map(|r| r.held.as_deref().unwrap_or_default())
+                .collect();
+            let held = summed(&helds)
+                .into_iter()
+                .filter(|h| {
+                    last.contains(&h.name.as_str())
+                        || h.count_change
+                            .clone()
+                            .flatten()
+                            .is_some_and(|c| c.as_i64() != Some(0))
+                })
+                .collect();
+            let sites = these.iter().any(|r| r.sites.is_some()).then(|| {
+                let last: Vec<&str> = last_row
+                    .sites
                     .iter()
-                    .map(|(n, bs)| json!({"name": n, "bytes": (bs.iter().sum::<f64>() / bs.len() as f64).trunc() as i64}))
-                    .collect::<Vec<_>>()),
-            );
-            let last_row = these.last().copied().unwrap_or(&Value::Null);
-            let last: Vec<&Value> = list(&last_row["held"]).iter().map(|h| &h["name"]).collect();
-            let helds: Vec<&[Value]> = these.iter().map(|r| list(&r["held"])).collect();
-            row.insert(
-                "held".into(),
-                json!(summed(&helds, "name")
+                    .flatten()
+                    .map(|x| x.r#where.as_str())
+                    .collect();
+                let sites: Vec<&[wire::TelemetrySite]> = these
+                    .iter()
+                    .map(|r| r.sites.as_deref().unwrap_or_default())
+                    .collect();
+                summed(&sites)
                     .into_iter()
-                    .filter(|h| last.contains(&&h["name"]) || h.get("count_change").is_some_and(crate::state::truthy))
-                    .collect::<Vec<_>>()),
-            );
-            if these.iter().any(|r| r.get("sites").is_some()) {
-                let last: Vec<&Value> = list(&last_row["sites"]).iter().map(|x| &x["where"]).collect();
-                let sites: Vec<&[Value]> = these.iter().map(|r| list(&r["sites"])).collect();
-                row.insert(
-                    "sites".into(),
-                    json!(summed(&sites, "where").into_iter().filter(|x| last.contains(&&x["where"])).collect::<Vec<_>>()),
-                );
+                    .filter(|x| last.contains(&x.r#where.as_str()))
+                    .collect()
+            });
+            wire::TelemetryMemory {
+                at: Number::from(bucket * span),
+                span: Some(Some(Number::from(span))),
+                app,
+                commit: Some(first.commit.clone().flatten()),
+                wire: Some(first.wire.clone().flatten()),
+                pid: pid.map(|p| Some(p.into())),
+                objects: mean(
+                    these
+                        .iter()
+                        .filter_map(|r| r.objects.clone().flatten())
+                        .map(|o| n(&o) as f64),
+                )
+                .map(|m| Some((m.trunc() as i64).into())),
+                took: mean(
+                    these
+                        .iter()
+                        .filter_map(|r| r.took.clone().flatten())
+                        .map(|t| f(&t)),
+                )
+                .map(|m| Some(number(round(m, 4)))),
+                trim: these
+                    .iter()
+                    .filter_map(|r| r.trim.clone().flatten())
+                    .max_by_key(|t| t.as_i64().unwrap_or(0))
+                    .map(Some),
+                totals: Some(
+                    by.into_iter()
+                        .map(|(name, bs)| wire::TelemetryTotal {
+                            name,
+                            bytes: ((bs.iter().sum::<f64>() / bs.len() as f64).trunc() as i64)
+                                .into(),
+                        })
+                        .collect(),
+                ),
+                held: Some(held),
+                sites,
             }
-            Value::Object(row)
         })
         .collect()
 }
 
-/// A day file of samples or counts rolled up to a row each span seconds, unless it is already.
-fn roll_file(path: &Path, kind: &str, span: i64) -> std::io::Result<()> {
-    let text = fs::read_to_string(path)?;
-    let rows: Vec<Value> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|r| r.is_object() && num(&r["at"]).is_some())
-        .collect();
-    if rows.is_empty() || rows.iter().all(|r| r["span"].as_i64().unwrap_or(0) >= span) {
+// ---- day files
+
+/// A kind of row kept in day files: its time.
+trait Row: Serialize + DeserializeOwned {
+    fn at(&self) -> f64;
+}
+
+/// A kind of row rolled up as it gets old: the seconds each one is of (0: one moment's).
+trait Rolled: Row {
+    fn span(&self) -> f64;
+    fn roll(rows: &[Self], span: i64) -> Vec<Self>;
+}
+
+macro_rules! rows {
+    ($($t:ty),*) => {$(
+        impl Row for $t {
+            fn at(&self) -> f64 {
+                f(&self.at)
+            }
+        }
+    )*};
+}
+rows!(
+    wire::TelemetryEvent,
+    wire::TelemetryLink,
+    wire::TelemetrySample,
+    wire::TelemetryProfile,
+    wire::TelemetryCounters,
+    wire::TelemetryMemory
+);
+
+macro_rules! rolled {
+    ($($t:ty => $roll:ident),*) => {$(
+        impl Rolled for $t {
+            fn span(&self) -> f64 {
+                self.span.clone().flatten().as_ref().map_or(0.0, f)
+            }
+            fn roll(rows: &[Self], span: i64) -> Vec<Self> {
+                $roll(rows, span)
+            }
+        }
+    )*};
+}
+rolled!(
+    wire::TelemetrySample => roll_samples,
+    wire::TelemetryCounters => roll_counts,
+    wire::TelemetryMemory => roll_memory
+);
+
+/// The rows of a day file's lines, each that's one (a line that isn't is passed over).
+fn parsed<T: Row>(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<T> {
+    lines
+        .into_iter()
+        .filter_map(|l| serde_json::from_str::<T>(l.as_ref()).ok())
+        .collect()
+}
+
+/// Rows as a day file's lines.
+fn lines_of<T: Row>(rows: &[T]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for r in rows {
+        if let Ok(line) = serde_json::to_vec(r) {
+            out.extend(line);
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// A day file of samples, counts or snapshots rolled up to a row each span seconds, unless it is already.
+fn roll_file<T: Rolled>(path: &Path, span: i64) -> std::io::Result<()> {
+    let rows: Vec<T> = parsed(fs::read_to_string(path)?.lines());
+    if rows.is_empty() || rows.iter().all(|r| r.span() >= span as f64) {
         return Ok(());
     }
-    let rolled = match kind {
-        "metrics" => roll_samples(&rows, span),
-        "memory" => roll_memory(&rows, span),
-        _ => roll_counts(&rows, span),
-    };
-    let mut out = Vec::new();
-    for r in rolled {
-        out.extend(compact(&r));
-        out.push(b'\n');
-    }
-    crate::state::write_atomic(path, &out)
+    crate::state::write_atomic(path, &lines_of(&T::roll(&rows, span)))
+}
+
+/// A row's time, all of it a day file's tail is read for.
+#[derive(Deserialize)]
+struct At {
+    at: Option<f64>,
 }
 
 /// A file of rows in time order, its lines from the first at start or later (and a few before), read from its end
 /// back only as far as that.
 fn tail_since(path: &Path, start: f64) -> std::io::Result<Vec<String>> {
-    let mut f = fs::File::open(path)?;
-    let end = f.seek(SeekFrom::End(0))?;
+    let mut file = fs::File::open(path)?;
+    let end = file.seek(SeekFrom::End(0))?;
     let (mut at, mut block, mut buf) = (end, 1u64 << 16, Vec::new());
     while at > 0 {
         at = end.saturating_sub(block);
         block *= 2;
-        f.seek(SeekFrom::Start(at))?;
+        file.seek(SeekFrom::Start(at))?;
         buf.clear();
-        (&mut f).take(end - at).read_to_end(&mut buf)?;
+        (&mut file).take(end - at).read_to_end(&mut buf)?;
         let parts: Vec<&[u8]> = buf.splitn(3, |&b| b == b'\n').collect();
         let first = if at > 0 && parts.len() > 1 {
             parts[1]
         } else {
             parts[0]
         };
-        match serde_json::from_slice::<Value>(first) {
-            Ok(v) if v.is_object() => {
-                if v.get("at").and_then(Value::as_f64).unwrap_or(start) < start {
-                    break;
-                }
-            }
-            _ => continue,
+        match serde_json::from_slice::<At>(first) {
+            Ok(row) if row.at.unwrap_or(start) < start => break,
+            Ok(_) => {}
+            Err(_) => continue,
         }
     }
     let text = String::from_utf8_lossy(&buf);
@@ -1443,6 +1617,45 @@ fn tail_since(path: &Path, start: f64) -> std::io::Result<Vec<String>> {
     })
 }
 
+/// errors.json: the errors kept, the latest ERRORS_KEPT.
+#[derive(Deserialize)]
+struct ErrorsFile {
+    // (each decoded alone: one an older or newer app wrote that isn't a TelemetryError loses only itself)
+    #[serde(default)]
+    errors: Vec<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct ErrorsOut<'a> {
+    errors: Vec<&'a wire::TelemetryError>,
+}
+
+/// state.json: telemetry's switches and the functions named to profile, by app.
+#[derive(Serialize, Deserialize, Default)]
+struct KeptState {
+    #[serde(default)]
+    on: Option<bool>,
+    #[serde(default)]
+    line_profiling: Option<bool>,
+    #[serde(default)]
+    named: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    trace_memory: Option<bool>,
+    #[serde(default)]
+    machine: Option<bool>,
+}
+
+/// One of Baude's telemetry/YYYY-MM-DD.jsonl rows, as it kept them before counts: seconds on each page, uses of each
+/// menu item.
+#[derive(Deserialize)]
+struct LegacyRow {
+    at: f64,
+    app: String,
+    #[serde(default)]
+    seconds: BTreeMap<String, f64>,
+    #[serde(default)]
+    uses: BTreeMap<String, i64>,
+}
 // ---- the host's
 
 #[derive(Default)]
@@ -1476,7 +1689,8 @@ struct Inner {
     tracing: bool,
     machine: bool,
     has_lp: bool,
-    named: Vec<(String, Vec<String>)>,
+    /// The functions named to profile, by app (PROFILED's).
+    named: BTreeMap<String, Vec<String>>,
     errors: HashMap<String, Option<String>>,
     picked: Vec<(String, Vec<wire::TelemetryPick>)>,
     pids: Vec<(u32, String)>,
@@ -1491,20 +1705,21 @@ struct Inner {
 }
 
 struct Errs {
-    errs: Option<Vec<(String, Value)>>,
+    /// The errors kept, by app:fingerprint (read from errors.json the first time they're wanted).
+    errs: Option<Vec<(String, wire::TelemetryError)>>,
     due: bool,
 }
 
 /// The host's op counts (counters.Counters): kind, name -> (count, seconds, longest).
 #[derive(Default)]
 struct Counts {
-    counts: Vec<((String, String), (i64, f64, f64))>,
+    counts: Vec<((wire::TelemetryCountKind, String), (i64, f64, f64))>,
     since: f64,
 }
 
 pub(crate) struct Telemetry {
     dir: PathBuf,
-    ver: Map<String, Value>,
+    ver: Ver,
     inner: Mutex<Inner>,
     errs: Mutex<Errs>,
     write_lock: Mutex<()>,
@@ -1516,34 +1731,25 @@ pub(crate) struct Telemetry {
 impl Telemetry {
     pub(crate) fn new(state_dir: &Path, commit: Option<&str>) -> Arc<Self> {
         let dir = state_dir.join("telemetry");
-        let kept = crate::state::read_json(&dir.join("state.json"))
-            .filter(Value::is_object)
-            .unwrap_or(json!({}));
-        let on = kept["on"] != json!(false);
-        let named = kept["named"].as_object().cloned().unwrap_or_default();
-        let named = PROFILED
-            .iter()
-            .filter_map(|a| {
-                named.get(*a).and_then(Value::as_array).map(|fs| {
-                    (
-                        (*a).to_owned(),
-                        fs.iter()
-                            .filter_map(|f| f.as_str().map(str::to_owned))
-                            .collect(),
-                    )
-                })
-            })
-            .collect();
+        let kept: KeptState = fs::read(dir.join("state.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let on = kept.on != Some(false);
+        let mut named = kept.named;
+        named.retain(|a, _| PROFILED.contains(&a.as_str()));
         Arc::new_cyclic(|me| Self {
-            ver: version(
-                &commit.map_or(Value::Null, |c| json!(c)),
-                &json!(baude_wire::constants::VERSION),
+            ver: Ver::of(
+                Some(commit.map(str::to_owned)),
+                Some(Some(Integer::from(i64::from(
+                    baude_wire::constants::VERSION,
+                )))),
             ),
             inner: Mutex::new(Inner {
                 on,
-                profiling: kept["line_profiling"] == json!(true),
-                tracing: kept["trace_memory"] == json!(true),
-                machine: kept.get("machine").map_or(on, |m| *m != json!(false)),
+                profiling: kept.line_profiling == Some(true),
+                tracing: kept.trace_memory == Some(true),
+                machine: kept.machine.map_or(on, |m| m),
                 has_lp: false,
                 named,
                 errors: HashMap::new(),
@@ -1605,7 +1811,7 @@ impl Telemetry {
     }
 
     fn functions(inner: &Inner, app: &str) -> Vec<String> {
-        if let Some((_, fs)) = inner.named.iter().find(|(a, _)| a == app) {
+        if let Some(fs) = inner.named.get(app) {
             return fs.clone();
         }
         let picked: Vec<String> = inner
@@ -1633,13 +1839,8 @@ impl Telemetry {
     fn state_of(inner: &Inner) -> wire::TelemetryState {
         let profiling: Vec<wire::TelemetryProfiling> = PROFILED
             .iter()
-            .map(|a| {
-                let app = match *a {
-                    "host" => wire::TelemetryProfilingApp::Host,
-                    "baude" => wire::TelemetryProfilingApp::Baude,
-                    _ => wire::TelemetryProfilingApp::Record,
-                };
-                let named = inner.named.iter().any(|(n, _)| n == a);
+            .filter_map(|a| {
+                let named = inner.named.contains_key(*a);
                 let picked = if named {
                     vec![]
                 } else {
@@ -1655,13 +1856,13 @@ impl Telemetry {
                 } else {
                     inner.errors.get(*a).cloned().flatten()
                 };
-                wire::TelemetryProfiling {
-                    app,
+                Some(wire::TelemetryProfiling {
+                    app: as_enum(a)?,
                     functions: Self::functions(inner, a),
                     default: !named,
                     error: Some(error),
                     picked: Some(picked),
-                }
+                })
             })
             .collect();
         wire::TelemetryState {
@@ -1707,18 +1908,21 @@ impl Telemetry {
 
     /// Each process's picks again from the last day's counts (while line profiling's on): whether they changed.
     fn aim(&self, now: f64) -> bool {
-        let rows = counted(&self.rows("counters", now - SINCE_S, now, 0), &[]);
-        let from = crate::state::number(round(now - SINCE_S, 3));
-        let to = crate::state::number(round(now, 3));
+        let rows = counted(
+            &self.rows::<wire::TelemetryCounters>("counters", now - SINCE_S, now, 0),
+            &[],
+        );
+        let from = number(round(now - SINCE_S, 3));
+        let to = number(round(now, 3));
         let picked: Vec<(String, Vec<wire::TelemetryPick>)> = PROFILED
             .iter()
             .map(|a| {
                 let ps = aim_picks(a, &rows, now)
                     .into_iter()
-                    .map(|mut p| {
-                        p.from = Some(from.clone());
-                        p.to = Some(to.clone());
-                        p
+                    .map(|p| wire::TelemetryPick {
+                        from: Some(from.clone()),
+                        to: Some(to.clone()),
+                        ..p
                     })
                     .collect();
                 ((*a).to_owned(), ps)
@@ -1757,10 +1961,10 @@ impl Telemetry {
 
     /// A profile of the host's own (crate::ownwatch's sampling), kept as told ones are.
     pub(crate) fn keep_profile(&self, row: wire::TelemetryProfile) {
-        if let Some(p) = profile_of(&row, "host", &self.own_ver()) {
-            if let Err(e) = self.write("profiles", vec![json!(p)]) {
-                eprintln!("baude-server: telemetry: profile not written: {e}");
-            }
+        if let Some(p) = profile_of(&row, "host", &self.ver)
+            && let Err(e) = self.write("profiles", &[p])
+        {
+            eprintln!("baude-server: telemetry: profile not written: {e}");
         }
     }
 
@@ -1772,13 +1976,13 @@ impl Telemetry {
     }
 
     /// telemetry_set's: switched and kept, the state returned.
-    pub(crate) fn set(&self, msg: &Value) -> std::io::Result<wire::TelemetryState> {
+    pub(crate) fn set(&self, msg: &wire::TelemetrySet) -> std::io::Result<wire::TelemetryState> {
         let has_lp = crate::deps::missing("line_profiler").is_none();
         let (rerun, aim) = {
             let mut inner = self.inner.lock().unwrap();
             inner.has_lp = has_lp;
             let sampling = (inner.on, inner.machine);
-            if let Some(on) = msg["on"].as_bool()
+            if let Some(on) = msg.on.flatten()
                 && on != inner.on
             {
                 inner.on = on;
@@ -1787,39 +1991,31 @@ impl Telemetry {
                     inner.fronts.clear();
                 }
             }
-            if let Some(m) = msg["machine"].as_bool() {
+            if let Some(m) = msg.machine {
                 inner.machine = m;
             }
             let rerun = (inner.on, inner.machine) != sampling;
             let mut aim = false;
-            if let Some(p) = msg["line_profiling"].as_bool() {
+            if let Some(p) = msg.line_profiling.flatten() {
                 inner.profiling = p;
                 aim = p;
             }
-            if let Some(t) = msg["trace_memory"].as_bool() {
+            if let Some(t) = msg.trace_memory.flatten() {
                 inner.tracing = t;
             }
-            if let Some(app) = msg["app"].as_str().filter(|a| PROFILED.contains(a)) {
-                if msg["default"] == json!(true) {
-                    inner.named.retain(|(a, _)| a != app);
-                    inner.errors.remove(app);
-                } else if let Some(fs) = msg["functions"].as_array() {
+            if let Some(app) = msg.app.flatten().map(|a| name_of(&a)) {
+                if msg.default.flatten() == Some(true) {
+                    inner.named.remove(&app);
+                    inner.errors.remove(&app);
+                } else if let Some(fs) = msg.functions.clone().flatten() {
                     let mut names: Vec<String> = Vec::new();
-                    for f in fs
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|f| !f.is_empty())
-                    {
+                    for f in fs.iter().map(|f| f.trim()).filter(|f| !f.is_empty()) {
                         if !names.iter().any(|n| n == f) {
                             names.push(f.to_owned());
                         }
                     }
-                    match inner.named.iter_mut().find(|(a, _)| a == app) {
-                        Some((_, got)) => *got = names,
-                        None => inner.named.push((app.to_owned(), names)),
-                    }
-                    inner.errors.remove(app);
+                    inner.named.insert(app.clone(), names);
+                    inner.errors.remove(&app);
                 }
             }
             (rerun, aim)
@@ -1832,31 +2028,23 @@ impl Telemetry {
         }
         let kept = {
             let inner = self.inner.lock().unwrap();
-            let mut named = Map::new();
-            // (Python's dict: in the order each was first named, PROFILED's at the start)
-            for (a, fs) in &inner.named {
-                named.insert(a.clone(), json!(fs));
+            KeptState {
+                on: Some(inner.on),
+                line_profiling: Some(inner.profiling),
+                named: inner.named.clone(),
+                trace_memory: Some(inner.tracing),
+                machine: Some(inner.machine),
             }
-            json!({"on": inner.on, "line_profiling": inner.profiling, "named": named,
-                   "trace_memory": inner.tracing, "machine": inner.machine})
         };
         crate::state::mkdir(&self.dir)?;
-        crate::state::write_json(&self.dir.join("state.json"), &kept)?;
+        crate::state::write_atomic(&self.dir.join("state.json"), &serde_json::to_vec(&kept)?)?;
         self.changed();
         Ok(self.state())
     }
 
-    /// The host's own rows' version.
-    fn own_ver(&self) -> Ver {
-        Ver {
-            commit: self.ver.get("commit").and_then(Value::as_str).map(str::to_owned),
-            wire: self.ver.get("wire").and_then(|w| serde_json::from_value(w.clone()).ok()),
-        }
-    }
-
     /// An app's telling kept (while it's on): whether Info's telemetry or front changed.
     pub(crate) fn keep(&self, told: &wire::Telemetry) -> std::io::Result<bool> {
-        let app = serde_json::to_value(told.app).ok().and_then(|a| a.as_str().map(str::to_owned)).unwrap_or_default();
+        let app = name_of(&told.app);
         let app = app.as_str();
         if !APPS.contains(&app) {
             return Ok(false);
@@ -1905,57 +2093,74 @@ impl Telemetry {
         let ver = Ver::of(told.commit.clone(), told.wire.clone());
         let errors = told.errors.as_deref().unwrap_or_default();
         if !errors.is_empty() {
-            // (kept with the errors already kept, as JSON till error_of's on the wire's TelemetryError: #618)
-            let errors: Vec<Value> = errors.iter().map(|e| json!(e)).collect();
-            self.keep_errors(&errors, app, Some(&version(&json!(ver.commit), &json!(ver.wire))));
+            self.keep_errors(errors, app, Some(&ver));
         }
         if !PROFILED.contains(&app) && app != "phone" {
             return Ok(changed);
         }
-        let links: Vec<Value> =
-            told.links.iter().flatten().take(EVENTS_MAX).map(|x| json!(link_of(x, app, &ver))).collect();
+        let links: Vec<wire::TelemetryLink> = told
+            .links
+            .iter()
+            .flatten()
+            .take(EVENTS_MAX)
+            .map(|x| link_of(x, app, &ver))
+            .collect();
         if !links.is_empty() {
-            self.write("links", links)?;
+            self.write("links", &links)?;
         }
-        let events: Vec<Value> = told
+        let events: Vec<wire::TelemetryEvent> = told
             .events
             .iter()
             .flatten()
             .take(EVENTS_MAX)
             .filter_map(|x| event_of(x, app, &ver))
-            .map(|e| json!(e))
             .collect();
         if !events.is_empty() {
-            self.write("events", events.clone())?;
+            self.write("events", &events)?;
             if let Some(pid) = told.pid.as_i64()
                 && self.follow_front(pid as u32, &events)
             {
                 changed = true;
             }
         }
-        if let Some(c) = told.counters.clone().flatten().and_then(|c| counters_of(&c, app, &ver)) {
-            self.write("counters", vec![json!(c)])?;
+        if let Some(c) = told
+            .counters
+            .clone()
+            .flatten()
+            .and_then(|c| counters_of(&c, app, &ver))
+        {
+            self.write("counters", &[c])?;
         }
         if PROFILED.contains(&app) {
-            if let Some(p) = told.profile.clone().flatten().and_then(|p| profile_of(&p, app, &ver)) {
-                self.write("profiles", vec![json!(p)])?;
+            if let Some(p) = told
+                .profile
+                .clone()
+                .flatten()
+                .and_then(|p| profile_of(&p, app, &ver))
+            {
+                self.write("profiles", &[p])?;
             }
-            if let Some(m) = told.memory.clone().flatten().and_then(|m| memory_of(&m, app, &ver)) {
-                self.write("memory", vec![json!(m)])?;
+            if let Some(m) = told
+                .memory
+                .clone()
+                .flatten()
+                .and_then(|m| memory_of(&m, app, &ver))
+            {
+                self.write("memory", &[m])?;
             }
         }
         Ok(changed)
     }
 
-    /// A turn of a session of this host's ended: kept as the host's own turn_ended.
-    #[allow(dead_code)]
+    /// A turn of a session of this host's ended (its result, on the chat's model and effort): kept as the host's own
+    /// turn_ended.
     pub(crate) fn turn(
         &self,
         host_id: &str,
         session_id: &str,
-        msg: &Value,
-        model: &Value,
-        effort: &Value,
+        result: &TurnResult,
+        model: Option<&str>,
+        effort: Option<&str>,
         began: Option<f64>,
     ) {
         if !self.inner.lock().unwrap().on {
@@ -1963,32 +2168,31 @@ impl Telemetry {
         }
         let now = crate::state::now();
         let took = match began {
-            Some(b) if b != 0.0 => json!(now - b),
-            _ => num(&msg["duration_ms"]).map_or(Value::Null, |d| json!(d / 1000.0)),
+            Some(b) if b != 0.0 => Some(now - b),
+            _ => result.duration_ms.map(|d| d / 1000.0),
         };
-        let tokens = tokens_of(msg);
-        let token = |k: &str| Some(tokens.get(k).and_then(|t| serde_json::from_value(t.clone()).ok()));
+        let [input, cache_write, cache_read, out] = tokens_of(result);
         let e = wire::TelemetryEvent {
             at: number(now),
             kind: wire::TelemetryEventKind::TurnEnded,
             host: host_id.to_owned(),
             session: session_id.to_owned(),
-            seconds: Some(took.as_f64().map(number)),
-            turn: Some(msg["uuid"].as_str().map(str::to_owned)),
-            model: Some(model_of(msg, model).as_str().map(str::to_owned)),
-            effort: Some(effort.as_str().map(str::to_owned)),
-            tokens_input: token("tokens_input"),
-            tokens_cache_write: token("tokens_cache_write"),
-            tokens_cache_read: token("tokens_cache_read"),
-            tokens_out: token("tokens_out"),
+            seconds: Some(took.map(number)),
+            turn: Some(result.uuid.clone()),
+            model: Some(model_of(result, model)),
+            effort: Some(effort.map(str::to_owned)),
+            tokens_input: Some(Some(input.into())),
+            tokens_cache_write: Some(Some(cache_write.into())),
+            tokens_cache_read: Some(Some(cache_read.into())),
+            tokens_out: Some(Some(out.into())),
             ..Default::default()
         };
-        if let Some(e) = event_of(&e, "host", &self.own_ver()) {
-            let _ = self.write("events", vec![json!(e)]);
+        if let Some(e) = event_of(&e, "host", &self.ver) {
+            let _ = self.write("events", &[e]);
         }
     }
 
-    fn follow_front(&self, pid: u32, events: &[Value]) -> bool {
+    fn follow_front(&self, pid: u32, events: &[wire::TelemetryEvent]) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let get = |inner: &Inner| {
             inner
@@ -1999,17 +2203,18 @@ impl Telemetry {
         };
         let before = get(&inner);
         for e in events {
-            let here = (
-                e["host"].as_str().unwrap_or("").to_owned(),
-                e["session"].as_str().unwrap_or("").to_owned(),
-            );
-            if e["kind"] == "chat_front" {
-                match inner.fronts.iter_mut().find(|(p, _)| *p == pid) {
-                    Some((_, f)) => *f = here,
-                    None => inner.fronts.push((pid, here)),
+            let here = (e.host.clone(), e.session.clone());
+            match e.kind {
+                wire::TelemetryEventKind::ChatFront => {
+                    match inner.fronts.iter_mut().find(|(p, _)| *p == pid) {
+                        Some((_, f)) => *f = here,
+                        None => inner.fronts.push((pid, here)),
+                    }
                 }
-            } else if e["kind"] == "chat_left" && get(&inner).as_ref() == Some(&here) {
-                inner.fronts.retain(|(p, _)| *p != pid);
+                wire::TelemetryEventKind::ChatLeft if get(&inner).as_ref() == Some(&here) => {
+                    inner.fronts.retain(|(p, _)| *p != pid);
+                }
+                _ => {}
             }
         }
         get(&inner) != before
@@ -2017,57 +2222,53 @@ impl Telemetry {
 
     // ---- errors
 
-    /// An error of the host's own, kept as one happening now.
-    pub(crate) fn note(&self, err: &Value) {
+    /// An error of the host's own (own_error's), kept as one happening now.
+    pub(crate) fn note(&self, err: wire::TelemetryError) {
         if self.inner.lock().unwrap_or_else(PoisonError::into_inner).on {
-            let now = crate::state::now();
-            let mut e = err.clone();
-            e["count"] = json!(1);
-            e["first"] = json!(now);
-            e["last"] = json!(now);
+            let now = number(crate::state::now());
+            let e = wire::TelemetryError {
+                count: 1.into(),
+                first: now.clone(),
+                last: now,
+                ..err
+            };
             self.keep_errors(&[e], "host", Some(&self.ver.clone()));
         }
     }
 
     fn read_errs(&self, errs: &mut Errs) {
         if errs.errs.is_none() {
-            let kept = crate::state::read_json(&self.dir.join("errors.json"));
-            let kept = kept
-                .as_ref()
-                .map(|k| list(&k["errors"]).to_vec())
+            let kept: Vec<wire::TelemetryError> = fs::read(self.dir.join("errors.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<ErrorsFile>(&b).ok())
+                .map(|k| {
+                    k.errors
+                        .into_iter()
+                        .filter_map(|e| serde_json::from_value(e).ok())
+                        .collect()
+                })
                 .unwrap_or_default();
-            let mut out: Vec<(String, Value)> = Vec::new();
+            let mut out: Vec<(String, wire::TelemetryError)> = Vec::new();
             for e in kept {
-                if e["fingerprint"].is_string() && e.get("app").is_some_and(crate::state::truthy) {
-                    let key = format!(
-                        "{}:{}",
-                        crate::wording::plain(&e["app"]),
-                        e["fingerprint"].as_str().unwrap_or("")
-                    );
-                    match out.iter_mut().find(|(k, _)| *k == key) {
-                        Some((_, got)) => *got = e,
-                        None => out.push((key, e)),
-                    }
+                let key = format!("{}:{}", name_of(&e.app), e.fingerprint);
+                match out.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, got)) => *got = e,
+                    None => out.push((key, e)),
                 }
             }
             errs.errs = Some(out);
         }
     }
 
-    fn cap_errors(errs: &mut Vec<(String, Value)>) {
+    fn cap_errors(errs: &mut Vec<(String, wire::TelemetryError)>) {
         if errs.len() > ERRORS_KEPT {
-            errs.sort_by(|a, b| {
-                b.1["last"]
-                    .as_f64()
-                    .partial_cmp(&a.1["last"].as_f64())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+            errs.sort_by(|a, b| f(&b.1.last).total_cmp(&f(&a.1.last)));
             errs.truncate(ERRORS_KEPT);
         }
     }
 
-    fn keep_errors(&self, errors: &[Value], app: &str, ver: Option<&Map<String, Value>>) {
-        let rows: Vec<Value> = errors
+    fn keep_errors(&self, errors: &[wire::TelemetryError], app: &str, ver: Option<&Ver>) {
+        let rows: Vec<wire::TelemetryError> = errors
             .iter()
             .take(PENDING_MAX)
             .filter_map(|e| error_of(e, app, ver))
@@ -2080,44 +2281,45 @@ impl Telemetry {
             self.read_errs(&mut guard);
             let errs = guard.errs.as_mut().unwrap();
             for r in rows {
-                let key = format!(
-                    "{}:{}",
-                    r["app"].as_str().unwrap_or(""),
-                    r["fingerprint"].as_str().unwrap_or("")
-                );
+                let key = format!("{}:{}", name_of(&r.app), r.fingerprint);
                 let Some((_, got)) = errs.iter_mut().find(|(k, _)| *k == key) else {
                     errs.push((key, r));
                     continue;
                 };
-                if r["last"].as_f64() >= got["last"].as_f64() {
-                    for k in ERROR_LATEST {
-                        got[*k] = r[*k].clone();
-                    }
-                }
-                if !list(&r["senders"]).is_empty() {
-                    got["senders"] =
-                        json!(merge_senders(list(&got["senders"]), list(&r["senders"])));
-                }
-                let first = got["first"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    .min(r["first"].as_f64().unwrap_or(0.0));
-                let last = got["last"]
-                    .as_f64()
-                    .unwrap_or(0.0)
-                    .max(r["last"].as_f64().unwrap_or(0.0));
-                let count = got["count"].as_i64().unwrap_or(0) + r["count"].as_i64().unwrap_or(0);
-                // (min/max keep whichever of the two it was, int or float, as Python's do)
-                let pick = |a: &Value, b: &Value, v: f64| {
-                    if a.as_f64() == Some(v) {
-                        a.clone()
-                    } else {
-                        b.clone()
-                    }
+                let first = if f(&r.first) < f(&got.first) {
+                    r.first.clone()
+                } else {
+                    got.first.clone()
                 };
-                got["first"] = pick(&got["first"], &r["first"], first);
-                got["last"] = pick(&got["last"], &r["last"], last);
-                got["count"] = json!(count);
+                let last = if f(&r.last) > f(&got.last) {
+                    r.last.clone()
+                } else {
+                    got.last.clone()
+                };
+                let count = Integer::from(n(&got.count) + n(&r.count));
+                let senders = r.senders.as_deref().unwrap_or_default();
+                if !senders.is_empty() {
+                    got.senders = Some(merge_senders(
+                        got.senders.as_deref().unwrap_or_default(),
+                        senders,
+                    ));
+                }
+                if f(&r.last) >= f(&got.last) {
+                    // (the latest's say what it is now: where, its stack, the code it's in)
+                    let senders = got.senders.take();
+                    *got = wire::TelemetryError {
+                        app: got.app,
+                        kind: got.kind,
+                        fingerprint: std::mem::take(&mut got.fingerprint),
+                        r#type: std::mem::take(&mut got.r#type),
+                        first_commit: got.first_commit.take(),
+                        senders,
+                        ..r
+                    };
+                }
+                got.first = first;
+                got.last = last;
+                got.count = count;
             }
             Self::cap_errors(errs);
         }
@@ -2146,12 +2348,17 @@ impl Telemetry {
             return;
         };
         let old = crate::state::now() - f64::from(kept_days("errors")) * 86400.0;
-        errs.retain(|(_, e)| e["last"].as_f64().unwrap_or(0.0) >= old);
+        errs.retain(|(_, e)| f(&e.last) >= old);
         Self::cap_errors(errs);
-        let body = json!({"errors": errs.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>()});
-        let written = crate::state::mkdir(&self.dir).and_then(|()| {
-            crate::state::write_atomic(&self.dir.join("errors.json"), &compact(&body))
-        });
+        let body = ErrorsOut {
+            errors: errs.iter().map(|(_, e)| e).collect(),
+        };
+        let written = serde_json::to_vec(&body)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                crate::state::mkdir(&self.dir)?;
+                crate::state::write_atomic(&self.dir.join("errors.json"), &bytes)
+            });
         if let Err(e) = written {
             eprintln!(
                 "baude-server: telemetry: errors not written: {}",
@@ -2160,39 +2367,28 @@ impl Telemetry {
         }
     }
 
-    fn error_rows(&self, start: f64, end: f64, limit: usize) -> Vec<Value> {
+    fn error_rows(&self, start: f64, end: f64) -> Vec<wire::TelemetryError> {
         let mut guard = self.errs.lock().unwrap();
         self.read_errs(&mut guard);
-        let mut rows: Vec<Value> = guard
+        let mut rows: Vec<wire::TelemetryError> = guard
             .errs
             .as_ref()
             .unwrap()
             .iter()
+            .filter(|(_, e)| f(&e.last) >= start && f(&e.first) <= end)
             .map(|(_, e)| e.clone())
-            .filter(|e| {
-                e["last"].as_f64().unwrap_or(0.0) >= start
-                    && e["first"].as_f64().unwrap_or(0.0) <= end
-            })
             .collect();
         drop(guard);
-        rows.sort_by(|a, b| {
-            b["last"]
-                .as_f64()
-                .partial_cmp(&a["last"].as_f64())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        if limit > 0 {
-            rows.truncate(limit);
-        }
+        rows.sort_by(|a, b| f(&b.last).total_cmp(&f(&a.last)));
         rows
     }
 
     // ---- counts
 
     /// An op of the host's counted (its seconds), kept as a row every minute.
-    pub(crate) fn count(&self, kind: &str, name: &str, seconds: f64) {
+    pub(crate) fn count(&self, kind: wire::TelemetryCountKind, name: &str, seconds: f64) {
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = (kind.to_owned(), cut(name, NAME_MAX));
+        let key = (kind, cut(name, NAME_MAX));
         let room = counts.counts.len() < COUNTS_MAX;
         match counts.counts.iter_mut().find(|(k, _)| *k == key) {
             Some((_, got)) => {
@@ -2222,27 +2418,35 @@ impl Telemetry {
         if counts.is_empty() || !self.inner.lock().unwrap().on {
             return;
         }
-        let row = json!({"at": round(now, 3), "from": round(since, 3), "counts": counts.iter().map(|((k, n), (c, s, m))| {
-            json!({"kind": k, "name": n, "count": c, "seconds": round(*s, 6), "max": round(*m, 6)})
-        }).collect::<Vec<_>>(), "app": "host"});
-        let _ = self.write("counters", vec![row]);
+        let row = wire::TelemetryCounters {
+            at: number(round(now, 3)),
+            from: number(round(since, 3)),
+            app: wire::TelemetryCountersApp::Host,
+            counts: counts
+                .into_iter()
+                .map(|((kind, name), (c, s, m))| wire::TelemetryCount {
+                    kind,
+                    name,
+                    count: c.into(),
+                    seconds: number(round(s, 6)),
+                    max: Some(Some(number(round(m, 6)))),
+                    ..Default::default()
+                })
+                .collect(),
+            commit: Some(self.ver.commit.clone()),
+            wire: Some(self.ver.wire.clone()),
+            span: None,
+        };
+        let _ = self.write("counters", &[row]);
     }
 
     // ---- day files
 
-    fn write(&self, kind: &str, mut rows: Vec<Value>) -> std::io::Result<()> {
-        for r in &mut rows {
-            if r.get("wire").is_none() {
-                for (k, v) in &self.ver {
-                    r[k] = v.clone();
-                }
-            }
-        }
+    fn write<T: Row>(&self, kind: &str, rows: &[T]) -> std::io::Result<()> {
         let mut by_day: Vec<(String, Vec<u8>)> = Vec::new();
-        for r in &rows {
-            let day = day_of(r["at"].as_f64().unwrap_or(0.0));
-            let mut line = compact(r);
-            line.push(b'\n');
+        for r in rows {
+            let day = day_of(r.at());
+            let line = lines_of(std::slice::from_ref(r));
             match by_day.iter_mut().find(|(d, _)| *d == day) {
                 Some((_, b)) => b.extend(line),
                 None => by_day.push((day, line)),
@@ -2253,12 +2457,12 @@ impl Telemetry {
         let _held = self.write_lock.lock().unwrap();
         for (day, bytes) in by_day {
             let path = folder.join(format!("{day}.jsonl"));
-            let mut f = fs::OpenOptions::new()
+            let mut file = fs::OpenOptions::new()
                 .append(true)
                 .create(true)
                 .open(&path)
                 .map_err(|e| crate::state::os_error(e, &path))?;
-            f.write_all(&bytes)?;
+            file.write_all(&bytes)?;
         }
         let today = local_date(crate::state::now());
         let mut inner = self.inner.lock().unwrap();
@@ -2303,9 +2507,16 @@ impl Telemetry {
                 } else {
                     0
                 };
-                if span != 0
-                    && let Err(e) = roll_file(&self.dir.join(kind).join(&name), kind, span)
-                {
+                if span == 0 {
+                    continue;
+                }
+                let path = self.dir.join(kind).join(&name);
+                let rolled = match kind {
+                    "metrics" => roll_file::<wire::TelemetrySample>(&path, span),
+                    "memory" => roll_file::<wire::TelemetryMemory>(&path, span),
+                    _ => roll_file::<wire::TelemetryCounters>(&path, span),
+                };
+                if let Err(e) = rolled {
                     eprintln!(
                         "baude-server: telemetry: {name} not rolled up: {}",
                         crate::state::os_text(&e, None)
@@ -2329,40 +2540,31 @@ impl Telemetry {
 
     // ---- sampling
 
-    fn disks(&self, now: f64) -> Map<String, Value> {
-        let mut out = machine::disk_space();
-        out.insert("disk_read".into(), Value::Null);
-        out.insert("disk_write".into(), Value::Null);
+    fn disks(&self, now: f64, row: &mut wire::TelemetrySample) {
+        machine::disk_space(row);
+        row.disk_read = Some(None);
+        row.disk_write = Some(None);
         if let Some((r, w)) = machine::disk_bytes() {
             let was = self.inner.lock().unwrap().disk_was.replace((now, r, w));
             if let Some((t, r0, w0)) = was
                 && now - t > 0.0
                 && now - t <= DISK_GAP_S
             {
-                out.insert(
-                    "disk_read".into(),
-                    json!(
-                        ((r as f64 - r0 as f64) / (now - t))
+                let rate = |a: u64, b: u64| {
+                    Some(Some(Integer::from(
+                        ((a as f64 - b as f64) / (now - t))
                             .round_ties_even()
-                            .max(0.0) as i64
-                    ),
-                );
-                out.insert(
-                    "disk_write".into(),
-                    json!(
-                        ((w as f64 - w0 as f64) / (now - t))
-                            .round_ties_even()
-                            .max(0.0) as i64
-                    ),
-                );
+                            .max(0.0) as i64,
+                    )))
+                };
+                row.disk_read = rate(r, r0);
+                row.disk_write = rate(w, w0);
             }
         }
-        out
     }
 
-    /// One sample of the machine and (procs) its processes (a TelemetrySample).
-    fn sample(&self, procs: bool) -> Value {
-        let mut row = Map::new();
+    /// One sample of the machine and (procs) its processes.
+    fn sample(&self, procs: bool) -> wire::TelemetrySample {
         let found: Vec<(u32, String)> = if procs {
             let found: Vec<(u32, String)> = self
                 .inner
@@ -2423,22 +2625,32 @@ impl Telemetry {
                 let before = self.inner.lock().unwrap().cpu.insert(pid, (now, cpu_s));
                 let cpu = match before {
                     Some((t, c)) if now > t => {
-                        json!(round((cpu_s - c).max(0.0) / (now - t) * 100.0, 1))
+                        Some(number(round((cpu_s - c).max(0.0) / (now - t) * 100.0, 1)))
                     }
-                    _ => Value::Null,
+                    _ => None,
                 };
-                procs_out.push(json!({"app": app, "pid": pid, "cpu": cpu, "rss": rss}));
+                if let Some(app) = as_enum(&app) {
+                    procs_out.push(wire::TelemetryProc {
+                        app,
+                        pid: i64::from(pid).into(),
+                        cpu: Some(cpu),
+                        rss: Some(Some(Integer::from(rss as i64))),
+                    });
+                }
             }
         }
-        row.insert("at".into(), json!(round(now, 3)));
-        row.insert("load".into(), machine::load());
-        row.extend(machine::memory());
-        row.extend(self.disks(now));
-        row.extend(machine::battery());
-        if procs {
-            row.insert("procs".into(), json!(procs_out));
-        }
-        Value::Object(row)
+        let mut row = wire::TelemetrySample {
+            at: number(round(now, 3)),
+            load: Some(machine::load().map(|l| l.into_iter().map(number).collect())),
+            procs: procs.then_some(procs_out),
+            commit: Some(self.ver.commit.clone()),
+            wire: Some(self.ver.wire.clone()),
+            ..Default::default()
+        };
+        machine::memory(&mut row);
+        self.disks(now, &mut row);
+        machine::battery(&mut row);
+        row
     }
 
     /// Nobody's at this machine: no input for AWAY_IDLE_S, or (where that can't be told) nothing told for as long and
@@ -2454,7 +2666,7 @@ impl Telemetry {
     fn sampling(&self, wake: &Wake, on: bool) {
         if !on {
             while !wake.is_set() {
-                let _ = self.write("metrics", vec![self.sample(false)]);
+                let _ = self.write("metrics", &[self.sample(false)]);
                 wake.wait(MACHINE_S);
             }
             return;
@@ -2495,7 +2707,7 @@ impl Telemetry {
             if with_procs {
                 procs_at = Some(Instant::now());
             }
-            if let Err(e) = self.write("metrics", vec![self.sample(with_procs)]) {
+            if let Err(e) = self.write("metrics", &[self.sample(with_procs)]) {
                 eprintln!(
                     "baude-server: telemetry: {}",
                     crate::state::os_text(&e, None)
@@ -2507,8 +2719,8 @@ impl Telemetry {
     // ---- read back
 
     /// kind's rows from start to end, the earliest first, the latest limit of them.
-    fn rows(&self, kind: &str, start: f64, end: f64, limit: usize) -> Vec<Value> {
-        let mut out = Vec::new();
+    fn rows<T: Row>(&self, kind: &str, start: f64, end: f64, limit: usize) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new();
         let mut day = local_date(start.max(0.0));
         let last = local_date(end);
         let keep = kept_days(kind);
@@ -2526,26 +2738,15 @@ impl Telemetry {
                     .map(|t| t.split_inclusive('\n').map(str::to_owned).collect())
                     .unwrap_or_default()
             };
-            for line in lines {
-                let Ok(r) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                if let Some(at) = num(&r["at"]).filter(|_| r.is_object())
-                    && start <= at
-                    && at <= end
-                {
-                    out.push(r);
-                }
-            }
+            out.extend(
+                parsed::<T>(lines)
+                    .into_iter()
+                    .filter(|r| start <= r.at() && r.at() <= end),
+            );
             let Ok(next) = day.tomorrow() else { break };
             day = next;
         }
-        out.sort_by(|a, b| {
-            a["at"]
-                .as_f64()
-                .partial_cmp(&b["at"].as_f64())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        out.sort_by(|a, b| a.at().total_cmp(&b.at()));
         if limit > 0 && out.len() > limit {
             out.drain(..out.len() - limit);
         }
@@ -2553,7 +2754,11 @@ impl Telemetry {
     }
 
     /// What Baude kept before counts, in telemetry/YYYY-MM-DD.jsonl: (app, kind, name, count, seconds) each.
-    fn legacy(&self, start: f64, end: f64) -> Vec<(String, &'static str, String, i64, f64)> {
+    fn legacy(
+        &self,
+        start: f64,
+        end: f64,
+    ) -> Vec<(String, wire::TelemetryCountKind, String, i64, f64)> {
         let mut out = Vec::new();
         let Ok(dir) = fs::read_dir(&self.dir) else {
             return out;
@@ -2565,100 +2770,169 @@ impl Telemetry {
             let Ok(text) = fs::read_to_string(e.path()) else {
                 continue;
             };
-            for line in text.lines() {
-                let Ok(d) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                let Some(at) = num(&d["at"]).filter(|_| d.is_object()) else {
-                    continue;
-                };
-                if !(start <= at && at <= end) || !has(APPS, &d["app"]) {
+            for d in text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<LegacyRow>(l).ok())
+            {
+                if !(start <= d.at && d.at <= end) || !APPS.contains(&d.app.as_str()) {
                     continue;
                 }
-                let app = d["app"].as_str().unwrap_or("").to_owned();
-                for (p, v) in d["seconds"].as_object().into_iter().flatten() {
-                    if let Some(v) = num(v) {
-                        out.push((app.clone(), "screen", cut(p, NAME_MAX), 0, v));
-                    }
+                for (page, v) in &d.seconds {
+                    out.push((
+                        d.app.clone(),
+                        wire::TelemetryCountKind::Screen,
+                        cut(page, NAME_MAX),
+                        0,
+                        *v,
+                    ));
                 }
-                for (u, v) in d["uses"].as_object().into_iter().flatten() {
-                    if let Some(v) = int(v) {
-                        out.push((app.clone(), "menu", cut(u, NAME_MAX), v, 0.0));
-                    }
+                for (item, v) in &d.uses {
+                    out.push((
+                        d.app.clone(),
+                        wire::TelemetryCountKind::Menu,
+                        cut(item, NAME_MAX),
+                        *v,
+                        0.0,
+                    ));
                 }
             }
         }
         out
     }
 
-    /// telemetry_read's answer (but op and req).
+    /// telemetry_read's answer (but its req).
     pub(crate) fn read(
         &self,
-        msg: &Value,
+        msg: &wire::TelemetryRead,
         host_id: &str,
-        local_models: impl FnOnce() -> Value,
-    ) -> Map<String, Value> {
-        let now = crate::state::now();
-        let start = num(&msg["from"]).unwrap_or(now - 86400.0);
-        let end = num(&msg["to"]).unwrap_or_else(crate::state::now);
-        let limit = int(&msg["limit"]).map_or(LIMIT, |l| l.clamp(1, 100_000) as usize);
-        let what: Vec<&str> = list(&msg["what"])
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|w| WHAT.contains(w))
-            .collect();
+        local_models: impl FnOnce() -> Vec<wire::TelemetryLocalModel>,
+    ) -> wire::TelemetryReadReply {
+        use wire::TelemetryReadReplyTruncatedItem as Cut;
+        use wire::TelemetryReadWhatItem as What;
+        let start = f(&msg.from);
+        let end = msg
+            .to
+            .clone()
+            .flatten()
+            .map_or_else(crate::state::now, |t| f(&t));
+        let limit = msg
+            .limit
+            .clone()
+            .flatten()
+            .and_then(|l| l.as_i64())
+            .map_or(LIMIT, |l| l.clamp(1, 100_000) as usize);
+        let what = msg.what.clone().unwrap_or_default();
         let has_lp = crate::deps::missing("line_profiler").is_none();
         self.inner.lock().unwrap().has_lp = has_lp;
-        let mut out = Map::new();
-        out.insert("host".into(), json!(host_id));
-        out.insert("state".into(), json!(self.state()));
         let mut cut_short = Vec::new();
-        for kind in [
-            "events", "links", "metrics", "profiles", "counters", "memory",
-        ] {
-            if what.contains(&kind) {
-                let mut rows = self.rows(kind, start, end, 0);
-                if rows.len() > limit {
-                    cut_short.push(kind);
-                    rows.drain(..rows.len() - limit);
-                }
-                out.insert(kind.into(), json!(rows));
-            }
+        let asked = |w: What| what.contains(&w);
+        let mut reply = wire::TelemetryReadReply {
+            host: host_id.to_owned(),
+            state: self.state(),
+            ..Default::default()
+        };
+        reply.events = asked(What::Events).then(|| {
+            latest(
+                self.rows("events", start, end, 0),
+                limit,
+                Cut::Events,
+                &mut cut_short,
+            )
+        });
+        reply.links = asked(What::Links).then(|| {
+            latest(
+                self.rows("links", start, end, 0),
+                limit,
+                Cut::Links,
+                &mut cut_short,
+            )
+        });
+        reply.metrics = asked(What::Metrics).then(|| {
+            latest(
+                self.rows("metrics", start, end, 0),
+                limit,
+                Cut::Metrics,
+                &mut cut_short,
+            )
+        });
+        reply.profiles = asked(What::Profiles).then(|| {
+            latest(
+                self.rows("profiles", start, end, 0),
+                limit,
+                Cut::Profiles,
+                &mut cut_short,
+            )
+        });
+        reply.counters = asked(What::Counters).then(|| {
+            latest(
+                self.rows("counters", start, end, 0),
+                limit,
+                Cut::Counters,
+                &mut cut_short,
+            )
+        });
+        reply.memory = asked(What::Memory).then(|| {
+            latest(
+                self.rows("memory", start, end, 0),
+                limit,
+                Cut::Memory,
+                &mut cut_short,
+            )
+        });
+        if asked(What::Usage) {
+            reply.usage = Some(Some(usage(&self.rows("events", start, end, 0))));
         }
-        if what.contains(&"usage") {
-            out.insert("usage".into(), usage(&self.rows("events", start, end, 0)));
+        reply.errors = asked(What::Errors).then(|| {
+            first(
+                self.error_rows(start, end),
+                limit,
+                Cut::Errors,
+                &mut cut_short,
+            )
+        });
+        if asked(What::LocalModels) {
+            reply.local_models = Some(local_models());
         }
-        if what.contains(&"errors") {
-            let mut errors = self.error_rows(start, end, 0);
-            if errors.len() > limit {
-                cut_short.push("errors");
-                errors.truncate(limit);
-            }
-            out.insert("errors".into(), json!(errors));
-        }
-        if what.contains(&"local_models") {
-            out.insert("local_models".into(), local_models());
-        }
-        if what.contains(&"counted") {
-            let mut rows = counted(
+        reply.counted = asked(What::Counted).then(|| {
+            let rows = counted(
                 &self.rows("counters", start, end, 0),
                 &self.legacy(start, end),
             );
-            if rows.len() > limit {
-                cut_short.push("counted");
-                rows.truncate(limit);
-            }
-            out.insert("counted".into(), json!(rows));
-        }
+            first(rows, limit, Cut::Counted, &mut cut_short)
+        });
         if !cut_short.is_empty() {
-            out.insert("truncated".into(), json!(cut_short));
+            reply.truncated = Some(cut_short);
         }
-        out
+        reply
     }
 }
 
-fn compact(value: &Value) -> Vec<u8> {
-    serde_json::to_vec(value).unwrap_or_default()
+/// The latest limit of rows (the earliest first), kind said to be cut short if they're more.
+fn latest<T>(
+    mut rows: Vec<T>,
+    limit: usize,
+    kind: wire::TelemetryReadReplyTruncatedItem,
+    cut_short: &mut Vec<wire::TelemetryReadReplyTruncatedItem>,
+) -> Vec<T> {
+    if rows.len() > limit {
+        cut_short.push(kind);
+        rows.drain(..rows.len() - limit);
+    }
+    rows
+}
+
+/// The first limit of rows (the latest or most first), kind said to be cut short if they're more.
+fn first<T>(
+    mut rows: Vec<T>,
+    limit: usize,
+    kind: wire::TelemetryReadReplyTruncatedItem,
+    cut_short: &mut Vec<wire::TelemetryReadReplyTruncatedItem>,
+) -> Vec<T> {
+    if rows.len() > limit {
+        cut_short.push(kind);
+        rows.truncate(limit);
+    }
+    rows
 }
 
 /// os.makedirs(path, mode=0o700, exist_ok=True)
@@ -2669,7 +2943,9 @@ fn mkdirs(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
 
+    // (a schema document is any JSON: only the enum it names is read)
     fn schema_enum(file: &str, path: &[&str]) -> Vec<String> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/types");
         let doc: Value =
@@ -2678,8 +2954,9 @@ mod tests {
         for p in path {
             v = &v[*p];
         }
-        list(v)
-            .iter()
+        v.as_array()
+            .into_iter()
+            .flatten()
             .filter_map(|x| x.as_str().map(str::to_owned))
             .collect()
     }
@@ -2701,68 +2978,220 @@ mod tests {
             &["properties", "app", "enum"],
         );
         check(
-            WHAT,
-            "TelemetryRead.request.json",
-            &["properties", "what", "items", "enum"],
-        );
-        check(
-            ERROR_APPS,
-            "TelemetryError.json",
-            &["properties", "app", "enum"],
-        );
-        check(
-            ERROR_KINDS,
-            "TelemetryError.json",
-            &["properties", "kind", "enum"],
-        );
-        check(
-            CRUMB_ACTIONS,
-            "TelemetryCrumb.json",
-            &["properties", "action", "enum"],
-        );
-        check(
             LINK_APPS,
             "TelemetryLink.json",
             &["properties", "app", "enum"],
         );
     }
 
+    fn event(at: f64, model: &str, turn: &str) -> wire::TelemetryEvent {
+        serde_json::from_value(
+            json!({"at": at, "app": "host", "kind": "turn_ended", "host": "h", "session": "s",
+            "turn": turn, "model": model, "tokens_input": 10, "tokens_out": 5}),
+        )
+        .unwrap()
+    }
+
     #[test]
     fn usage_adds_up_turns() {
-        let e = |at: f64, model: &str, turn: &str| {
-            json!({"at": at, "app": "host", "kind": "turn_ended", "host": "h", "session": "s", "turn": turn,
-                   "model": model, "tokens_input": 10, "tokens_out": 5})
-        };
         let got = usage(&[
-            e(100.0, "opus", "a"),
-            e(200.0, "claude-opus-5-5", "b"),
-            e(300.0, "claude-opus-5-5", "b"),
+            event(100.0, "opus", "a"),
+            event(200.0, "claude-opus-5-5", "b"),
+            event(300.0, "claude-opus-5-5", "b"),
         ]);
-        assert_eq!(got["models"][0]["model"], "claude-opus-5-5");
-        assert_eq!(got["models"][0]["turns"], 2);
-        assert_eq!(got["models"][0]["tokens"], 30);
+        assert_eq!(got.models[0].model, "claude-opus-5-5");
+        assert_eq!(got.models[0].turns.as_i64(), Some(2));
+        assert_eq!(got.models[0].tokens.as_i64(), Some(30));
+        assert_eq!(
+            got.days
+                .iter()
+                .map(|d| d.turns.as_i64().unwrap())
+                .sum::<i64>(),
+            2
+        );
     }
 
     #[test]
     fn events_are_kept_rounded_with_their_version() {
         let ver = Ver::of(Some(Some("abcdef1234567890".into())), Some(Some(57.into())));
-        let told: wire::TelemetryEvent =
-            serde_json::from_value(json!({"at": 5, "kind": "chat_front", "host": "h", "session": "s", "seconds": 1.23456}))
-                .unwrap();
+        let told: wire::TelemetryEvent = serde_json::from_value(
+            json!({"at": 5, "kind": "chat_front", "host": "h", "session": "s", "seconds": 1.23456}),
+        )
+        .unwrap();
         let got = json!(event_of(&told, "baude", &ver).unwrap());
         assert_eq!(got["at"], 5.0);
         assert_eq!(got["app"], "baude");
         assert_eq!(got["commit"], "abcdef123456");
         assert_eq!(got["wire"], 57);
         assert_eq!(got["seconds"], 1.235);
-        let no_session: wire::TelemetryEvent =
-            serde_json::from_value(json!({"at": 5, "kind": "chat_front", "host": "h", "session": ""})).unwrap();
+        let no_session: wire::TelemetryEvent = serde_json::from_value(
+            json!({"at": 5, "kind": "chat_front", "host": "h", "session": ""}),
+        )
+        .unwrap();
         assert!(event_of(&no_session, "baude", &ver).is_none());
     }
 
     #[test]
     fn families() {
-        assert_eq!(family_of(&json!("claude-opus-5-5[1m]")), Some("opus"));
-        assert_eq!(family_of(&json!("gpt-5")), None);
+        assert_eq!(family_of("claude-opus-5-5[1m]"), Some("opus"));
+        assert_eq!(family_of("gpt-5"), None);
+    }
+
+    #[test]
+    fn a_turns_model_and_tokens_are_its_results() {
+        let result: TurnResult = serde_json::from_value(json!({
+            "uuid": "u", "duration_ms": 1500,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "modelUsage": {"claude-haiku-4-5": {"outputTokens": 900}, "claude-opus-5-5": {"outputTokens": 10}},
+            "model_usage_since_last_result": {"claude-opus-5-5": {"inputTokens": 3, "cacheReadInputTokens": 4,
+                "outputTokens": 10}, "claude-haiku-4-5": {"inputTokens": 2, "outputTokens": 900}}
+        }))
+        .unwrap();
+        assert_eq!(tokens_of(&result), [5, 0, 4, 910]);
+        assert_eq!(
+            model_of(&result, Some("opus")).as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(
+            model_of(&result, Some("gpt-5")).as_deref(),
+            Some("claude-haiku-4-5")
+        );
+        assert_eq!(
+            model_of(&TurnResult::default(), Some("opus")).as_deref(),
+            Some("opus")
+        );
+    }
+
+    #[test]
+    fn errors_are_kept_and_added_up() {
+        // (a time errors.json still keeps: it lets go of those older than they're kept)
+        const T0: f64 = 1_900_000_000.0;
+        let dir = tempfile::tempdir().unwrap();
+        let t = Telemetry::new(dir.path(), Some("0123456789abcdef"));
+        let told = |last: f64, message: &str| -> wire::TelemetryError {
+            serde_json::from_value(json!({"app": "baude", "kind": "exception", "fingerprint": "f", "type": "KeyError",
+                "message": message, "count": 2, "first": T0 + 1.0, "last": T0 + last, "stack": ["a", "b"],
+                "trace": {"id": "0123456789abcdef0123456789abcdef", "span": "0123456789abcdef",
+                          "from": {"app": "baude", "pid": 7}},
+                "crumbs": [{"at": 1.23456, "action": "click", "screen": ""}]}))
+            .unwrap()
+        };
+        t.keep_errors(&[told(10.0, "old")], "baude", Some(&Ver::default()));
+        t.keep_errors(&[told(20.0, "new"), told(5.0, "older")], "baude", None);
+        let rows = t.error_rows(0.0, T0 + 100.0);
+        assert_eq!(rows.len(), 1);
+        let e = &rows[0];
+        assert_eq!(e.count.as_i64(), Some(6));
+        assert_eq!(e.message, "new");
+        assert_eq!(f(&e.last), T0 + 20.0);
+        assert_eq!(f(&e.first), T0 + 1.0);
+        assert_eq!(e.crumbs.as_ref().unwrap()[0].screen, Some(None));
+        assert_eq!(f(&e.crumbs.as_ref().unwrap()[0].at), 1.235);
+        assert_eq!(
+            e.trace.clone().flatten().unwrap().from.unwrap().pid,
+            Some(Some(7.into()))
+        );
+        t.flush_errors();
+        let again = Telemetry::new(dir.path(), None);
+        assert_eq!(again.error_rows(0.0, T0 + 100.0), rows);
+    }
+
+    #[test]
+    fn counts_are_added_up_and_rolled() {
+        let row = |at: f64, n: i64, own: f64| -> wire::TelemetryCounters {
+            serde_json::from_value(json!({"at": at, "from": at - 60.0, "app": "baude", "counts": [
+                {"kind": "op", "name": "send", "count": n, "seconds": 0.5, "max": 0.25},
+                {"kind": "function", "name": "m:f", "count": 1, "seconds": 1.0, "own": own,
+                 "within": [{"kind": "op", "name": "send", "seconds": own}]},
+                {"kind": "subprocess", "name": "git", "count": 1, "seconds": 0.1, "failures": {"nonzero": 1}}]}))
+            .unwrap()
+        };
+        let rows = [row(100.0, 2, 0.5), row(160.0, 3, 0.25)];
+        let got = counted(
+            &rows,
+            &[(
+                "baude".into(),
+                wire::TelemetryCountKind::Menu,
+                "x".into(),
+                9,
+                0.0,
+            )],
+        );
+        let names: Vec<&str> = got.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["x", "send", "git", "m:f"]);
+        assert_eq!(got[1].count.as_i64(), Some(5));
+        assert_eq!(f(&got[1].seconds), 1.0);
+        assert_eq!(
+            got[2]
+                .failures
+                .as_ref()
+                .unwrap()
+                .nonzero
+                .as_ref()
+                .and_then(Integer::as_i64),
+            Some(2)
+        );
+        assert_eq!(got[3].own.as_ref().map(f), Some(0.75));
+        assert_eq!(f(&got[3].within.as_ref().unwrap()[0].seconds), 0.75);
+        let rolled = roll_counts(&rows, 3600);
+        assert_eq!(rolled.len(), 1);
+        assert_eq!(f(&rolled[0].at), 160.0);
+        assert_eq!(f(&rolled[0].from), 40.0);
+        assert!(rolled[0].counts.iter().all(|c| c.app.is_none()));
+        let picks = aim_picks("baude", &got, 0.0);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].within.as_ref().unwrap().name, "send");
+    }
+
+    #[test]
+    fn samples_and_snapshots_are_rolled() {
+        let sample = |at: f64, used: i64, pressure: &str| -> wire::TelemetrySample {
+            serde_json::from_value(json!({"at": at, "load": [1.0, 2.0, 3.0], "memory_used": used,
+                "memory_pressure": pressure, "procs": [{"app": "host", "pid": 1, "cpu": 10.0, "rss": 100}]}))
+            .unwrap()
+        };
+        let got = roll_samples(
+            &[sample(0.0, 10, "normal"), sample(30.0, 21, "warning")],
+            60,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].memory_used, Some(Some(15.into())));
+        assert_eq!(got[0].memory_pressure, Some(Some("warning".into())));
+        assert_eq!(got[0].procs.as_ref().unwrap().len(), 1);
+        let snap = |at: f64, change: i64| -> wire::TelemetryMemory {
+            serde_json::from_value(json!({"at": at, "app": "baude", "pid": 3, "objects": 10,
+                "totals": [{"name": "dict", "bytes": 100}],
+                "held": [{"name": "dict", "count": 1, "count_change": change}]}))
+            .unwrap()
+        };
+        let got = roll_memory(&[snap(0.0, 1), snap(10.0, 2)], 600);
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].held.as_ref().unwrap()[0].count_change,
+            Some(Some(3.into()))
+        );
+        assert_eq!(got[0].pid, Some(Some(3.into())));
+        assert!(got[0].sites.is_none());
+    }
+
+    #[test]
+    fn state_is_kept_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Telemetry::new(dir.path(), None);
+        let set: wire::TelemetrySet =
+            serde_json::from_value(json!({"op": "telemetry_set", "on": false,
+            "app": "baude", "functions": [" a ", "a", "b", ""]}))
+            .unwrap();
+        let state = t.set(&set).unwrap();
+        assert!(!state.on);
+        let again = Telemetry::new(dir.path(), None).state();
+        assert!(!again.on);
+        let baude = again
+            .profiling
+            .iter()
+            .find(|p| p.app == wire::TelemetryProfilingApp::Baude)
+            .unwrap();
+        assert_eq!(baude.functions, ["a", "b"]);
+        assert!(!baude.default);
     }
 }

@@ -12,23 +12,20 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::{collections::BTreeMap, time::Duration};
 
-use serde_json::{Map, Value, json};
+use baude_wire::types::TelemetrySample;
 
 /// The load averages, each rounded to 2 places, or None.
-pub(crate) fn load() -> Value {
+pub(crate) fn load() -> Option<Vec<f64>> {
     #[cfg(unix)]
     {
         let mut avg = [0f64; 3];
         // SAFETY: getloadavg fills at most 3 doubles of the array it's given.
         let n = unsafe { libc::getloadavg(avg.as_mut_ptr(), 3) };
-        if n != 3 {
-            return Value::Null;
-        }
-        json!(avg.iter().map(|x| round(*x, 2)).collect::<Vec<_>>())
+        (n == 3).then(|| avg.iter().map(|x| round(*x, 2)).collect())
     }
     #[cfg(not(unix))]
     {
-        Value::Null
+        None
     }
 }
 
@@ -37,24 +34,25 @@ pub(crate) fn round(x: f64, places: usize) -> f64 {
     format!("{x:.places$}").parse().unwrap_or(x)
 }
 
-/// This machine's memory, swap and memory pressure, as a TelemetrySample's fields (each None where it can't be told).
-pub(crate) fn memory() -> Map<String, Value> {
-    let mut out = Map::new();
-    for k in [
-        "memory_total",
-        "memory_used",
-        "swap_total",
-        "swap_used",
-        "memory_pressure",
-        "memory_stall",
-    ] {
-        out.insert(k.into(), Value::Null);
-    }
+/// A count of bytes as a sample has it.
+fn bytes(n: u64) -> Option<Option<baude_wire::Integer>> {
+    Some(Some(baude_wire::Integer::from(
+        i64::try_from(n).unwrap_or(i64::MAX),
+    )))
+}
+
+/// This machine's memory, swap and memory pressure, into a sample (each null where it can't be told).
+pub(crate) fn memory(out: &mut TelemetrySample) {
+    out.memory_total = Some(None);
+    out.memory_used = Some(None);
+    out.swap_total = Some(None);
+    out.swap_used = Some(None);
+    out.memory_pressure = Some(None);
+    out.memory_stall = Some(None);
     #[cfg(target_os = "macos")]
-    out.extend(mac_memory());
+    mac_memory(out);
     #[cfg(target_os = "linux")]
-    out.extend(linux_memory());
-    out
+    linux_memory(out);
 }
 
 #[cfg(target_os = "macos")]
@@ -76,13 +74,12 @@ fn sysctl<T: Default>(name: &str) -> Option<T> {
 }
 
 #[cfg(target_os = "macos")]
-fn mac_memory() -> Map<String, Value> {
-    let mut out = Map::new();
+fn mac_memory(out: &mut TelemetrySample) {
     let (Some(total), Some(page)) = (sysctl::<u64>("hw.memsize"), sysctl::<u64>("hw.pagesize"))
     else {
-        return out;
+        return;
     };
-    out.insert("memory_total".into(), json!(total));
+    out.memory_total = bytes(total);
     #[allow(deprecated)]
     // SAFETY: vm_statistics64 is plain data; host_statistics64 fills count 32-bit words of it.
     unsafe {
@@ -101,30 +98,26 @@ fn mac_memory() -> Map<String, Value> {
                 + u64::from(vm.wire_count)
                 + u64::from(vm.compressor_page_count))
                 * page;
-            out.insert("memory_used".into(), json!(used));
+            out.memory_used = bytes(used);
         }
     }
     if let Some(swap) = sysctl::<libc::xsw_usage>("vm.swapusage") {
-        out.insert("swap_total".into(), json!(swap.xsu_total));
-        out.insert("swap_used".into(), json!(swap.xsu_used));
+        out.swap_total = bytes(swap.xsu_total);
+        out.swap_used = bytes(swap.xsu_used);
     }
     if let Some(level) = sysctl::<u32>("kern.memorystatus_vm_pressure_level") {
-        out.insert(
-            "memory_pressure".into(),
-            match level {
-                1 => json!("normal"),
-                2 => json!("warning"),
-                4 => json!("critical"),
-                _ => Value::Null,
-            },
-        );
+        let pressure = match level {
+            1 => Some("normal"),
+            2 => Some("warning"),
+            4 => Some("critical"),
+            _ => None,
+        };
+        out.memory_pressure = Some(pressure.map(str::to_owned));
     }
-    out
 }
 
 #[cfg(target_os = "linux")]
-fn linux_memory() -> Map<String, Value> {
-    let mut out = Map::new();
+fn linux_memory(out: &mut TelemetrySample) {
     if let Ok(text) = fs::read_to_string("/proc/meminfo") {
         let info: BTreeMap<&str, Option<u64>> = text
             .lines()
@@ -142,12 +135,12 @@ fn linux_memory() -> Map<String, Value> {
         if let (Some(Some(total)), Some(Some(avail))) =
             (info.get("MemTotal"), info.get("MemAvailable"))
         {
-            out.insert("memory_total".into(), json!(total));
-            out.insert("memory_used".into(), json!(*total as i64 - *avail as i64));
+            out.memory_total = bytes(*total);
+            out.memory_used = bytes(total.saturating_sub(*avail));
             if let Some(Some(swap)) = info.get("SwapTotal") {
                 let free = info.get("SwapFree").copied().flatten().unwrap_or(0);
-                out.insert("swap_total".into(), json!(swap));
-                out.insert("swap_used".into(), json!(*swap as i64 - free as i64));
+                out.swap_total = bytes(*swap);
+                out.swap_used = bytes(swap.saturating_sub(free));
             }
         }
     }
@@ -160,10 +153,9 @@ fn linux_memory() -> Map<String, Value> {
             .filter_map(|kv| kv.split_once('='))
             .collect();
         if let Some(avg) = some.get("avg10").and_then(|v| v.parse::<f64>().ok()) {
-            out.insert("memory_stall".into(), json!(avg));
+            out.memory_stall = Some(Some(crate::state::number(avg)));
         }
     }
-    out
 }
 
 /// {pid: (CPU seconds so far, resident bytes)} of those still running.
@@ -313,9 +305,10 @@ fn mac_args(pid: u32) -> Option<String> {
     }
 }
 
-/// The home folder's disk's size and use, as a TelemetrySample's fields.
-pub(crate) fn disk_space() -> Map<String, Value> {
-    let mut out = Map::new();
+/// The home folder's disk's size and use, into a sample (null where it can't be told).
+pub(crate) fn disk_space(out: &mut TelemetrySample) {
+    out.disk_total = Some(None);
+    out.disk_used = Some(None);
     #[cfg(unix)]
     {
         let home = crate::state::home();
@@ -325,28 +318,13 @@ pub(crate) fn disk_space() -> Map<String, Value> {
             let mut st: libc::statvfs = std::mem::zeroed();
             (libc::statvfs(path.as_ptr(), &mut st) == 0).then_some(st)
         };
-        match got {
-            Some(st) => {
-                // shutil.disk_usage's: total f_blocks·f_frsize, used (f_blocks - f_bfree)·f_frsize
-                let frsize = st.f_frsize as u64;
-                out.insert("disk_total".into(), json!(st.f_blocks as u64 * frsize));
-                out.insert(
-                    "disk_used".into(),
-                    json!((st.f_blocks as u64 - st.f_bfree as u64) * frsize),
-                );
-            }
-            None => {
-                out.insert("disk_total".into(), Value::Null);
-                out.insert("disk_used".into(), Value::Null);
-            }
+        if let Some(st) = got {
+            // shutil.disk_usage's: total f_blocks·f_frsize, used (f_blocks - f_bfree)·f_frsize
+            let frsize = st.f_frsize as u64;
+            out.disk_total = bytes(st.f_blocks as u64 * frsize);
+            out.disk_used = bytes((st.f_blocks as u64 - st.f_bfree as u64) * frsize);
         }
     }
-    #[cfg(not(unix))]
-    {
-        out.insert("disk_total".into(), Value::Null);
-        out.insert("disk_used".into(), Value::Null);
-    }
-    out
 }
 
 #[cfg(target_os = "macos")]
@@ -438,11 +416,10 @@ pub(crate) fn disk_bytes() -> Option<(u64, u64)> {
     }
 }
 
-/// This machine's battery, as a TelemetrySample's fields: its charge (percent) and whether it's charging.
-pub(crate) fn battery() -> Map<String, Value> {
-    let mut out = Map::new();
-    out.insert("battery".into(), Value::Null);
-    out.insert("battery_charging".into(), Value::Null);
+/// This machine's battery, into a sample: its charge (percent) and whether it's charging.
+pub(crate) fn battery(out: &mut TelemetrySample) {
+    out.battery = Some(None);
+    out.battery_charging = Some(None);
     #[cfg(target_os = "macos")]
     {
         static RE: OnceLock<regex::Regex> = OnceLock::new();
@@ -451,14 +428,11 @@ pub(crate) fn battery() -> Map<String, Value> {
             && let Some(m) = re.captures(&text)
             && let Ok(level) = m[1].parse::<i64>()
         {
-            out.insert("battery".into(), json!(level));
-            out.insert(
-                "battery_charging".into(),
-                json!(matches!(
-                    m[2].trim(),
-                    "charging" | "charged" | "finishing charge"
-                )),
-            );
+            out.battery = Some(Some(level.into()));
+            out.battery_charging = Some(Some(matches!(
+                m[2].trim(),
+                "charging" | "charged" | "finishing charge"
+            )));
         }
     }
     #[cfg(target_os = "linux")]
@@ -473,16 +447,12 @@ pub(crate) fn battery() -> Map<String, Value> {
             let Ok(Ok(level)) = read("capacity").map(|c| c.parse::<i64>()) else {
                 continue;
             };
-            out.insert("battery".into(), json!(level));
+            out.battery = Some(Some(level.into()));
             let Ok(status) = read("status") else { continue };
-            out.insert(
-                "battery_charging".into(),
-                json!(matches!(status.as_str(), "Charging" | "Full")),
-            );
+            out.battery_charging = Some(Some(matches!(status.as_str(), "Charging" | "Full")));
             break;
         }
     }
-    out
 }
 
 /// Seconds since the session's last input (macOS's CGEventSourceSecondsSinceLastEventType), or None where it

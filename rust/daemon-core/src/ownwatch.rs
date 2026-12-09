@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use baude_wire::types as wire;
 
 use crate::{server::Server, telemetry::Telemetry};
 
@@ -121,7 +121,7 @@ fn install_panic_hook() {
                 .name("telemetry-panic".into())
                 .spawn(move || {
                     if let Some(t) = telemetry() {
-                        t.note(&err);
+                        t.note(err);
                         t.flush_errors();
                     }
                     let _ = tx.send(());
@@ -133,17 +133,17 @@ fn install_panic_hook() {
     });
 }
 
-fn panic_error(info: &std::panic::PanicHookInfo<'_>) -> Value {
+fn panic_error(info: &std::panic::PanicHookInfo<'_>) -> wire::TelemetryError {
     let payload = info.payload();
     let message = payload
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "panic".to_owned());
-    let kind = if std::thread::current().name() == Some("main") {
-        "exception"
+    let (kind, kind_name) = if std::thread::current().name() == Some("main") {
+        (wire::TelemetryErrorKind::Exception, "exception")
     } else {
-        "thread"
+        (wire::TelemetryErrorKind::Thread, "thread")
     };
     let frames = stack();
     // (where it panicked: the place it names if that's this code's, else the innermost of this code's frames)
@@ -163,28 +163,27 @@ fn panic_error(info: &std::panic::PanicHookInfo<'_>) -> Value {
         .name()
         .unwrap_or("unnamed")
         .to_owned();
-    let mut err = json!({
-        "kind": kind,
-        "type": "panic",
-        "message": format!("{message} (thread {thread})"),
-        "file": null, "line": null, "function": null,
-        "stack": frames
+    let fingerprint = match &at {
+        Some((file, _, name)) => format!("{kind_name}:panic@{file}:{name}"),
+        None => format!("{kind_name}:panic"),
+    };
+    let mut err = crate::telemetry::own_error(kind, "panic", format!("{message} (thread {thread})"), fingerprint);
+    err.stack = Some(
+        frames
             .iter()
             .rev()
             .take(STACK_MAX)
             .rev()
             .map(|(f, l, n)| format!("{f}:{l} {n}"))
-            .collect::<Vec<_>>(),
-    });
-    err["fingerprint"] = match &at {
-        Some((file, line, name)) => {
-            err["file"] = json!(file);
-            err["line"] = json!(line);
-            err["function"] = json!(name);
-            json!(format!("{kind}:panic@{file}:{name}"))
-        }
-        None => json!(format!("{kind}:panic")),
+            .collect(),
+    );
+    let (file, line, function) = match at {
+        Some((file, line, name)) => (Some(file), Some(i64::from(line).into()), Some(name)),
+        None => (None, None, None),
     };
+    err.file = Some(file);
+    err.line = Some(line);
+    err.function = Some(function);
     err
 }
 
@@ -194,36 +193,47 @@ fn running_file(state_dir: &Path) -> PathBuf {
     state_dir.join("telemetry").join("running.json")
 }
 
+/// running.json: the host that's running (its pid) and since when.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Running {
+    #[serde(default)]
+    pid: u64,
+    #[serde(default)]
+    at: Option<f64>,
+}
+
+fn running(file: &Path) -> Option<Running> {
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
 /// The host started: a crash kept if the last one here didn't shut down; this one marked running.
 pub(crate) fn started(t: &Telemetry, state_dir: &Path) {
     let file = running_file(state_dir);
     // (any marker left is a last run's: a restart execs with the same pid, but its stop took the marker away)
-    if let Some(was) = crate::state::read_json(&file) {
-        let pid = was["pid"].as_u64().unwrap_or(0);
-        let since = was["at"].as_f64().map_or_else(String::new, |at| {
+    if let Some(was) = running(&file) {
+        let pid = was.pid;
+        let since = was.at.map_or_else(String::new, |at| {
             jiff::Timestamp::from_millisecond((at * 1000.0) as i64)
                 .map(|t| format!(", running since {t}"))
                 .unwrap_or_default()
         });
-        t.note(&json!({
-            "kind": "crash",
-            "type": "exit",
-            "message": format!("the host (pid {pid}{since}) stopped without shutting down: killed, out of memory, or a crash outside its own code"),
-            "fingerprint": "crash:exit",
-            "stack": [],
-        }));
+        t.note(crate::telemetry::own_error(
+            wire::TelemetryErrorKind::Crash,
+            "exit",
+            format!("the host (pid {pid}{since}) stopped without shutting down: killed, out of memory, or a crash outside its own code"),
+            "crash:exit".into(),
+        ));
     }
-    let body = json!({"pid": std::process::id(), "at": crate::state::now()});
-    let _ = crate::state::mkdir(&file.with_file_name(""))
-        .and_then(|()| crate::state::write_atomic(&file, body.to_string().as_bytes()));
+    let body = Running { pid: u64::from(std::process::id()), at: Some(crate::state::now()) };
+    let _ = crate::state::mkdir(&file.with_file_name("")).and_then(|()| {
+        crate::state::write_atomic(&file, &serde_json::to_vec(&body).map_err(std::io::Error::other)?)
+    });
 }
 
 /// The host shut down as it should: nothing to keep as a crash next time.
 pub(crate) fn stopped(state_dir: &Path) {
     let file = running_file(state_dir);
-    if crate::state::read_json(&file)
-        .is_some_and(|w| w["pid"].as_u64() == Some(u64::from(std::process::id())))
-    {
+    if running(&file).is_some_and(|w| w.pid == u64::from(std::process::id())) {
         let _ = std::fs::remove_file(file);
     }
 }
@@ -236,7 +246,7 @@ pub(crate) fn op(name: &str, seconds: f64) {
         && let Some(t) = telemetry()
     {
         let name: String = name.chars().take(64).collect();
-        t.count("op", &name, seconds);
+        t.count(wire::TelemetryCountKind::Op, &name, seconds);
     }
 }
 
@@ -263,20 +273,20 @@ fn lock_time(at: &'static Location<'static>, held: bool, d: Duration) {
 
 /// The lock times since last taken, as counts: (kind, name, (count, seconds, longest)); two places on one line
 /// (columns apart) added up.
-pub(crate) fn take_lock_times() -> Vec<(String, String, (i64, f64, f64))> {
+pub(crate) fn take_lock_times() -> Vec<(wire::TelemetryCountKind, String, (i64, f64, f64))> {
     let times = LOCK_TIMES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .unwrap_or_default();
-    let mut by_name: Vec<(String, String, (i64, f64, f64))> = Vec::new();
+    let mut by_name: Vec<(wire::TelemetryCountKind, String, (i64, f64, f64))> = Vec::new();
     for ((at, held), (c, s, m)) in times {
         let what = if held { "held" } else { "waited for" };
         let file = ours(Path::new(at.file())).unwrap_or_else(|| at.file().to_owned());
         let name = format!("server lock {what} at {file}:{}", at.line());
         match by_name.iter_mut().find(|(_, n, _)| *n == name) {
             Some((_, _, got)) => *got = (got.0 + c, got.1 + s, got.2.max(m)),
-            None => by_name.push(("function".to_owned(), name, (c, s, m))),
+            None => by_name.push((wire::TelemetryCountKind::Function, name, (c, s, m))),
         }
     }
     by_name
@@ -526,15 +536,10 @@ mod tests {
             rx.recv().unwrap()
         })
         .unwrap();
-        assert_eq!(got["type"], "panic");
-        assert!(got["message"].as_str().unwrap().starts_with("boom 42"));
-        assert_eq!(got["file"], "rust/daemon-core/src/ownwatch.rs");
-        assert!(
-            got["fingerprint"]
-                .as_str()
-                .unwrap()
-                .contains(":panic@rust/daemon-core/src/ownwatch.rs:")
-        );
+        assert_eq!(got.r#type, "panic");
+        assert!(got.message.starts_with("boom 42"));
+        assert_eq!(got.file, Some(Some("rust/daemon-core/src/ownwatch.rs".into())));
+        assert!(got.fingerprint.contains(":panic@rust/daemon-core/src/ownwatch.rs:"));
     }
 
     #[test]
@@ -604,7 +609,7 @@ mod tests {
         lock_time(at, false, Duration::from_millis(3));
         lock_time(at, true, Duration::from_millis(5));
         let got = take_lock_times();
-        assert!(got.iter().any(|(k, n, (c, _, _))| k == "function"
+        assert!(got.iter().any(|(k, n, (c, _, _))| *k == wire::TelemetryCountKind::Function
             && n.starts_with("server lock held at ")
             && *c >= 1));
         assert!(

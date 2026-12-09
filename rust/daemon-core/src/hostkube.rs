@@ -1534,3 +1534,203 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         let _ = tx.send(end(&req, 1, Some(("said", json!(e.last)))));
     }
 }
+
+#[cfg(test)]
+mod pinned {
+    use super::*;
+
+    /// Objects of many kinds, as kubectl get -o json gives them.
+    fn objects() -> Vec<Value> {
+        serde_json::from_value(json!([
+            {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "web-1", "namespace": "shop", "uid": "u-pod-1",
+                "resourceVersion": "101", "creationTimestamp": "2026-11-26T13:00:00Z",
+                "annotations": {"kubectl.kubernetes.io/default-container": "web"},
+                "ownerReferences": [{"kind": "ReplicaSet", "name": "web-abc", "controller": true}]},
+             "spec": {"nodeName": "node-1", "containers": [{"name": "web", "image": "nginx",
+                 "resources": {"requests": {"cpu": "250m", "memory": "64Mi"}, "limits": {"cpu": "1", "memory": "128Mi"}}}],
+                 "initContainers": [{"name": "init", "image": "busybox"}]},
+             "status": {"phase": "Running", "podIP": "10.0.0.5", "qosClass": "Burstable",
+                 "conditions": [{"type": "Ready", "status": "True"}],
+                 "initContainerStatuses": [{"name": "init", "ready": false, "restartCount": 0,
+                     "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}],
+                 "containerStatuses": [{"name": "web", "ready": true, "restartCount": 3,
+                     "lastState": {"terminated": {"finishedAt": "2026-12-09T09:00:00Z", "reason": "OOMKilled"}},
+                     "state": {"running": {"startedAt": "2026-11-26T13:00:05Z"}}}]}},
+            {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "job-x", "namespace": "batch", "uid": "u-pod-2",
+                "creationTimestamp": "2026-12-09T09:58:00Z", "deletionTimestamp": "2026-12-09T10:00:00Z"},
+             "spec": {"containers": [{"name": "c"}]},
+             "status": {"phase": "Pending", "containerStatuses": [{"name": "c", "ready": false, "restartCount": 0,
+                 "state": {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off"}}}]}},
+            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "web", "namespace": "shop", "uid": "u-dep",
+                "creationTimestamp": "2026-10-01T00:00:00Z", "generation": 4},
+             "spec": {"replicas": 3, "selector": {"matchLabels": {"app": "web"}},
+                 "template": {"spec": {"containers": [{"name": "web", "image": "nginx:1"}]}}},
+             "status": {"replicas": 3, "readyReplicas": 2, "updatedReplicas": 3, "availableReplicas": 2,
+                 "conditions": [{"type": "Available", "status": "True"}, {"type": "Progressing", "status": "True"}]}},
+            {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1", "uid": "u-node",
+                "creationTimestamp": "2026-01-01T00:00:00Z",
+                "labels": {"node-role.kubernetes.io/control-plane": "", "kubernetes.io/os": "linux"}},
+             "spec": {"taints": [{"key": "a", "effect": "NoSchedule"}]},
+             "status": {"capacity": {"cpu": "4", "memory": "8Gi", "pods": "110"},
+                 "allocatable": {"cpu": "3800m", "memory": "7Gi"},
+                 "addresses": [{"type": "InternalIP", "address": "192.168.1.2"}],
+                 "nodeInfo": {"kubeletVersion": "v1.31.0", "osImage": "Debian", "containerRuntimeVersion": "containerd://1.7"},
+                 "conditions": [{"type": "Ready", "status": "True"}, {"type": "MemoryPressure", "status": "False"}]}},
+            {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "web", "namespace": "shop", "uid": "u-svc",
+                "creationTimestamp": "2026-10-01T00:00:00Z"},
+             "spec": {"type": "LoadBalancer", "clusterIP": "10.96.0.10", "selector": {"app": "web"},
+                 "ports": [{"port": 80, "targetPort": 8080, "protocol": "TCP", "nodePort": 30080}, {"port": 443, "name": "https"}]},
+             "status": {"loadBalancer": {"ingress": [{"ip": "1.2.3.4"}, {"hostname": "lb.example"}]}}},
+            {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "migrate", "namespace": "batch", "uid": "u-job",
+                "creationTimestamp": "2026-12-09T08:00:00Z"},
+             "spec": {"completions": 1, "parallelism": 1},
+             "status": {"succeeded": 1, "startTime": "2026-12-09T08:00:00Z", "completionTime": "2026-12-09T08:05:30Z",
+                 "conditions": [{"type": "Complete", "status": "True"}]}},
+            {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "conf", "namespace": "shop", "uid": "u-cm",
+                "creationTimestamp": "2026-10-01T00:00:00Z"}, "data": {"a": "1", "b": "2"}},
+            {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data", "namespace": "shop",
+                "uid": "u-pvc"}, "spec": {"storageClassName": "standard", "accessModes": ["ReadWriteOnce"],
+                "resources": {"requests": {"storage": "10Gi"}}}, "status": {"phase": "Bound", "capacity": {"storage": "10Gi"}}},
+            {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding", "metadata": {"name": "rb", "namespace": "shop",
+                "uid": "u-rb"}, "roleRef": {"kind": "Role", "name": "reader"},
+             "subjects": [{"kind": "User", "name": "ann"}, {"kind": "ServiceAccount", "name": "sa", "namespace": "shop"}]},
+            {"kind": "Weird", "metadata": null, "spec": 5, "status": "odd"},
+            {"metadata": {"name": "bare"}}
+        ]))
+        .unwrap()
+    }
+
+    fn ctx() -> Mctx {
+        let mut pods = HashMap::new();
+        pods.insert((Some("shop".to_owned()), Some("web-1".to_owned())), (json!(0.12), json!(52428800.0)));
+        let mut nodes = HashMap::new();
+        nodes.insert(Some("node-1".to_owned()), (json!(1.5), json!(4294967296.0)));
+        Mctx { now: 1_796_810_400.0, metrics: Some(Arc::new(pods)), node_metrics: Some(Arc::new(nodes)) }
+    }
+
+    /// What the view's builders make of recorded kubectl output, kept in hostkube_golden.json (written by the code
+    /// before its typing, BaudeInternal#618) to be the same.
+    fn golden() -> Value {
+        let items = objects();
+        let mut pages = Map::new();
+        for (_, ps) in kd::KUBE_SECTIONS.iter() {
+            for p in ps {
+                if p.crd.is_some() {
+                    continue;
+                }
+                let columns = p.columns.clone();
+                pages.insert(
+                    format!("{}:{}", p.source, p.resource),
+                    json!({"page": page_json(p, true),
+                        "columns": columns.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
+                        "rows": rows(p, &items, &ctx(), &columns), "metrics": metrics(p, &ctx())}),
+                );
+            }
+        }
+        let crd = json!({"spec": {"group": "example.com", "scope": "Namespaced",
+            "names": {"kind": "Widget", "plural": "widgets"},
+            "versions": [{"name": "v1", "served": true, "additionalPrinterColumns": [
+                {"name": "Size", "type": "integer", "jsonPath": ".spec.size"},
+                {"name": "Phase", "type": "string", "jsonPath": ".status.phase"},
+                {"name": "Ready", "type": "string", "jsonPath": ".status.conditions[?(@.type==\"Ready\")].status"},
+                {"name": "Age", "type": "date", "jsonPath": ".metadata.creationTimestamp"},
+                {"name": "Hidden", "type": "string", "jsonPath": ".spec.x", "priority": 1}]}]}});
+        let custom = kd::kube_custom_page(&crd);
+        let widgets: Vec<Value> = serde_json::from_value(json!([
+            {"apiVersion": "example.com/v1", "kind": "Widget", "metadata": {"name": "w1", "namespace": "shop", "uid": "w-1",
+                "creationTimestamp": "2026-12-01T00:00:00Z"}, "spec": {"size": 3},
+             "status": {"phase": "Up", "conditions": [{"type": "Ready", "status": "True"}]}},
+            {"apiVersion": "example.com/v1", "kind": "Widget", "metadata": {"name": "w2", "namespace": "shop", "uid": "w-2"}}
+        ]))
+        .unwrap();
+        let printer = kd::printer_columns(custom.namespaced, &kd::crd_printer(&crd, Some("v1")));
+        let custom_rows = rows(&custom, &widgets, &ctx(), &printer);
+        let summary_pods = [
+            "pod\tshop\tweb-1\tnode-1\t{\"cpu\":\"10m\"}",
+            "init\tAlways\t{\"requests\":{\"cpu\":\"100m\",\"memory\":\"32Mi\"}}",
+            "container\t\t{\"requests\":{\"cpu\":\"250m\",\"memory\":\"64Mi\"},\"limits\":{\"cpu\":\"1\",\"memory\":\"128Mi\"}}",
+            "pod\tbatch\tjob-x\t\t",
+            "container\t\t{}",
+            "pod\tkube-system\tdns\tnode-1\t",
+            "container\t\t{\"requests\":{\"cpu\":\"0.1\",\"memory\":\"70Mi\"}}",
+        ]
+        .join("\n");
+        let mut metrics = HashMap::new();
+        metrics.insert((Some("shop".to_owned()), Some("web-1".to_owned())), (json!(0.12), json!(52428800.0)));
+        metrics.insert((Some("kube-system".to_owned()), Some("dns".to_owned())), (json!(0.003), json!(20000000)));
+        let read = kd::SummaryRead {
+            pods: kd::kube_summary_pods(&summary_pods),
+            nodes: Some(vec![("node-1".into(), Some(3.8), Some(7516192768.0)), ("node-2".into(), None, Some(1e9))]),
+            metrics: Some(metrics),
+        };
+        let unmetered = kd::SummaryRead { pods: kd::kube_summary_pods(&summary_pods), nodes: None, metrics: None };
+        let kept: Kept = kd::kube_tally(&read, None)
+            .namespaces
+            .into_iter()
+            .map(|(ns, t)| (ns, [t[0].clone(), t[1].clone(), t[3].clone(), t[4].clone()]))
+            .collect();
+        let shop = ["shop".to_owned()];
+        let summaries = json!([
+            kd::kube_summary(&read, None),
+            kd::kube_summary(&read, Some(&shop)),
+            kd::kube_summary(&unmetered, None),
+            sample(1_796_810_400.0, &kept, None),
+            sample(1_796_810_400.0, &kept, Some(&shop)),
+        ]);
+        let stream = [
+            r#"{"type":"ADDED","object":{"metadata":{"name":"a","namespace":"n","uid":"1","resourceVersion":"1"}}}"#,
+            r#"{"type":"ADDED","object":{"metadata":{"name":"b","namespace":"n","uid":"2","resourceVersion":"1"}}}"#,
+            r#"{"type":"MODIFIED","object":{"metadata":{"name":"a","namespace":"n","uid":"1","resourceVersion":"1"}}}"#,
+            r#"{"type":"MODIFIED","object":{"metadata":{"name":"a","namespace":"n","uid":"1","resourceVersion":"2"}}}"#,
+            r#"{"type":"DELETED","object":{"metadata":{"name":"b","namespace":"n","uid":"2"}}}"#,
+            r#"{"type":"BOOKMARK","object":{}}"#,
+            r#"{"type":"ADDED","object":{"metadata":{"name":"c"}}}"#,
+            r#"{"type":"ADDED","object":{"metadata":{"na"#,
+        ]
+        .join("\n");
+        let (events, rest) = lk::kube_watch_events(&stream);
+        let mut watched = Map::new();
+        let changes: Vec<bool> = events.chunks(2).map(|e| apply_events(&mut watched, e)).collect();
+        let faults: Vec<Value> = [
+            "Unable to connect to the server: dial tcp 127.0.0.1:6443: connect: connection refused",
+            "error: You must be logged in to the server (Unauthorized)",
+            "Error from server (Forbidden): pods is forbidden: User \"x\" cannot list resource",
+            "E1209 10:00:00.000000 1 memcache.go:265] couldn't get current server API group list: the server has asked for the client to provide credentials",
+            "something odd",
+        ]
+        .iter()
+        .map(|s| json!(kd::kube_diagnose(s, None).json()))
+        .collect();
+        let unsafe_args: Vec<Value> = [
+            json!({"context": "-x"}),
+            json!({"selector": "--all"}),
+            json!({"namespaces": ["a", 5]}),
+            json!({"namespaces": null, "name": "ok"}),
+        ]
+        .iter()
+        .map(|m| json!(unsafe_arg(m)))
+        .collect();
+        json!({"pages": pages, "custom": {"page": page_json(&custom, true),
+                "columns": printer.iter().map(|c| json!({"title": c.title, "kind": c.kind})).collect::<Vec<_>>(),
+                "rows": custom_rows},
+            "summaries": summaries, "watched": watched, "changes": changes, "rest": rest, "faults": faults,
+            "unsafe": unsafe_args})
+    }
+
+    #[test]
+    fn what_kubectl_says_comes_out_as_it_did() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hostkube_golden.json");
+        let got = golden();
+        if std::env::var_os("GOLDEN_WRITE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for k in ["custom", "summaries", "watched", "changes", "rest", "faults", "unsafe"] {
+            assert_eq!(got[k], want[k], "{k}");
+        }
+        for (page, v) in want["pages"].as_object().unwrap() {
+            assert_eq!(&got["pages"][page], v, "page {page}");
+        }
+        assert_eq!(got["pages"].as_object().unwrap().len(), want["pages"].as_object().unwrap().len());
+    }
+}

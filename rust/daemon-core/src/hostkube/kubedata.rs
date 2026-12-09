@@ -1746,7 +1746,7 @@ fn printer_col(p: &Value) -> Col {
 }
 
 /// A custom resource's columns from its definition's printer columns, as kubectl get prints them by default.
-fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
+pub(crate) fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
     let mut cols: Vec<Col> = if namespaced {
         vec![K_NAME.clone(), K_NS.clone()]
     } else {
@@ -1781,7 +1781,7 @@ fn printer_columns(namespaced: bool, printer: &[Value]) -> Vec<Col> {
 }
 
 /// The printer columns a definition declares for a version; else its storage version's, if served.
-fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<Value> {
+pub(crate) fn crd_printer(crd: &Value, version: Option<&str>) -> Vec<Value> {
     let served: Vec<&Value> = list(ks(crd, &["spec", "versions"]))
         .iter()
         .filter(|v| {

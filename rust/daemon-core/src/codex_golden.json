@@ -1,0 +1,2730 @@
+{
+  "a": [
+    {
+      "step": "start",
+      "given": null,
+      "write": [
+        {
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "clientInfo": {
+              "name": "baude",
+              "version": "0.1"
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 1,
+        "result": {
+          "userAgent": "codex"
+        }
+      },
+      "write": [
+        {
+          "method": "initialized"
+        },
+        {
+          "id": 2,
+          "method": "thread/start",
+          "params": {
+            "cwd": "/w",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": "workspace-write",
+            "config": {
+              "mcp_servers": {
+                "mesh": {
+                  "command": "m",
+                  "args": [],
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 3660,
+                  "tools": {
+                    "run": {
+                      "approval_mode": "prompt"
+                    }
+                  }
+                },
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                }
+              },
+              "sandbox_workspace_write": {
+                "writable_roots": [
+                  "/mem"
+                ]
+              }
+            },
+            "developerInstructions": "be brief"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 2,
+        "result": {
+          "thread": {
+            "id": "th1"
+          },
+          "model": "gpt-5.5"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "init",
+          "session_id": "th1",
+          "model": "gpt-5.5"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "success",
+            "response": {
+              "current_permission_mode": "default",
+              "commands": [],
+              "applied": {
+                "model": "codex/default",
+                "effort": "medium"
+              }
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "uuid": "u1",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "hi"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "AA=="
+              }
+            }
+          ]
+        }
+      },
+      "write": [
+        {
+          "id": 3,
+          "method": "turn/start",
+          "params": {
+            "threadId": "th1",
+            "input": [
+              {
+                "type": "text",
+                "text": "hi",
+                "text_elements": []
+              },
+              {
+                "type": "image",
+                "url": "data:image/png;base64,AA=="
+              }
+            ],
+            "clientUserMessageId": "u1",
+            "model": "gpt-5.5",
+            "effort": "medium",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": {
+              "type": "workspaceWrite",
+              "writableRoots": [
+                "/mem"
+              ],
+              "networkAccess": false,
+              "excludeTmpdirEnvVar": false,
+              "excludeSlashTmp": false
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/started",
+        "params": {
+          "turn": {
+            "id": "tu1"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "codex_turn_started",
+          "session_id": "th1"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "and this"
+        }
+      },
+      "write": [
+        {
+          "id": 4,
+          "method": "turn/steer",
+          "params": {
+            "threadId": "th1",
+            "expectedTurnId": "tu1",
+            "input": [
+              {
+                "type": "text",
+                "text": "and this",
+                "text_elements": []
+              }
+            ]
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 4,
+        "result": {
+          "turnId": "tu1"
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "itemId": "m1",
+          "delta": "Hello\n::git-st",
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "stream_event",
+          "event": {
+            "type": "message_start",
+            "message": {
+              "id": "m1"
+            }
+          }
+        },
+        {
+          "type": "stream_event",
+          "event": {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {
+              "type": "text"
+            }
+          }
+        },
+        {
+          "type": "stream_event",
+          "event": {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+              "type": "text_delta",
+              "text": "Hello\n"
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "itemId": "m1",
+          "delta": "age{title=\"Staged\"}\nmore",
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "stream_event",
+          "event": {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+              "type": "text_delta",
+              "text": "*Staged*\nmore"
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "id": "m1",
+            "text": "Hello\n::git-stage{title=\"Staged\"}\nmore"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "m1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello\n*Staged*\nmore"
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "reasoning",
+            "id": "r1",
+            "summary": [
+              "think",
+              "more"
+            ]
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "r1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "think\nmore"
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "commandExecution",
+            "id": "c1",
+            "command": "/bin/zsh -lc 'ls -la'",
+            "cwd": "/w",
+            "commandActions": [
+              {
+                "type": "listFiles",
+                "path": "."
+              }
+            ]
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "c1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "c1",
+                "name": "Bash",
+                "input": {
+                  "command": "/bin/zsh -lc 'ls -la'",
+                  "cwd": "/w",
+                  "description": "List ."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 50,
+        "method": "item/commandExecution/requestApproval",
+        "params": {
+          "itemId": "c1",
+          "command": "ls -la",
+          "cwd": "/w",
+          "availableDecisions": [
+            "accept",
+            "decline"
+          ],
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_request",
+          "request_id": 50,
+          "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": {
+              "command": "ls -la",
+              "cwd": "/w",
+              "description": "ls -la"
+            },
+            "tool_use_id": "c1"
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_response",
+        "response": {
+          "request_id": 50,
+          "response": {
+            "behavior": "allow"
+          }
+        }
+      },
+      "write": [
+        {
+          "id": 50,
+          "result": {
+            "decision": "accept"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "commandExecution",
+            "id": "c1",
+            "command": "ls",
+            "aggregatedOutput": "a\nb",
+            "exitCode": 0,
+            "status": "completed"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "c1",
+                "content": "a\nb",
+                "is_error": false
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "fileChange",
+            "id": "f1",
+            "changes": [
+              {
+                "path": "a.py",
+                "kind": "update",
+                "diff": "@@"
+              }
+            ]
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "f1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "f1",
+                "name": "Codex file changes",
+                "input": {
+                  "changes": [
+                    {
+                      "path": "a.py",
+                      "kind": "update",
+                      "diff": "@@"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": "51",
+        "method": "item/fileChange/requestApproval",
+        "params": {
+          "itemId": "f1",
+          "reason": "edit",
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_request",
+          "request_id": "51",
+          "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Codex file changes",
+            "input": {
+              "changes": [
+                {
+                  "path": "a.py",
+                  "kind": "update",
+                  "diff": "@@"
+                }
+              ],
+              "reason": "edit"
+            },
+            "tool_use_id": null
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_response",
+        "response": {
+          "request_id": "51",
+          "response": {
+            "behavior": "deny"
+          }
+        }
+      },
+      "write": [
+        {
+          "id": "51",
+          "result": {
+            "decision": "decline"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "fileChange",
+            "id": "f1",
+            "changes": [],
+            "status": "declined"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "f1",
+                "content": "declined",
+                "is_error": true
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "mcpToolCall",
+            "id": "x1",
+            "server": "mesh",
+            "tool": "hosts",
+            "arguments": {
+              "a": 1
+            },
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "ok"
+                },
+                {
+                  "type": "image",
+                  "data": "AA==",
+                  "mimeType": "image/jpeg"
+                },
+                {
+                  "type": "audio"
+                }
+              ]
+            }
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "x1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "x1",
+                "name": "mcp__mesh__hosts",
+                "input": {
+                  "a": 1
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "x1",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "ok"
+                  },
+                  {
+                    "type": "image",
+                    "source": {
+                      "type": "base64",
+                      "media_type": "image/jpeg",
+                      "data": "AA=="
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "{\"type\":\"audio\"}"
+                  }
+                ],
+                "is_error": false
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "mcpToolCall",
+            "id": "x2",
+            "server": "s",
+            "tool": "t",
+            "error": {
+              "message": "nope"
+            }
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "x2",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "x2",
+                "name": "mcp__s__t",
+                "input": {}
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "x2",
+                "content": "nope",
+                "is_error": false
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "mcpToolCall",
+            "id": "x3",
+            "server": "s",
+            "tool": "t",
+            "result": {
+              "structuredContent": {
+                "k": 2
+              }
+            }
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "x3",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "x3",
+                "name": "mcp__s__t",
+                "input": {}
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "x3",
+                "content": "{\"k\":2}",
+                "is_error": false
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 52,
+        "method": "mcpServer/elicitation/request",
+        "params": {
+          "serverName": "mesh",
+          "_meta": {
+            "codex_approval_kind": "mcp_tool_call",
+            "tool_name": "run",
+            "tool_params": {
+              "cmd": "x"
+            }
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_request",
+          "request_id": 52,
+          "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "mcp__mesh__run",
+            "input": {
+              "cmd": "x"
+            },
+            "tool_use_id": null
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_response",
+        "response": {
+          "request_id": 52,
+          "response": {
+            "behavior": "deny"
+          }
+        }
+      },
+      "write": [
+        {
+          "id": 52,
+          "result": {
+            "action": "decline",
+            "content": null
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 53,
+        "method": "item/commandExecution/requestApproval",
+        "params": {
+          "itemId": "c2",
+          "networkApprovalContext": {
+            "host": "x.com"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_request",
+          "request_id": 53,
+          "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Codex network access",
+            "input": {
+              "host": "x.com"
+            },
+            "tool_use_id": null
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "serverRequest/resolved",
+        "params": {
+          "requestId": 53,
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_response",
+        "response": {
+          "request_id": 53,
+          "response": {
+            "behavior": "allow"
+          }
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "webSearch",
+            "id": "w1",
+            "query": "",
+            "action": {
+              "query": "rust"
+            },
+            "results": [
+              {
+                "url": "https://a",
+                "title": "A"
+              },
+              {
+                "url": "https://b"
+              },
+              {
+                "title": "no url"
+              }
+            ]
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "w1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "w1",
+                "name": "WebSearch",
+                "input": {
+                  "query": "rust"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "w1",
+                "content": "- [A](https://a)\n- [https://b](https://b)",
+                "is_error": false
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "imageView",
+            "id": "i1",
+            "path": "/nonexistent/pic.png"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "assistant",
+          "message": {
+            "id": "i1",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_use",
+                "id": "i1",
+                "name": "Read",
+                "input": {
+                  "file_path": "/nonexistent/pic.png"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "user",
+          "message": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "tool_use_id": "i1",
+                "content": "No such file or directory (os error 2): /nonexistent/pic.png",
+                "is_error": true
+              }
+            ]
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "contextCompaction",
+            "id": "cc"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "status",
+          "status": "compacting"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "contextCompaction",
+            "id": "cc"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "status",
+          "status": null,
+          "compact_result": "success"
+        },
+        {
+          "type": "system",
+          "subtype": "compact_boundary",
+          "compact_metadata": {
+            "trigger": "auto"
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "thread/tokenUsage/updated",
+        "params": {
+          "tokenUsage": {
+            "modelContextWindow": 1000,
+            "total": {
+              "inputTokens": 500,
+              "cachedInputTokens": 100,
+              "outputTokens": 50,
+              "totalTokens": 550
+            },
+            "last": {
+              "inputTokens": 200,
+              "cachedInputTokens": 50,
+              "outputTokens": 20,
+              "totalTokens": 220
+            }
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "codex_context",
+          "usage": {
+            "totalTokens": 220,
+            "maxTokens": 1000,
+            "showWithoutLimit": true
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "account/rateLimits/updated",
+        "params": {
+          "rateLimits": {
+            "limitId": "codex",
+            "primary": {
+              "usedPercent": 40,
+              "windowDurationMins": 300,
+              "resetsAt": 1900000000
+            }
+          }
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 54,
+        "method": "item/commandExecution/requestApproval",
+        "params": {
+          "threadId": "other",
+          "itemId": "c3"
+        }
+      },
+      "write": [
+        {
+          "id": 54,
+          "error": {
+            "code": -32601,
+            "message": "Request is for a different Codex thread"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 55,
+        "method": "workspace/doThing",
+        "params": {
+          "threadId": "th1"
+        }
+      },
+      "write": [
+        {
+          "id": 55,
+          "error": {
+            "code": -32601,
+            "message": "Unsupported Codex request: workspace/doThing"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r1",
+        "request": {
+          "subtype": "get_context_usage"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r1",
+            "subtype": "success",
+            "response": {
+              "totalTokens": 220,
+              "maxTokens": 1000,
+              "showWithoutLimit": true
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r2",
+        "request": {
+          "subtype": "get_settings"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r2",
+            "subtype": "success",
+            "response": {
+              "applied": {
+                "model": "codex/default",
+                "effort": "medium"
+              }
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r3",
+        "request": {
+          "subtype": "set_model",
+          "model": "codex/o3"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r3",
+            "subtype": "success",
+            "response": {}
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r4",
+        "request": {
+          "subtype": "set_permission_mode",
+          "mode": "auto"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r4",
+            "subtype": "success",
+            "response": {}
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r5",
+        "request": {
+          "subtype": "apply_flag_settings",
+          "settings": {
+            "effortLevel": "low"
+          }
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r5",
+            "subtype": "success",
+            "response": {}
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r6",
+        "request": {
+          "subtype": "rewind_files"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r6",
+            "subtype": "error",
+            "error": "Codex backend does not support rewind_files"
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r7",
+        "request": {
+          "subtype": "set_model",
+          "model": "codex/gpt-5.5"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r7",
+            "subtype": "success",
+            "response": {}
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r8",
+        "request": {
+          "subtype": "apply_flag_settings",
+          "settings": {
+            "effortLevel": "low"
+          }
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r8",
+            "subtype": "success",
+            "response": {}
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "_codex_catalog",
+        "catalog": [
+          {
+            "value": "codex/default",
+            "displayName": "Codex (default model)"
+          },
+          {
+            "value": "codex/gpt-5.5",
+            "resolvedModel": "gpt-5.5",
+            "displayName": "GPT 5.5",
+            "description": "",
+            "supportsEffort": true,
+            "supportedEffortLevels": [
+              "xhigh"
+            ],
+            "defaultEffort": "xhigh",
+            "isDefault": false
+          }
+        ]
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "err",
+      "given": "2026-11-28T13:37:40Z ERROR codex_core::x: error=unexpected status 400: {\"error\": {\"message\": \"bad\"}}",
+      "write": [],
+      "emit": [
+        {
+          "type": "_stderr",
+          "text": "Codex: unexpected status 400: bad"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "err",
+      "given": "2026-11-28T13:37:40Z ERROR codex_core::x: error=unexpected status 400: {\"error\": {\"message\": \"bad\"}}",
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "err",
+      "given": "{\"level\":\"WARN\",\"fields\":{\"message\":\"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account\"}}",
+      "write": [],
+      "emit": [
+        {
+          "type": "_stderr",
+          "text": "Codex can't use GPT 5.5 with a ChatGPT account. Choose another model."
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "raw",
+      "given": "not json at all",
+      "write": [],
+      "emit": [
+        {
+          "type": "_stderr",
+          "text": "not json at all"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "control_request",
+        "request_id": "r9",
+        "request": {
+          "subtype": "interrupt"
+        }
+      },
+      "write": [
+        {
+          "id": 5,
+          "method": "turn/interrupt",
+          "params": {
+            "threadId": "th1",
+            "turnId": "tu1"
+          }
+        }
+      ],
+      "emit": [
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "r9",
+            "subtype": "success",
+            "response": {}
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 5,
+        "error": {
+          "message": "no turn to interrupt"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "_stderr",
+          "text": "no turn to interrupt"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/completed",
+        "params": {
+          "turn": {
+            "id": "tu1",
+            "status": "interrupted",
+            "durationMs": 1234
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "result",
+          "subtype": "error_during_execution",
+          "result": "interrupted",
+          "is_error": true,
+          "duration_ms": 1234,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 150,
+            "cache_read_input_tokens": 50,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 20
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "document"
+            }
+          ]
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "Codex does not support document attachments in Baude",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "next"
+        }
+      },
+      "write": [
+        {
+          "id": 6,
+          "method": "turn/start",
+          "params": {
+            "threadId": "th1",
+            "input": [
+              {
+                "type": "text",
+                "text": "next",
+                "text_elements": []
+              }
+            ],
+            "model": "gpt-5.5",
+            "effort": "xhigh",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandboxPolicy": {
+              "type": "workspaceWrite",
+              "writableRoots": [
+                "/mem"
+              ],
+              "networkAccess": false,
+              "excludeTmpdirEnvVar": false,
+              "excludeSlashTmp": false
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 6,
+        "error": {
+          "code": -32000,
+          "message": "model overloaded"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "model overloaded",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "again"
+        }
+      },
+      "write": [
+        {
+          "id": 7,
+          "method": "turn/start",
+          "params": {
+            "threadId": "th1",
+            "input": [
+              {
+                "type": "text",
+                "text": "again",
+                "text_elements": []
+              }
+            ],
+            "model": "gpt-5.5",
+            "effort": "xhigh",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandboxPolicy": {
+              "type": "workspaceWrite",
+              "writableRoots": [
+                "/mem"
+              ],
+              "networkAccess": false,
+              "excludeTmpdirEnvVar": false,
+              "excludeSlashTmp": false
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/started",
+        "params": {
+          "turn": {
+            "id": "tu2"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "codex_turn_started",
+          "session_id": "th1"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/completed",
+        "params": {
+          "turn": {
+            "id": "tu2",
+            "status": "failed",
+            "error": {
+              "message": "You've hit your usage limit.",
+              "codexErrorInfo": "usageLimitExceeded"
+            }
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "You've hit your usage limit.",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "back",
+      "given": {
+        "fresh": {
+          "limitId": "codex",
+          "rateLimitReachedType": "quota",
+          "primary": {
+            "usedPercent": 100,
+            "resetsAt": 1900000500
+          }
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "more"
+        }
+      },
+      "write": [
+        {
+          "id": 8,
+          "method": "turn/start",
+          "params": {
+            "threadId": "th1",
+            "input": [
+              {
+                "type": "text",
+                "text": "more",
+                "text_elements": []
+              }
+            ],
+            "model": "gpt-5.5",
+            "effort": "xhigh",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandboxPolicy": {
+              "type": "workspaceWrite",
+              "writableRoots": [
+                "/mem"
+              ],
+              "networkAccess": false,
+              "excludeTmpdirEnvVar": false,
+              "excludeSlashTmp": false
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/started",
+        "params": {
+          "turn": {
+            "id": "tu3"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "codex_turn_started",
+          "session_id": "th1"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "id": "z"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "_stopping"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "error",
+            "error": "Invalid Codex response: missing field \"type\""
+          }
+        },
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "Invalid Codex response: missing field \"type\"",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": true,
+      "close": true
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/completed",
+        "params": {
+          "turn": {
+            "id": "tu3",
+            "status": "completed"
+          },
+          "threadId": "th1"
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": true,
+      "close": true
+    }
+  ],
+  "b": [
+    {
+      "step": "start",
+      "given": null,
+      "write": [
+        {
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "clientInfo": {
+              "name": "baude",
+              "version": "0.1"
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 1,
+        "result": {}
+      },
+      "write": [
+        {
+          "method": "initialized"
+        },
+        {
+          "id": 2,
+          "method": "thread/resume",
+          "params": {
+            "cwd": "/w",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": "workspace-write",
+            "model": "o3",
+            "threadId": "old",
+            "excludeTurns": true,
+            "config": {
+              "mcp_servers": {
+                "mesh": {
+                  "command": "m",
+                  "args": [],
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 3660,
+                  "tools": {
+                    "run": {
+                      "approval_mode": "prompt"
+                    }
+                  }
+                },
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                }
+              },
+              "sandbox_workspace_write": {
+                "writable_roots": [
+                  "/mem"
+                ]
+              }
+            },
+            "developerInstructions": "be brief"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 2,
+        "error": {
+          "code": -32600,
+          "message": "No rollout found for thread id old"
+        }
+      },
+      "write": [
+        {
+          "id": 3,
+          "method": "thread/start",
+          "params": {
+            "cwd": "/w",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": "workspace-write",
+            "model": "o3",
+            "developerInstructions": "be brief",
+            "config": {
+              "mcp_servers": {
+                "mesh": {
+                  "command": "m",
+                  "args": [],
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 3660,
+                  "tools": {
+                    "run": {
+                      "approval_mode": "prompt"
+                    }
+                  }
+                },
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                }
+              },
+              "sandbox_workspace_write": {
+                "writable_roots": [
+                  "/mem"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "codex_discard_empty_thread"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 3,
+        "result": {
+          "thread": {
+            "id": "th2"
+          }
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "init",
+          "session_id": "th2",
+          "model": "codex/o3"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "success",
+            "response": {
+              "current_permission_mode": "default",
+              "commands": [],
+              "applied": {
+                "model": "codex/o3",
+                "effort": null
+              }
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "hi"
+        }
+      },
+      "write": [
+        {
+          "id": 4,
+          "method": "turn/start",
+          "params": {
+            "threadId": "th2",
+            "input": [
+              {
+                "type": "text",
+                "text": "hi",
+                "text_elements": []
+              }
+            ],
+            "model": "o3",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": {
+              "type": "workspaceWrite",
+              "writableRoots": [
+                "/mem"
+              ],
+              "networkAccess": false,
+              "excludeTmpdirEnvVar": false,
+              "excludeSlashTmp": false
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 4,
+        "error": {
+          "message": ""
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "Codex request failed",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    }
+  ],
+  "c": [
+    {
+      "step": "start",
+      "given": null,
+      "write": [
+        {
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "clientInfo": {
+              "name": "baude",
+              "version": "0.1"
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 1,
+        "result": {}
+      },
+      "write": [
+        {
+          "method": "initialized"
+        },
+        {
+          "id": 2,
+          "method": "thread/start",
+          "params": {
+            "cwd": "/w",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandbox": "read-only",
+            "model": "gpt-5.5",
+            "ephemeral": true,
+            "config": {
+              "mcp_servers": {
+                "mesh": {
+                  "command": "m",
+                  "args": [],
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 3660,
+                  "tools": {
+                    "run": {
+                      "approval_mode": "prompt"
+                    }
+                  }
+                },
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                }
+              }
+            },
+            "developerInstructions": "be brief"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 2,
+        "result": {
+          "thread": {}
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "_stopping"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "error",
+            "error": "Invalid Codex response: missing field \"id\""
+          }
+        },
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "Invalid Codex response: missing field \"id\"",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": true,
+      "close": true
+    }
+  ],
+  "d": [
+    {
+      "step": "start",
+      "given": null,
+      "write": [
+        {
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "clientInfo": {
+              "name": "baude",
+              "version": "0.1"
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 1,
+        "error": {
+          "message": "not logged in"
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "_stopping"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "error",
+            "error": "not logged in"
+          }
+        },
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "not logged in",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": true,
+      "close": false
+    }
+  ],
+  "e": [
+    {
+      "step": "start",
+      "given": null,
+      "write": [
+        {
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "clientInfo": {
+              "name": "baude",
+              "version": "0.1"
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 1,
+        "result": {}
+      },
+      "write": [
+        {
+          "method": "initialized"
+        },
+        {
+          "id": 2,
+          "method": "thread/start",
+          "params": {
+            "cwd": "/w",
+            "approvalPolicy": "never",
+            "approvalsReviewer": "user",
+            "sandbox": "danger-full-access",
+            "model": "gpt-5.5",
+            "config": {
+              "mcp_servers": {
+                "mesh": {
+                  "command": "m",
+                  "args": [],
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 3660,
+                  "tools": {
+                    "run": {
+                      "approval_mode": "prompt"
+                    }
+                  }
+                },
+                "chat": {
+                  "url": "u",
+                  "default_tools_approval_mode": "approve",
+                  "tool_timeout_sec": 660
+                }
+              }
+            },
+            "developerInstructions": "be brief"
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 2,
+        "result": {
+          "thread": {
+            "id": "th3"
+          }
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "init",
+          "session_id": "th3",
+          "model": "codex/gpt-5.5"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "success",
+            "response": {
+              "current_permission_mode": "bypassPermissions",
+              "commands": [],
+              "applied": {
+                "model": "codex/gpt-5.5",
+                "effort": "medium"
+              }
+            }
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "go"
+        }
+      },
+      "write": [
+        {
+          "id": 3,
+          "method": "turn/start",
+          "params": {
+            "threadId": "th3",
+            "input": [
+              {
+                "type": "text",
+                "text": "go",
+                "text_elements": []
+              }
+            ],
+            "model": "gpt-5.5",
+            "effort": "medium",
+            "approvalPolicy": "never",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": {
+              "type": "dangerFullAccess"
+            }
+          }
+        }
+      ],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "in",
+      "given": {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "steer early"
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "turn/started",
+        "params": {
+          "threadId": "th3",
+          "turn": {
+            "id": "t9"
+          }
+        }
+      },
+      "write": [
+        {
+          "id": 4,
+          "method": "turn/steer",
+          "params": {
+            "threadId": "th3",
+            "expectedTurnId": "t9",
+            "input": [
+              {
+                "type": "text",
+                "text": "steer early",
+                "text_elements": []
+              }
+            ]
+          }
+        }
+      ],
+      "emit": [
+        {
+          "type": "system",
+          "subtype": "codex_turn_started",
+          "session_id": "th3"
+        }
+      ],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "id": 4,
+        "error": {
+          "message": "no active turn"
+        }
+      },
+      "write": [],
+      "emit": [],
+      "jobs": 0,
+      "kill": false,
+      "close": false
+    },
+    {
+      "step": "out",
+      "given": {
+        "method": "item/agentMessage/delta",
+        "params": {
+          "threadId": "th3",
+          "itemId": "m",
+          "delta": 5
+        }
+      },
+      "write": [],
+      "emit": [
+        {
+          "type": "_stopping"
+        },
+        {
+          "type": "control_response",
+          "response": {
+            "request_id": "baude_1",
+            "subtype": "error",
+            "error": "Invalid Codex response: can only concatenate str"
+          }
+        },
+        {
+          "type": "result",
+          "subtype": "error",
+          "result": "Invalid Codex response: can only concatenate str",
+          "is_error": true,
+          "duration_ms": 0,
+          "num_turns": 1,
+          "usage": {
+            "input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      ],
+      "jobs": 0,
+      "kill": true,
+      "close": true
+    }
+  ],
+  "f": {
+    "usage": [
+      {
+        "ok": {
+          "primary": {
+            "usedPercent": 12.5,
+            "windowDurationMins": 300,
+            "resetsAt": 1900000000
+          },
+          "secondary": {
+            "usedPercent": 3,
+            "windowDurationMins": 10080,
+            "resetsAt": null
+          },
+          "rateLimitReachedType": "quota"
+        }
+      },
+      {
+        "ok": {
+          "primary": {
+            "usedPercent": 1,
+            "windowDurationMins": null,
+            "resetsAt": null
+          }
+        }
+      },
+      {
+        "ok": null
+      },
+      "invalid",
+      "invalid"
+    ],
+    "auth": [
+      {
+        "access_token": "at",
+        "account_id": "acc"
+      },
+      null,
+      null,
+      {
+        "access_token": "at"
+      },
+      null,
+      null
+    ]
+  }
+}

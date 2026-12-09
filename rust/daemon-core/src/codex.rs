@@ -1014,19 +1014,7 @@ pub(crate) fn rate_limits(
     if auth.is_none() && !profile.is_empty() {
         return Err(LimitsError::SignedOut);
     }
-    let tokens = auth.as_ref().filter(|a| a.is_object()).and_then(|auth| {
-        if auth["auth_mode"] == "apikey"
-            || (truthy(&auth["OPENAI_API_KEY"]) && !truthy(&auth["tokens"]))
-        {
-            return None;
-        }
-        let tokens = if truthy(&auth["tokens"]) {
-            auth["tokens"].clone()
-        } else {
-            json!({})
-        };
-        truthy(&tokens["access_token"]).then_some(tokens)
-    });
+    let tokens = auth_tokens(auth.as_ref());
     let app =
         |exe: &Path| rate_limits_app_server(exe, profile, timeout).map_err(LimitsError::Failed);
     let Some(tokens) = tokens else {
@@ -1048,6 +1036,23 @@ pub(crate) fn rate_limits(
             "Codex returned invalid usage data".into(),
         )),
     }
+}
+
+/// auth.json's ChatGPT tokens, if it's signed in with a plan (not an API key) and has an access token.
+fn auth_tokens(auth: Option<&Value>) -> Option<Value> {
+    auth.filter(|a| a.is_object()).and_then(|auth| {
+        if auth["auth_mode"] == "apikey"
+            || (truthy(&auth["OPENAI_API_KEY"]) && !truthy(&auth["tokens"]))
+        {
+            return None;
+        }
+        let tokens = if truthy(&auth["tokens"]) {
+            auth["tokens"].clone()
+        } else {
+            json!({})
+        };
+        truthy(&tokens["access_token"]).then_some(tokens)
+    })
 }
 
 enum Usage {
@@ -1089,6 +1094,11 @@ fn fetch_usage(tokens: &Value, timeout: Duration) -> Result<Option<Value>, Usage
         .read_to_vec()
         .map_err(|e| Usage::Other(e.to_string()))?;
     let body: Value = serde_json::from_slice(&body).map_err(|e| Usage::Other(e.to_string()))?;
+    usage_snapshot(&body)
+}
+
+/// The usage endpoint's answer as a rate-limits snapshot (the App Server's shape), or None for none.
+fn usage_snapshot(body: &Value) -> Result<Option<Value>, Usage> {
     if !body.is_object() {
         return Err(Usage::Invalid);
     }
@@ -1239,6 +1249,11 @@ pub(crate) fn spawn(
             command.envs(extra_env);
         }
     }
+    Ok((command, wire(start)))
+}
+
+/// A chat's Codex thread's Wire, as it starts.
+fn wire(start: Start) -> CodexWire {
     let read_only = start.ephemeral;
     let mode = if read_only {
         "default".to_owned()
@@ -1272,7 +1287,7 @@ pub(crate) fn spawn(
     if let Some(told) = start.instructions.as_ref().filter(|t| !t.is_empty()) {
         params.insert("developerInstructions".into(), json!(told));
     }
-    let wire = CodexWire {
+    CodexWire {
         profile: start.profile,
         model: start.model,
         catalog: start.catalog,
@@ -1308,8 +1323,7 @@ pub(crate) fn spawn(
         broken: false,
         completing: None,
         reset: None,
-    };
-    Ok((command, wire))
+    }
 }
 
 fn emit(io: &mut Io, kind: &str, fields: Value) {
@@ -2397,4 +2411,221 @@ mod tests {
             ]
         );
     }
+
+    /// A Codex App Server conversation, as recorded lines of its protocol: what the wire writes and emits at each
+    /// step, kept in codex_golden.json (written by the code before its typing, BaudeInternal#618) to be the same.
+    fn conversation(start: Start, steps: &[(&str, Value)]) -> Value {
+        let mut w = wire(start);
+        let mut io = Io::default();
+        let mut out = vec![];
+        let mut record = |what: &str, given: &Value, io: &mut Io| {
+            out.push(json!({"step": what, "given": given, "write": std::mem::take(&mut io.write),
+                "emit": std::mem::take(&mut io.emit), "jobs": io.jobs.len(), "kill": io.kill, "close": io.close}));
+            io.jobs.clear();
+        };
+        w.start(&mut io);
+        record("start", &Value::Null, &mut io);
+        for (kind, v) in steps {
+            match *kind {
+                "out" => w.out(&v.to_string(), &mut io),
+                "raw" => w.out(v.as_str().unwrap(), &mut io),
+                "err" => w.err(v.as_str().unwrap(), &mut io),
+                "in" => w.input(v.clone(), &mut io),
+                "back" => w.back(v.clone(), &mut io),
+                _ => unreachable!(),
+            }
+            record(kind, v, &mut io);
+        }
+        json!(out)
+    }
+
+    fn start(model: &str, resume: Option<&str>) -> Start {
+        Start {
+            cwd: "/w".into(),
+            model: model.into(),
+            resume: resume.map(str::to_owned),
+            effort: Some("high".into()),
+            ephemeral: false,
+            catalog: choices(&[
+                json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}),
+                json!({"model": "o3", "displayName": "o3", "description": "old"}),
+            ]),
+            mode: "default".into(),
+            recover_empty: true,
+            profile: "p".into(),
+            servers: servers(&json!({"mesh": {"command": "m", "args": []}, "chat": {"url": "u"}}), "default", &["run"]),
+            instructions: Some("be brief".into()),
+            writable: vec!["/mem".into()],
+        }
+    }
+
+    fn golden() -> Value {
+        let t = |m: &str, p: Value| json!({"method": m, "params": p});
+        let th = |mut p: Value| {
+            p["threadId"] = json!("th1");
+            p
+        };
+        let a = conversation(
+            start("codex/default", None),
+            &[
+                ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+                ("out", json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}})),
+                ("in", json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": [{"type": "text", "text": "hi"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}]}})),
+                ("out", t("turn/started", th(json!({"turn": {"id": "tu1"}})))),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "and this"}})),
+                ("out", json!({"id": 4, "result": {"turnId": "tu1"}})),
+                ("out", t("item/agentMessage/delta", th(json!({"itemId": "m1", "delta": "Hello\n::git-st"})))),
+                ("out", t("item/agentMessage/delta", th(json!({"itemId": "m1", "delta": "age{title=\"Staged\"}\nmore"})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "agentMessage", "id": "m1", "text": "Hello\n::git-stage{title=\"Staged\"}\nmore"}})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "reasoning", "id": "r1", "summary": ["think", "more"]}})))),
+                ("out", t("item/started", th(json!({"item": {"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'ls -la'", "cwd": "/w",
+                    "commandActions": [{"type": "listFiles", "path": "."}]}})))),
+                ("out", json!({"id": 50, "method": "item/commandExecution/requestApproval", "params": th(json!({"itemId": "c1",
+                    "command": "ls -la", "cwd": "/w", "availableDecisions": ["accept", "decline"]}))})),
+                ("in", json!({"type": "control_response", "response": {"request_id": 50, "response": {"behavior": "allow"}}})),
+                ("out", t("item/completed", th(json!({"item": {"type": "commandExecution", "id": "c1", "command": "ls", "aggregatedOutput": "a\nb", "exitCode": 0, "status": "completed"}})))),
+                ("out", t("item/started", th(json!({"item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.py", "kind": "update", "diff": "@@"}]}})))),
+                ("out", json!({"id": "51", "method": "item/fileChange/requestApproval", "params": th(json!({"itemId": "f1", "reason": "edit"}))})),
+                ("in", json!({"type": "control_response", "response": {"request_id": "51", "response": {"behavior": "deny"}}})),
+                ("out", t("item/completed", th(json!({"item": {"type": "fileChange", "id": "f1", "changes": [], "status": "declined"}})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "mcpToolCall", "id": "x1", "server": "mesh", "tool": "hosts", "arguments": {"a": 1},
+                    "result": {"content": [{"type": "text", "text": "ok"}, {"type": "image", "data": "AA==", "mimeType": "image/jpeg"}, {"type": "audio"}]}}})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "mcpToolCall", "id": "x2", "server": "s", "tool": "t", "error": {"message": "nope"}}})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "mcpToolCall", "id": "x3", "server": "s", "tool": "t", "result": {"structuredContent": {"k": 2}}}})))),
+                ("out", json!({"id": 52, "method": "mcpServer/elicitation/request", "params": th(json!({"serverName": "mesh",
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "run", "tool_params": {"cmd": "x"}}}))})),
+                ("in", json!({"type": "control_response", "response": {"request_id": 52, "response": {"behavior": "deny"}}})),
+                ("out", json!({"id": 53, "method": "item/commandExecution/requestApproval", "params": th(json!({"itemId": "c2",
+                    "networkApprovalContext": {"host": "x.com"}}))})),
+                ("out", t("serverRequest/resolved", th(json!({"requestId": 53})))),
+                ("in", json!({"type": "control_response", "response": {"request_id": 53, "response": {"behavior": "allow"}}})),
+                ("out", t("item/completed", th(json!({"item": {"type": "webSearch", "id": "w1", "query": "", "action": {"query": "rust"},
+                    "results": [{"url": "https://a", "title": "A"}, {"url": "https://b"}, {"title": "no url"}]}})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "imageView", "id": "i1", "path": "/nonexistent/pic.png"}})))),
+                ("out", t("item/started", th(json!({"item": {"type": "contextCompaction", "id": "cc"}})))),
+                ("out", t("item/completed", th(json!({"item": {"type": "contextCompaction", "id": "cc"}})))),
+                ("out", t("thread/tokenUsage/updated", th(json!({"tokenUsage": {"modelContextWindow": 1000,
+                    "total": {"inputTokens": 500, "cachedInputTokens": 100, "outputTokens": 50, "totalTokens": 550},
+                    "last": {"inputTokens": 200, "cachedInputTokens": 50, "outputTokens": 20, "totalTokens": 220}}})))),
+                ("out", t("account/rateLimits/updated", json!({"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 1900000000}}}))),
+                ("out", json!({"id": 54, "method": "item/commandExecution/requestApproval", "params": {"threadId": "other", "itemId": "c3"}})),
+                ("out", json!({"id": 55, "method": "workspace/doThing", "params": th(json!({}))})),
+                ("in", json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "get_context_usage"}})),
+                ("in", json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "get_settings"}})),
+                ("in", json!({"type": "control_request", "request_id": "r3", "request": {"subtype": "set_model", "model": "codex/o3"}})),
+                ("in", json!({"type": "control_request", "request_id": "r4", "request": {"subtype": "set_permission_mode", "mode": "auto"}})),
+                ("in", json!({"type": "control_request", "request_id": "r5", "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}})),
+                ("in", json!({"type": "control_request", "request_id": "r6", "request": {"subtype": "rewind_files"}})),
+                ("in", json!({"type": "control_request", "request_id": "r7", "request": {"subtype": "set_model", "model": "codex/gpt-5.5"}})),
+                ("in", json!({"type": "control_request", "request_id": "r8", "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}})),
+                ("in", json!({"type": "_codex_catalog", "catalog": choices(&[json!({"id": "gpt-5.5", "supportedReasoningEfforts": [{"reasoningEffort": "xhigh"}], "defaultReasoningEffort": "xhigh"})])})),
+                ("err", json!("2026-11-28T13:37:40Z ERROR codex_core::x: error=unexpected status 400: {\"error\": {\"message\": \"bad\"}}")),
+                ("err", json!("2026-11-28T13:37:40Z ERROR codex_core::x: error=unexpected status 400: {\"error\": {\"message\": \"bad\"}}")),
+                ("err", json!("{\"level\":\"WARN\",\"fields\":{\"message\":\"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account\"}}")),
+                ("raw", json!("not json at all")),
+                ("in", json!({"type": "control_request", "request_id": "r9", "request": {"subtype": "interrupt"}})),
+                ("out", json!({"id": 5, "error": {"message": "no turn to interrupt"}})),
+                ("out", t("turn/completed", th(json!({"turn": {"id": "tu1", "status": "interrupted", "durationMs": 1234}})))),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": [{"type": "document"}]}})),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "next"}})),
+                ("out", json!({"id": 6, "error": {"code": -32000, "message": "model overloaded"}})),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "again"}})),
+                ("out", t("turn/started", th(json!({"turn": {"id": "tu2"}})))),
+                ("out", t("turn/completed", th(json!({"turn": {"id": "tu2", "status": "failed",
+                    "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}})))),
+                ("back", json!({"fresh": {"limitId": "codex", "rateLimitReachedType": "quota", "primary": {"usedPercent": 100, "resetsAt": 1900000500}}})),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "more"}})),
+                ("out", t("turn/started", th(json!({"turn": {"id": "tu3"}})))),
+                ("out", t("item/started", th(json!({"item": {"id": "z"}})))),
+                ("out", t("turn/completed", th(json!({"turn": {"id": "tu3", "status": "completed"}})))),
+            ],
+        );
+        let b = conversation(
+            start("codex/o3", Some("old")),
+            &[
+                ("out", json!({"id": 1, "result": {}})),
+                ("out", json!({"id": 2, "error": {"code": -32600, "message": "No rollout found for thread id old"}})),
+                ("out", json!({"id": 3, "result": {"thread": {"id": "th2"}}})),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "hi"}})),
+                ("out", json!({"id": 4, "error": {"message": ""}})),
+            ],
+        );
+        let mut ro = start("codex/gpt-5.5", None);
+        ro.ephemeral = true;
+        ro.mode = "bypassPermissions".into();
+        let c = conversation(
+            ro,
+            &[
+                ("out", json!({"id": 1, "result": {}})),
+                ("out", json!({"id": 2, "result": {"thread": {}}})),
+            ],
+        );
+        let mut full = start("codex/gpt-5.5", None);
+        full.mode = "bypassPermissions".into();
+        let d = conversation(
+            full,
+            &[
+                ("out", json!({"id": 1, "error": {"message": "not logged in"}})),
+            ],
+        );
+        let mut full = start("codex/gpt-5.5", None);
+        full.mode = "bypassPermissions".into();
+        let e = conversation(
+            full,
+            &[
+                ("out", json!({"id": 1, "result": {}})),
+                ("out", json!({"id": 2, "result": {"thread": {"id": "th3"}}})),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "go"}})),
+                ("in", json!({"type": "user", "message": {"role": "user", "content": "steer early"}})),
+                ("out", t("turn/started", json!({"threadId": "th3", "turn": {"id": "t9"}}))),
+                ("out", json!({"id": 4, "error": {"message": "no active turn"}})),
+                ("out", t("item/agentMessage/delta", json!({"threadId": "th3", "itemId": "m", "delta": 5}))),
+            ],
+        );
+        let usage = [
+            json!({"rate_limit": {"primary_window": {"used_percent": 12.5, "limit_window_seconds": 18000, "reset_at": 1900000000},
+                "secondary_window": {"used_percent": 3, "limit_window_seconds": 604800}, "limit_reached": true}}),
+            json!({"rate_limits": {"primary_window": {"used_percent": 1}}}),
+            json!({"rate_limit": {}}),
+            json!({"rate_limit": 5}),
+            json!([1]),
+        ]
+        .map(|b| match usage_snapshot(&b) {
+            Ok(s) => json!({"ok": s}),
+            Err(Usage::Invalid) => json!("invalid"),
+            Err(_) => json!("other"),
+        });
+        let auth = [
+            json!({"tokens": {"access_token": "at", "account_id": "acc"}}),
+            json!({"auth_mode": "apikey", "tokens": {"access_token": "at"}}),
+            json!({"OPENAI_API_KEY": "sk"}),
+            json!({"OPENAI_API_KEY": "sk", "tokens": {"access_token": "at"}}),
+            json!({"tokens": {"refresh_token": "r"}}),
+            json!(3),
+        ]
+        .map(|a| json!(auth_tokens(Some(&a))));
+        let f = json!({"usage": usage, "auth": auth});
+        json!({"a": a, "b": b, "c": c, "d": d, "e": e, "f": f})
+    }
+
+    #[test]
+    fn its_conversations_are_as_they_were() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/codex_golden.json");
+        let got = golden();
+        if std::env::var_os("CODEX_GOLDEN_WRITE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(got["f"], want["f"]);
+        for k in ["a", "b", "c", "d", "e"] {
+            let (got, want) = (got[k].as_array().unwrap(), want[k].as_array().unwrap());
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(g, w, "conversation {k}, step {i}");
+            }
+            assert_eq!(got.len(), want.len(), "conversation {k}");
+        }
+    }
+
 }

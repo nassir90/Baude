@@ -1154,13 +1154,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::deciders::decide(host, conn, asked, &msg);
             None
         }
-        Request::Fixes(_) => {
-            crate::fixes::fixes(host, conn, &msg, &server.checkout);
+        Request::Fixes(f) => {
+            crate::fixes::fixes(host, conn, f, &server.checkout);
             None
         }
-        Request::Feedback(_) => {
+        Request::Feedback(f) => {
             let name = server.name().to_owned();
-            crate::fixes::feedback(host, conn, &msg, &server.checkout, &server.dir, &name);
+            crate::fixes::feedback(host, conn, f, &server.checkout, &server.dir, &name);
             None
         }
         _ if crate::notes::takes(&request) => {

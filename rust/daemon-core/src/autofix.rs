@@ -57,7 +57,7 @@ fn every() -> f64 {
 
 /// Why gh couldn't say: it isn't here (its Dep), it's signed out, or anything else.
 enum GhFailed {
-    Missing(Value, String),
+    Missing(wire::Dep, String),
     SignedOut(String),
     Other(String),
 }
@@ -790,12 +790,12 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
     let req = Some(a.req.clone().flatten());
     let fail = {
         let req = req.clone();
-        move |e: String, missing: Option<Value>| {
+        move |e: String, missing: Option<wire::Dep>| {
             encode(wire::Error {
                 req: req.clone(),
                 error: e,
                 plain: Some(true),
-                missing: missing.and_then(|m| serde_json::from_value(m).ok()),
+                missing,
                 ..Default::default()
             })
         }

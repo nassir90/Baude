@@ -4,8 +4,8 @@
 
 use std::io::{Error, ErrorKind, Result};
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use baude_wire::types as wire;
+use serde::{Deserialize, Serialize, de::{DeserializeOwned, IgnoredAny}};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::mesh::{Transport, said_where, valid_dest};
@@ -65,8 +65,9 @@ struct Model {
 #[derive(Deserialize)]
 struct Provider {
     name: String,
+    /// (only counted)
     #[serde(default)]
-    models: Vec<Value>,
+    models: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -133,21 +134,12 @@ struct Trashed {
     trashed: Vec<String>,
 }
 
-/// A request: its op, its fields, and the req its answer carries back.
-#[derive(Serialize)]
-struct Ask<'a> {
-    op: &'a str,
-    req: u64,
-    #[serde(flatten)]
-    fields: Value,
-}
-
 /// The answer's head, to tell an answer or refusal from what else comes on the connection.
 #[derive(Deserialize)]
 struct Head {
     op: String,
-    #[serde(default)]
-    req: Option<Value>,
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    req: Option<u64>,
     #[serde(default)]
     error: Option<String>,
 }
@@ -199,8 +191,8 @@ impl Line {
         };
         if let Some(id) = member {
             // (through this machine's host process: relay, then what it relays is the member's)
-            line.send("relay", 0, json!({"to": id})).await?;
-            line.answer::<Value>(0, "relayed").await?;
+            line.put(&wire::Relay { req: Some(Some(0.into())), to: Some(id.to_owned()), ..Default::default() }).await?;
+            line.answer::<IgnoredAny>(0, "relayed").await?;
         }
         Ok(line)
     }
@@ -218,20 +210,13 @@ impl Line {
         self.write.flush().await
     }
 
-    async fn send(&mut self, op: &str, req: u64, fields: Value) -> Result<()> {
-        let mut bytes = serde_json::to_vec(&Ask { op, req, fields })?;
-        bytes.push(b'\n');
-        self.write.write_all(&bytes).await?;
-        self.write.flush().await
-    }
-
     /// The answer to req (refused: its words), what else comes before it passed over; if want's given, its op.
     async fn answer<T: DeserializeOwned>(&mut self, req: u64, want: &str) -> Result<T> {
         while let Some(text) = self.read.next_line().await? {
             let Ok(head) = serde_json::from_str::<Head>(&text) else {
                 continue;
             };
-            if head.req.as_ref().and_then(Value::as_u64) != Some(req) {
+            if head.req != Some(req) {
                 continue;
             }
             if head.op == "error" || (!want.is_empty() && head.op != want) {
@@ -244,22 +229,26 @@ impl Line {
         Err(Error::new(ErrorKind::UnexpectedEof, "no answer"))
     }
 
-    async fn ask<T: DeserializeOwned>(&mut self, op: &str, fields: Value) -> Result<T> {
-        self.send(op, 1, fields).await?;
+    /// A request (its req: 1) asked, its answer.
+    async fn ask<T: DeserializeOwned>(&mut self, request: &impl Serialize) -> Result<T> {
+        self.put(request).await?;
         self.answer(1, "").await
     }
 }
 
-/// A mesh member or link named: by its id, or where ssh goes.
-fn target(text: &str) -> Value {
-    let mut out = serde_json::Map::new();
-    if crate::state::id(&json!(text)).is_some() {
-        out.insert("id".into(), json!(text));
-    }
-    if valid_dest(text) {
-        out.insert("where".into(), json!({"via": "ssh", "dest": text}));
-    }
-    Value::Object(out)
+/// The number a request's answer carries back.
+fn first() -> Option<Option<baude_wire::Integer>> {
+    Some(Some(1.into()))
+}
+
+/// Where ssh goes, as the wire has it.
+fn ssh(dest: &str) -> wire::Where {
+    wire::Where { via: wire::WhereVia::Ssh, dest: Some(dest.to_owned()), ..Default::default() }
+}
+
+/// A mesh member or link named: by its id, or where ssh goes (id, where).
+fn target(text: &str) -> (Option<String>, Option<wire::Where>) {
+    (crate::state::is_id(text).then(|| text.to_owned()), valid_dest(text).then(|| ssh(text)))
 }
 
 /// One command, its arguments after its name: what it prints.
@@ -307,7 +296,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
     let mut line = Line::open(host.as_deref(), member.as_deref()).await?;
     match command {
         "list" => {
-            let got: Chats = line.ask("subscribe", json!({"archived": archived})).await?;
+            let got: Chats = line.ask(&wire::Subscribe { req: first(), archived: Some(archived), ..Default::default() }).await?;
             for c in got.sessions.into_iter().filter(|c| !c.draft) {
                 let name = c.bot.and_then(|b| b.name).or(c.title).unwrap_or_default();
                 println!(
@@ -323,25 +312,24 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             }
         }
         "models" => {
-            let got: Subscribed = line.ask("subscribe", json!({})).await?;
+            let got: Subscribed = line.ask(&wire::Subscribe { req: first(), ..Default::default() }).await?;
             for m in got.server.models {
                 println!("{:24}  {}", m.value, m.display_name);
             }
         }
         "link" => {
             let dest = one("where ssh goes")?;
-            line.ask::<Value>("link", json!({"where": {"via": "ssh", "dest": dest}}))
-                .await?;
+            line.ask::<IgnoredAny>(&wire::Link { req: first(), r#where: Some(ssh(&dest)), ..Default::default() }).await?;
             println!("linking to {dest}: `baude-daemon mesh` says how it goes");
         }
         "unlink" => {
             let dest = one("a link's destination or id")?;
-            let fields = if crate::state::id(&json!(dest)).is_some() {
-                json!({"id": dest})
+            let unlink = if crate::state::is_id(&dest) {
+                wire::Unlink { req: first(), id: Some(dest.clone()), ..Default::default() }
             } else {
-                json!({"where": {"via": "ssh", "dest": dest}})
+                wire::Unlink { req: first(), r#where: Some(ssh(&dest)), ..Default::default() }
             };
-            let got: Any = line.ask("unlink", fields).await?;
+            let got: Any = line.ask(&unlink).await?;
             println!(
                 "{}",
                 if got.any {
@@ -353,7 +341,12 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         }
         "activate" | "deactivate" => {
             let name = one("a member's id or where ssh goes")?;
-            let got: Any = line.ask(command, target(&name)).await?;
+            let (id, place) = target(&name);
+            let got: Any = if command == "activate" {
+                line.ask(&wire::Activate { req: first(), id, r#where: place, ..Default::default() }).await?
+            } else {
+                line.ask(&wire::Deactivate { req: first(), id, r#where: place, ..Default::default() }).await?
+            };
             println!(
                 "{}",
                 if got.any {
@@ -364,7 +357,7 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
             );
         }
         "mesh" => {
-            let got: Subscribed = line.ask("subscribe", json!({})).await?;
+            let got: Subscribed = line.ask(&wire::Subscribe { req: first(), ..Default::default() }).await?;
             let mesh = got.server.mesh.unwrap_or_default();
             for m in &mesh.members {
                 let via = m
@@ -415,12 +408,15 @@ pub async fn run(command: &str, args: &[String]) -> Result<()> {
         }
         "stop" | "archive" | "unarchive" => {
             let session = one("a chat's id")?;
-            line.ask::<Value>(command, json!({"session": session}))
-                .await?;
+            let _: IgnoredAny = match command {
+                "stop" => line.ask(&wire::Stop { req: first(), session, ..Default::default() }).await?,
+                "archive" => line.ask(&wire::Archive { req: first(), session, ..Default::default() }).await?,
+                _ => line.ask(&wire::Unarchive { req: first(), session, ..Default::default() }).await?,
+            };
         }
         "delete" => {
             let session = one("a chat's id")?;
-            let got: Trashed = line.ask("delete", json!({"session": session})).await?;
+            let got: Trashed = line.ask(&wire::Delete { req: first(), session, ..Default::default() }).await?;
             for path in got.trashed {
                 println!("moved to the trash: {path}");
             }

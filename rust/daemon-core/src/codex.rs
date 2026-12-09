@@ -20,6 +20,7 @@ use crate::{
         ControlResponse, ImageData, MessageId, Out, ResultBlock, RpcId, StreamEvent, System,
         TextDelta, TextStart, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
     },
+    jsonfields::{Loose, Said, Truthy, present},
     wording::say,
 };
 
@@ -73,45 +74,6 @@ fn now() -> f64 {
 }
 
 // ---- reading what Codex sends: its fields as they're used
-
-/// A field that's what it should be (Is), or something else (Not: there, but not that).
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged)]
-enum Loose<T> {
-    Is(T),
-    Not(IgnoredAny),
-}
-
-impl<T> Loose<T> {
-    fn get(&self) -> Option<&T> {
-        match self {
-            Loose::Is(t) => Some(t),
-            Loose::Not(_) => None,
-        }
-    }
-}
-
-/// A field's value as Python's str() says it (a string its text, anything else its JSON), null's "null" too.
-#[derive(Clone, Debug, Default)]
-struct Said(String);
-
-impl<'de> Deserialize<'de> for Said {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // (any JSON: only its text is kept)
-        Ok(Said(crate::text::str_of(&Value::deserialize(d)?)))
-    }
-}
-
-/// Whether a field's value is truthy, as Python's bool() has it (whatever JSON it is).
-#[derive(Clone, Copy, Debug, Default)]
-struct Truthy(bool);
-
-impl<'de> Deserialize<'de> for Truthy {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // (any JSON: only whether it's truthy is kept)
-        Ok(Truthy(crate::state::truthy(&Value::deserialize(d)?)))
-    }
-}
 
 /// A count of tokens, from an integer or a float (cut to a whole one); anything else 0.
 fn count<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
@@ -1046,10 +1008,6 @@ struct ElicitMeta {
     tool_params: Option<Value>,
 }
 
-/// A field that's there (even as null): Some.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
-}
 
 /// The params of a request or notification: the thread it's for, if it says one.
 #[derive(Default, Deserialize)]

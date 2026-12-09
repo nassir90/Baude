@@ -124,12 +124,15 @@ pub(crate) fn handle(
         }
         "kube_follow" | "docker_follow" => {
             let (host, msg, kube) = (host.clone(), msg.clone(), op == "kube_follow");
-            tokio::task::spawn_blocking(move || {
-                if kube {
-                    crate::hostkube::follow(&host, &msg, &tx)
-                } else {
-                    crate::hostdocker::follow(&host, &msg, &tx)
-                }
+            let docker = match baude_wire::Request::decode(&msg) {
+                Ok(baude_wire::Request::DockerFollow(asked)) => Some(asked),
+                Ok(_) => None,
+                Err(not) if !kube => return Some(error(&msg, not.to_string())),
+                Err(_) => None,
+            };
+            tokio::task::spawn_blocking(move || match docker {
+                Some(asked) => crate::hostdocker::follow(&host, &asked, &tx),
+                None => crate::hostkube::follow(&host, &msg, &tx),
             });
             return None;
         }
@@ -165,14 +168,11 @@ pub(crate) fn handle(
                 reply.req = req_of(&msg);
                 encode(reply)
             }),
-            ("docker", _) => crate::hostdocker::answer(&host, &msg).map(|mut v| {
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("op".into(), serde_json::json!("docker"));
-                }
-                let mut reply: wire::DockerReply = from_json(v);
-                reply.req = req_of(&msg);
-                encode(reply)
-            }),
+            ("docker", Ok(Request::Docker(asked))) => Ok(encode(wire::DockerReply {
+                req: Some(asked.req.clone().flatten()),
+                ..crate::hostdocker::answer(&host, &asked)
+            })),
+            ("docker", Err(not)) => Err(Failure(not.to_string())),
             _ => crate::hostdb::answer(&host, &msg).map(|mut v| {
                 if let Some(o) = v.as_object_mut() {
                     o.insert("op".into(), serde_json::json!("databases"));

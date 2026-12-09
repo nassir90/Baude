@@ -1,0 +1,930 @@
+{
+  "lists": [
+    {
+      "columns": [
+        {
+          "title": "Name",
+          "kind": "name"
+        },
+        {
+          "title": "Other",
+          "kind": null
+        }
+      ],
+      "rows": [
+        {
+          "id": "aaaaaaaaaaaa1111",
+          "name": "web",
+          "cells": [
+            "web",
+            "nginx:1",
+            "Running (healthy)",
+            "0.0.0.0:80->80/tcp, :::80->80/tcp",
+            "site",
+            "1207d"
+          ],
+          "keys": [
+            "web",
+            "nginx:1",
+            "Running (healthy)",
+            "0.0.0.0:80->80/tcp, :::80->80/tcp",
+            "site",
+            104302000.0
+          ],
+          "tones": [
+            "",
+            "",
+            "ok",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "13:00 Thu 26th November 2026"
+          ],
+          "actions": [
+            "stop",
+            "restart",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [
+            "docker",
+            "--context",
+            "colima",
+            "exec",
+            "-it",
+            "aaaaaaaaaaaa1111",
+            "sh",
+            "-c",
+            "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+          ],
+          "running": true,
+          "filters": [
+            "",
+            "",
+            "Running",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "id": "bbbb",
+          "name": "bbbb",
+          "cells": [
+            "bbbb",
+            "x",
+            "Exited (1)",
+            "",
+            "",
+            "1207d"
+          ],
+          "keys": [
+            "bbbb",
+            "x",
+            "Exited (1)",
+            "",
+            "",
+            104305600.0
+          ],
+          "tones": [
+            "",
+            "",
+            "bad",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "12:00 Thu 26th November 2026"
+          ],
+          "actions": [
+            "start",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": false,
+          "filters": [
+            "",
+            "",
+            "Exited",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "id": "cccc",
+          "name": "ok",
+          "cells": [
+            "ok",
+            "",
+            "Exited (0)",
+            "",
+            "",
+            ""
+          ],
+          "keys": [
+            "ok",
+            "",
+            "Exited (0)",
+            "",
+            "",
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "start",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": false,
+          "filters": [
+            "",
+            "",
+            "Exited",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "id": "dddd",
+          "name": "new",
+          "cells": [
+            "new",
+            "",
+            "Created",
+            "",
+            "",
+            ""
+          ],
+          "keys": [
+            "new",
+            "",
+            "Created",
+            "",
+            "",
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "warn",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "start",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": false,
+          "filters": [
+            "",
+            "",
+            "Created",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "id": "eeee",
+          "name": "loop",
+          "cells": [
+            "loop",
+            "",
+            "Restarting",
+            "",
+            "",
+            ""
+          ],
+          "keys": [
+            "loop",
+            "",
+            "Restarting",
+            "",
+            "",
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "warn",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "stop",
+            "restart",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": false,
+          "filters": [
+            "",
+            "",
+            "Restarting",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "id": "ffff",
+          "name": "sick",
+          "cells": [
+            "sick",
+            "",
+            "Running (unhealthy)",
+            "",
+            "p2",
+            ""
+          ],
+          "keys": [
+            "sick",
+            "",
+            "Running (unhealthy)",
+            "",
+            "p2",
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "bad",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "stop",
+            "restart",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [
+            "docker",
+            "--context",
+            "colima",
+            "exec",
+            "-it",
+            "ffff",
+            "sh",
+            "-c",
+            "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+          ],
+          "running": true,
+          "filters": [
+            "",
+            "",
+            "Running",
+            "",
+            "",
+            ""
+          ]
+        },
+        {
+          "id": "gggg",
+          "name": "warm",
+          "cells": [
+            "warm",
+            "",
+            "Running (starting)",
+            "",
+            "",
+            ""
+          ],
+          "keys": [
+            "warm",
+            "",
+            "Running (starting)",
+            "",
+            "",
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "warn",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "stop",
+            "restart",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [
+            "docker",
+            "--context",
+            "colima",
+            "exec",
+            "-it",
+            "gggg",
+            "sh",
+            "-c",
+            "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+          ],
+          "running": true,
+          "filters": [
+            "",
+            "",
+            "Running",
+            "",
+            "",
+            ""
+          ]
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "title": "Name",
+          "kind": "name"
+        },
+        {
+          "title": "Other",
+          "kind": null
+        }
+      ],
+      "rows": [
+        {
+          "id": "nginx:1",
+          "name": "nginx:1",
+          "cells": [
+            "nginx",
+            "1",
+            "0123456789ab",
+            "187MB",
+            "1213d"
+          ],
+          "keys": [
+            "nginx",
+            "1",
+            "sha256:0123456789abcdef0123",
+            187000000.0,
+            104831200.0
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "10:00 Fri 20th November 2026"
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        },
+        {
+          "id": "sha256:fedcba9876543210",
+          "name": "sha256:fedcba9876543210",
+          "cells": [
+            "<none>",
+            "<none>",
+            "fedcba987654",
+            "1.2GB",
+            ""
+          ],
+          "keys": [
+            "<none>",
+            "<none>",
+            "sha256:fedcba9876543210",
+            1200000000.0,
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        },
+        {
+          "id": "abc",
+          "name": "abc",
+          "cells": [
+            "<none>",
+            "<none>",
+            "abc",
+            "0B",
+            ""
+          ],
+          "keys": [
+            "<none>",
+            "<none>",
+            "abc",
+            0.0,
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        },
+        {
+          "id": "r:t",
+          "name": "r:t",
+          "cells": [
+            "r",
+            "t",
+            "id",
+            "weird",
+            ""
+          ],
+          "keys": [
+            "r",
+            "t",
+            "id",
+            null,
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "title": "Name",
+          "kind": "name"
+        },
+        {
+          "title": "Other",
+          "kind": null
+        }
+      ],
+      "rows": [
+        {
+          "id": "v1",
+          "name": "v1",
+          "cells": [
+            "v1",
+            "local",
+            "site",
+            "/var/lib/docker/volumes/v1"
+          ],
+          "keys": [
+            "v1",
+            "local",
+            "site",
+            "/var/lib/docker/volumes/v1"
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        },
+        {
+          "id": "v2",
+          "name": "v2",
+          "cells": [
+            "v2",
+            "",
+            "",
+            ""
+          ],
+          "keys": [
+            "v2",
+            "",
+            "",
+            ""
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "title": "Name",
+          "kind": "name"
+        },
+        {
+          "title": "Other",
+          "kind": null
+        }
+      ],
+      "rows": [
+        {
+          "id": "0123456789abcdef0123",
+          "name": "bridge",
+          "cells": [
+            "bridge",
+            "bridge",
+            "local",
+            "0123456789ab",
+            "1207d"
+          ],
+          "keys": [
+            "bridge",
+            "bridge",
+            "local",
+            "0123456789abcdef0123",
+            104302000.0
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            "13:00 Thu 26th November 2026"
+          ],
+          "actions": [],
+          "logs": false,
+          "shell": [],
+          "running": false
+        },
+        {
+          "id": "mine",
+          "name": "mine",
+          "cells": [
+            "mine",
+            "overlay",
+            "",
+            "",
+            ""
+          ],
+          "keys": [
+            "mine",
+            "overlay",
+            "",
+            "",
+            null
+          ],
+          "tones": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "remove"
+          ],
+          "logs": false,
+          "shell": [],
+          "running": false
+        }
+      ]
+    },
+    {
+      "columns": [
+        {
+          "title": "Name",
+          "kind": "name"
+        },
+        {
+          "title": "Other",
+          "kind": null
+        }
+      ],
+      "rows": [
+        {
+          "id": "site",
+          "name": "site",
+          "cells": [
+            "site",
+            "running(2)",
+            "/a/compose.yml, /b/c.yml"
+          ],
+          "keys": [
+            "site",
+            "running(2)",
+            "/a/compose.yml, /b/c.yml"
+          ],
+          "tones": [
+            "",
+            "ok",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "stop",
+            "restart",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": true
+        },
+        {
+          "id": "half",
+          "name": "half",
+          "cells": [
+            "half",
+            "running(1), exited(1)",
+            ""
+          ],
+          "keys": [
+            "half",
+            "running(1), exited(1)",
+            ""
+          ],
+          "tones": [
+            "",
+            "warn",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "stop",
+            "restart",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": true
+        },
+        {
+          "id": "off",
+          "name": "off",
+          "cells": [
+            "off",
+            "exited(2)",
+            ""
+          ],
+          "keys": [
+            "off",
+            "exited(2)",
+            ""
+          ],
+          "tones": [
+            "",
+            "",
+            ""
+          ],
+          "tips": [
+            "",
+            "",
+            ""
+          ],
+          "actions": [
+            "start",
+            "remove"
+          ],
+          "logs": true,
+          "shell": [],
+          "running": false
+        }
+      ]
+    },
+    {
+      "fault": "expected ident at line 1 column 3",
+      "said": "expected ident at line 1 column 3"
+    }
+  ],
+  "faults": [
+    {
+      "title": "Docker isn't running",
+      "why": "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+      "fix": "open -a Docker",
+      "said": "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+    },
+    {
+      "title": "Docker isn't running",
+      "why": "error during connect: connection refused",
+      "fix": "colima start",
+      "said": "error during connect: connection refused"
+    },
+    {
+      "title": "Docker isn't running",
+      "why": "dial unix /x/docker.sock: connect: no such file or directory",
+      "fix": "colima start --profile work",
+      "said": "dial unix /x/docker.sock: connect: no such file or directory"
+    },
+    {
+      "title": "Docker isn't running",
+      "why": "dial unix: connect: connection refused",
+      "fix": "podman machine start",
+      "said": "dial unix: connect: connection refused"
+    },
+    {
+      "title": "Not allowed to use Docker",
+      "why": "Got permission denied while trying to connect",
+      "fix": null,
+      "said": "Got permission denied while trying to connect"
+    },
+    {
+      "title": "docker failed",
+      "why": "else happened",
+      "fix": null,
+      "said": "something\nelse happened"
+    },
+    {
+      "title": "docker failed",
+      "why": "",
+      "fix": null,
+      "said": ""
+    }
+  ],
+  "yaml": "- Id: x\n  Config:\n    Env:\n      - \"A=1\"\n      - \"B: 2\"\n    Labels: {}\n    Cmd: null\n    Tty: false\n    Port: 8080\n    Empty: []\n    Word: \"yes\"\n    Num: \"1.5e3\"\n    Nested:\n      - a:\n          - 1\n          - b: c d\n      - []\n",
+  "commands": [
+    {
+      "text": "hi\n",
+      "status": 0
+    },
+    {
+      "text": "out\nerr\n",
+      "status": 3
+    },
+    {
+      "text": "No such file or directory (os error 2): /nonexistent/x",
+      "status": 127
+    }
+  ],
+  "unsafe": [
+    "context",
+    "id",
+    null
+  ],
+  "objects": [
+    {
+      "a": 1
+    },
+    {
+      "b": 2
+    }
+  ]
+}

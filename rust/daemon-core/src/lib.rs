@@ -38,6 +38,7 @@ mod hostkube;
 mod hostops;
 mod hostresume;
 mod hostsetup;
+mod jsonfields;
 mod imagehead;
 mod inbox;
 mod infer;

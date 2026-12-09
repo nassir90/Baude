@@ -13,15 +13,16 @@ use std::{
 
 use baude_wire::types as wire;
 use regex::Regex;
+use serde::{Deserialize, Serialize, de::DeserializeOwned, de::IgnoredAny};
 use serde_json::{Value, json};
 
 use crate::{
     deps,
-    hostops::Answer,
+    jsonfields::{Loose, Said, Truthy, said},
     lookup::{fmt_age, full_time, tilde},
     procs,
-    server::{Host, Sender, error, req_of},
-    state::{encode, now, text, truthy},
+    server::{Host, Sender},
+    state::{encode, now},
     wording,
 };
 
@@ -70,7 +71,6 @@ const SECTIONS: [(&str, &str, &[Page]); 5] = [
         &[("Compose Projects", "compose", "Compose projects")],
     ),
 ];
-const ACTIONS: [&str; 4] = ["start", "stop", "restart", "remove"];
 
 macro_rules! regex {
     ($pattern:expr) => {{
@@ -148,26 +148,156 @@ fn strs(args: &[&str]) -> Vec<String> {
     args.iter().map(|a| (*a).to_owned()).collect()
 }
 
-/// docker's --format json: an object a line (or one array of them).
-fn objects(text: &str) -> Result<Vec<Value>, Fault> {
+/// docker's (or colima's) --format json: an object a line, or one array of them; each that's a T (others passed
+/// over).
+fn objects<T: DeserializeOwned>(text: &str) -> Result<Vec<T>, Fault> {
     let text = str::trim(text);
     if text.starts_with('[') {
-        let got: Value = serde_json::from_str(text).map_err(|e| Fault::plain(e.to_string()))?;
-        return Ok(got
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|o| o.is_object())
-            .cloned()
-            .collect());
+        let got: Vec<Loose<T>> =
+            serde_json::from_str(text).map_err(|e| Fault::plain(e.to_string()))?;
+        return Ok(got.into_iter().filter_map(Loose::into_is).collect());
     }
     Ok(crate::text::splitlines(text)
         .into_iter()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(Value::is_object)
+        // (a struct would take a JSON array as its fields in turn: only an object's one)
+        .filter(|l| l.starts_with('{'))
+        .filter_map(|l| serde_json::from_str::<T>(l).ok())
         .collect())
+}
+
+/// A field docker said, as its text ("" if it said none).
+fn f(v: &Option<Said>) -> String {
+    said(v).to_owned()
+}
+
+/// colima list --json's profiles.
+#[derive(Deserialize)]
+struct ColimaProfile {
+    #[serde(default)]
+    name: Option<Said>,
+    #[serde(default)]
+    status: Option<Said>,
+}
+
+/// docker context ls's contexts.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ContextLine {
+    #[serde(default)]
+    name: Option<Said>,
+    #[serde(default)]
+    docker_endpoint: Option<Said>,
+    #[serde(default)]
+    current: Option<Truthy>,
+}
+
+/// A container's, volume's or the like's labels: as a map, or as docker ps writes them (a=b,c=d).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Labels {
+    Map(std::collections::BTreeMap<String, Loose<String>>),
+    Text(String),
+    Other(IgnoredAny),
+}
+
+/// The Compose project its labels say it's of ("" if none).
+fn project_of(labels: &Option<Labels>) -> String {
+    match labels {
+        Some(Labels::Map(m)) => m
+            .get("com.docker.compose.project")
+            .and_then(Loose::get)
+            .cloned()
+            .unwrap_or_default(),
+        Some(Labels::Text(t)) => t
+            .split(',')
+            .filter_map(|part| part.split_once('=').or(Some((part, ""))))
+            .filter(|(k, _)| !k.is_empty())
+            .find(|(k, _)| str::trim(k) == "com.docker.compose.project")
+            .map(|(_, v)| v.to_owned())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// docker ps's containers.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ContainerLine {
+    #[serde(rename = "ID", default)]
+    id: Option<Said>,
+    #[serde(default)]
+    names: Option<Said>,
+    #[serde(default)]
+    image: Option<Said>,
+    #[serde(default)]
+    state: Option<Said>,
+    #[serde(default)]
+    status: Option<Said>,
+    #[serde(default)]
+    ports: Option<Said>,
+    #[serde(default)]
+    labels: Option<Labels>,
+    #[serde(default)]
+    created_at: Option<Loose<String>>,
+}
+
+/// docker image ls's images.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ImageLine {
+    #[serde(default)]
+    repository: Option<Said>,
+    #[serde(default)]
+    tag: Option<Said>,
+    #[serde(rename = "ID", default)]
+    id: Option<Said>,
+    #[serde(default)]
+    size: Option<Said>,
+    #[serde(default)]
+    created_at: Option<Loose<String>>,
+}
+
+/// docker volume ls's volumes.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct VolumeLine {
+    #[serde(default)]
+    name: Option<Said>,
+    #[serde(default)]
+    driver: Option<Said>,
+    #[serde(default)]
+    labels: Option<Labels>,
+    #[serde(default)]
+    mountpoint: Option<Said>,
+}
+
+/// docker network ls's networks.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct NetworkLine {
+    #[serde(default)]
+    name: Option<Said>,
+    #[serde(rename = "ID", default)]
+    id: Option<Said>,
+    #[serde(default)]
+    driver: Option<Said>,
+    #[serde(default)]
+    scope: Option<Said>,
+    #[serde(default)]
+    created_at: Option<Loose<String>>,
+}
+
+/// docker compose ls's projects.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ComposeLine {
+    #[serde(default)]
+    name: Option<Said>,
+    #[serde(default)]
+    status: Option<Said>,
+    #[serde(default)]
+    config_files: Option<Said>,
 }
 
 fn quiet(program: &str, args: &[&str], timeout: u64) -> Option<String> {
@@ -195,18 +325,18 @@ fn colima_sockets() -> Vec<(String, String)> {
                 .to_string_lossy()
                 .into_owned()
         });
-    objects(&listed)
+    objects::<ColimaProfile>(&listed)
         .unwrap_or_default()
         .iter()
         .filter(|p| {
-            crate::text::str_of(&p["status"]).to_lowercase() == "running" && !p["status"].is_null()
+            p.status
+                .as_ref()
+                .is_some_and(|s| s.0.to_lowercase() == "running")
         })
         .map(|p| {
-            let name = if truthy(&p["name"]) {
-                crate::text::str_of(&p["name"])
-            } else {
-                "default".into()
-            };
+            let name = Some(f(&p.name))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "default".into());
             let context = if name == "default" {
                 "colima".to_owned()
             } else {
@@ -254,26 +384,21 @@ struct Context {
 }
 
 fn read_contexts() -> Vec<Context> {
-    let listed = run(&strs(&["context", "ls", "--format", "json"]), 10)
+    let listed: Vec<ContextLine> = run(&strs(&["context", "ls", "--format", "json"]), 10)
         .and_then(|t| objects(&t))
         .unwrap_or_default();
     let mut out: Vec<(Context, String)> = listed
         .iter()
-        .filter(|c| truthy(&c["Name"]))
+        .filter(|c| !said(&c.name).is_empty())
         .map(|c| {
-            let name = crate::text::str_of(&c["Name"]);
-            let endpoint = if truthy(&c["DockerEndpoint"]) {
-                crate::text::str_of(&c["DockerEndpoint"])
-            } else {
-                String::new()
-            };
+            let name = f(&c.name);
             (
                 Context {
                     name: name.clone(),
-                    current: truthy(&c["Current"]),
+                    current: c.current.is_some_and(|t| t.0),
                     args: vec!["--context".into(), name],
                 },
-                endpoint,
+                f(&c.docker_endpoint),
             )
         })
         .collect();
@@ -335,8 +460,8 @@ fn args_of(name: &str) -> Result<Vec<String>, String> {
         .ok_or_else(|| wording::say("docker.no_such_context", &[("context", json!(name))]))
 }
 
-/// Why Docker can't be reached, from what docker said: {title, why, fix, said}.
-fn diagnose(said: &str, context: &str) -> Value {
+/// Why Docker can't be reached, from what docker said.
+fn diagnose(said: &str, context: &str) -> wire::DockerFault {
     let low = said.to_lowercase();
     let lines: Vec<&str> = crate::text::splitlines(said)
         .into_iter()
@@ -350,6 +475,12 @@ fn diagnose(said: &str, context: &str) -> Value {
         .copied()
         .unwrap_or("");
     let mac = cfg!(target_os = "macos");
+    let fault = |title: &str, fix: Option<String>| wire::DockerFault {
+        title: wording::say(title, &[]),
+        why: Some(why.to_owned()),
+        fix: Some(fix),
+        said: Some(said.to_owned()),
+    };
     if low.contains("cannot connect to the docker daemon")
         || low.contains("is the docker daemon running")
         || low.contains("connection refused")
@@ -376,29 +507,52 @@ fn diagnose(said: &str, context: &str) -> Value {
         } else {
             "sudo systemctl start docker".to_owned()
         };
-        return json!({"title": wording::say("docker.not_running", &[]), "why": why, "fix": fix, "said": said});
+        return fault("docker.not_running", Some(fix));
     }
     if low.contains("permission denied") {
-        let fix = if mac {
-            Value::Null
-        } else {
-            json!("sudo usermod -aG docker $USER")
-        };
-        return json!({"title": wording::say("docker.not_allowed", &[]), "why": why, "fix": fix, "said": said});
+        return fault(
+            "docker.not_allowed",
+            (!mac).then(|| "sudo usermod -aG docker $USER".to_owned()),
+        );
     }
-    json!({"title": wording::say("docker.failed", &[]), "why": why, "fix": null, "said": said})
+    fault("docker.failed", None)
 }
 
-fn contexts_reply() -> Value {
-    let cs = contexts(true);
-    json!({"contexts": cs.iter().map(|c| json!({"name": c.name, "current": c.current})).collect::<Vec<_>>(),
-        "sections": SECTIONS.iter().map(|(t, icon, pages)| json!({"title": t, "icon": icon,
-            "pages": pages.iter().map(|(p, k, w)| json!({"title": p, "key": k, "what": w})).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+/// The contexts there are, and the view's sections.
+fn contexts_reply() -> (Vec<wire::DockerContext>, Vec<wire::DockerSection>) {
+    let contexts = contexts(true)
+        .into_iter()
+        .map(|c| wire::DockerContext {
+            name: c.name,
+            current: Some(c.current),
+        })
+        .collect();
+    let sections = SECTIONS
+        .iter()
+        .map(|(t, icon, pages)| wire::DockerSection {
+            title: (*t).to_owned(),
+            icon: Some((*icon).to_owned()),
+            pages: Some(
+                pages
+                    .iter()
+                    .map(|(p, k, w)| wire::DockerPage {
+                        title: (*p).to_owned(),
+                        key: (*k).to_owned(),
+                        what: Some((*w).to_owned()),
+                    })
+                    .collect(),
+            ),
+        })
+        .collect();
+    (contexts, sections)
 }
 
 /// docker's CreatedAt ("2026-11-26 13:00:00 +0000 UTC", or RFC 3339) as seconds since the epoch, or None.
-fn when(value: &Value) -> Option<i64> {
-    let text = value.as_str().filter(|t| !t.is_empty())?;
+fn when(value: &Option<Loose<String>>) -> Option<i64> {
+    let text = value
+        .as_ref()
+        .and_then(Loose::get)
+        .filter(|t| !t.is_empty())?;
     let m = regex!(r"^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:\.\d+)?\s*(Z|[+-]\d\d:?\d\d)?")
         .captures(text)?;
     let civil: jiff::civil::DateTime = format!("{}T{}", &m[1], &m[2]).parse().ok()?;
@@ -418,31 +572,13 @@ fn when(value: &Value) -> Option<i64> {
 }
 
 /// A size docker writes (187MB, 1.2GB, 0B) as bytes, for sorting.
-fn bytes_of(text: &str) -> Value {
-    let Some(m) = regex!(r"^\s*([\d.]+)\s*([kKMGTP]?i?B)?").captures(text) else {
-        return Value::Null;
-    };
-    let Ok(n) = m[1].parse::<f64>() else {
-        return Value::Null;
-    };
+fn bytes_of(text: &str) -> Option<f64> {
+    let m = regex!(r"^\s*([\d.]+)\s*([kKMGTP]?i?B)?").captures(text)?;
+    let n = m[1].parse::<f64>().ok()?;
     let unit = m.get(2).map_or('B', |u| {
         u.as_str().chars().next().unwrap().to_ascii_uppercase()
     });
-    serde_json::Value::from(n * 1000f64.powi("BKMGTP".find(unit).unwrap_or(0) as i32))
-}
-
-fn labels(value: &Value) -> Value {
-    if value.is_object() {
-        return value.clone();
-    }
-    let mut out = serde_json::Map::new();
-    for part in value.as_str().unwrap_or_default().split(',') {
-        let (k, v) = part.split_once('=').unwrap_or((part, ""));
-        if !k.is_empty() {
-            out.insert(str::trim(k).to_owned(), json!(v));
-        }
-    }
-    Value::Object(out)
+    Some(n * 1000f64.powi("BKMGTP".find(unit).unwrap_or(0) as i32))
 }
 
 fn tone(state: &str, status: &str) -> &'static str {
@@ -480,49 +616,76 @@ fn state_text(state: &str, status: &str) -> String {
     }
 }
 
+/// One of a row's cells: what it shows, what it sorts by, its tone and its tip.
+struct Cell {
+    text: String,
+    // (a sort key: its text, a number, or none, as the schema's DockerRow keys are any JSON)
+    key: Value,
+    tone: &'static str,
+    tip: String,
+}
+
 /// (age, its key: seconds, its tip: the time in full).
-fn age(at: Option<i64>, t: f64) -> (Value, Value, Value) {
+fn age(at: Option<i64>, t: f64) -> Cell {
     match at {
-        Some(at) => (
-            json!(fmt_age(t - at as f64)),
-            serde_json::Value::from(t - at as f64),
-            json!(full_time(at as f64)),
-        ),
-        None => (json!(""), Value::Null, json!("")),
+        Some(at) => Cell {
+            text: fmt_age(t - at as f64),
+            key: Value::from(t - at as f64),
+            tone: "",
+            tip: full_time(at as f64),
+        },
+        None => Cell {
+            text: String::new(),
+            key: Value::Null,
+            tone: "",
+            tip: String::new(),
+        },
     }
 }
 
-type Cell = (Value, Value, &'static str, Value);
-
-fn row(
-    id: Value,
-    name: Value,
+/// A row of the view's table.
+struct Row<'a> {
+    id: String,
+    name: String,
     cells: Vec<Cell>,
-    actions: &[&str],
+    actions: &'a [&'a str],
     logs: bool,
     shell: Vec<String>,
     running: bool,
     filters: Option<Vec<String>>,
-) -> Value {
-    let mut out = json!({"id": id, "name": name,
-        "cells": cells.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), "keys": cells.iter().map(|c| c.1.clone()).collect::<Vec<_>>(),
-        "tones": cells.iter().map(|c| c.2).collect::<Vec<_>>(), "tips": cells.iter().map(|c| c.3.clone()).collect::<Vec<_>>(),
-        "actions": actions, "logs": logs, "shell": shell, "running": running});
-    if let Some(filters) = filters.filter(|f| !f.is_empty()) {
-        out["filters"] = json!(filters);
+}
+
+fn row(r: Row) -> wire::DockerRow {
+    wire::DockerRow {
+        id: r.id,
+        name: r.name,
+        tones: Some(r.cells.iter().map(|c| c.tone.to_owned()).collect()),
+        tips: Some(r.cells.iter().map(|c| c.tip.clone()).collect()),
+        keys: Some(r.cells.iter().map(|c| c.key.clone()).collect()),
+        cells: Some(r.cells.into_iter().map(|c| c.text).collect()),
+        filters: r.filters.filter(|f| !f.is_empty()),
+        actions: Some(r.actions.iter().map(|a| (*a).to_owned()).collect()),
+        logs: Some(r.logs),
+        shell: Some(r.shell),
+        running: Some(r.running),
     }
-    out
 }
 
 fn plain(text: &str) -> Cell {
-    (json!(text), json!(text), "", json!(""))
+    Cell {
+        text: text.to_owned(),
+        key: json!(text),
+        tone: "",
+        tip: String::new(),
+    }
 }
 
-fn field(o: &Value, key: &str) -> String {
-    if truthy(&o[key]) {
-        crate::text::str_of(&o[key])
-    } else {
-        String::new()
+fn short(text: &str, key: &str) -> Cell {
+    Cell {
+        text: text.to_owned(),
+        key: json!(key),
+        tone: "",
+        tip: String::new(),
     }
 }
 
@@ -533,7 +696,8 @@ fn with(args: &[String], more: &[&str]) -> Vec<String> {
         .collect()
 }
 
-type Listed = Result<(Vec<(&'static str, Option<&'static str>)>, Vec<Value>), Fault>;
+type Columns = Vec<(&'static str, Option<&'static str>)>;
+type Listed = Result<(Columns, Vec<wire::DockerRow>), Fault>;
 
 fn containers(args: &[String], everything: bool, t: f64) -> Listed {
     let cols = vec![
@@ -548,30 +712,24 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
     if everything {
         more.push("--all");
     }
+    containers_of(&run(&with(args, &more), TIMEOUT_S)?, args, cols, t)
+}
+
+/// docker ps's output as the page's rows.
+fn containers_of(out: &str, args: &[String], cols: Columns, t: f64) -> Listed {
     let mut rows = Vec::new();
-    for c in objects(&run(&with(args, &more), TIMEOUT_S)?)? {
-        let (cid, state, status) = (
-            field(&c, "ID"),
-            field(&c, "State").to_lowercase(),
-            field(&c, "Status"),
-        );
-        let names = if truthy(&c["Names"]) {
-            crate::text::str_of(&c["Names"])
-        } else {
-            cid.chars().take(12).collect()
-        };
+    for c in objects::<ContainerLine>(out)? {
+        let (cid, state, status) = (f(&c.id), f(&c.state).to_lowercase(), f(&c.status));
+        let names = Some(f(&c.names))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| cid.chars().take(12).collect());
         let name = names.split(',').next().unwrap_or_default().to_owned();
-        let (age, key, tip) = age(when(&c["CreatedAt"]), t);
-        let ports = field(&c, "Ports")
+        let ports = f(&c.ports)
             .split(',')
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
-        let project = labels(&c["Labels"])["com.docker.compose.project"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
         let running = state == "running";
         let shown = if state.is_empty() {
             status.clone()
@@ -585,7 +743,6 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
         } else {
             &["stop", "remove"]
         };
-        let image = field(&c, "Image");
         let shell = if running {
             std::iter::once(docker())
                 .chain(args.iter().cloned())
@@ -603,23 +760,29 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
             String::new(),
             String::new(),
         ];
-        rows.push(row(
-            json!(cid),
-            json!(name),
-            vec![
+        let status_cell = Cell {
+            text: shown.clone(),
+            key: json!(shown),
+            tone: tone(&state, &status),
+            tip: String::new(),
+        };
+        rows.push(row(Row {
+            id: cid.clone(),
+            name: name.clone(),
+            cells: vec![
                 plain(&name),
-                plain(&image),
-                (json!(shown), json!(shown), tone(&state, &status), json!("")),
+                plain(&f(&c.image)),
+                status_cell,
                 plain(&ports),
-                plain(&project),
-                (age, key, "", tip),
+                plain(&project_of(&c.labels)),
+                age(when(&c.created_at), t),
             ],
             actions,
-            true,
+            logs: true,
             shell,
             running,
-            Some(filters),
-        ));
+            filters: Some(filters),
+        }));
     }
     Ok((cols, rows))
 }
@@ -632,53 +795,61 @@ fn images(args: &[String], t: f64) -> Listed {
         ("Size", None),
         ("Age", Some("age")),
     ];
+    images_of(
+        &run(&with(args, &["image", "ls", "--format", "json"]), TIMEOUT_S)?,
+        cols,
+        t,
+    )
+}
+
+fn images_of(out: &str, cols: Columns, t: f64) -> Listed {
     let mut rows = Vec::new();
-    for i in objects(&run(
-        &with(args, &["image", "ls", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
-        let or_none = |k: &str| {
-            if truthy(&i[k]) {
-                crate::text::str_of(&i[k])
-            } else {
-                "<none>".into()
-            }
+    for i in objects::<ImageLine>(out)? {
+        let or_none = |v: &Option<Said>| {
+            Some(f(v))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "<none>".into())
         };
-        let (repo, tag, iid) = (or_none("Repository"), or_none("Tag"), field(&i, "ID"));
+        let (repo, tag, iid) = (or_none(&i.repository), or_none(&i.tag), f(&i.id));
         let name = if repo != "<none>" {
             format!("{repo}:{tag}")
         } else {
             iid.clone()
         };
-        let (age, key, tip) = age(when(&i["CreatedAt"]), t);
-        let size = field(&i, "Size");
+        let size = f(&i.size);
         let id = if repo == "<none>" || tag == "<none>" {
             iid.clone()
         } else {
             name.clone()
         };
-        let short: String = iid
+        let shown: String = iid
             .strip_prefix("sha256:")
             .unwrap_or(&iid)
             .chars()
             .take(12)
             .collect();
-        rows.push(row(
-            json!(id),
-            json!(name),
-            vec![
+        let size_cell = Cell {
+            text: size.clone(),
+            key: bytes_of(&size).map_or(Value::Null, Value::from),
+            tone: "",
+            tip: String::new(),
+        };
+        rows.push(row(Row {
+            id,
+            name,
+            cells: vec![
                 plain(&repo),
                 plain(&tag),
-                (json!(short), json!(iid), "", json!("")),
-                (json!(size), bytes_of(&size), "", json!("")),
-                (age, key, "", tip),
+                short(&shown, &iid),
+                size_cell,
+                age(when(&i.created_at), t),
             ],
-            &["remove"],
-            false,
-            vec![],
-            false,
-            None,
-        ));
+            actions: &["remove"],
+            logs: false,
+            shell: vec![],
+            running: false,
+            filters: None,
+        }));
     }
     Ok((cols, rows))
 }
@@ -690,31 +861,34 @@ fn volumes(args: &[String]) -> Listed {
         ("Project", None),
         ("Mountpoint", None),
     ];
+    volumes_of(
+        &run(
+            &with(args, &["volume", "ls", "--format", "json"]),
+            TIMEOUT_S,
+        )?,
+        cols,
+    )
+}
+
+fn volumes_of(out: &str, cols: Columns) -> Listed {
     let mut rows = Vec::new();
-    for v in objects(&run(
-        &with(args, &["volume", "ls", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
-        let name = field(&v, "Name");
-        let project = labels(&v["Labels"])["com.docker.compose.project"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        rows.push(row(
-            json!(name),
-            json!(name),
-            vec![
+    for v in objects::<VolumeLine>(out)? {
+        let name = f(&v.name);
+        rows.push(row(Row {
+            id: name.clone(),
+            name: name.clone(),
+            cells: vec![
                 plain(&name),
-                plain(&field(&v, "Driver")),
-                plain(&project),
-                plain(&field(&v, "Mountpoint")),
+                plain(&f(&v.driver)),
+                plain(&project_of(&v.labels)),
+                plain(&f(&v.mountpoint)),
             ],
-            &["remove"],
-            false,
-            vec![],
-            false,
-            None,
-        ));
+            actions: &["remove"],
+            logs: false,
+            shell: vec![],
+            running: false,
+            filters: None,
+        }));
     }
     Ok((cols, rows))
 }
@@ -727,14 +901,21 @@ fn networks(args: &[String], t: f64) -> Listed {
         ("ID", None),
         ("Age", Some("age")),
     ];
+    networks_of(
+        &run(
+            &with(args, &["network", "ls", "--no-trunc", "--format", "json"]),
+            TIMEOUT_S,
+        )?,
+        cols,
+        t,
+    )
+}
+
+fn networks_of(out: &str, cols: Columns, t: f64) -> Listed {
     let mut rows = Vec::new();
-    for n in objects(&run(
-        &with(args, &["network", "ls", "--no-trunc", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
-        let (name, nid) = (field(&n, "Name"), field(&n, "ID"));
-        let (age, key, tip) = age(when(&n["CreatedAt"]), t);
-        let short: String = nid.chars().take(12).collect();
+    for n in objects::<NetworkLine>(out)? {
+        let (name, nid) = (f(&n.name), f(&n.id));
+        let shown: String = nid.chars().take(12).collect();
         let actions: &[&str] = if PREDEFINED.contains(&name.as_str()) {
             &[]
         } else {
@@ -745,22 +926,22 @@ fn networks(args: &[String], t: f64) -> Listed {
         } else {
             nid.clone()
         };
-        rows.push(row(
-            json!(id),
-            json!(name),
-            vec![
+        rows.push(row(Row {
+            id,
+            name: name.clone(),
+            cells: vec![
                 plain(&name),
-                plain(&field(&n, "Driver")),
-                plain(&field(&n, "Scope")),
-                (json!(short), json!(nid), "", json!("")),
-                (age, key, "", tip),
+                plain(&f(&n.driver)),
+                plain(&f(&n.scope)),
+                short(&shown, &nid),
+                age(when(&n.created_at), t),
             ],
             actions,
-            false,
-            vec![],
-            false,
-            None,
-        ));
+            logs: false,
+            shell: vec![],
+            running: false,
+            filters: None,
+        }));
     }
     Ok((cols, rows))
 }
@@ -771,12 +952,19 @@ fn compose(args: &[String]) -> Listed {
         ("Status", Some("status")),
         ("Config Files", None),
     ];
+    compose_of(
+        &run(
+            &with(args, &["compose", "ls", "--all", "--format", "json"]),
+            TIMEOUT_S,
+        )?,
+        cols,
+    )
+}
+
+fn compose_of(out: &str, cols: Columns) -> Listed {
     let mut rows = Vec::new();
-    for p in objects(&run(
-        &with(args, &["compose", "ls", "--all", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
-        let (name, status) = (field(&p, "Name"), field(&p, "Status"));
+    for p in objects::<ComposeLine>(out)? {
+        let (name, status) = (f(&p.name), f(&p.status));
         let running = status.contains("running");
         let tone = if running && status.contains('(') && !status.contains(',') {
             "ok"
@@ -785,7 +973,7 @@ fn compose(args: &[String]) -> Listed {
         } else {
             ""
         };
-        let files = field(&p, "ConfigFiles")
+        let files = f(&p.config_files)
             .split(',')
             .map(str::trim)
             .filter(|f| !f.is_empty())
@@ -797,37 +985,53 @@ fn compose(args: &[String]) -> Listed {
         } else {
             &["start", "remove"]
         };
-        rows.push(row(
-            json!(name),
-            json!(name),
-            vec![
-                plain(&name),
-                (json!(status), json!(status), tone, json!("")),
-                plain(&files),
-            ],
+        let status_cell = Cell {
+            text: status.clone(),
+            key: json!(status),
+            tone,
+            tip: String::new(),
+        };
+        rows.push(row(Row {
+            id: name.clone(),
+            name: name.clone(),
+            cells: vec![plain(&name), status_cell, plain(&files)],
             actions,
-            true,
-            vec![],
+            logs: true,
+            shell: vec![],
             running,
-            None,
-        ));
+            filters: None,
+        }));
     }
     Ok((cols, rows))
 }
 
-fn list(args: &[String], page: &str) -> Result<Value, Fault> {
+/// A page's table: its columns and rows.
+type Table = (Vec<wire::DockerColumn>, Vec<wire::DockerRow>);
+
+fn list(args: &[String], page: &str) -> Result<Table, Fault> {
     let t = now();
-    let (cols, rows) = match page {
-        "running" | "containers" => containers(args, page == "containers", t)?,
-        "images" => images(args, t)?,
-        "volumes" => volumes(args)?,
-        "networks" => networks(args, t)?,
-        _ => compose(args)?,
+    let listed = match page {
+        "running" | "containers" => containers(args, page == "containers", t),
+        "images" => images(args, t),
+        "volumes" => volumes(args),
+        "networks" => networks(args, t),
+        _ => compose(args),
     };
-    Ok(
-        json!({"columns": cols.iter().map(|(t, k)| json!({"title": t, "kind": k})).collect::<Vec<_>>(), "rows": rows}),
-    )
+    Ok(listed_reply(listed?))
 }
+
+fn listed_reply((cols, rows): (Columns, Vec<wire::DockerRow>)) -> Table {
+    let cols = cols
+        .iter()
+        .map(|(t, k)| wire::DockerColumn {
+            title: (*t).to_owned(),
+            kind: Some(k.map(str::to_owned)),
+        })
+        .collect();
+    (cols, rows)
+}
+
+// ---- inspect: docker's own JSON (another program's data, shown unread), as it is or as YAML
 
 fn scalar(v: &Value) -> String {
     match v {
@@ -895,21 +1099,24 @@ fn yaml(v: &Value, indent: usize) -> String {
     }
 }
 
-fn inspect(args: &[String], page: &str, oid: &str, format: &str) -> Result<Value, String> {
-    let got = if page == "compose" {
-        json!(
-            objects(
-                &run(
-                    &with(
-                        args,
-                        &["compose", "-p", oid, "ps", "--all", "--format", "json"]
-                    ),
-                    TIMEOUT_S
-                )
-                .map_err(|f| f.text)?
-            )
-            .map_err(|f| f.text)?
+/// An object inspected: (its text, the file it's saved as).
+fn inspect(
+    args: &[String],
+    page: &str,
+    oid: &str,
+    format: Option<wire::DockerFormat>,
+) -> Result<(String, &'static str), String> {
+    // (docker's own JSON: another program's data, shown unread)
+    let got: Value = if page == "compose" {
+        let out = run(
+            &with(
+                args,
+                &["compose", "-p", oid, "ps", "--all", "--format", "json"],
+            ),
+            TIMEOUT_S,
         )
+        .map_err(|f| f.text)?;
+        json!(objects::<serde_json::Map<String, Value>>(&out).map_err(|f| f.text)?)
     } else {
         let kind = match page {
             "running" | "containers" => "container",
@@ -924,13 +1131,13 @@ fn inspect(args: &[String], page: &str, oid: &str, format: &str) -> Result<Value
             serde_json::from_str(&out).map_err(|e| e.to_string())?
         }
     };
-    if format == "yaml" {
-        return Ok(json!({"text": yaml(&got, 0), "file": "inspect.yaml"}));
+    if format == Some(wire::DockerFormat::Yaml) {
+        return Ok((yaml(&got, 0), "inspect.yaml"));
     }
-    Ok(json!({
-        "text": serde_json::to_string_pretty(&got).unwrap_or_default() + "\n",
-        "file": "inspect.json",
-    }))
+    Ok((
+        serde_json::to_string_pretty(&got).unwrap_or_default() + "\n",
+        "inspect.json",
+    ))
 }
 
 fn log_argv(args: &[String], page: &str, oid: &str, follow: bool, tail: u64) -> Vec<String> {
@@ -950,14 +1157,13 @@ fn log_argv(args: &[String], page: &str, oid: &str, follow: bool, tail: u64) -> 
     argv
 }
 
-fn log(args: &[String], page: &str, oid: &str, tail: &Value) -> Result<String, String> {
+fn log(args: &[String], page: &str, oid: &str, tail: Option<i64>) -> Result<String, String> {
     if !matches!(page, "running" | "containers" | "compose") {
         return Err("docker's logs are a container's or a Compose project's".into());
     }
     let tail = tail
-        .as_u64()
-        .filter(|t| *t > 0 && !tail.is_boolean())
-        .unwrap_or(LOG_TAIL as u64);
+        .filter(|t| *t > 0)
+        .map_or(LOG_TAIL as u64, |t| t as u64);
     let argv = log_argv(args, page, oid, false, tail);
     let out = procs::run_merged(&argv, Duration::from_secs(TIMEOUT_S)).map_err(|e| {
         format!(
@@ -983,24 +1189,36 @@ fn log(args: &[String], page: &str, oid: &str, tail: &Value) -> Result<String, S
     Ok(text)
 }
 
-/// {text, status} for argv run with nothing on its stdin, stdout and stderr together, stopped after timeout seconds.
-pub(crate) fn run_command(argv: &[String], timeout: &Value) -> Value {
+/// A command run: what it wrote (stdout and stderr together, its last EXEC_BYTES), and how it ended.
+#[derive(Debug, Serialize)]
+pub(crate) struct Ran {
+    pub text: String,
+    pub status: i64,
+}
+
+/// argv run with nothing on its stdin, stdout and stderr together, stopped after timeout seconds (EXEC_S if none).
+pub(crate) fn run_command(argv: &[String], timeout: Option<f64>) -> Ran {
     let timeout = timeout
-        .as_f64()
-        .filter(|t| *t > 0.0 && !timeout.is_boolean())
+        .filter(|t| *t > 0.0)
         .map_or(EXEC_S, |t| t.min(EXEC_MOST_S));
     let tail = |out: &[u8]| {
         String::from_utf8_lossy(&out[out.len().saturating_sub(EXEC_BYTES)..]).into_owned()
     };
     match procs::run_merged(argv, Duration::from_secs_f64(timeout)) {
-        Err(e) => {
-            json!({"text": crate::state::os_text(&e, Some(std::path::Path::new(&argv[0]))), "status": 127})
-        }
+        Err(e) => Ran {
+            text: crate::state::os_text(&e, Some(std::path::Path::new(&argv[0]))),
+            status: 127,
+        },
         Ok(out) if out.status.is_none() => {
             let seconds = timeout.round_ties_even() as i64;
-            json!({"text": tail(&out.output) + &wording::say("docker.exec_timed_out", &[("seconds", json!(seconds))]), "status": -9})
+            let text = tail(&out.output)
+                + &wording::say("docker.exec_timed_out", &[("seconds", json!(seconds))]);
+            Ran { text, status: -9 }
         }
-        Ok(out) => json!({"text": tail(&out.output), "status": out.returncode()}),
+        Ok(out) => Ran {
+            text: tail(&out.output),
+            status: i64::from(out.returncode()),
+        },
     }
 }
 
@@ -1041,92 +1259,126 @@ fn act(args: &[String], page: &str, what: &str, oid: &str) -> Result<String, Str
 }
 
 /// The first name in a request that docker would take for an option (one that starts with -).
-fn unsafe_field(msg: &Value) -> Option<&'static str> {
-    ["context", "page", "id"]
+fn unsafe_field(
+    context: &Option<String>,
+    page: &Option<String>,
+    id: &Option<String>,
+) -> Option<&'static str> {
+    [("context", context), ("page", page), ("id", id)]
         .into_iter()
-        .find(|k| text(&msg[*k]).is_some_and(|v| v.starts_with('-')))
+        .find(|(_, v)| v.as_deref().is_some_and(|v| v.starts_with('-')))
+        .map(|(k, _)| k)
 }
 
-/// The reply's fields for a docker request.
-pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
-    let what = msg["what"].clone();
-    let fail = |e: String| Ok(json!({"what": what, "error": e}));
-    if let Some(bad) = unsafe_field(msg) {
+/// A request's what, as it says it.
+fn what_name(what: Option<wire::DockerWhat>) -> Option<String> {
+    let what = serde_json::to_string(&what?).ok()?;
+    Some(what.trim_matches('"').to_owned())
+}
+
+/// docker's answer to a request (but its req).
+pub(crate) fn answer(_host: &Host, msg: &wire::Docker) -> wire::DockerReply {
+    use wire::DockerWhat as What;
+    let what = what_name(msg.what);
+    let reply = || wire::DockerReply {
+        what: what.clone(),
+        ..Default::default()
+    };
+    let fail = |e: String| wire::DockerReply {
+        error: Some(e),
+        ..reply()
+    };
+    if let Some(bad) = unsafe_field(&msg.context, &msg.page, &msg.id) {
         return fail(format!("{bad} can't start with -"));
     }
     if let Some(missing) = deps::missing("docker") {
-        return Ok(json!({"what": what, "missing": missing}));
+        return wire::DockerReply {
+            missing: Some(missing),
+            ..reply()
+        };
     }
-    if what == "contexts" {
-        let mut out = json!({"what": what});
-        for (k, v) in contexts_reply().as_object().unwrap() {
-            out[k] = v.clone();
-        }
-        return Ok(out);
+    if msg.what == Some(What::Contexts) {
+        let (contexts, sections) = contexts_reply();
+        return wire::DockerReply {
+            contexts: Some(contexts),
+            sections: Some(sections),
+            ..reply()
+        };
     }
-    let Some(context) = text(&msg["context"]).filter(|c| !c.is_empty()) else {
+    let Some(context) = msg.context.as_deref().filter(|c| !c.is_empty()) else {
         return fail("docker needs a context".into());
     };
-    let page = text(&msg["page"]).unwrap_or_default();
     let all = pages();
-    if !msg["page"].is_string() || !all.contains(&page) {
+    let Some(page) = msg.page.as_deref().filter(|p| all.contains(p)) else {
         let mut sorted = all.clone();
         sorted.sort();
         return fail(format!("docker takes a page: {}", sorted.join(", ")));
-    }
+    };
     let args = match args_of(context) {
         Ok(args) => args,
         Err(e) => return fail(e),
     };
-    let merged = |extra: Value| {
-        let mut out = json!({"what": what});
-        for (k, v) in extra.as_object().into_iter().flatten() {
-            out[k] = v.clone();
-        }
-        out
-    };
-    if what == "list" {
-        return Ok(match list(&args, page) {
-            Ok(listed) => merged(listed),
-            Err(f) => json!({"what": what, "fault": diagnose(&f.said, context)}),
-        });
+    if msg.what == Some(What::List) {
+        return match list(&args, page) {
+            Ok((columns, rows)) => wire::DockerReply {
+                columns: Some(columns),
+                rows: Some(rows),
+                ..reply()
+            },
+            Err(f) => wire::DockerReply {
+                fault: Some(diagnose(&f.said, context)),
+                ..reply()
+            },
+        };
     }
-    let Some(oid) = text(&msg["id"]).filter(|i| !i.is_empty()) else {
+    let Some(oid) = msg.id.as_deref().filter(|i| !i.is_empty()) else {
         return fail(format!(
             "docker's {} needs an id",
-            crate::text::str_of(&what)
+            what.as_deref().unwrap_or("null")
         ));
     };
-    let result = match what.as_str().unwrap_or_default() {
-        "inspect" => {
-            let format = if truthy(&msg["format"]) {
-                crate::text::str_of(&msg["format"])
-            } else {
-                "json".into()
-            };
-            inspect(&args, page, oid, &format).map(merged)
+    let result = match msg.what {
+        Some(What::Inspect) => {
+            inspect(&args, page, oid, msg.format).map(|(text, file)| wire::DockerReply {
+                text: Some(text),
+                file: Some(file.to_owned()),
+                ..reply()
+            })
         }
-        "logs" => log(&args, page, oid, &msg["tail"]).map(|t| json!({"what": what, "text": t})),
-        "exec" => {
+        Some(What::Logs) => {
+            log(&args, page, oid, msg.tail.as_ref().and_then(|t| t.as_i64())).map(|text| {
+                wire::DockerReply {
+                    text: Some(text),
+                    ..reply()
+                }
+            })
+        }
+        Some(What::Exec) => {
             if !matches!(page, "running" | "containers") {
                 Err("docker's exec is a container's".to_owned())
             } else {
-                match msg["command"]
-                    .as_array()
-                    .filter(|c| !c.is_empty() && c.iter().all(Value::is_string))
-                {
+                match msg.command.as_ref().filter(|c| !c.is_empty()) {
                     None => Err("docker's exec needs a command: its argv".to_owned()),
                     Some(command) => {
                         let mut argv = argv_of(&args);
                         argv.extend(["exec".to_owned(), oid.to_owned()]);
-                        argv.extend(command.iter().filter_map(|c| c.as_str().map(str::to_owned)));
-                        Ok(merged(run_command(&argv, &msg["timeout"])))
+                        argv.extend(command.iter().cloned());
+                        let ran = run_command(&argv, msg.timeout.as_ref().and_then(|t| t.as_f64()));
+                        Ok(wire::DockerReply {
+                            text: Some(ran.text),
+                            status: Some(ran.status.into()),
+                            ..reply()
+                        })
                     }
                 }
             }
         }
-        w if ACTIONS.contains(&w) => {
-            act(&args, page, w, oid).map(|said| json!({"what": what, "said": said}))
+        Some(w @ (What::Start | What::Stop | What::Restart | What::Remove)) => {
+            let w = what_name(Some(w)).unwrap_or_default();
+            act(&args, page, &w, oid).map(|said| wire::DockerReply {
+                said: Some(said),
+                ..reply()
+            })
         }
         _ => {
             return fail(
@@ -1135,13 +1387,13 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
             );
         }
     };
-    Ok(result.unwrap_or_else(|e| json!({"what": what, "error": e})))
+    result.unwrap_or_else(fail)
 }
 
 /// docker_follow: a container's or a Compose project's log followed on this connection till docker ends or the
 /// connection goes (then docker's told to stop, and killed 3 s on if it lingers). Blocking.
-pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
-    let req = req_of(msg);
+pub(crate) fn follow(_host: &Host, msg: &wire::DockerFollow, tx: &Sender) {
+    let req = Some(msg.req.clone().flatten());
     let send_end = |code: i64, said: Option<String>| {
         let _ = tx.send(encode(wire::DockerEnd {
             req: req.clone(),
@@ -1150,22 +1402,29 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
             ..Default::default()
         }));
     };
-    if let Some(bad) = unsafe_field(msg) {
+    if let Some(bad) = unsafe_field(&msg.context, &msg.page, &msg.id) {
         send_end(1, Some(format!("{bad} can't start with -")));
         return;
     }
-    if msg["what"] != "logs" {
-        let _ = tx.send(error(msg, "docker_follow takes logs"));
+    if msg.what.is_none() {
+        let error = wire::Error {
+            req: req.clone(),
+            error: "docker_follow takes logs".into(),
+            ..Default::default()
+        };
+        let _ = tx.send(encode(error));
         return;
     }
     if let Some(missing) = deps::missing("docker") {
         send_end(1, Some(deps::say(&missing, "window.docker")));
         return;
     }
-    let page = text(&msg["page"]).unwrap_or_default();
+    let page = msg.page.as_deref().unwrap_or_default();
     let started = (|| -> Result<(std::process::Child, std::io::PipeReader), String> {
-        let args = args_of(text(&msg["context"]).unwrap_or_default())?;
-        let Some(oid) = text(&msg["id"])
+        let args = args_of(msg.context.as_deref().unwrap_or_default())?;
+        let Some(oid) = msg
+            .id
+            .as_deref()
             .filter(|i| !i.is_empty() && matches!(page, "running" | "containers" | "compose"))
         else {
             return Err(
@@ -1245,4 +1504,106 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         .and_then(crate::platform::exit_code)
         .unwrap_or(-1);
     send_end(i64::from(code), None);
+}
+
+#[cfg(test)]
+mod pinned {
+    use super::*;
+
+    /// What docker's own output (recorded) comes out as, kept in hostdocker_golden.json (written by the code before
+    /// its typing, BaudeInternal#618) to be the same.
+    fn golden() -> Value {
+        const T: f64 = 1_900_000_000.0;
+        let cols = || vec![("Name", Some("name")), ("Other", None)];
+        let listed = |l: Listed| match l {
+            Ok(l) => {
+                let (columns, rows) = listed_reply(l);
+                json!({"columns": columns, "rows": rows})
+            }
+            Err(f) => json!({"fault": f.text, "said": f.said}),
+        };
+        let containers = [
+            r#"{"ID":"aaaaaaaaaaaa1111","Names":"web,web-alias","Image":"nginx:1","State":"running","Status":"Up 2 hours (healthy)","Ports":"0.0.0.0:80->80/tcp, :::80->80/tcp","Labels":"com.docker.compose.project=site,a=b","CreatedAt":"2026-11-26 13:00:00 +0000 UTC"}"#,
+            r#"{"ID":"bbbb","Names":"","Image":"x","State":"exited","Status":"Exited (1) 3 minutes ago","Labels":"","CreatedAt":"2026-11-26T13:00:00.5+01:00"}"#,
+            r#"{"ID":"cccc","Names":"ok","State":"exited","Status":"Exited (0) 1 day ago","CreatedAt":"nonsense"}"#,
+            r#"{"ID":"dddd","Names":"new","State":"created","Status":"Created"}"#,
+            r#"{"ID":"eeee","Names":"loop","State":"restarting","Status":"Restarting (1) 5 seconds ago"}"#,
+            r#"{"ID":"ffff","Names":"sick","State":"running","Status":"Up 1 minute (unhealthy)","Labels":{"com.docker.compose.project":"p2"}}"#,
+            r#"{"ID":"gggg","Names":"warm","State":"running","Status":"Up 1 minute (health: starting)"}"#,
+            "not json",
+            r#"[1]"#,
+        ]
+        .join("\n");
+        let images = r#"[{"Repository":"nginx","Tag":"1","ID":"sha256:0123456789abcdef0123","Size":"187MB","CreatedAt":"2026-11-20 10:00:00 +0000 UTC"},
+            {"Repository":"<none>","Tag":"<none>","ID":"sha256:fedcba9876543210","Size":"1.2GB"},
+            {"Repository":"","Tag":"","ID":"abc","Size":"0B"},
+            {"Repository":"r","Tag":"t","ID":"id","Size":"weird"}, 5]"#;
+        let volumes = "{\"Name\":\"v1\",\"Driver\":\"local\",\"Labels\":\"com.docker.compose.project=site\",\"Mountpoint\":\"/var/lib/docker/volumes/v1\"}\n{\"Name\":\"v2\"}";
+        let networks = "{\"Name\":\"bridge\",\"ID\":\"0123456789abcdef0123\",\"Driver\":\"bridge\",\"Scope\":\"local\",\"CreatedAt\":\"2026-11-26 13:00:00.123 +0000 UTC\"}\n{\"Name\":\"mine\",\"ID\":\"\",\"Driver\":\"overlay\"}";
+        let compose = r#"[{"Name":"site","Status":"running(2)","ConfigFiles":"/a/compose.yml, /b/c.yml"},{"Name":"half","Status":"running(1), exited(1)"},{"Name":"off","Status":"exited(2)"}]"#;
+        let args = vec!["--context".to_owned(), "colima".to_owned()];
+        let lists = json!([
+            listed(containers_of(&containers, &args, cols(), T)),
+            listed(images_of(images, cols(), T)),
+            listed(volumes_of(volumes, cols())),
+            listed(networks_of(networks, cols(), T)),
+            listed(compose_of(compose, cols())),
+            listed(compose_of("[not json", cols())),
+        ]);
+        let faults: Vec<Value> = [
+            ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", "default"),
+            ("error during connect: connection refused", "colima"),
+            ("dial unix /x/docker.sock: connect: no such file or directory", "colima-work"),
+            ("dial unix: connect: connection refused", "podman"),
+            ("Got permission denied while trying to connect", "default"),
+            ("something\nelse happened", "default"),
+            ("", "default"),
+        ]
+        .iter()
+        .map(|(said, context)| json!(diagnose(said, context)))
+        .collect();
+        let inspected = json!([{"Id": "x", "Config": {"Env": ["A=1", "B: 2"], "Labels": {}, "Cmd": null, "Tty": false,
+            "Port": 8080, "Empty": [], "Word": "yes", "Num": "1.5e3", "Nested": [{"a": [1, {"b": "c d"}]}, []]}}]);
+        let commands: Vec<Value> = [
+            (vec!["/bin/echo", "hi"], Some(5.0)),
+            (
+                vec!["/bin/sh", "-c", "echo out; echo err >&2; exit 3"],
+                None,
+            ),
+            (vec!["/nonexistent/x"], None),
+        ]
+        .into_iter()
+        .map(|(argv, t)| {
+            json!(run_command(
+                &argv.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(),
+                t
+            ))
+        })
+        .collect();
+        let s = |v: &str| Some(v.to_owned());
+        let unsafe_fields: Vec<Value> = [
+            (s("-x"), None, None),
+            (None, s("running"), s("--rm")),
+            (None, None, s("ok")),
+        ]
+        .iter()
+        .map(|(c, p, i)| json!(unsafe_field(c, p, i)))
+        .collect();
+        json!({"lists": lists, "faults": faults, "yaml": yaml(&inspected, 0), "commands": commands,
+            "unsafe": unsafe_fields, "objects": objects::<serde_json::Map<String, Value>>("[{\"a\":1}, 2, {\"b\":2}]").unwrap_or_default()})
+    }
+
+    #[test]
+    fn what_docker_says_comes_out_as_it_did() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hostdocker_golden.json");
+        let got = golden();
+        if std::env::var_os("GOLDEN_WRITE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for k in ["lists", "faults", "yaml", "commands", "unsafe", "objects"] {
+            assert_eq!(got[k], want[k], "{k}");
+        }
+    }
 }

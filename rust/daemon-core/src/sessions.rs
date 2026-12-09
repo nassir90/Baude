@@ -55,7 +55,7 @@ fn failure(msg: &Value, issue: Failure) -> Value {
         Failure::Value(detail) => error(msg, detail),
         Failure::Io(issue) => error(msg, os_text(&issue, None)),
         Failure::Reply(value) => value,
-        Failure::Gone(gone) => crate::worktree::refused(msg, &gone),
+        Failure::Gone(gone) => encode(crate::worktree::refused(crate::server::req_of(msg), &gone)),
     }
 }
 

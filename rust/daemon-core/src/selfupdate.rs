@@ -14,12 +14,7 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde_json::Value;
-
-use crate::{
-    server::{Host, Sender, Server, req_of},
-    state::encode,
-};
+use crate::server::{Host, Sender, Server};
 
 const CHECK_S: u64 = 30;
 const READY_S: u64 = 2;
@@ -308,21 +303,19 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
 
 /// update: the checkout brought up to date, and restarted onto once nothing blocks it; the apps on this machine told
 /// to, once they're idle. On a thread: it fetches (and builds).
-pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
+pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::server::Req) {
     let (started, root) = (started(server), root(server));
-    let (weak, msg) = (std::sync::Arc::downgrade(host), msg.clone());
+    let weak = std::sync::Arc::downgrade(host);
     tokio::task::spawn_blocking(move || {
         let (commit, why) = check(started.as_deref(), &root, false);
         let Some(commit) = commit else {
             let key = why.map_or("mesh_versions.update_none".to_owned(), |w| {
                 format!("mesh_versions.update_{w}")
             });
-            let _ = tx.send(encode(wire::Error {
-                req: req_of(&msg),
-                error: crate::wording::say(&key, &[]),
-                plain: Some(true),
-                ..Default::default()
-            }));
+            crate::server::send_on(
+                &tx,
+                wire::Error { req, error: crate::wording::say(&key, &[]), plain: Some(true), ..Default::default() },
+            );
             return;
         };
         log(&format!(
@@ -339,20 +332,9 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, msg: &Value) {
             .map(|(id, _)| *id)
             .collect();
         for c in heads {
-            server.send(
-                c,
-                encode(wire::AppsUpdate {
-                    to: commit.clone(),
-                    ..Default::default()
-                }),
-            );
+            server.send_out(c, wire::AppsUpdate { to: commit.clone(), ..Default::default() });
         }
-        let _ = tx.send(encode(wire::Updating {
-            req: req_of(&msg),
-            to: commit,
-            restart: Some(state),
-            ..Default::default()
-        }));
+        crate::server::send_on(&tx, wire::Updating { req, to: commit, restart: Some(state), ..Default::default() });
     });
 }
 

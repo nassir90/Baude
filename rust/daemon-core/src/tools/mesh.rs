@@ -102,13 +102,7 @@ pub(crate) fn cut(parts: &[&str]) -> String {
     )
 }
 
-/// A wire enum's name, as the wire has it.
-pub(crate) fn tag<T: Serialize>(t: &T) -> String {
-    match serde_json::to_value(t) {
-        Ok(Value::String(s)) => s,
-        _ => String::new(),
-    }
-}
+pub(crate) use crate::state::tag;
 
 /// An agent-protocol message (one of the wire's objects of any JSON) read as the fields a tool reads of it.
 fn read_as<T: DeserializeOwned + Default>(m: &BTreeMap<String, Value>) -> T {

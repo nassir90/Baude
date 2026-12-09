@@ -4,10 +4,10 @@
 //! and no ask of its tasks waiting on it, one at a time, oldest first, as a message from its sender. One it can't
 //! take: tried again after AGAIN_S.
 
+use baude_wire::types as wire;
 use serde_json::{Value, json};
 
 use crate::{
-    mesh::clean_sender,
     server::Server,
     sessions,
     meta::Report,
@@ -16,8 +16,24 @@ use crate::{
 
 const AGAIN_S: f64 = 5.0;
 
+/// A sender as it's kept: each of its texts tidied (120 characters at most), a blank one left out.
+fn tidied(s: wire::StoredSender) -> wire::StoredSender {
+    let tidy = |t: Option<String>| t.filter(|t| !t.trim().is_empty()).map(|t| crate::state::tidy(&t, 120));
+    wire::StoredSender {
+        name: tidy(s.name),
+        host: tidy(s.host),
+        host_name: tidy(s.host_name),
+        session: tidy(s.session),
+        bot: tidy(s.bot),
+        task: tidy(s.task),
+        task_name: tidy(s.task_name),
+        run: tidy(s.run),
+        ..s
+    }
+}
+
 /// text kept for the chat sid, from sender, and sent if it's idle. key: one kept with the same key replaced.
-pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: Value, key: Option<String>) {
+pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::StoredSender, key: Option<String>) {
     let dir = server.dir.clone();
     let Some(s) = server.sessions.get_mut(sid) else {
         return;
@@ -29,7 +45,7 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: Value, key
     reports.push(Report {
         id: new_id(),
         text: text.to_owned(),
-        sender: serde_json::from_value(clean_sender(&sender)).ok(),
+        sender: Some(tidied(sender)),
         key,
         retry: None,
     });

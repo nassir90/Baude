@@ -17,6 +17,8 @@ fn main() {
     // (each request's req and session fields, as Request's accessors read them)
     let mut req_reads = Vec::new();
     let mut session_reads = Vec::new();
+    // (every reply's and event's type, for the one Outgoing enum a host's answers are made as)
+    let mut outgoing: Vec<(String, proc_macro2::Ident)> = Vec::new();
     // (every type's Default, if all it holds has one: a reply is built with ..Default::default())
     let mut defaults: Vec<Defaultable> = Vec::new();
     let type_documents: Vec<_> = types
@@ -39,6 +41,9 @@ fn main() {
         let op = schema["properties"]["op"]["const"].as_str();
         match (parts.as_slice(), op) {
             ([_, kind], Some(op)) => {
+                if matches!(*kind, "reply" | "event") {
+                    outgoing.push((op.to_owned(), name.clone()));
+                }
                 if *kind == "request" {
                     requests.push((op.to_owned(), name.clone()));
                     let props = &schema["properties"];
@@ -168,8 +173,45 @@ fn main() {
         }
     };
 
+    let out_variants = outgoing.iter().map(|(_, name)| quote!(#name(types::#name)));
+    let out_froms = outgoing.iter().map(|(_, name)| {
+        quote!(impl From<types::#name> for Outgoing {
+            fn from(m: types::#name) -> Self {
+                Outgoing::#name(m)
+            }
+        })
+    });
+    let out_ops = outgoing.iter().map(|(op, name)| quote!(Outgoing::#name(_) => #op));
+    let outgoing_enum = quote! {
+        /// Every reply and event a host sends, each its own generated type: what a host's handlers answer with.
+        #[derive(Clone, Debug, PartialEq, serde::Serialize)]
+        #[serde(untagged)]
+        #[allow(clippy::large_enum_variant)]
+        pub enum Outgoing {
+            #(#out_variants,)*
+        }
+
+        #(#out_froms)*
+
+        impl Outgoing {
+            /// Its op.
+            pub fn op(&self) -> &'static str {
+                match self {
+                    #(#out_ops,)*
+                }
+            }
+
+            /// As it's written on the wire.
+            pub fn to_json(&self) -> serde_json::Value {
+                serde_json::to_value(self).expect("a wire type encodes")
+            }
+        }
+    };
+
     let shared_data = quote! {
         #request_enum
+
+        #outgoing_enum
 
         pub mod constants {
             //! Protocol constants from the shared schema.

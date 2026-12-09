@@ -732,6 +732,14 @@ pub(crate) fn encode(message: impl baude_wire::Message) -> Value {
     serde_json::to_value(message).expect("a wire type encodes")
 }
 
+/// A wire enum's name, as the wire has it (its serde name).
+pub(crate) fn tag<T: serde::Serialize>(t: &T) -> String {
+    match serde_json::to_value(t) {
+        Ok(Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
 /// A number as the wire has it (a NaN or infinity, which JSON hasn't, as 0).
 pub(crate) fn number(x: f64) -> serde_json::Number {
     serde_json::Number::from_f64(x).unwrap_or_else(|| 0.into())

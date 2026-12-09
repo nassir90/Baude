@@ -46,14 +46,8 @@ fn names(list: &str) -> Vec<String> {
 
 /// The browser profile its browser tools drive (Session.browser_as).
 pub(crate) fn browser_as(server: &Server, session: &Session) -> BotRef {
-    if let Some(named) = session.meta.browser_profile.as_deref().filter(|n| !n.trim().is_empty())
-    {
-        let named: String = crate::text::words(named)
-            .join(" ")
-            .chars()
-            .take(60)
-            .collect();
-        return BotRef { id: format!("profile:{named}"), name: Some(Some(named)) };
+    if let Some(own) = session.meta.profile_browser() {
+        return own;
     }
     match crate::bot::bot_of(server, session) {
         Some(bot) => BotRef { id: bot.id, name: bot.name },

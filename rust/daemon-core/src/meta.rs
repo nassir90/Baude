@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use baude_wire::types::{BotOf, ChatDraft, ChatQueue, ContextUsage, HeldMessage, TaskRunRef, TurnEnd};
+use baude_wire::types::{BotOf, BotRef, ChatDraft, ChatQueue, ContextUsage, HeldMessage, TaskRunRef, TurnEnd};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -168,6 +168,8 @@ pub(crate) struct SessionMeta {
     /// Who may see and use it, past the host's own rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<crate::access::KeptChatRules>,
+    /// The browser profile, by name, its browser tools drive (start's browser_profile), not its Bot's or the
+    /// chats' shared one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_profile: Option<String>,
     /// Claude Desktop's.
@@ -223,6 +225,12 @@ impl SessionMeta {
     }
 
     /// Its Bot's name, if it's a Bot.
+    /// The browser its own profile is, if it was started with one: what its browser tools drive and what it lists.
+    pub fn profile_browser(&self) -> Option<BotRef> {
+        let named = profile_name(self.browser_profile.as_deref()?)?;
+        Some(BotRef { id: format!("profile:{named}"), name: Some(Some(named)) })
+    }
+
     pub fn bot_name(&self) -> Option<&str> {
         self.bot.as_ref().map(|b| b.name.as_str())
     }
@@ -381,5 +389,26 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert_eq!(said(&serde_json::to_value(&meta).unwrap()), said(&was), "{}", path.display());
         }
+    }
+}
+
+/// A browser profile's name as it's kept: its words, one space apart, 60 characters at most (None for none).
+pub(crate) fn profile_name(asked: &str) -> Option<String> {
+    let named: String = crate::text::words(asked).join(" ").chars().take(60).collect();
+    (!named.is_empty()).then_some(named)
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn a_chats_own_profile_is_its_browser() {
+        assert_eq!(profile_name("  Work   stuff "), Some("Work stuff".into()));
+        assert_eq!(profile_name("   "), None);
+        let meta = SessionMeta { browser_profile: Some("Research".into()), ..Default::default() };
+        let own = meta.profile_browser().unwrap();
+        assert_eq!((own.id.as_str(), own.name), ("profile:Research", Some(Some("Research".into()))));
+        assert!(SessionMeta::default().profile_browser().is_none());
     }
 }

@@ -5430,8 +5430,9 @@ class Ops(Area):
     def start(self, *, prompt=None, cwd=None, model=None, fast=None, effort=None, account=None, mode=None,
               group=None, title=None, attach=None, answers=None, spawned_by=None, bot_of=None, task_run=None,
               system=None, add_dirs=None, allowed_tools=None, disallowed_tools=None, fork_from=None,
-              ask_timeout=None, ask_default=None, draft=None, ephemeral=None, adopt=None, env=None, start_key=None,
-              app_tools=None, grace=None, as_meta=None, as_=None, bot=None, host=None):
+              ask_timeout=None, ask_default=None, draft=None, ephemeral=None, adopt=None, env=None,
+              browser_profile=None, start_key=None, app_tools=None, grace=None, as_meta=None, as_=None, bot=None,
+              host=None):
         """start (Start): A new session. Its prompt is sent once it's begun.
 
             prompt (string): The first message.
@@ -5471,6 +5472,8 @@ class Ops(Area):
                 listed, gone with its last head.
             adopt (string): A conversation claude has here already, by its id, made the host's.
             env (object): A head on this machine's environment for the session's agent (kept in memory only).
+            browser_profile (string): The browser profile, by name, that the new chat's browser tools drive
+                (Emission's): its own, rather than its Bot's or the chats' shared one.
             start_key (string): An id the client picks, kept and listed, so it can tell whether a start whose
                 answer it lost was taken.
             app_tools (array of string): Names of MCP servers this head runs itself, for an agent here: each
@@ -5489,7 +5492,7 @@ class Ops(Area):
                                     "allowed_tools": allowed_tools, "disallowed_tools": disallowed_tools,
                                     "fork_from": fork_from, "ask_timeout": ask_timeout, "ask_default": ask_default,
                                     "draft": draft, "ephemeral": ephemeral, "adopt": adopt, "env": env,
-                                    "start_key": start_key, "app_tools": app_tools, "grace": grace,
+                                    "browser_profile": browser_profile, "start_key": start_key, "app_tools": app_tools, "grace": grace,
                                     "as_meta": as_meta, "as": as_, "bot": bot}, host, Obj)
 
     def stop(self, *, session=None, restart=None, host=None):

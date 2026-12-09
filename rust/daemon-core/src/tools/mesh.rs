@@ -1259,11 +1259,6 @@ impl Mesh {
     }
 
     fn start_session(&self, a: &StartArgs) -> R<Answered> {
-        if a.browser_profile.is_some() {
-            return Err(Error::value(
-                "invalid data type: start has no browser_profile on this host's wire",
-            ));
-        }
         let prompt = a.prompt.clone();
         let title = a.title.clone().unwrap_or_else(|| {
             crate::text::words(&prompt)
@@ -1285,6 +1280,7 @@ impl Mesh {
             cwd: a.cwd.clone(),
             bot_of: bot_lineage(),
             account: a.account.clone(),
+            browser_profile: a.browser_profile.clone(),
             ..Default::default()
         };
         let wait = a.wait;

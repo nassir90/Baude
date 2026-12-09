@@ -139,6 +139,10 @@
       },
       "description": "A head on this machine's environment for the session's agent (kept in memory only)."
     },
+    "browser_profile": {
+      "type": "string",
+      "description": "The browser profile, by name, that the new chat's browser tools drive (Emission's): its own, rather than its Bot's or the chats' shared one."
+    },
     "start_key": {
       "type": "string",
       "description": "An id the client picks, kept and listed, so it can tell whether a start whose answer it lost was taken."

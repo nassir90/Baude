@@ -617,23 +617,6 @@ impl Session {
             browser,
         }
     }
-
-    /// The chat as the wire lists it.
-    pub fn listing(&self, dir: &Path) -> wire::Session {
-        let meta = &self.meta;
-        let bot_name = meta.bot_name();
-        let browser = if let Some(profile) = meta.browser_profile.as_deref().filter(|p| !p.is_empty()) {
-            wire::BotRef { id: format!("profile:{profile}"), name: Some(Some(profile.to_owned())) }
-        } else if let Some(name) = bot_name {
-            wire::BotRef { id: meta.id.clone(), name: Some(Some(name.to_owned())) }
-        } else if let Some(of) = &meta.bot_of {
-            wire::BotRef { id: of.id.clone(), name: of.name.clone() }
-        } else {
-            wire::BotRef { id: "chats".into(), name: Some(Some("Chats".into())) }
-        };
-        self.listing_snapshot(meta.bot_of.clone(), browser)
-            .into_session(dir)
-    }
 }
 
 /// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.

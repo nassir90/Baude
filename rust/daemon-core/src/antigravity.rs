@@ -11,7 +11,8 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 
 use crate::{
     agent::{Io, Wire},
@@ -56,18 +57,570 @@ static QUOTA_SAID: LazyLock<Regex> = LazyLock::new(|| {
 static VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
 
-fn truthy(v: &Value) -> bool {
-    crate::state::truthy(v)
-}
-
-fn said(v: &Value) -> String {
-    crate::text::str_of(v)
-}
-
 fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// A text agy (or a head) sent, whatever JSON it came as: a string as it is, anything else as its JSON (str()'s).
+fn any_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    // (any JSON: only its text is kept)
+    Ok(Option::<Value>::deserialize(d)?
+        .filter(|v| !v.is_null())
+        .map(|v| crate::text::str_of(&v)))
+}
+
+/// A text that's there and not empty.
+fn told(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|t| !t.is_empty())
+}
+
+// ---- ACP: what's sent to agy
+
+/// A JSON-RPC id: a number or a string, sent back as it came (agy's requests' own, or a head's request_id).
+pub(crate) type Id = Value;
+
+#[derive(Serialize)]
+struct Request<P> {
+    jsonrpc: &'static str,
+    id: u64,
+    method: &'static str,
+    params: P,
+}
+
+#[derive(Serialize)]
+struct Notification<P> {
+    jsonrpc: &'static str,
+    method: &'static str,
+    params: P,
+}
+
+#[derive(Serialize)]
+struct Response<R> {
+    jsonrpc: &'static str,
+    id: Id,
+    #[serde(flatten)]
+    answer: R,
+}
+
+#[derive(Serialize)]
+struct Answered<R> {
+    result: R,
+}
+
+#[derive(Serialize)]
+struct Refused {
+    error: RpcErrorOut,
+}
+
+#[derive(Serialize)]
+struct RpcErrorOut {
+    code: i64,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    protocol_version: u32,
+    client_capabilities: ClientCapabilities,
+    client_info: ClientInfo,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientCapabilities {
+    fs: FsCapabilities,
+    terminal: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FsCapabilities {
+    read_text_file: bool,
+    write_text_file: bool,
+}
+
+#[derive(Serialize)]
+struct ClientInfo {
+    name: &'static str,
+    title: &'static str,
+    version: &'static str,
+}
+
+/// session/new's (and, with its id, session/resume's or session/load's) params.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenParams {
+    cwd: String,
+    mcp_servers: Vec<McpServer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_prompt: Option<SystemPrompt>,
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    meta: Option<MetaOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct SystemPrompt {
+    mode: &'static str,
+    content: Vec<PromptBlock>,
+}
+
+#[derive(Clone, Serialize)]
+struct MetaOut {
+    antigravity: AgyMetaOut,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyMetaOut {
+    system_prompt: AppendOut,
+}
+
+#[derive(Clone, Serialize)]
+struct AppendOut {
+    append: String,
+}
+
+/// One of a chat's MCP servers, as ACP's McpServerStdio has it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct McpServer {
+    name: String,
+    command: String,
+    args: Vec<String>,
+    env: Vec<EnvVar>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct EnvVar {
+    name: String,
+    value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetModeParams<'a> {
+    session_id: Option<&'a str>,
+    mode_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetConfigParams<'a> {
+    session_id: Option<&'a str>,
+    config_id: &'static str,
+    value: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetModelParams<'a> {
+    session_id: Option<&'a str>,
+    model_id: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptParams<'a> {
+    session_id: Option<&'a str>,
+    prompt: Vec<PromptBlock>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelParams<'a> {
+    session_id: Option<&'a str>,
+}
+
+/// One of a prompt's blocks, as ACP's ContentBlock has it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum PromptBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        data: Option<String>,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+/// session/request_permission's answer.
+#[derive(Serialize)]
+struct PermissionResult<'a> {
+    outcome: Outcome<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+enum Outcome<'a> {
+    Selected {
+        #[serde(rename = "optionId")]
+        option_id: &'a str,
+    },
+    Cancelled,
+}
+
+// ---- ACP: what agy sends
+
+/// A line of agy's: a request or notification of its own (method), or the answer to one of ours (id).
+#[derive(Deserialize)]
+struct Incoming {
+    #[serde(default)]
+    id: Option<Id>,
+    #[serde(default)]
+    method: Option<String>,
+    // (a request's params, or an answer's result: decoded as the method, or the request it answers, says)
+    #[serde(default)]
+    params: Option<Value>,
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<RpcError>,
+}
+
+#[derive(Deserialize)]
+struct RpcError {
+    #[serde(default, deserialize_with = "any_text")]
+    message: Option<String>,
+}
+
+/// What's decoded where it's wanted, its Default if it isn't what it should be (as a missing field is).
+fn decoded<T: serde::de::DeserializeOwned + Default>(value: Option<Value>) -> T {
+    value
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeResult {
+    #[serde(default)]
+    protocol_version: Option<i64>,
+    #[serde(default)]
+    agent_info: AgentInfo,
+    #[serde(default)]
+    agent_capabilities: AgentCapabilities,
+}
+
+#[derive(Default, Deserialize)]
+struct AgentInfo {
+    #[serde(default, deserialize_with = "any_text")]
+    version: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentCapabilities {
+    #[serde(default)]
+    session_capabilities: SessionCapabilities,
+    #[serde(default)]
+    load_session: bool,
+    #[serde(rename = "_meta", default)]
+    meta: AgyMetaIn,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionCapabilities {
+    // (whether it's there is all that's read of these)
+    #[serde(default)]
+    system_prompt: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    resume: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Default, Deserialize)]
+struct AgyMetaIn {
+    #[serde(default)]
+    antigravity: AgyCapabilities,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyCapabilities {
+    #[serde(default)]
+    system_prompt: AppendIn,
+}
+
+#[derive(Default, Deserialize)]
+struct AppendIn {
+    #[serde(default)]
+    append: bool,
+}
+
+/// session/new's (or resume's, or load's) answer.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Opened {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    config_options: Vec<ConfigOption>,
+    #[serde(default)]
+    modes: Modes,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Modes {
+    #[serde(default)]
+    available_modes: Vec<ModeIn>,
+    #[serde(default)]
+    current_mode_id: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct ModeIn {
+    #[serde(default)]
+    id: String,
+}
+
+/// One of a session's config options (its model's, a select of them).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct ConfigOption {
+    #[serde(default)]
+    id: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    options: Vec<OptionEntry>,
+}
+
+/// A select's option, or a group of them.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct OptionEntry {
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    options: Option<Vec<OptionEntry>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigSet {
+    #[serde(default)]
+    config_options: Vec<ConfigOption>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptOver {
+    #[serde(default)]
+    stop_reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateParams {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    update: Update,
+}
+
+/// A session/update's update, or a permission request's tool call (its tool fields).
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Update {
+    #[serde(default)]
+    session_update: String,
+    #[serde(default)]
+    content: Option<UpdateContent>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    title: Option<String>,
+    // (a tool's input and output, as agy has them: any JSON)
+    #[serde(default)]
+    raw_input: Option<Value>,
+    #[serde(default)]
+    raw_output: Option<Value>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    config_options: Vec<ConfigOption>,
+    #[serde(default)]
+    used: Option<i64>,
+    #[serde(default)]
+    size: Option<i64>,
+    #[serde(default)]
+    cost: Option<Cost>,
+}
+
+/// A chunk's content block, or a tool call's content.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum UpdateContent {
+    Block(TextIn),
+    Parts(Vec<ToolContent>),
+    // (anything else: none)
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct TextIn {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default, deserialize_with = "any_text")]
+    text: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct ToolContent {
+    #[serde(default)]
+    content: Option<TextIn>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+struct Cost {
+    #[serde(default)]
+    amount: Option<f64>,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionParams {
+    #[serde(default)]
+    tool_call: Update,
+    #[serde(default)]
+    options: Vec<PermissionOption>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionOption {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    option_id: String,
+}
+
+// ---- what a head sends the chat (Claude Code's stream-json in)
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum HeadIn {
+    User(UserIn),
+    ControlResponse {
+        #[serde(default)]
+        response: HeadAnswer,
+    },
+    ControlRequest {
+        #[serde(default)]
+        request_id: Id,
+        #[serde(default)]
+        request: HeadRequest,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// A message of the user's.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct UserIn {
+    #[serde(default)]
+    message: UserMessage,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct UserMessage {
+    #[serde(default)]
+    content: Option<UserContent>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum UserContent {
+    Text(String),
+    Blocks(Vec<UserBlock>),
+    // (anything else: no blocks)
+    Other(serde::de::IgnoredAny),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct UserBlock {
+    #[serde(rename = "type", default, deserialize_with = "any_text")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    text: Option<String>,
+    #[serde(default)]
+    source: ImageSource,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ImageSource {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    data: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct HeadAnswer {
+    #[serde(default)]
+    request_id: Id,
+    #[serde(default)]
+    response: Behavior,
+}
+
+#[derive(Default, Deserialize)]
+struct Behavior {
+    #[serde(default)]
+    behavior: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct HeadRequest {
+    #[serde(default, deserialize_with = "any_text")]
+    subtype: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    mode: Option<String>,
+}
+
+/// A chat's context use, as get_context_usage answers and codex_context says it.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextUsage {
+    total_tokens: Option<i64>,
+    max_tokens: Option<i64>,
+    show_without_limit: bool,
+}
+
+// ---- the catalog's entries
+
+/// One of the models an account's agy offers, as hello lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Choice {
+    pub value: String,
+    #[serde(
+        rename = "resolvedModel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolved_model: Option<String>,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 pub(crate) fn native(mode: &str) -> Option<&'static str> {
@@ -84,65 +637,86 @@ pub(crate) fn mode(mode: Option<&str>) -> &'static str {
 }
 
 /// A user message's content as ACP prompt blocks, or why it can't be one.
-pub(crate) fn content_blocks(content: &Value) -> Result<Vec<Value>, String> {
-    if let Some(text) = content.as_str() {
-        return Ok(vec![json!({"type": "text", "text": text})]);
-    }
-    let mut blocks = vec![];
-    for block in content.as_array().into_iter().flatten() {
-        match block["type"].as_str() {
-            Some("text") => blocks.push(json!({"type": "text", "text": if truthy(&block["text"]) { block["text"].clone() } else { json!("") }})),
+pub(crate) fn content_blocks(content: Option<&UserContent>) -> Result<Vec<PromptBlock>, String> {
+    let blocks = match content {
+        None => {
+            return Ok(vec![PromptBlock::Text {
+                text: String::new(),
+            }]);
+        }
+        Some(UserContent::Text(text)) => return Ok(vec![PromptBlock::Text { text: text.clone() }]),
+        Some(UserContent::Blocks(blocks)) => blocks,
+        Some(UserContent::Other(_)) => return Ok(vec![]),
+    };
+    let mut out = vec![];
+    for block in blocks {
+        match block.kind.as_deref() {
+            Some("text") => out.push(PromptBlock::Text {
+                text: block.text.clone().unwrap_or_default(),
+            }),
             Some("image") => {
-                let source = &block["source"];
-                if source["type"] != "base64" {
+                if block.source.kind.as_deref() != Some("base64") {
                     return Err("Antigravity images must contain base64 data".into());
                 }
-                let mime = if truthy(&source["media_type"]) { source["media_type"].clone() } else { json!("image/png") };
-                blocks.push(json!({"type": "image", "data": source.get("data").cloned().unwrap_or(Value::Null), "mimeType": mime}));
+                out.push(PromptBlock::Image {
+                    data: block.source.data.clone(),
+                    mime_type: told(&block.source.media_type)
+                        .unwrap_or("image/png")
+                        .to_owned(),
+                });
             }
-            _ => {
-                let kind = block.get("type").map_or("None".to_owned(), said);
-                return Err(format!("Antigravity cannot send a {kind} attachment"));
+            kind => {
+                return Err(format!(
+                    "Antigravity cannot send a {} attachment",
+                    kind.unwrap_or("None")
+                ));
             }
         }
     }
-    Ok(blocks)
+    Ok(out)
 }
 
-pub(crate) fn default_choice() -> Value {
-    json!({"value": "antigravity/default", "displayName": "Antigravity (default model)"})
+pub(crate) fn default_choice() -> Choice {
+    Choice {
+        value: "antigravity/default".into(),
+        resolved_model: None,
+        display_name: "Antigravity (default model)".into(),
+        description: None,
+    }
 }
 
 /// Models in agy's ACP session config, grouped choices included (models.py's antigravity_choices).
-pub(crate) fn choices(options: &[Value]) -> Vec<Value> {
+fn choices(options: &[OptionEntry]) -> Vec<Choice> {
     let mut out = vec![default_choice()];
     let mut seen = HashSet::new();
     for option in options {
-        let entries = match option.get("options") {
-            Some(Value::Array(a)) => a.clone(),
-            _ if option.is_object() => vec![option.clone()],
-            _ => vec![],
-        };
+        let entries = option
+            .options
+            .as_deref()
+            .unwrap_or(std::slice::from_ref(option));
         for entry in entries {
-            let Some(value) = entry["value"].as_str().filter(|v| !v.is_empty()) else {
+            let Some(value) = told(&entry.value) else {
                 continue;
             };
             if !seen.insert(value.to_owned()) {
                 continue;
             }
-            out.push(json!({"value": format!("antigravity/{value}"), "resolvedModel": value,
-                "displayName": if truthy(&entry["name"]) { entry["name"].clone() } else { json!(value) },
-                "description": if truthy(&entry["description"]) { entry["description"].clone() } else { json!("") }}));
+            out.push(Choice {
+                value: format!("antigravity/{value}"),
+                resolved_model: Some(value.to_owned()),
+                display_name: told(&entry.name).unwrap_or(value).to_owned(),
+                description: Some(told(&entry.description).unwrap_or_default().to_owned()),
+            });
         }
     }
     out
 }
 
-pub(crate) fn model_options(config: &[Value]) -> Vec<Value> {
+fn model_options(config: &[ConfigOption]) -> Vec<Choice> {
     config
         .iter()
-        .find(|o| o["id"] == "model" && o["type"] == "select")
-        .map(|o| choices(o["options"].as_array().map_or(&[][..], |a| a)))
+        .find(|o| o.id == "model" && o.kind == "select")
+        .map(|o| choices(&o.options))
         .unwrap_or_default()
 }
 
@@ -175,47 +749,40 @@ pub(crate) fn quota_reset(text: &str, at: f64) -> Option<f64> {
 }
 
 /// An ACP tool_call or request_permission object as Baude's canonical (name, input).
-fn normalize_tool(update: &Value) -> (String, Value) {
-    let title = if truthy(&update["title"]) {
-        said(&update["title"])
-    } else {
-        "Antigravity tool".to_owned()
-    };
-    let raw = if truthy(&update["rawInput"]) {
-        update["rawInput"].clone()
-    } else {
-        json!({})
-    };
+fn normalize_tool(update: &Update) -> (String, Value) {
+    let title = told(&update.title).unwrap_or("Antigravity tool").to_owned();
+    let raw = update
+        .raw_input
+        .clone()
+        .filter(crate::state::truthy)
+        .unwrap_or(json!({}));
     let inp = if raw.is_object() {
         raw
     } else {
         json!({"input": raw})
     };
-    if WEB_SEARCH_NAMES.contains(&str::trim(&title).to_lowercase().as_str()) {
+    if WEB_SEARCH_NAMES.contains(&title.trim().to_lowercase().as_str()) {
         return ("WebSearch".into(), inp);
     }
-    crate::toolnames::normalize_call(&title, &inp, update["kind"].as_str(), Some(true))
+    crate::toolnames::normalize_call(&title, &inp, update.kind.as_deref(), Some(true))
 }
 
-fn tool_output(update: &Value) -> String {
-    let mut parts = vec![];
-    for part in update["content"].as_array().into_iter().flatten() {
-        if !part.is_object() {
-            continue;
-        }
-        let inner = &part["content"];
-        if let Some(t) = inner["text"]
-            .as_str()
-            .filter(|t| !t.is_empty() && inner.is_object())
-        {
-            parts.push(t.to_owned());
-        } else if let Some(t) = part["text"].as_str().filter(|t| !t.is_empty()) {
-            parts.push(t.to_owned());
-        }
-    }
+fn tool_output(update: &Update) -> String {
+    let parts: Vec<&str> = match &update.content {
+        Some(UpdateContent::Parts(parts)) => parts
+            .iter()
+            .filter_map(|p| {
+                p.content
+                    .as_ref()
+                    .and_then(|c| told(&c.text))
+                    .or_else(|| told(&p.text))
+            })
+            .collect(),
+        _ => vec![],
+    };
     let output = parts.join("\n");
     if output.is_empty()
-        && let Some(raw) = update.get("rawOutput").filter(|r| !r.is_null())
+        && let Some(raw) = update.raw_output.as_ref().filter(|r| !r.is_null())
     {
         return raw.as_str().map_or_else(
             || serde_json::to_string_pretty(raw).unwrap_or_default(),
@@ -310,6 +877,7 @@ pub(crate) fn exe() -> Option<PathBuf> {
     crate::deps::program("antigravity")
 }
 
+/// A subagent's tool argument as agy records it: a string of JSON as what it holds, anything else as it is.
 fn arg(value: &Value) -> Value {
     value
         .as_str()
@@ -318,6 +886,59 @@ fn arg(value: &Value) -> Value {
 }
 
 // ---- agy's subagents, followed in its own records (#341)
+
+/// A subagent's record (brain/<thread>/.system_generated/subagents/*.json): its conversation and role.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubagentRecord {
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    subagent_descriptor: SubagentDescriptor,
+}
+
+#[derive(Default, Deserialize)]
+struct SubagentDescriptor {
+    #[serde(default)]
+    role: Option<String>,
+}
+
+/// One of a subagent's steps (its transcript.jsonl's lines).
+#[derive(Deserialize)]
+struct Step {
+    #[serde(default, deserialize_with = "any_text")]
+    step_index: Option<String>,
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<StepCall>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StepCall {
+    #[serde(default, deserialize_with = "any_text")]
+    name: Option<String>,
+    // (a tool's arguments, as agy has them: any JSON, strings of JSON among them)
+    #[serde(default)]
+    args: serde_json::Map<String, Value>,
+}
+
+/// A subagent's task started: what it was asked (Agent's input).
+#[derive(Default, Deserialize)]
+struct AgentInput {
+    #[serde(default, deserialize_with = "any_text")]
+    description: Option<String>,
+    #[serde(default, deserialize_with = "any_text")]
+    subagent_type: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+}
 
 struct Call {
     task: String,
@@ -339,11 +960,8 @@ struct Subagents {
 impl Subagents {
     fn started(&mut self, io: &mut Io, tool_id: &str, inp: &Value) {
         let task = format!("agy-{tool_id}");
-        let role = if truthy(&inp["description"]) {
-            said(&inp["description"])
-        } else {
-            String::new()
-        };
+        let inp: AgentInput = decoded(Some(inp.clone()));
+        let role = told(&inp.description).unwrap_or_default().to_owned();
         self.calls.push((
             tool_id.to_owned(),
             Call {
@@ -358,12 +976,12 @@ impl Subagents {
             },
         ));
         let mut m = json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tool_id, "task_type": "local_agent",
-            "description": if truthy(&inp["description"]) { inp["description"].clone() } else { json!("Subagent") }});
-        if truthy(&inp["subagent_type"]) {
-            m["subagent_type"] = inp["subagent_type"].clone();
+            "description": told(&inp.description).unwrap_or("Subagent")});
+        if let Some(kind) = told(&inp.subagent_type) {
+            m["subagent_type"] = json!(kind);
         }
-        if inp["prompt"].is_string() {
-            m["prompt"] = inp["prompt"].clone();
+        if let Some(prompt) = inp.prompt {
+            m["prompt"] = json!(prompt);
         }
         io.emit.push(m);
     }
@@ -372,8 +990,7 @@ impl Subagents {
         self.calls.iter().any(|(_, c)| !c.done)
     }
 
-    fn poll(&mut self, io: &mut Io, thread: Option<&str>, model: &str) {
-        let _ = model;
+    fn poll(&mut self, io: &mut Io, thread: Option<&str>) {
         for i in 0..self.calls.len() {
             if self.calls[i].1.done {
                 continue;
@@ -405,9 +1022,9 @@ impl Subagents {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(rec) = std::fs::read(&path)
-                .map_err(|_| ())
-                .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|_| ()))
+            let Some(rec) = std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<SubagentRecord>(&b).ok())
             else {
                 continue;
             };
@@ -417,13 +1034,13 @@ impl Subagents {
             let made = made
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64());
-            let role = rec["subagentDescriptor"]["role"].as_str().unwrap_or("");
-            if let Some(conv) = rec["conversationId"].as_str()
-                && !self.taken.contains(conv)
+            let role = rec.subagent_descriptor.role.as_deref().unwrap_or("");
+            if let Some(conv) = rec.conversation_id
+                && !self.taken.contains(&conv)
                 && made >= call.since - 5.0
                 && (call.role.is_empty() || role == call.role)
             {
-                found.push((made, conv.to_owned()));
+                found.push((made, conv));
             }
         }
         found
@@ -453,9 +1070,7 @@ fn read(brain: &Path, io: &mut Io, tool_id: &str, call: &mut Call) {
     };
     call.offset += end as u64 + 1;
     for line in data[..end].split(|b| *b == b'\n') {
-        if let Ok(step) = serde_json::from_slice::<Value>(line)
-            && step.is_object()
-        {
+        if let Ok(step) = serde_json::from_slice::<Step>(line) {
             step_of(io, tool_id, call, &step);
         }
     }
@@ -463,37 +1078,18 @@ fn read(brain: &Path, io: &mut Io, tool_id: &str, call: &mut Call) {
 
 /// One of a subagent's steps, told as its message: the model's words and tool calls, a tool's result, and its report
 /// sent back (its summary, the task over).
-fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Value) {
-    let at = step
-        .get("step_index")
-        .map_or("None".to_owned(), crate::text::json_str);
-    match step["type"].as_str() {
+fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
+    let at = step.step_index.as_deref().unwrap_or("None");
+    match step.kind.as_deref() {
         Some("PLANNER_RESPONSE") => {
             let mut content = vec![];
-            if let Some(text) = step["content"]
-                .as_str()
-                .filter(|t| !str::trim(t).is_empty())
-            {
+            if let Some(text) = step.content.as_deref().filter(|t| !t.trim().is_empty()) {
                 content.push(json!({"type": "text", "text": text}));
             }
-            for (i, tc) in step["tool_calls"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if !tc.is_object() {
-                    continue;
-                }
-                let args: Map<String, Value> = tc["args"]
-                    .as_object()
-                    .map(|a| a.iter().map(|(k, v)| (k.clone(), arg(v))).collect())
-                    .unwrap_or_default();
-                let raw = if truthy(&tc["name"]) {
-                    said(&tc["name"])
-                } else {
-                    "tool".to_owned()
-                };
+            for (i, tc) in step.tool_calls.iter().enumerate() {
+                let args: serde_json::Map<String, Value> =
+                    tc.args.iter().map(|(k, v)| (k.clone(), arg(v))).collect();
+                let raw = told(&tc.name).unwrap_or("tool").to_owned();
                 if raw == "send_message"
                     && let Some(m) = args.get("Message").and_then(Value::as_str)
                 {
@@ -518,17 +1114,9 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Value) {
         }
         Some("GENERIC") if !call.tools.is_empty() => {
             let cid = call.tools.pop_front().unwrap();
-            let error = step["status"] == "ERROR";
-            let text = if error {
-                &step["error"]
-            } else {
-                &step["content"]
-            };
-            let text = if truthy(text) {
-                said(text)
-            } else {
-                String::new()
-            };
+            let error = step.status.as_deref() == Some("ERROR");
+            let text = if error { &step.error } else { &step.content };
+            let text = text.as_deref().unwrap_or_default();
             let chars: Vec<char> = text.chars().collect();
             let tail: String = chars[chars.len().saturating_sub(MOST_OUTPUT)..]
                 .iter()
@@ -558,38 +1146,53 @@ pub(crate) struct Start {
     pub instructions: Option<String>,
     pub profile: String,
     pub home: Option<String>,
-    pub servers: Vec<Value>,
+    pub servers: Vec<McpServer>,
     pub allowed_tools: Vec<String>,
 }
 
 enum Then {
     Initialized,
     Opened,
-    Unknown(Value), // (a resume agy doesn't know: a new session, with these params)
-    SetMode(Option<(Value, String)>), // (the open's, else a head's request: its id and the mode)
-    Model(Option<Value>, bool), // (the open's model picked, else a head's set_model: its id; by its config option)
-    Prompt(Option<Value>), // (a turn's session/prompt; Some: a steer, kept for a turn of its own if refused)
+    Unknown(OpenParams), // (a resume agy doesn't know: a new session, with these params)
+    SetMode(Option<(Id, String)>), // (the open's, else a head's request: its id and the mode)
+    Model(Option<Id>, bool), // (the open's model picked, else a head's set_model: its id; by its config option)
+    Prompt(Option<UserIn>), // (a turn's session/prompt; Some: a steer, kept for a turn of its own if refused)
+}
+
+/// One of agent_tools's MCP servers ({command, args, env}).
+#[derive(Deserialize)]
+struct ServerEntry {
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    // (an environment variable's value: any JSON, said as its text)
+    #[serde(default)]
+    env: serde_json::Map<String, Value>,
 }
 
 /// agent_tools's {name: {command, args, env}} as ACP's McpServerStdio list.
-pub(crate) fn mcp_servers(servers: &Value) -> Vec<Value> {
+pub(crate) fn mcp_servers(servers: &Value) -> Vec<McpServer> {
     let Some(servers) = servers.as_object() else {
         return vec![];
     };
     servers
         .iter()
-        .filter(|(_, entry)| entry.is_object() && truthy(&entry["command"]))
-        .map(|(name, entry)| {
-            let env: Vec<Value> = entry["env"]
-                .as_object()
-                .map(|env| {
-                    env.iter()
-                        .map(|(k, v)| json!({"name": k, "value": crate::text::str_of(v)}))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let args = entry["args"].as_array().cloned().unwrap_or_default();
-            json!({"name": name, "command": entry["command"], "args": args, "env": env})
+        .filter_map(|(name, entry)| {
+            let entry: ServerEntry = serde_json::from_value(entry.clone()).ok()?;
+            Some(McpServer {
+                name: name.clone(),
+                command: entry.command.filter(|c| !c.is_empty())?,
+                args: entry.args,
+                env: entry
+                    .env
+                    .iter()
+                    .map(|(k, v)| EnvVar {
+                        name: k.clone(),
+                        value: crate::text::str_of(v),
+                    })
+                    .collect(),
+            })
         })
         .collect()
 }
@@ -599,7 +1202,7 @@ pub(crate) struct AgyWire {
     model: String,
     mode: String,
     profile: String,
-    servers: Vec<Value>,
+    servers: Vec<McpServer>,
     allowed_tools: std::collections::HashSet<String>,
     instructions: Option<String>,
     resume: Option<String>,
@@ -617,15 +1220,17 @@ pub(crate) struct AgyWire {
     thought_parts: Vec<String>,
     tools: HashMap<String, String>,
     started_at: Option<Instant>,
-    config: Vec<Value>,
-    available_modes: Vec<Value>,
-    inputs: VecDeque<Value>,
-    asks: Vec<(String, Value, Value)>, // (its key, its request id, the options)
-    context_usage: Value,
+    config: Vec<ConfigOption>,
+    available_modes: Vec<ModeIn>,
+    inputs: VecDeque<UserIn>,
+    asks: Vec<(String, Id, Vec<PermissionOption>)>, // (its key, its request id, the options)
+    context_usage: Option<ContextUsage>,
     last_text: String,
     subagents: Subagents,
     poll_at: Option<Instant>,
     stopped: bool,
+    /// Whether it opened its session (the core's initialize answered: true), or couldn't (false); None, not yet.
+    opened: Option<bool>,
 }
 
 pub(crate) fn spawn(
@@ -676,7 +1281,7 @@ fn wire(start: Start, home: Option<&str>) -> AgyWire {
         available_modes: vec![],
         inputs: VecDeque::new(),
         asks: vec![],
-        context_usage: json!({}),
+        context_usage: None,
         last_text: String::new(),
         subagents: Subagents {
             brain: brain_dir(home),
@@ -685,6 +1290,7 @@ fn wire(start: Start, home: Option<&str>) -> AgyWire {
         },
         poll_at: None,
         stopped: false,
+        opened: None,
     }
 }
 
@@ -700,35 +1306,81 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// A message to agy, as it's written.
+fn line(msg: impl Serialize) -> Value {
+    serde_json::to_value(msg).expect("an ACP message encodes")
+}
+
 impl AgyWire {
     /// A tool a chat's own allowed tools name (its title, or its name as normalized): run without asking.
-    fn auto_allowed(&self, tool: &Value) -> bool {
+    fn auto_allowed(&self, tool: &Update) -> bool {
         if self.allowed_tools.is_empty() {
             return false;
         }
-        let title = tool["title"].as_str().unwrap_or_default().trim();
+        let title = tool.title.as_deref().unwrap_or_default().trim();
         self.allowed_tools.contains(title) || self.allowed_tools.contains(&normalize_tool(tool).0)
     }
 
-    fn write(&self, io: &mut Io, msg: Value) {
-        let mut v = json!({"jsonrpc": "2.0"});
-        v.as_object_mut()
-            .unwrap()
-            .extend(msg.as_object().cloned().unwrap_or_default());
-        io.write.push(v);
-    }
-
-    fn rpc(&mut self, io: &mut Io, method: &str, params: Value, then: Then) -> u64 {
+    fn rpc(
+        &mut self,
+        io: &mut Io,
+        method: &'static str,
+        params: impl Serialize,
+        then: Then,
+    ) -> u64 {
         self.ids += 1;
         self.pending.insert(self.ids, then);
-        self.write(
-            io,
-            json!({"id": self.ids, "method": method, "params": params}),
-        );
+        io.write.push(line(Request {
+            jsonrpc: "2.0",
+            id: self.ids,
+            method,
+            params,
+        }));
         self.ids
     }
 
-    fn reply(&self, io: &mut Io, rid: &Value, result: Option<Value>, error: Option<&str>) {
+    fn notify(&self, io: &mut Io, method: &'static str, params: impl Serialize) {
+        io.write.push(line(Notification {
+            jsonrpc: "2.0",
+            method,
+            params,
+        }));
+    }
+
+    fn answer(&self, io: &mut Io, id: Id, answer: impl Serialize) {
+        io.write.push(line(Response {
+            jsonrpc: "2.0",
+            id,
+            answer,
+        }));
+    }
+
+    /// A permission request of agy's answered: the option picked, or cancelled (None).
+    fn permit(&self, io: &mut Io, id: Id, option: Option<&str>) {
+        let outcome = match option {
+            Some(option_id) => Outcome::Selected { option_id },
+            None => Outcome::Cancelled,
+        };
+        self.answer(
+            io,
+            id,
+            Answered {
+                result: PermissionResult { outcome },
+            },
+        );
+    }
+
+    fn cancel(&self, io: &mut Io) {
+        self.notify(
+            io,
+            "session/cancel",
+            CancelParams {
+                session_id: self.thread.as_deref(),
+            },
+        );
+    }
+
+    fn reply(&self, io: &mut Io, rid: &Id, result: Option<Value>, error: Option<&str>) {
         let response = match error {
             Some(error) => json!({"request_id": rid, "subtype": "error", "error": error}),
             None => {
@@ -760,6 +1412,9 @@ impl AgyWire {
     fn fail(&mut self, io: &mut Io, error: &str) {
         self.flush_thought(io);
         emit(io, "_stopping", json!({}));
+        if self.opened.is_none() {
+            self.opened = Some(false);
+        }
         self.reply(io, &json!(INIT_RID), None, Some(error));
         self.result(io, Some(error), false);
         self.kill(io);
@@ -772,42 +1427,48 @@ impl AgyWire {
         io.kill = true;
     }
 
-    fn initialized(&mut self, io: &mut Io, result: &Value) {
-        if result["protocolVersion"] != 1 {
+    fn initialized(&mut self, io: &mut Io, result: InitializeResult) {
+        if result.protocol_version != Some(1) {
             return self.fail(io, "Antigravity does not support ACP v1");
         }
-        let version = result["agentInfo"]["version"].as_str();
-        if !supported_version(version) {
-            let v = result["agentInfo"]
-                .get("version")
-                .map_or("None".to_owned(), said);
+        let version = result.agent_info.version;
+        if !supported_version(version.as_deref()) {
+            let v = version.as_deref().unwrap_or("None");
             return self.fail(
                 io,
                 &format!("Antigravity {v} cannot serve Baude; update agy to 1.5.1 or later"),
             );
         }
-        let caps = if truthy(&result["agentCapabilities"]) {
-            result["agentCapabilities"].clone()
-        } else {
-            json!({})
+        let caps = result.agent_capabilities;
+        let mut params = OpenParams {
+            cwd: self.cwd.clone(),
+            mcp_servers: self.servers.clone(),
+            system_prompt: None,
+            meta: None,
+            session_id: None,
         };
-        let mut params = json!({"cwd": self.cwd, "mcpServers": self.servers});
         if let Some(told) = self.instructions.clone().filter(|t| !t.is_empty()) {
-            if !caps["sessionCapabilities"]["systemPrompt"].is_null() {
-                params["systemPrompt"] =
-                    json!({"mode": "append", "content": [{"type": "text", "text": told}]});
+            if caps.session_capabilities.system_prompt.is_some() {
+                params.system_prompt = Some(SystemPrompt {
+                    mode: "append",
+                    content: vec![PromptBlock::Text { text: told }],
+                });
                 self.instructions = None;
-            } else if truthy(&caps["_meta"]["antigravity"]["systemPrompt"]["append"]) {
-                params["_meta"] = json!({"antigravity": {"systemPrompt": {"append": told}}});
+            } else if caps.meta.antigravity.system_prompt.append {
+                params.meta = Some(MetaOut {
+                    antigravity: AgyMetaOut {
+                        system_prompt: AppendOut { append: told },
+                    },
+                });
                 self.instructions = None;
             }
         }
         if let Some(resume) = self.resume.clone() {
             let fresh = params.clone();
-            params["sessionId"] = json!(resume);
-            let method = if caps["sessionCapabilities"].get("resume").is_some() {
+            params.session_id = Some(resume);
+            let method = if caps.session_capabilities.resume.is_some() {
                 "session/resume"
-            } else if truthy(&caps["loadSession"]) {
+            } else if caps.load_session {
                 "session/load"
             } else {
                 return self.fail(io, "Antigravity cannot resume this session");
@@ -818,53 +1479,36 @@ impl AgyWire {
         self.rpc(io, "session/new", params, Then::Opened);
     }
 
-    fn opened(&mut self, io: &mut Io, result: &Value) {
-        self.thread = result["sessionId"]
-            .as_str()
+    fn opened(&mut self, io: &mut Io, result: Opened) {
+        self.thread = result
+            .session_id
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
             .or_else(|| self.resume.clone());
         if self.thread.is_none() {
             return self.fail(io, "Antigravity did not return a session ID");
         }
-        self.set_config(
-            io,
-            result["configOptions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
-        );
-        let modes = if truthy(&result["modes"]) {
-            result["modes"].clone()
-        } else {
-            json!({})
-        };
-        self.available_modes = modes["availableModes"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        self.set_config(io, result.config_options);
+        self.available_modes = result.modes.available_modes;
         if let Some(why) = self.unoffered(&self.mode.clone()) {
             return self.fail(io, &why);
         }
         let native = native(&self.mode).unwrap_or("default");
-        let current = modes["currentModeId"]
-            .as_str()
-            .filter(|m| !m.is_empty())
-            .unwrap_or("default");
+        let current = told(&result.modes.current_mode_id).unwrap_or("default");
         if native != current {
             // (agy opens and resumes each session in Default)
-            self.rpc(
-                io,
-                "session/set_mode",
-                json!({"sessionId": self.thread, "modeId": native}),
-                Then::SetMode(None),
-            );
+            let params = SetModeParams {
+                session_id: self.thread.as_deref(),
+                mode_id: native,
+            };
+            let params = line(params);
+            self.rpc(io, "session/set_mode", params, Then::SetMode(None));
         } else {
             self.select_model(io, None);
         }
     }
 
     fn ready(&mut self, io: &mut Io) {
+        self.opened = Some(true);
         emit(
             io,
             "system",
@@ -885,7 +1529,7 @@ impl AgyWire {
         let Some(native) = native(mode) else {
             return Some(format!("Unsupported Antigravity permission mode: {mode}"));
         };
-        if native != "default" && !self.available_modes.iter().any(|m| m["id"] == native) {
+        if native != "default" && !self.available_modes.iter().any(|m| m.id == native) {
             return Some(format!(
                 "This Antigravity runtime does not offer {native} mode"
             ));
@@ -893,7 +1537,7 @@ impl AgyWire {
         None
     }
 
-    fn set_config(&mut self, io: &mut Io, options: Vec<Value>) {
+    fn set_config(&mut self, io: &mut Io, options: Vec<ConfigOption>) {
         self.config = options;
         let choices = model_options(&self.config);
         if !choices.is_empty() {
@@ -907,7 +1551,7 @@ impl AgyWire {
     }
 
     /// The chat's model picked in agy's session (for: a head's set_model's request id; None, the open's).
-    fn select_model(&mut self, io: &mut Io, for_rid: Option<Value>) {
+    fn select_model(&mut self, io: &mut Io, for_rid: Option<Id>) {
         let wanted = self.model.trim_start_matches("antigravity/").to_owned();
         if wanted == "default" {
             return self.model_done(io, for_rid, None);
@@ -916,7 +1560,7 @@ impl AgyWire {
         if !choices.is_empty()
             && !choices
                 .iter()
-                .any(|c| c["resolvedModel"] == wanted.as_str())
+                .any(|c| c.resolved_model.as_deref() == Some(wanted.as_str()))
         {
             return self.model_done(
                 io,
@@ -926,24 +1570,30 @@ impl AgyWire {
                 )),
             );
         }
+        let session_id = self.thread.clone();
         if !self.config.is_empty() {
+            let params = SetConfigParams {
+                session_id: session_id.as_deref(),
+                config_id: "model",
+                value: &wanted,
+            };
+            let params = line(params);
             self.rpc(
                 io,
                 "session/set_config_option",
-                json!({"sessionId": self.thread, "configId": "model", "value": wanted}),
+                params,
                 Then::Model(for_rid, true),
             );
         } else {
-            self.rpc(
-                io,
-                "session/set_model",
-                json!({"sessionId": self.thread, "modelId": wanted}),
-                Then::Model(for_rid, false),
-            );
+            let params = line(SetModelParams {
+                session_id: session_id.as_deref(),
+                model_id: &wanted,
+            });
+            self.rpc(io, "session/set_model", params, Then::Model(for_rid, false));
         }
     }
 
-    fn model_done(&mut self, io: &mut Io, for_rid: Option<Value>, error: Option<String>) {
+    fn model_done(&mut self, io: &mut Io, for_rid: Option<Id>, error: Option<String>) {
         match (for_rid, error) {
             (None, None) => self.ready(io),
             (None, Some(e)) => self.fail(io, &e),
@@ -962,6 +1612,15 @@ impl AgyWire {
         self.turn_cancelled = false;
     }
 
+    fn prompt(&mut self, io: &mut Io, prompt: Vec<PromptBlock>, then: Then) {
+        let params = line(PromptParams {
+            session_id: self.thread.as_deref(),
+            prompt,
+        });
+        let rid = self.rpc(io, "session/prompt", params, then);
+        self.prompts.insert(rid);
+    }
+
     fn advance(&mut self, io: &mut Io) {
         if self.thread.is_none() || self.turn || self.inputs.is_empty() {
             return;
@@ -969,38 +1628,24 @@ impl AgyWire {
         let msg = self.inputs.pop_front().unwrap();
         self.begin();
         self.tools.clear();
-        let content = msg["message"].get("content").cloned().unwrap_or(json!(""));
-        let mut prompt = match content_blocks(&content) {
+        let mut prompt = match content_blocks(msg.message.content.as_ref()) {
             Ok(p) => p,
             Err(e) => return self.finish(io, Some(e), false),
         };
         if let Some(told) = self.instructions.take().filter(|t| !t.is_empty()) {
-            prompt.insert(0, json!({"type": "text", "text": told}));
+            prompt.insert(0, PromptBlock::Text { text: told });
         }
-        let rid = self.rpc(
-            io,
-            "session/prompt",
-            json!({"sessionId": self.thread, "prompt": prompt}),
-            Then::Prompt(None),
-        );
-        self.prompts.insert(rid);
+        self.prompt(io, prompt, Then::Prompt(None));
     }
 
     /// A message sent while a turn's going given to it at once (agy's steer); one it refuses kept for a turn of its own.
-    fn steer(&mut self, io: &mut Io, msg: Value) {
-        let content = msg["message"].get("content").cloned().unwrap_or(json!(""));
-        let Ok(prompt) = content_blocks(&content) else {
+    fn steer(&mut self, io: &mut Io, msg: UserIn) {
+        let Ok(prompt) = content_blocks(msg.message.content.as_ref()) else {
             self.inputs.push_back(msg);
             return;
         };
         self.split = true;
-        let rid = self.rpc(
-            io,
-            "session/prompt",
-            json!({"sessionId": self.thread, "prompt": prompt}),
-            Then::Prompt(Some(msg)),
-        );
-        self.prompts.insert(rid);
+        self.prompt(io, prompt, Then::Prompt(Some(msg)));
     }
 
     fn prompt_over(&mut self, io: &mut Io, rid: u64, error: Option<String>, cancelled: bool) {
@@ -1021,15 +1666,18 @@ impl AgyWire {
 
     /// agy said something: with no turn going, one of its own begun (a call's end alone isn't); with one of its own
     /// going, its quiet timer started again.
-    fn said_unprompted(&mut self, kind: &str, update: &Value) {
+    fn said_unprompted(&mut self, update: &Update) {
         if self.turn && self.own_turn.is_none() {
             return;
         }
         if !self.turn {
-            if matches!(kind, "tool_call" | "tool_call_update")
-                && update["toolCallId"]
-                    .as_str()
-                    .is_some_and(|t| self.tools.contains_key(t))
+            if matches!(
+                update.session_update.as_str(),
+                "tool_call" | "tool_call_update"
+            ) && update
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|t| self.tools.contains_key(t))
             {
                 return;
             }
@@ -1068,12 +1716,16 @@ impl AgyWire {
         self.advance(io);
     }
 
-    fn text(&mut self, io: &mut Io, update: &Value, thinking: bool) {
-        let block = &update["content"];
-        if block["type"] != "text" || !truthy(&block["text"]) {
+    fn text(&mut self, io: &mut Io, update: &Update, thinking: bool) {
+        let Some(UpdateContent::Block(block)) = &update.content else {
             return;
-        }
-        let text = said(&block["text"]);
+        };
+        let Some(text) = told(&block.text)
+            .filter(|_| block.kind == "text")
+            .map(str::to_owned)
+        else {
+            return;
+        };
         if self.split {
             self.split = false;
             self.flush_thought(io);
@@ -1133,12 +1785,8 @@ impl AgyWire {
         }
     }
 
-    fn tool(&mut self, io: &mut Io, update: &Value) {
-        let Some(tool_id) = update["toolCallId"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-        else {
+    fn tool(&mut self, io: &mut Io, update: &Update) {
+        let Some(tool_id) = told(&update.tool_call_id).map(str::to_owned) else {
             return;
         };
         if !self.tools.contains_key(&tool_id) {
@@ -1156,7 +1804,7 @@ impl AgyWire {
                 self.subagents.started(io, &tool_id, &inp);
             }
         }
-        if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+        if matches!(update.status.as_deref(), Some("completed" | "failed")) {
             let mut output = tool_output(update);
             let chars: Vec<char> = output.chars().collect();
             if chars.len() > MOST_OUTPUT {
@@ -1171,112 +1819,89 @@ impl AgyWire {
                 io,
                 "user",
                 json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id,
-                "content": output, "is_error": update["status"] == "failed"}]}}),
+                "content": output, "is_error": update.status.as_deref() == Some("failed")}]}}),
             );
             self.tools.remove(&tool_id);
         }
     }
 
-    fn event(&mut self, io: &mut Io, method: &str, rid: Option<Value>, params: &Value) {
-        if method == "session/update" {
-            if params.get("sessionId").and_then(Value::as_str) != self.thread.as_deref()
-                || self.thread.is_none()
-            {
-                return;
-            }
-            let update = if truthy(&params["update"]) {
-                params["update"].clone()
-            } else {
-                json!({})
-            };
-            let kind = update["sessionUpdate"].as_str().unwrap_or("").to_owned();
-            if matches!(
-                kind.as_str(),
-                "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
-            ) {
-                self.said_unprompted(&kind, &update);
-            }
-            match kind.as_str() {
-                "agent_message_chunk" => self.text(io, &update, false),
-                "agent_thought_chunk" => self.text(io, &update, true),
-                "tool_call" | "tool_call_update" => self.tool(io, &update),
-                "config_option_update" => self.set_config(
+    fn updated(&mut self, io: &mut Io, params: UpdateParams) {
+        if self.thread.is_none() || params.session_id != self.thread {
+            return;
+        }
+        let update = params.update;
+        let kind = update.session_update.as_str();
+        if matches!(
+            kind,
+            "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update"
+        ) {
+            self.said_unprompted(&update);
+        }
+        match kind {
+            "agent_message_chunk" => self.text(io, &update, false),
+            "agent_thought_chunk" => self.text(io, &update, true),
+            "tool_call" | "tool_call_update" => self.tool(io, &update),
+            "config_option_update" => self.set_config(io, update.config_options),
+            "usage_update" => {
+                let usage = ContextUsage {
+                    total_tokens: update.used,
+                    max_tokens: update.size,
+                    show_without_limit: true,
+                };
+                self.context_usage = Some(usage.clone());
+                emit(
                     io,
-                    update["configOptions"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default(),
-                ),
-                "usage_update" => {
-                    self.context_usage = json!({"totalTokens": update.get("used").cloned().unwrap_or(Value::Null),
-                        "maxTokens": update.get("size").cloned().unwrap_or(Value::Null), "showWithoutLimit": true});
+                    "system",
+                    json!({"subtype": "codex_context", "usage": usage}),
+                );
+                let cost = update.cost.unwrap_or_default();
+                if let (Some(used), Some(size)) = (update.used, update.size)
+                    && let Err(e) = baude_accounts::note_antigravity_usage(
+                        &self.profile,
+                        self.thread.as_deref().unwrap_or(""),
+                        used,
+                        size,
+                        cost.amount,
+                        cost.currency.as_deref(),
+                    )
+                {
                     emit(
                         io,
-                        "system",
-                        json!({"subtype": "codex_context", "usage": self.context_usage}),
+                        "_stderr",
+                        json!({"text": format!("Antigravity usage could not be saved: {}", crate::accounts::said(&e))}),
                     );
-                    let cost = if update["cost"].is_object() {
-                        update["cost"].clone()
-                    } else {
-                        json!({})
-                    };
-                    if let (Some(used), Some(size)) =
-                        (update["used"].as_i64(), update["size"].as_i64())
-                    {
-                        let amount = cost["amount"].as_f64();
-                        if let Err(e) = baude_accounts::note_antigravity_usage(
-                            &self.profile,
-                            self.thread.as_deref().unwrap_or(""),
-                            used,
-                            size,
-                            amount,
-                            cost["currency"].as_str(),
-                        ) {
-                            emit(
-                                io,
-                                "_stderr",
-                                json!({"text": format!("Antigravity usage could not be saved: {}", crate::accounts::said(&e))}),
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else if method == "session/request_permission"
-            && let Some(rid) = rid
-        {
-            let tool = if truthy(&params["toolCall"]) {
-                params["toolCall"].clone()
-            } else {
-                json!({})
-            };
-            let options = params["options"].as_array().cloned().unwrap_or_default();
-            if self.mode == "bypassPermissions" || self.auto_allowed(&tool) {
-                let choice = options
-                    .iter()
-                    .find(|o| o["kind"] == "allow_once")
-                    .or_else(|| options.iter().find(|o| o["kind"] == "allow_always"));
-                if let Some(choice) = choice {
-                    return self.write(io, json!({"id": rid, "result": {"outcome": {"outcome": "selected", "optionId": choice["optionId"]}}}));
                 }
             }
-            if let Some(key) = crate::sessions::ask_key(&rid) {
-                self.asks.retain(|(k, _, _)| *k != key);
-                self.asks.push((key, rid.clone(), Value::Array(options)));
-            }
-            let (name, inp) = normalize_tool(&tool);
-            emit(
-                io,
-                "control_request",
-                json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
-                "input": inp, "tool_use_id": tool.get("toolCallId").cloned().unwrap_or(Value::Null)}}),
-            );
-        } else if let Some(rid) = rid {
-            self.write(io, json!({"id": rid, "error": {"code": -32601, "message": format!("Unsupported Antigravity request: {method}")}}));
+            _ => {}
         }
     }
 
-    fn decide(&mut self, io: &mut Io, rid: &Value, allowed: bool) {
+    fn asked(&mut self, io: &mut Io, rid: Id, params: PermissionParams) {
+        let tool = params.tool_call;
+        let options = params.options;
+        if self.mode == "bypassPermissions" || self.auto_allowed(&tool) {
+            let choice = options
+                .iter()
+                .find(|o| o.kind == "allow_once")
+                .or_else(|| options.iter().find(|o| o.kind == "allow_always"));
+            if let Some(choice) = choice {
+                return self.permit(io, rid, Some(&choice.option_id));
+            }
+        }
+        if let Some(key) = crate::sessions::ask_key(&rid) {
+            self.asks.retain(|(k, _, _)| *k != key);
+            self.asks.push((key, rid.clone(), options));
+        }
+        let (name, inp) = normalize_tool(&tool);
+        emit(
+            io,
+            "control_request",
+            json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
+            "input": inp, "tool_use_id": tool.tool_call_id}}),
+        );
+    }
+
+    fn decide(&mut self, io: &mut Io, rid: &Id, allowed: bool) {
         let key = crate::sessions::ask_key(rid);
         let (rid, options) = match self
             .asks
@@ -1287,30 +1912,22 @@ impl AgyWire {
                 let (_, rid, options) = self.asks.remove(i);
                 (rid, options)
             }
-            None => (rid.clone(), json!([])),
+            None => (rid.clone(), vec![]),
         };
         let kinds: &[&str] = if allowed {
             &["allow_once", "allow_always"]
         } else {
             &["reject_once", "reject_always"]
         };
-        let choice = options
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|o| o["kind"].as_str().is_some_and(|k| kinds.contains(&k)));
-        let outcome = match choice {
-            Some(c) => json!({"outcome": "selected", "optionId": c["optionId"]}),
-            None => json!({"outcome": "cancelled"}),
-        };
-        self.write(io, json!({"id": rid, "result": {"outcome": outcome}}));
+        let choice = options.iter().find(|o| kinds.contains(&o.kind.as_str()));
+        self.permit(io, rid, choice.map(|c| c.option_id.as_str()));
     }
 
-    fn request(&mut self, io: &mut Io, rid: &Value, request: &Value) {
-        let subtype = request.get("subtype").unwrap_or(&Value::Null);
-        match subtype.as_str() {
+    fn request(&mut self, io: &mut Io, rid: &Id, request: HeadRequest) {
+        match request.subtype.as_deref() {
             Some("get_context_usage") => {
-                self.reply(io, rid, Some(self.context_usage.clone()), None)
+                let usage = self.context_usage.as_ref().map_or(json!({}), |u| json!(u));
+                self.reply(io, rid, Some(usage), None)
             }
             Some("get_settings") => self.reply(
                 io,
@@ -1321,39 +1938,30 @@ impl AgyWire {
             Some("interrupt") => {
                 if self.own_turn.is_some() {
                     // (agy's own: no prompt to cancel, so over now)
-                    self.write(
-                        io,
-                        json!({"method": "session/cancel", "params": {"sessionId": self.thread}}),
-                    );
+                    self.cancel(io);
                     self.reply(io, rid, Some(json!({"running": true})), None);
                     return self.own_turn_quiet(io, true);
                 }
                 if self.turn {
                     for (_, ask, _) in std::mem::take(&mut self.asks) {
-                        self.write(
-                            io,
-                            json!({"id": ask, "result": {"outcome": {"outcome": "cancelled"}}}),
-                        );
+                        self.permit(io, ask, None);
                     }
-                    self.write(
-                        io,
-                        json!({"method": "session/cancel", "params": {"sessionId": self.thread}}),
-                    );
+                    self.cancel(io);
                 }
                 self.reply(io, rid, Some(json!({"running": self.turn})), None);
             }
             Some("set_model")
-                if said(request.get("model").unwrap_or(&json!(""))).starts_with("antigravity/") =>
+                if request
+                    .model
+                    .as_deref()
+                    .unwrap_or("")
+                    .starts_with("antigravity/") =>
             {
-                self.model = said(&request["model"]);
+                self.model = request.model.unwrap_or_default();
                 self.select_model(io, Some(rid.clone()));
             }
             Some("set_permission_mode") => {
-                let wanted = if truthy(&request["mode"]) {
-                    said(&request["mode"])
-                } else {
-                    "default".to_owned()
-                };
+                let wanted = told(&request.mode).unwrap_or("default").to_owned();
                 if self.unoffered(&wanted).is_some() {
                     return self.reply(
                         io,
@@ -1363,46 +1971,44 @@ impl AgyWire {
                     );
                 }
                 let native = native(&wanted).unwrap();
+                let params = line(SetModeParams {
+                    session_id: self.thread.as_deref(),
+                    mode_id: native,
+                });
                 self.rpc(
                     io,
                     "session/set_mode",
-                    json!({"sessionId": self.thread, "modeId": native}),
+                    params,
                     Then::SetMode(Some((rid.clone(), wanted))),
                 );
             }
             Some("apply_flag_settings") => self.reply(io, rid, None, None),
-            _ => self.reply(
+            subtype => self.reply(
                 io,
                 rid,
                 None,
                 Some(&format!(
                     "Antigravity backend does not support {}",
-                    said(subtype)
+                    subtype.unwrap_or("None")
                 )),
             ),
         }
     }
 
-    fn answered(&mut self, io: &mut Io, rid: &Value, msg: &Value) {
-        let Some(then) = rid.as_u64().and_then(|r| self.pending.remove(&r)) else {
+    fn answered(&mut self, io: &mut Io, rid: u64, result: Option<Value>, error: Option<RpcError>) {
+        let Some(then) = self.pending.remove(&rid) else {
             return;
         };
-        let error = msg.get("error").map(|e| {
-            let e = e.as_object().cloned().unwrap_or_default();
-            e.get("message")
-                .filter(|m| truthy(m))
-                .map_or("Antigravity request failed".to_owned(), said)
+        let error = error.map(|e| {
+            told(&e.message)
+                .unwrap_or("Antigravity request failed")
+                .to_owned()
         });
-        let result = msg
-            .get("result")
-            .filter(|r| truthy(r))
-            .cloned()
-            .unwrap_or(json!({}));
-        let rid = rid.as_u64().unwrap();
+        // (an answer's result, decoded as the request it answers wants it)
+        let result = result.filter(crate::state::truthy);
         match (then, error) {
-            (Then::Initialized, None) => self.initialized(io, &result),
-            (Then::Opened, None) => self.opened(io, &result),
-            (Then::Unknown(_), None) => self.opened(io, &result),
+            (Then::Initialized, None) => self.initialized(io, decoded(result)),
+            (Then::Opened | Then::Unknown(_), None) => self.opened(io, decoded(result)),
             (Then::Unknown(fresh), Some(_)) => {
                 // (a session this agy has never seen or has dropped: a new one, the message still sent)
                 self.resume = None;
@@ -1418,22 +2024,24 @@ impl AgyWire {
             }
             (Then::Model(for_rid, by_config), None) => {
                 if by_config {
-                    let options = result["configOptions"]
-                        .as_array()
-                        .filter(|o| !o.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| self.config.clone());
+                    let set: ConfigSet = decoded(result);
+                    let options = if set.config_options.is_empty() {
+                        self.config.clone()
+                    } else {
+                        set.config_options
+                    };
                     self.set_config(io, options);
                 }
                 self.model_done(io, for_rid, None);
             }
             (Then::Model(for_rid, _), Some(e)) => self.model_done(io, for_rid, Some(e)),
-            (Then::Prompt(steer), None) => {
-                let reason = result.get("stopReason").cloned().unwrap_or(Value::Null);
-                let error = (!reason.is_null() && reason != "end_turn" && reason != "cancelled")
-                    .then(|| said(&reason));
-                drop(steer);
-                self.prompt_over(io, rid, error, reason == "cancelled");
+            (Then::Prompt(_), None) => {
+                let reason = decoded::<PromptOver>(result).stop_reason;
+                let error = reason
+                    .as_deref()
+                    .filter(|r| !matches!(*r, "end_turn" | "cancelled"))
+                    .map(str::to_owned);
+                self.prompt_over(io, rid, error, reason.as_deref() == Some("cancelled"));
             }
             (Then::Prompt(Some(steer)), Some(_)) => {
                 self.inputs.push_back(steer);
@@ -1463,39 +2071,63 @@ impl AgyWire {
 
 impl Wire for AgyWire {
     fn start(&mut self, io: &mut Io) {
-        self.rpc(io, "initialize", json!({"protocolVersion": 1,
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-            "clientInfo": {"name": "baude", "title": "Baude", "version": "1"}}), Then::Initialized);
+        let params = InitializeParams {
+            protocol_version: 1,
+            client_capabilities: ClientCapabilities {
+                fs: FsCapabilities {
+                    read_text_file: false,
+                    write_text_file: false,
+                },
+                terminal: false,
+            },
+            client_info: ClientInfo {
+                name: "baude",
+                title: "Baude",
+                version: "1",
+            },
+        };
+        self.rpc(io, "initialize", params, Then::Initialized);
     }
 
     fn out(&mut self, line: &str, io: &mut Io) {
-        let Ok(msg) = serde_json::from_str::<Value>(line) else {
+        let Ok(msg) = serde_json::from_str::<Incoming>(line) else {
             if !line.trim().is_empty() {
                 emit(io, "_stderr", json!({"text": line.trim()}));
             }
             return;
         };
-        if !msg.is_object() {
-            return;
-        }
-        let rid = msg.get("id").filter(|r| !r.is_null()).cloned();
-        match msg.get("method").filter(|m| truthy(m)) {
-            Some(method) => {
-                let params = msg
-                    .get("params")
-                    .filter(|p| truthy(p))
-                    .cloned()
-                    .unwrap_or(json!({}));
-                self.event(io, &said(method), rid, &params);
+        let rid = msg.id.filter(|r| !r.is_null());
+        match msg.method.filter(|m| !m.is_empty()) {
+            Some(method) => match (method.as_str(), rid) {
+                ("session/update", _) => self.updated(io, decoded(msg.params)),
+                ("session/request_permission", Some(rid)) => {
+                    self.asked(io, rid, decoded(msg.params))
+                }
+                (_, Some(rid)) => self.answer(
+                    io,
+                    rid,
+                    Refused {
+                        error: RpcErrorOut {
+                            code: -32601,
+                            message: format!("Unsupported Antigravity request: {method}"),
+                        },
+                    },
+                ),
+                (_, None) => {}
+            },
+            None => {
+                if let Some(rid) = rid.as_ref().and_then(Value::as_u64) {
+                    self.answered(io, rid, msg.result, msg.error);
+                }
             }
-            None => self.answered(io, rid.as_ref().unwrap_or(&Value::Null), &msg),
         }
         self.rewake(io);
     }
 
     fn input(&mut self, msg: Value, io: &mut Io) {
-        match msg["type"].as_str() {
-            Some("user") => {
+        // (a head's message: what's not one of these is passed over)
+        match serde_json::from_value::<HeadIn>(msg).unwrap_or(HeadIn::Other) {
+            HeadIn::User(msg) => {
                 if self.turn && !self.prompts.is_empty() {
                     self.steer(io, msg);
                 } else {
@@ -1503,18 +2135,16 @@ impl Wire for AgyWire {
                     self.advance(io);
                 }
             }
-            Some("control_response") => {
-                let answer = &msg["response"];
-                self.decide(
-                    io,
-                    &answer["request_id"].clone(),
-                    answer["response"]["behavior"] == "allow",
-                );
-            }
-            Some("control_request") => {
-                self.request(io, &msg["request_id"].clone(), &msg["request"].clone())
-            }
-            _ => {}
+            HeadIn::ControlResponse { response } => self.decide(
+                io,
+                &response.request_id,
+                response.response.behavior.as_deref() == Some("allow"),
+            ),
+            HeadIn::ControlRequest {
+                request_id,
+                request,
+            } => self.request(io, &request_id, request),
+            HeadIn::Other => {}
         }
         self.rewake(io);
     }
@@ -1527,7 +2157,7 @@ impl Wire for AgyWire {
         if self.poll_at.is_some_and(|at| at <= now) {
             self.poll_at = None;
             let thread = self.thread.clone();
-            self.subagents.poll(io, thread.as_deref(), &self.model);
+            self.subagents.poll(io, thread.as_deref());
         }
         self.rewake(io);
     }
@@ -1542,7 +2172,7 @@ pub(crate) fn probe(
     profile: &str,
     home: Option<&str>,
     timeout: Duration,
-) -> (bool, Vec<Value>) {
+) -> (bool, Vec<Choice>) {
     let Ok(folder) = tempfile_dir() else {
         return (false, vec![]);
     };
@@ -1569,7 +2199,7 @@ pub(crate) fn probe(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     crate::platform::detach_std(&mut cmd);
-    let (mut authed, mut found) = (false, vec![]);
+    let mut authed = false;
     if let Ok(mut child) = cmd.spawn() {
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
@@ -1596,14 +2226,10 @@ pub(crate) fn probe(
                     }
                 }
             }
-            for v in io.emit.drain(..) {
-                if v["type"] == "_agy_models" {
-                    found.extend(v["choices"].as_array().cloned().unwrap_or_default());
-                }
-                if v["type"] == "control_response" {
-                    authed = v["response"]["subtype"] == "success";
-                    break 'run;
-                }
+            io.emit.clear();
+            if let Some(opened) = wire.opened {
+                authed = opened;
+                break 'run;
             }
             if io.kill {
                 break;
@@ -1630,7 +2256,7 @@ pub(crate) fn probe(
         });
     }
     let _ = std::fs::remove_dir_all(&folder);
-    (authed, found)
+    (authed, model_options(&wire.config))
 }
 
 fn tempfile_dir() -> std::io::Result<PathBuf> {
@@ -1643,7 +2269,7 @@ fn tempfile_dir() -> std::io::Result<PathBuf> {
 
 #[derive(Default)]
 struct Catalogs {
-    by_profile: HashMap<String, Vec<Value>>,
+    by_profile: HashMap<String, Vec<Choice>>,
     refresh_at: HashMap<String, Instant>,
     refreshing: HashSet<String>,
     again: HashSet<String>,
@@ -1667,6 +2293,12 @@ fn changed() {
 
 /// An account's models (None: the one selected), as last found; looked for again on a thread of its own once due.
 pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
+    // (hello's catalog, and sessions.rs's check of a chat's model, are JSON as yet)
+    catalog(profile).iter().map(|c| json!(c)).collect()
+}
+
+/// An account's models (None: the one selected), as last found; looked for again on a thread of its own once due.
+fn catalog(profile: Option<&str>) -> Vec<Choice> {
     let Some(exe) = exe() else {
         let mut c = CATALOGS.lock().unwrap();
         c.cli_authed = false;
@@ -1736,7 +2368,7 @@ fn refresh(exe: &Path, profile: &str) {
         again
     };
     if again {
-        models(Some(profile));
+        catalog(Some(profile));
     }
 }
 
@@ -1791,13 +2423,18 @@ pub(crate) fn signed_in(server: &mut Server, profile: &str) {
         }
     };
     if !busy {
-        models(Some(profile));
+        catalog(Some(profile));
     }
 }
 
 /// What a chat's agy said its account's models are (its session's config). Whether that's news (heads told: the
 /// caller holds the host).
 pub(crate) fn model_update(choices: Vec<Value>, profile: &str) -> bool {
+    // (as a chat's _agy_models said them: set_config's)
+    let choices: Vec<Choice> = choices
+        .into_iter()
+        .filter_map(|c| serde_json::from_value(c).ok())
+        .collect();
     let mut c = CATALOGS.lock().unwrap();
     let mut was_changed = false;
     if profile.is_empty() && !choices.is_empty() {
@@ -1816,4 +2453,250 @@ pub(crate) fn model_update(choices: Vec<Value>, profile: &str) -> bool {
         was_changed = true;
     }
     was_changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(model: &str) -> AgyWire {
+        wire(
+            Start {
+                cwd: "/w".into(),
+                model: model.into(),
+                resume: None,
+                mode: "default".into(),
+                instructions: Some("be brief".into()),
+                profile: String::new(),
+                home: Some("/tmp/agy-test-home".into()),
+                servers: mcp_servers(
+                    &json!({"t": {"command": "x", "args": ["a"], "env": {"K": 1}}, "none": {}}),
+                ),
+                allowed_tools: vec![],
+            },
+            Some("/tmp/agy-test-home"),
+        )
+    }
+
+    fn said(w: &mut AgyWire, io: &mut Io, line: Value) {
+        w.out(&line.to_string(), io);
+    }
+
+    #[test]
+    fn a_session_opens_and_a_turn_runs() {
+        let mut w = start("antigravity/gemini-4-neon");
+        let mut io = Io::default();
+        w.start(&mut io);
+        assert_eq!(
+            io.write.remove(0),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1,
+                "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+                "clientInfo": {"name": "baude", "title": "Baude", "version": "1"}}})
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1,
+            "agentInfo": {"version": "1.6.0"}, "agentCapabilities": {"sessionCapabilities": {"systemPrompt": {}}}}}),
+        );
+        assert_eq!(
+            io.write.remove(0),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/w",
+                "mcpServers": [{"name": "t", "command": "x", "args": ["a"], "env": [{"name": "K", "value": "1"}]}],
+                "systemPrompt": {"mode": "append", "content": [{"type": "text", "text": "be brief"}]}}})
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1",
+            "configOptions": [{"id": "model", "type": "select", "options": [
+                {"options": [{"value": "gemini-4-neon", "name": "Neon"}, {"value": "gemini-4-neon"}]},
+                {"value": "flash", "description": "fast"}]}],
+            "modes": {"currentModeId": "default", "availableModes": [{"id": "default"}]}}}),
+        );
+        let models = io.emit.iter().find(|e| e["type"] == "_agy_models").unwrap();
+        assert_eq!(
+            models["choices"],
+            json!([{"value": "antigravity/default", "displayName": "Antigravity (default model)"},
+                {"value": "antigravity/gemini-4-neon", "resolvedModel": "gemini-4-neon", "displayName": "Neon", "description": ""},
+                {"value": "antigravity/flash", "resolvedModel": "flash", "displayName": "flash", "description": "fast"}])
+        );
+        assert_eq!(
+            io.write.remove(0),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "session/set_config_option",
+                "params": {"sessionId": "s1", "configId": "model", "value": "gemini-4-neon"}})
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 3, "result": {}}),
+        );
+        assert_eq!(w.opened, Some(true));
+        let ready = io
+            .emit
+            .iter()
+            .find(|e| e["type"] == "control_response")
+            .unwrap();
+        assert_eq!(ready["response"]["subtype"], "success");
+        io.emit.clear();
+        w.input(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "hi"},
+            {"type": "image", "source": {"type": "base64", "data": "AA=="}}]}}), &mut io);
+        assert_eq!(
+            io.write.remove(0),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": {"sessionId": "s1", "prompt": [
+                {"type": "text", "text": "hi"}, {"type": "image", "data": "AA==", "mimeType": "image/png"}]}})
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hello"}}}}),
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+            "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "web_search", "rawInput": {"q": "x"},
+                "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "found"}}]}}}),
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1",
+            "update": {"sessionUpdate": "usage_update", "used": 10, "size": 100}}}),
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}}),
+        );
+        let types: Vec<&str> = io
+            .emit
+            .iter()
+            .map(|e| e["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "stream_event",
+                "stream_event",
+                "stream_event",
+                "assistant",
+                "assistant",
+                "user",
+                "system",
+                "result"
+            ]
+        );
+        assert_eq!(io.emit[4]["message"]["content"][0]["name"], "WebSearch");
+        assert_eq!(io.emit[5]["message"]["content"][0]["content"], "found");
+        assert_eq!(
+            io.emit[6]["usage"],
+            json!({"totalTokens": 10, "maxTokens": 100, "showWithoutLimit": true})
+        );
+        assert_eq!(io.emit[7]["result"], "hello");
+        assert_eq!(io.emit[7]["subtype"], "success");
+    }
+
+    #[test]
+    fn permissions_are_asked_and_answered() {
+        let mut w = start("antigravity/default");
+        let mut io = Io::default();
+        w.thread = Some("s1".into());
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": "p1", "method": "session/request_permission", "params": {
+            "sessionId": "s1", "toolCall": {"toolCallId": "t2", "title": "run", "rawInput": "ls"},
+            "options": [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}]}}),
+        );
+        let ask = io.emit.pop().unwrap();
+        assert_eq!(ask["request_id"], "p1");
+        assert_eq!(ask["request"]["tool_use_id"], "t2");
+        assert_eq!(ask["request"]["input"], json!({"input": "ls"}));
+        w.input(json!({"type": "control_response", "response": {"request_id": "p1", "response": {"behavior": "deny"}}}), &mut io);
+        assert_eq!(
+            io.write.pop().unwrap(),
+            json!({"jsonrpc": "2.0", "id": "p1", "result": {"outcome": {"outcome": "selected", "optionId": "no"}}})
+        );
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 9, "method": "fs/read_text_file", "params": {}}),
+        );
+        assert_eq!(
+            io.write.pop().unwrap(),
+            json!({"jsonrpc": "2.0", "id": 9, "error": {"code": -32601,
+                "message": "Unsupported Antigravity request: fs/read_text_file"}})
+        );
+        w.input(json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "rewind"}}), &mut io);
+        assert_eq!(
+            io.emit.pop().unwrap()["response"]["error"],
+            "Antigravity backend does not support rewind"
+        );
+        w.turn = true;
+        w.input(json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "interrupt"}}), &mut io);
+        assert_eq!(
+            io.write.pop().unwrap(),
+            json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}})
+        );
+    }
+
+    #[test]
+    fn an_old_agy_or_an_error_says_why() {
+        let mut w = start("antigravity/default");
+        let mut io = Io::default();
+        w.start(&mut io);
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentInfo": {"version": "1.4.9"}}}),
+        );
+        assert_eq!(w.opened, Some(false));
+        let failed = io
+            .emit
+            .iter()
+            .find(|e| e["type"] == "control_response")
+            .unwrap();
+        assert_eq!(
+            failed["response"]["error"],
+            "Antigravity 1.4.9 cannot serve Baude; update agy to 1.5.1 or later"
+        );
+        let mut w = start("antigravity/default");
+        let mut io = Io::default();
+        w.start(&mut io);
+        said(
+            &mut w,
+            &mut io,
+            json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "Authentication required"}}),
+        );
+        let failed = io
+            .emit
+            .iter()
+            .find(|e| e["type"] == "control_response")
+            .unwrap();
+        assert_eq!(failed["response"]["error"], "Authentication required");
+        assert!(io.kill);
+    }
+
+    #[test]
+    fn attachments_it_cant_send_are_refused() {
+        let blocks: UserContent = serde_json::from_value(json!([{"type": "document"}])).unwrap();
+        assert_eq!(
+            content_blocks(Some(&blocks)).unwrap_err(),
+            "Antigravity cannot send a document attachment"
+        );
+        let image: UserContent =
+            serde_json::from_value(json!([{"type": "image", "source": {"type": "url"}}])).unwrap();
+        assert_eq!(
+            content_blocks(Some(&image)).unwrap_err(),
+            "Antigravity images must contain base64 data"
+        );
+        assert_eq!(
+            content_blocks(None).unwrap(),
+            vec![PromptBlock::Text {
+                text: String::new()
+            }]
+        );
+    }
 }

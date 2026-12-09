@@ -173,14 +173,12 @@ pub(crate) fn handle(
                 ..crate::hostdocker::answer(&host, &asked)
             })),
             ("docker", Err(not)) => Err(Failure(not.to_string())),
-            _ => crate::hostdb::answer(&host, &msg).map(|mut v| {
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("op".into(), serde_json::json!("databases"));
-                }
-                let mut reply: wire::DatabasesReply = from_json(v);
-                reply.req = req_of(&msg);
-                encode(reply)
-            }),
+            (_, Ok(Request::Databases(asked))) => Ok(encode(wire::DatabasesReply {
+                req: Some(asked.req.clone().flatten()),
+                ..crate::hostdb::answer(&host, &asked)
+            })),
+            (_, Ok(_)) => Err(Failure(format!("{op} isn't one of these"))),
+            (_, Err(not)) => Err(Failure(not.to_string())),
         };
         let _ = tx.send(match answered {
             Ok(answer) => answer,

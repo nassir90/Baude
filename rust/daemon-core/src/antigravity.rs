@@ -12,10 +12,16 @@ use std::{
 
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Number, Value, json};
 
 use crate::{
     agent::{Io, Wire},
+    agentout::{
+        self, Answer, Applied, AssistantMessage, Block, CanUseTool, ContextUsage, ControlResponse,
+        MessageId, Out, RpcId, StreamEvent, System, TextDelta, TextStart, ToolContent, ToolInput,
+        ToolResults, TurnResult, Usage,
+    },
+    codex::McpServerSpec,
     server::Server,
 };
 
@@ -78,9 +84,6 @@ fn told(text: &Option<String>) -> Option<&str> {
 
 // ---- ACP: what's sent to agy
 
-/// A JSON-RPC id: a number or a string, sent back as it came (agy's requests' own, or a head's request_id).
-pub(crate) type Id = Value;
-
 #[derive(Serialize)]
 struct Request<P> {
     jsonrpc: &'static str,
@@ -99,7 +102,7 @@ struct Notification<P> {
 #[derive(Serialize)]
 struct Response<R> {
     jsonrpc: &'static str,
-    id: Id,
+    id: RpcId,
     #[serde(flatten)]
     answer: R,
 }
@@ -202,30 +205,30 @@ struct EnvVar {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SetModeParams<'a> {
-    session_id: Option<&'a str>,
-    mode_id: &'a str,
+struct SetModeParams {
+    session_id: Option<String>,
+    mode_id: &'static str,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SetConfigParams<'a> {
-    session_id: Option<&'a str>,
+struct SetConfigParams {
+    session_id: Option<String>,
     config_id: &'static str,
-    value: &'a str,
+    value: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SetModelParams<'a> {
-    session_id: Option<&'a str>,
-    model_id: &'a str,
+struct SetModelParams {
+    session_id: Option<String>,
+    model_id: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PromptParams<'a> {
-    session_id: Option<&'a str>,
+struct PromptParams {
+    session_id: Option<String>,
     prompt: Vec<PromptBlock>,
 }
 
@@ -267,20 +270,28 @@ enum Outcome<'a> {
 
 // ---- ACP: what agy sends
 
-/// A line of agy's: a request or notification of its own (method), or the answer to one of ours (id).
+/// A line of agy's: a request or notification of its own (method), or the answer to one of ours (id). Its params
+/// (or result) are decoded from its line as its method (or the request it answers) says they are.
 #[derive(Deserialize)]
 struct Incoming {
     #[serde(default)]
-    id: Option<Id>,
+    id: Option<RpcId>,
     #[serde(default)]
     method: Option<String>,
-    // (a request's params, or an answer's result: decoded as the method, or the request it answers, says)
-    #[serde(default)]
-    params: Option<Value>,
-    #[serde(default)]
-    result: Option<Value>,
     #[serde(default)]
     error: Option<RpcError>,
+}
+
+#[derive(Deserialize)]
+struct WithParams<T> {
+    #[serde(default = "Option::default")]
+    params: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct WithResult<T> {
+    #[serde(default = "Option::default")]
+    result: Option<T>,
 }
 
 #[derive(Deserialize)]
@@ -289,10 +300,19 @@ struct RpcError {
     message: Option<String>,
 }
 
-/// What's decoded where it's wanted, its Default if it isn't what it should be (as a missing field is).
-fn decoded<T: serde::de::DeserializeOwned + Default>(value: Option<Value>) -> T {
-    value
-        .and_then(|v| serde_json::from_value(v).ok())
+/// A line's params, decoded as its method says they are (their Default if there are none, or they aren't that).
+fn params<T: serde::de::DeserializeOwned + Default>(line: &str) -> T {
+    serde_json::from_str::<WithParams<T>>(line)
+        .ok()
+        .and_then(|p| p.params)
+        .unwrap_or_default()
+}
+
+/// A line's result, decoded as the request it answers wants it (its Default if there's none, or it isn't that).
+fn result<T: serde::de::DeserializeOwned + Default>(line: &str) -> T {
+    serde_json::from_str::<WithResult<T>>(line)
+        .ok()
+        .and_then(|r| r.result)
         .unwrap_or_default()
 }
 
@@ -439,7 +459,7 @@ struct Update {
     tool_call_id: Option<String>,
     #[serde(default, deserialize_with = "any_text")]
     title: Option<String>,
-    // (a tool's input and output, as agy has them: any JSON)
+    // (a tool's input and output, as agy has them: free form, each tool's own)
     #[serde(default)]
     raw_input: Option<Value>,
     #[serde(default)]
@@ -463,7 +483,7 @@ struct Update {
 #[serde(untagged)]
 enum UpdateContent {
     Block(TextIn),
-    Parts(Vec<ToolContent>),
+    Parts(Vec<AcpToolContent>),
     // (anything else: none)
     Other(serde::de::IgnoredAny),
 }
@@ -477,7 +497,7 @@ struct TextIn {
 }
 
 #[derive(Clone, Default, Deserialize)]
-struct ToolContent {
+struct AcpToolContent {
     #[serde(default)]
     content: Option<TextIn>,
     #[serde(default)]
@@ -522,7 +542,7 @@ enum HeadIn {
     },
     ControlRequest {
         #[serde(default)]
-        request_id: Id,
+        request_id: Option<RpcId>,
         #[serde(default)]
         request: HeadRequest,
     },
@@ -575,7 +595,7 @@ struct ImageSource {
 #[derive(Default, Deserialize)]
 struct HeadAnswer {
     #[serde(default)]
-    request_id: Id,
+    request_id: Option<RpcId>,
     #[serde(default)]
     response: Behavior,
 }
@@ -594,15 +614,6 @@ struct HeadRequest {
     model: Option<String>,
     #[serde(default, deserialize_with = "any_text")]
     mode: Option<String>,
-}
-
-/// A chat's context use, as get_context_usage answers and codex_context says it.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ContextUsage {
-    total_tokens: Option<i64>,
-    max_tokens: Option<i64>,
-    show_without_limit: bool,
 }
 
 // ---- the catalog's entries
@@ -749,7 +760,7 @@ pub(crate) fn quota_reset(text: &str, at: f64) -> Option<f64> {
 }
 
 /// An ACP tool_call or request_permission object as Baude's canonical (name, input).
-fn normalize_tool(update: &Update) -> (String, Value) {
+fn normalize_tool(update: &Update) -> (String, ToolInput) {
     let title = told(&update.title).unwrap_or("Antigravity tool").to_owned();
     let raw = update
         .raw_input
@@ -762,9 +773,11 @@ fn normalize_tool(update: &Update) -> (String, Value) {
         json!({"input": raw})
     };
     if WEB_SEARCH_NAMES.contains(&title.trim().to_lowercase().as_str()) {
-        return ("WebSearch".into(), inp);
+        return ("WebSearch".into(), ToolInput::Free(inp));
     }
-    crate::toolnames::normalize_call(&title, &inp, update.kind.as_deref(), Some(true))
+    let (name, inp) =
+        crate::toolnames::normalize_call(&title, &inp, update.kind.as_deref(), Some(true));
+    (name, ToolInput::Free(inp))
 }
 
 fn tool_output(update: &Update) -> String {
@@ -877,7 +890,8 @@ pub(crate) fn exe() -> Option<PathBuf> {
     crate::deps::program("antigravity")
 }
 
-/// A subagent's tool argument as agy records it: a string of JSON as what it holds, anything else as it is.
+/// A subagent's tool argument as agy records it (free form, the tool's own): a string of JSON as what it holds,
+/// anything else as it is.
 fn arg(value: &Value) -> Value {
     value
         .as_str()
@@ -958,9 +972,12 @@ struct Subagents {
 }
 
 impl Subagents {
-    fn started(&mut self, io: &mut Io, tool_id: &str, inp: &Value) {
+    fn started(&mut self, io: &mut Io, tool_id: &str, inp: &ToolInput) {
         let task = format!("agy-{tool_id}");
-        let inp: AgentInput = decoded(Some(inp.clone()));
+        let inp: AgentInput = match inp {
+            ToolInput::Free(v) => serde_json::from_value(v.clone()).unwrap_or_default(),
+            _ => AgentInput::default(),
+        };
         let role = told(&inp.description).unwrap_or_default().to_owned();
         self.calls.push((
             tool_id.to_owned(),
@@ -975,15 +992,15 @@ impl Subagents {
                 report: None,
             },
         ));
-        let mut m = json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tool_id, "task_type": "local_agent",
-            "description": told(&inp.description).unwrap_or("Subagent")});
-        if let Some(kind) = told(&inp.subagent_type) {
-            m["subagent_type"] = json!(kind);
-        }
-        if let Some(prompt) = inp.prompt {
-            m["prompt"] = json!(prompt);
-        }
-        io.emit.push(m);
+        let started = System::TaskStarted {
+            task_id: task,
+            tool_use_id: tool_id.to_owned(),
+            task_type: "local_agent",
+            description: told(&inp.description).unwrap_or("Subagent").to_owned(),
+            subagent_type: told(&inp.subagent_type).map(str::to_owned),
+            prompt: inp.prompt,
+        };
+        agentout::emit(io, Out::System(started));
     }
 
     fn open(&self) -> bool {
@@ -1084,7 +1101,9 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
         Some("PLANNER_RESPONSE") => {
             let mut content = vec![];
             if let Some(text) = step.content.as_deref().filter(|t| !t.trim().is_empty()) {
-                content.push(json!({"type": "text", "text": text}));
+                content.push(Block::Text {
+                    text: text.to_owned(),
+                });
             }
             for (i, tc) in step.tool_calls.iter().enumerate() {
                 let args: serde_json::Map<String, Value> =
@@ -1096,20 +1115,40 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
                     call.report = Some(m.to_owned());
                 }
                 let (name, inp) = if raw != "send_message" {
-                    crate::toolnames::normalize_call(&raw, &Value::Object(args), None, Some(true))
+                    let (name, inp) = crate::toolnames::normalize_call(
+                        &raw,
+                        &Value::Object(args),
+                        None,
+                        Some(true),
+                    );
+                    (name, ToolInput::Free(inp))
                 } else {
+                    let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_owned);
                     (
                         "SendMessage".to_owned(),
-                        json!({"message": args.get("Message").cloned().unwrap_or(Value::Null), "to": args.get("Recipient").cloned().unwrap_or(Value::Null)}),
+                        ToolInput::SendMessage {
+                            message: text("Message"),
+                            to: text("Recipient"),
+                        },
                     )
                 };
                 let cid = format!("{tool_id}:{at}:{i}");
                 call.tools.push_back(cid.clone());
-                content.push(json!({"type": "tool_use", "id": cid, "name": name, "input": inp}));
+                content.push(Block::ToolUse {
+                    id: cid,
+                    name,
+                    input: inp,
+                });
             }
             if !content.is_empty() {
-                io.emit.push(json!({"type": "assistant", "parent_tool_use_id": tool_id,
-                    "message": {"id": format!("{tool_id}:{at}"), "role": "assistant", "content": content}}));
+                let message = AssistantMessage::of(format!("{tool_id}:{at}"), None, content);
+                agentout::emit(
+                    io,
+                    Out::Assistant {
+                        parent_tool_use_id: Some(tool_id.to_owned()),
+                        message,
+                    },
+                );
             }
         }
         Some("GENERIC") if !call.tools.is_empty() => {
@@ -1121,15 +1160,23 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
             let tail: String = chars[chars.len().saturating_sub(MOST_OUTPUT)..]
                 .iter()
                 .collect();
-            io.emit.push(json!({"type": "user", "parent_tool_use_id": tool_id, "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": cid, "content": tail, "is_error": error}]}}));
+            let message = ToolResults::one(cid, ToolContent::Text(tail), error);
+            agentout::emit(
+                io,
+                Out::User {
+                    parent_tool_use_id: Some(tool_id.to_owned()),
+                    message,
+                },
+            );
             if call.report.is_some() && call.tools.is_empty() && !call.done {
                 call.done = true;
-                let mut m = json!({"type": "system", "subtype": "task_notification", "task_id": call.task, "tool_use_id": tool_id, "status": "completed"});
-                if let Some(report) = call.report.as_ref().filter(|r| !r.is_empty()) {
-                    m["summary"] = json!(report);
-                }
-                io.emit.push(m);
+                let done = System::TaskNotification {
+                    task_id: call.task.clone(),
+                    tool_use_id: tool_id.to_owned(),
+                    status: "completed",
+                    summary: call.report.clone().filter(|r| !r.is_empty()),
+                };
+                agentout::emit(io, Out::System(done));
             }
         }
         _ => {}
@@ -1154,42 +1201,32 @@ enum Then {
     Initialized,
     Opened,
     Unknown(OpenParams), // (a resume agy doesn't know: a new session, with these params)
-    SetMode(Option<(Id, String)>), // (the open's, else a head's request: its id and the mode)
-    Model(Option<Id>, bool), // (the open's model picked, else a head's set_model: its id; by its config option)
+    SetMode(Option<(HeadId, String)>), // (the open's, else a head's request: its id and the mode)
+    Model(Option<HeadId>, bool), // (the open's model picked, else a head's set_model: its id; by its config option)
     Prompt(Option<UserIn>), // (a turn's session/prompt; Some: a steer, kept for a turn of its own if refused)
 }
 
-/// One of agent_tools's MCP servers ({command, args, env}).
-#[derive(Deserialize)]
-struct ServerEntry {
-    #[serde(default)]
-    command: Option<String>,
-    #[serde(default)]
-    args: Vec<String>,
-    // (an environment variable's value: any JSON, said as its text)
-    #[serde(default)]
-    env: serde_json::Map<String, Value>,
-}
+/// A head's request's id, as it sent it (if it did).
+type HeadId = Option<RpcId>;
 
-/// agent_tools's {name: {command, args, env}} as ACP's McpServerStdio list.
-pub(crate) fn mcp_servers(servers: &Value) -> Vec<McpServer> {
-    let Some(servers) = servers.as_object() else {
-        return vec![];
-    };
+/// agent_tools's servers ({name: spec}, codex::server_specs's) as ACP's McpServerStdio list.
+pub(crate) fn mcp_servers(
+    servers: &std::collections::BTreeMap<String, McpServerSpec>,
+) -> Vec<McpServer> {
     servers
         .iter()
         .filter_map(|(name, entry)| {
-            let entry: ServerEntry = serde_json::from_value(entry.clone()).ok()?;
             Some(McpServer {
                 name: name.clone(),
-                command: entry.command.filter(|c| !c.is_empty())?,
-                args: entry.args,
+                command: entry.command.clone().filter(|c| !c.is_empty())?,
+                args: entry.args.clone().unwrap_or_default(),
                 env: entry
                     .env
                     .iter()
+                    .flatten()
                     .map(|(k, v)| EnvVar {
                         name: k.clone(),
-                        value: crate::text::str_of(v),
+                        value: v.clone(),
                     })
                     .collect(),
             })
@@ -1223,7 +1260,7 @@ pub(crate) struct AgyWire {
     config: Vec<ConfigOption>,
     available_modes: Vec<ModeIn>,
     inputs: VecDeque<UserIn>,
-    asks: Vec<(String, Id, Vec<PermissionOption>)>, // (its key, its request id, the options)
+    asks: Vec<(String, RpcId, Vec<PermissionOption>)>, // (its key, its request id, the options)
     context_usage: Option<ContextUsage>,
     last_text: String,
     subagents: Subagents,
@@ -1294,21 +1331,14 @@ fn wire(start: Start, home: Option<&str>) -> AgyWire {
     }
 }
 
-fn emit(io: &mut Io, kind: &str, fields: Value) {
-    let mut v = json!({"type": kind});
-    if let Value::Object(fields) = fields {
-        v.as_object_mut().unwrap().extend(fields);
-    }
-    io.emit.push(v);
-}
-
 fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// A message to agy, as it's written.
-fn line(msg: impl Serialize) -> Value {
-    serde_json::to_value(msg).expect("an ACP message encodes")
+/// A message written to agy (agent.rs's Io takes it as JSON).
+fn write(io: &mut Io, msg: impl Serialize) {
+    io.write
+        .push(serde_json::to_value(msg).expect("an ACP message encodes"));
 }
 
 impl AgyWire {
@@ -1330,33 +1360,42 @@ impl AgyWire {
     ) -> u64 {
         self.ids += 1;
         self.pending.insert(self.ids, then);
-        io.write.push(line(Request {
-            jsonrpc: "2.0",
-            id: self.ids,
-            method,
-            params,
-        }));
+        write(
+            io,
+            Request {
+                jsonrpc: "2.0",
+                id: self.ids,
+                method,
+                params,
+            },
+        );
         self.ids
     }
 
     fn notify(&self, io: &mut Io, method: &'static str, params: impl Serialize) {
-        io.write.push(line(Notification {
-            jsonrpc: "2.0",
-            method,
-            params,
-        }));
+        write(
+            io,
+            Notification {
+                jsonrpc: "2.0",
+                method,
+                params,
+            },
+        );
     }
 
-    fn answer(&self, io: &mut Io, id: Id, answer: impl Serialize) {
-        io.write.push(line(Response {
-            jsonrpc: "2.0",
-            id,
-            answer,
-        }));
+    fn answer(&self, io: &mut Io, id: RpcId, answer: impl Serialize) {
+        write(
+            io,
+            Response {
+                jsonrpc: "2.0",
+                id,
+                answer,
+            },
+        );
     }
 
     /// A permission request of agy's answered: the option picked, or cancelled (None).
-    fn permit(&self, io: &mut Io, id: Id, option: Option<&str>) {
+    fn permit(&self, io: &mut Io, id: RpcId, option: Option<&str>) {
         let outcome = match option {
             Some(option_id) => Outcome::Selected { option_id },
             None => Outcome::Cancelled,
@@ -1380,14 +1419,26 @@ impl AgyWire {
         );
     }
 
-    fn reply(&self, io: &mut Io, rid: &Id, result: Option<Value>, error: Option<&str>) {
-        let response = match error {
-            Some(error) => json!({"request_id": rid, "subtype": "error", "error": error}),
-            None => {
-                json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))})
-            }
+    fn reply(&self, io: &mut Io, rid: &HeadId, answer: Result<Answer, &str>) {
+        let request_id = rid.clone();
+        let response = match answer {
+            Ok(response) => ControlResponse::Success {
+                request_id,
+                response,
+            },
+            Err(error) => ControlResponse::Error {
+                request_id,
+                error: error.to_owned(),
+            },
         };
-        emit(io, "control_response", json!({"response": response}));
+        agentout::emit(io, Out::ControlResponse { response });
+    }
+
+    fn applied(&self) -> Applied {
+        Applied {
+            model: self.model.clone(),
+            effort: None,
+        }
     }
 
     fn result(&mut self, io: &mut Io, error: Option<&str>, interrupted: bool) {
@@ -1401,21 +1452,24 @@ impl AgyWire {
         } else {
             "success"
         };
-        emit(
-            io,
-            "result",
-            json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
-            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": {}}),
-        );
+        let result = TurnResult {
+            subtype,
+            result: error.map_or(self.last_text.clone(), str::to_owned),
+            is_error: error.is_some(),
+            duration_ms: Number::from(duration),
+            num_turns: 1,
+            usage: Usage::default(),
+        };
+        agentout::emit(io, Out::Result(result));
     }
 
     fn fail(&mut self, io: &mut Io, error: &str) {
         self.flush_thought(io);
-        emit(io, "_stopping", json!({}));
+        agentout::emit(io, Out::Stopping {});
         if self.opened.is_none() {
             self.opened = Some(false);
         }
-        self.reply(io, &json!(INIT_RID), None, Some(error));
+        self.reply(io, &Some(RpcId::Text(INIT_RID.into())), Err(error));
         self.result(io, Some(error), false);
         self.kill(io);
     }
@@ -1497,10 +1551,9 @@ impl AgyWire {
         if native != current {
             // (agy opens and resumes each session in Default)
             let params = SetModeParams {
-                session_id: self.thread.as_deref(),
+                session_id: self.thread.clone(),
                 mode_id: native,
             };
-            let params = line(params);
             self.rpc(io, "session/set_mode", params, Then::SetMode(None));
         } else {
             self.select_model(io, None);
@@ -1509,18 +1562,17 @@ impl AgyWire {
 
     fn ready(&mut self, io: &mut Io) {
         self.opened = Some(true);
-        emit(
-            io,
-            "system",
-            json!({"subtype": "init", "session_id": self.thread, "model": self.model}),
-        );
-        self.reply(
-            io,
-            &json!(INIT_RID),
-            Some(json!({"current_permission_mode": self.mode, "commands": [],
-            "applied": {"model": self.model, "effort": null}})),
-            None,
-        );
+        let init = System::Init {
+            session_id: self.thread.clone(),
+            model: self.model.clone(),
+        };
+        agentout::emit(io, Out::System(init));
+        let answer = Answer::Initialize {
+            current_permission_mode: self.mode.clone(),
+            commands: [],
+            applied: self.applied(),
+        };
+        self.reply(io, &Some(RpcId::Text(INIT_RID.into())), Ok(answer));
         self.advance(io);
     }
 
@@ -1542,16 +1594,18 @@ impl AgyWire {
         let choices = model_options(&self.config);
         if !choices.is_empty() {
             // (the host's catalog for this account: models.rs's picker, hello's list)
-            emit(
+            agentout::emit(
                 io,
-                "_agy_models",
-                json!({"choices": choices, "profile": self.profile}),
+                Out::AgyModels {
+                    choices,
+                    profile: self.profile.clone(),
+                },
             );
         }
     }
 
     /// The chat's model picked in agy's session (for: a head's set_model's request id; None, the open's).
-    fn select_model(&mut self, io: &mut Io, for_rid: Option<Id>) {
+    fn select_model(&mut self, io: &mut Io, for_rid: Option<HeadId>) {
         let wanted = self.model.trim_start_matches("antigravity/").to_owned();
         if wanted == "default" {
             return self.model_done(io, for_rid, None);
@@ -1573,11 +1627,10 @@ impl AgyWire {
         let session_id = self.thread.clone();
         if !self.config.is_empty() {
             let params = SetConfigParams {
-                session_id: session_id.as_deref(),
+                session_id,
                 config_id: "model",
-                value: &wanted,
+                value: wanted,
             };
-            let params = line(params);
             self.rpc(
                 io,
                 "session/set_config_option",
@@ -1585,19 +1638,20 @@ impl AgyWire {
                 Then::Model(for_rid, true),
             );
         } else {
-            let params = line(SetModelParams {
-                session_id: session_id.as_deref(),
-                model_id: &wanted,
-            });
+            let params = SetModelParams {
+                session_id,
+                model_id: wanted,
+            };
             self.rpc(io, "session/set_model", params, Then::Model(for_rid, false));
         }
     }
 
-    fn model_done(&mut self, io: &mut Io, for_rid: Option<Id>, error: Option<String>) {
+    fn model_done(&mut self, io: &mut Io, for_rid: Option<HeadId>, error: Option<String>) {
         match (for_rid, error) {
             (None, None) => self.ready(io),
             (None, Some(e)) => self.fail(io, &e),
-            (Some(rid), e) => self.reply(io, &rid, None, e.as_deref()),
+            (Some(rid), None) => self.reply(io, &rid, Ok(Answer::Empty {})),
+            (Some(rid), Some(e)) => self.reply(io, &rid, Err(&e)),
         }
     }
 
@@ -1613,10 +1667,10 @@ impl AgyWire {
     }
 
     fn prompt(&mut self, io: &mut Io, prompt: Vec<PromptBlock>, then: Then) {
-        let params = line(PromptParams {
-            session_id: self.thread.as_deref(),
+        let params = PromptParams {
+            session_id: self.thread.clone(),
             prompt,
-        });
+        };
         let rid = self.rpc(io, "session/prompt", params, then);
         self.prompts.insert(rid);
     }
@@ -1702,11 +1756,15 @@ impl AgyWire {
             && let Some(reset) = quota_reset(&self.last_text, now())
         {
             // (its quota notice: the turn a usage limit's stopped, as Claude's and Codex's are, BaudeInternal#346)
-            emit(io, "_limit_reset", json!({"reset": reset}));
-            emit(
+            agentout::emit(io, Out::LimitReset { reset });
+            let (profile, model) = (self.profile.clone(), self.model.clone());
+            agentout::emit(
                 io,
-                "_agy_exhausted",
-                json!({"reset": reset, "profile": self.profile, "model": self.model}),
+                Out::AgyExhausted {
+                    reset,
+                    profile,
+                    model,
+                },
             );
             error = Some(str::trim(&self.last_text).to_owned());
         }
@@ -1740,33 +1798,41 @@ impl AgyWire {
         if self.text_parts.is_empty() {
             let id = new_id();
             self.text_id = Some(id.clone());
-            emit(
+            agentout::emit(
                 io,
-                "stream_event",
-                json!({"event": {"type": "message_start", "message": {"id": id}}}),
+                Out::StreamEvent {
+                    event: StreamEvent::MessageStart {
+                        message: MessageId { id },
+                    },
+                },
             );
-            emit(
-                io,
-                "stream_event",
-                json!({"event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}}),
-            );
+            let event = StreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: TextStart::Text,
+            };
+            agentout::emit(io, Out::StreamEvent { event });
         }
         self.text_parts.push(text.clone());
         self.last_text.push_str(&text);
-        emit(
-            io,
-            "stream_event",
-            json!({"event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}}),
-        );
+        let event = StreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: TextDelta::TextDelta { text },
+        };
+        agentout::emit(io, Out::StreamEvent { event });
     }
 
     fn flush_thought(&mut self, io: &mut Io) {
         if !self.thought_parts.is_empty() {
-            emit(
+            let content = vec![Block::Thinking {
+                thinking: self.thought_parts.concat(),
+            }];
+            let message = AssistantMessage::of(new_id(), Some(self.model.clone()), content);
+            agentout::emit(
                 io,
-                "assistant",
-                json!({"message": {"id": new_id(), "role": "assistant", "model": self.model,
-                "content": [{"type": "thinking", "thinking": self.thought_parts.concat()}]}}),
+                Out::Assistant {
+                    parent_tool_use_id: None,
+                    message,
+                },
             );
             self.thought_parts.clear();
         }
@@ -1774,15 +1840,40 @@ impl AgyWire {
 
     fn flush_text(&mut self, io: &mut Io) {
         if !self.text_parts.is_empty() {
-            emit(
+            let message = AssistantMessage {
+                id: self.text_id.clone(),
+                role: "assistant",
+                model: Some(self.model.clone()),
+                content: vec![Block::Text {
+                    text: self.text_parts.concat(),
+                }],
+            };
+            agentout::emit(
                 io,
-                "assistant",
-                json!({"message": {"id": self.text_id, "role": "assistant", "model": self.model,
-                "content": [{"type": "text", "text": self.text_parts.concat()}]}}),
+                Out::Assistant {
+                    parent_tool_use_id: None,
+                    message,
+                },
             );
             self.text_parts.clear();
             self.text_id = None;
         }
+    }
+
+    fn tool_use(&self, io: &mut Io, id: &str, name: &str, input: ToolInput) {
+        let content = vec![Block::ToolUse {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            input,
+        }];
+        let message = AssistantMessage::of(id, None, content);
+        agentout::emit(
+            io,
+            Out::Assistant {
+                parent_tool_use_id: None,
+                message,
+            },
+        );
     }
 
     fn tool(&mut self, io: &mut Io, update: &Update) {
@@ -1794,12 +1885,7 @@ impl AgyWire {
             self.flush_text(io);
             let (name, inp) = normalize_tool(update);
             self.tools.insert(tool_id.clone(), name.clone());
-            emit(
-                io,
-                "assistant",
-                json!({"message": {"id": tool_id, "role": "assistant", "content": [
-                {"type": "tool_use", "id": tool_id, "name": name, "input": inp}]}}),
-            );
+            self.tool_use(io, &tool_id, &name, inp.clone());
             if name == "Agent" {
                 self.subagents.started(io, &tool_id, &inp);
             }
@@ -1815,11 +1901,14 @@ impl AgyWire {
                         .collect::<String>()
                 );
             }
-            emit(
+            let failed = update.status.as_deref() == Some("failed");
+            let message = ToolResults::one(tool_id.clone(), ToolContent::Text(output), failed);
+            agentout::emit(
                 io,
-                "user",
-                json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool_id,
-                "content": output, "is_error": update.status.as_deref() == Some("failed")}]}}),
+                Out::User {
+                    parent_tool_use_id: None,
+                    message,
+                },
             );
             self.tools.remove(&tool_id);
         }
@@ -1844,16 +1933,12 @@ impl AgyWire {
             "config_option_update" => self.set_config(io, update.config_options),
             "usage_update" => {
                 let usage = ContextUsage {
-                    total_tokens: update.used,
-                    max_tokens: update.size,
+                    total_tokens: Some(update.used),
+                    max_tokens: Some(update.size.map(Number::from)),
                     show_without_limit: true,
                 };
                 self.context_usage = Some(usage.clone());
-                emit(
-                    io,
-                    "system",
-                    json!({"subtype": "codex_context", "usage": usage}),
-                );
+                agentout::emit(io, Out::System(System::CodexContext { usage }));
                 let cost = update.cost.unwrap_or_default();
                 if let (Some(used), Some(size)) = (update.used, update.size)
                     && let Err(e) = baude_accounts::note_antigravity_usage(
@@ -1865,18 +1950,18 @@ impl AgyWire {
                         cost.currency.as_deref(),
                     )
                 {
-                    emit(
-                        io,
-                        "_stderr",
-                        json!({"text": format!("Antigravity usage could not be saved: {}", crate::accounts::said(&e))}),
+                    let text = format!(
+                        "Antigravity usage could not be saved: {}",
+                        crate::accounts::said(&e)
                     );
+                    agentout::emit(io, Out::Stderr { text });
                 }
             }
             _ => {}
         }
     }
 
-    fn asked(&mut self, io: &mut Io, rid: Id, params: PermissionParams) {
+    fn asked(&mut self, io: &mut Io, rid: RpcId, params: PermissionParams) {
         let tool = params.tool_call;
         let options = params.options;
         if self.mode == "bypassPermissions" || self.auto_allowed(&tool) {
@@ -1888,26 +1973,29 @@ impl AgyWire {
                 return self.permit(io, rid, Some(&choice.option_id));
             }
         }
-        if let Some(key) = crate::sessions::ask_key(&rid) {
-            self.asks.retain(|(k, _, _)| *k != key);
-            self.asks.push((key, rid.clone(), options));
-        }
+        let key = rid.key();
+        self.asks.retain(|(k, _, _)| *k != key);
+        self.asks.push((key, rid.clone(), options));
         let (name, inp) = normalize_tool(&tool);
-        emit(
+        let request = CanUseTool {
+            subtype: "can_use_tool",
+            tool_name: name,
+            input: inp,
+            tool_use_id: tool.tool_call_id,
+        };
+        agentout::emit(
             io,
-            "control_request",
-            json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
-            "input": inp, "tool_use_id": tool.tool_call_id}}),
+            Out::ControlRequest {
+                request_id: Some(rid),
+                request,
+            },
         );
     }
 
-    fn decide(&mut self, io: &mut Io, rid: &Id, allowed: bool) {
-        let key = crate::sessions::ask_key(rid);
-        let (rid, options) = match self
-            .asks
-            .iter()
-            .position(|(k, _, _)| Some(k) == key.as_ref())
-        {
+    fn decide(&mut self, io: &mut Io, rid: &HeadId, allowed: bool) {
+        let Some(rid) = rid else { return };
+        let key = rid.key();
+        let (rid, options) = match self.asks.iter().position(|(k, _, _)| *k == key) {
             Some(i) => {
                 let (_, rid, options) = self.asks.remove(i);
                 (rid, options)
@@ -1923,23 +2011,27 @@ impl AgyWire {
         self.permit(io, rid, choice.map(|c| c.option_id.as_str()));
     }
 
-    fn request(&mut self, io: &mut Io, rid: &Id, request: HeadRequest) {
+    fn request(&mut self, io: &mut Io, rid: &HeadId, request: HeadRequest) {
         match request.subtype.as_deref() {
             Some("get_context_usage") => {
-                let usage = self.context_usage.as_ref().map_or(json!({}), |u| json!(u));
-                self.reply(io, rid, Some(usage), None)
+                let usage = self
+                    .context_usage
+                    .clone()
+                    .map_or(Answer::Empty {}, Answer::Usage);
+                self.reply(io, rid, Ok(usage))
             }
             Some("get_settings") => self.reply(
                 io,
                 rid,
-                Some(json!({"applied": {"model": self.model, "effort": null}})),
-                None,
+                Ok(Answer::Settings {
+                    applied: self.applied(),
+                }),
             ),
             Some("interrupt") => {
                 if self.own_turn.is_some() {
                     // (agy's own: no prompt to cancel, so over now)
                     self.cancel(io);
-                    self.reply(io, rid, Some(json!({"running": true})), None);
+                    self.reply(io, rid, Ok(Answer::Running { running: true }));
                     return self.own_turn_quiet(io, true);
                 }
                 if self.turn {
@@ -1948,7 +2040,7 @@ impl AgyWire {
                     }
                     self.cancel(io);
                 }
-                self.reply(io, rid, Some(json!({"running": self.turn})), None);
+                self.reply(io, rid, Ok(Answer::Running { running: self.turn }));
             }
             Some("set_model")
                 if request
@@ -1966,15 +2058,14 @@ impl AgyWire {
                     return self.reply(
                         io,
                         rid,
-                        None,
-                        Some("Antigravity does not support that permission mode"),
+                        Err("Antigravity does not support that permission mode"),
                     );
                 }
                 let native = native(&wanted).unwrap();
-                let params = line(SetModeParams {
-                    session_id: self.thread.as_deref(),
+                let params = SetModeParams {
+                    session_id: self.thread.clone(),
                     mode_id: native,
-                });
+                };
                 self.rpc(
                     io,
                     "session/set_mode",
@@ -1982,20 +2073,18 @@ impl AgyWire {
                     Then::SetMode(Some((rid.clone(), wanted))),
                 );
             }
-            Some("apply_flag_settings") => self.reply(io, rid, None, None),
-            subtype => self.reply(
-                io,
-                rid,
-                None,
-                Some(&format!(
+            Some("apply_flag_settings") => self.reply(io, rid, Ok(Answer::Empty {})),
+            subtype => {
+                let error = format!(
                     "Antigravity backend does not support {}",
                     subtype.unwrap_or("None")
-                )),
-            ),
+                );
+                self.reply(io, rid, Err(&error))
+            }
         }
     }
 
-    fn answered(&mut self, io: &mut Io, rid: u64, result: Option<Value>, error: Option<RpcError>) {
+    fn answered(&mut self, io: &mut Io, rid: u64, line: &str, error: Option<RpcError>) {
         let Some(then) = self.pending.remove(&rid) else {
             return;
         };
@@ -2004,11 +2093,9 @@ impl AgyWire {
                 .unwrap_or("Antigravity request failed")
                 .to_owned()
         });
-        // (an answer's result, decoded as the request it answers wants it)
-        let result = result.filter(crate::state::truthy);
         match (then, error) {
-            (Then::Initialized, None) => self.initialized(io, decoded(result)),
-            (Then::Opened | Then::Unknown(_), None) => self.opened(io, decoded(result)),
+            (Then::Initialized, None) => self.initialized(io, result(line)),
+            (Then::Opened | Then::Unknown(_), None) => self.opened(io, result(line)),
             (Then::Unknown(fresh), Some(_)) => {
                 // (a session this agy has never seen or has dropped: a new one, the message still sent)
                 self.resume = None;
@@ -2017,14 +2104,12 @@ impl AgyWire {
             (Then::SetMode(None), None) => self.select_model(io, None),
             (Then::SetMode(Some((for_rid, wanted))), None) => {
                 self.mode = wanted;
-                self.reply(io, &for_rid, None, None);
+                self.reply(io, &for_rid, Ok(Answer::Empty {}));
             }
-            (Then::SetMode(Some((for_rid, _))), Some(e)) => {
-                self.reply(io, &for_rid, None, Some(&e))
-            }
+            (Then::SetMode(Some((for_rid, _))), Some(e)) => self.reply(io, &for_rid, Err(&e)),
             (Then::Model(for_rid, by_config), None) => {
                 if by_config {
-                    let set: ConfigSet = decoded(result);
+                    let set: ConfigSet = result(line);
                     let options = if set.config_options.is_empty() {
                         self.config.clone()
                     } else {
@@ -2036,7 +2121,7 @@ impl AgyWire {
             }
             (Then::Model(for_rid, _), Some(e)) => self.model_done(io, for_rid, Some(e)),
             (Then::Prompt(_), None) => {
-                let reason = decoded::<PromptOver>(result).stop_reason;
+                let reason = result::<PromptOver>(line).stop_reason;
                 let error = reason
                     .as_deref()
                     .filter(|r| !matches!(*r, "end_turn" | "cancelled"))
@@ -2092,17 +2177,20 @@ impl Wire for AgyWire {
     fn out(&mut self, line: &str, io: &mut Io) {
         let Ok(msg) = serde_json::from_str::<Incoming>(line) else {
             if !line.trim().is_empty() {
-                emit(io, "_stderr", json!({"text": line.trim()}));
+                agentout::emit(
+                    io,
+                    Out::Stderr {
+                        text: line.trim().to_owned(),
+                    },
+                );
             }
             return;
         };
-        let rid = msg.id.filter(|r| !r.is_null());
+        let rid = msg.id;
         match msg.method.filter(|m| !m.is_empty()) {
             Some(method) => match (method.as_str(), rid) {
-                ("session/update", _) => self.updated(io, decoded(msg.params)),
-                ("session/request_permission", Some(rid)) => {
-                    self.asked(io, rid, decoded(msg.params))
-                }
+                ("session/update", _) => self.updated(io, params(line)),
+                ("session/request_permission", Some(rid)) => self.asked(io, rid, params(line)),
                 (_, Some(rid)) => self.answer(
                     io,
                     rid,
@@ -2116,14 +2204,17 @@ impl Wire for AgyWire {
                 (_, None) => {}
             },
             None => {
-                if let Some(rid) = rid.as_ref().and_then(Value::as_u64) {
-                    self.answered(io, rid, msg.result, msg.error);
+                if let Some(RpcId::Num(rid)) = rid
+                    && let Ok(rid) = u64::try_from(rid)
+                {
+                    self.answered(io, rid, line, msg.error);
                 }
             }
         }
         self.rewake(io);
     }
 
+    // (agent.rs's Wire: a head's message handed as JSON)
     fn input(&mut self, msg: Value, io: &mut Io) {
         // (a head's message: what's not one of these is passed over)
         match serde_json::from_value::<HeadIn>(msg).unwrap_or(HeadIn::Other) {
@@ -2293,7 +2384,7 @@ fn changed() {
 
 /// An account's models (None: the one selected), as last found; looked for again on a thread of its own once due.
 pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
-    // (hello's catalog, and sessions.rs's check of a chat's model, are JSON as yet)
+    // (as server.rs's hello and sessions.rs's check take it, JSON: another session's files, typed when they are)
     catalog(profile).iter().map(|c| json!(c)).collect()
 }
 
@@ -2430,7 +2521,7 @@ pub(crate) fn signed_in(server: &mut Server, profile: &str) {
 /// What a chat's agy said its account's models are (its session's config). Whether that's news (heads told: the
 /// caller holds the host).
 pub(crate) fn model_update(choices: Vec<Value>, profile: &str) -> bool {
-    // (as a chat's _agy_models said them: set_config's)
+    // (as accounts.rs reads them off the chat's _agy_models message, JSON: decoded here)
     let choices: Vec<Choice> = choices
         .into_iter()
         .filter_map(|c| serde_json::from_value(c).ok())
@@ -2458,6 +2549,7 @@ pub(crate) fn model_update(choices: Vec<Value>, profile: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn start(model: &str) -> AgyWire {
         wire(
@@ -2469,9 +2561,9 @@ mod tests {
                 instructions: Some("be brief".into()),
                 profile: String::new(),
                 home: Some("/tmp/agy-test-home".into()),
-                servers: mcp_servers(
-                    &json!({"t": {"command": "x", "args": ["a"], "env": {"K": 1}}, "none": {}}),
-                ),
+                servers: mcp_servers(&crate::codex::server_specs(
+                    &json!({"t": {"command": "x", "args": ["a"], "env": {"K": "1"}}, "none": {}}),
+                )),
                 allowed_tools: vec![],
             },
             Some("/tmp/agy-test-home"),

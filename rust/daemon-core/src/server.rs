@@ -1199,7 +1199,9 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::BotDocs(_) | Request::Memory(_) if request.session() == Some(crate::shared::SESSION) => {
             crate::shared::op(&mut server, conn, &msg)
         }
-        _ if crate::inbox::takes(&request) => crate::inbox::op(host, &mut server, conn, &request, &msg),
+        _ if crate::inbox::takes(&request) => {
+            crate::inbox::op(host, &mut server, conn, &request, req_of(&msg)).map(|o| o.to_json())
+        }
         Request::Terminal(_)
         | Request::TerminalIn(_)
         | Request::TerminalResize(_)

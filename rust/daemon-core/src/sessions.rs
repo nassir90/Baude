@@ -1810,7 +1810,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     session.asks.insert(rid.to_owned(), msg.clone());
                     if request["tool_name"] == "AskUserQuestion" {
                         // (its questions in the Inbox too)
-                        let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+                        let input = crate::given::read_as(&request["input"]).unwrap_or_default();
                         crate::inbox::question(server, &session, rid, &input);
                     }
                     if let Some(wait) = ask_timeout(&session) {

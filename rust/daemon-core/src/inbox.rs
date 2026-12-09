@@ -18,13 +18,14 @@ use std::{
 
 use base64::Engine as _;
 use baude_wire::{Request, types as wire};
-use serde::{Deserialize, Serialize};
+use baude_wire::Outgoing;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
 use crate::{
     forms,
-    server::{Host, Server, deny},
+    server::{Host, Server, denied},
     state::{encode, now, number, truthy},
     wording::{say, say_with},
 };
@@ -107,9 +108,70 @@ pub(crate) struct KeptAsk {
     /// The host of the Bot it was sent to.
     #[serde(rename = "_sent_to_host", default, skip_serializing_if = "Option::is_none")]
     pub sent_to_host: Option<String>,
-    /// A model's AskUserQuestion's input (any JSON its agent sent), to answer the call with.
+    /// A model's AskUserQuestion's questions, to answer the call with.
     #[serde(rename = "_question_input", default, skip_serializing_if = "Option::is_none")]
-    pub question_input: Option<Value>,
+    pub question_input: Option<QuestionInput>,
+}
+
+/// A model's AskUserQuestion input (its agent's tool call), as the Inbox reads it: its questions that ask something.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QuestionInput {
+    #[serde(default, deserialize_with = "read_questions")]
+    pub questions: Vec<Question>,
+}
+
+/// One of an AskUserQuestion's questions: its text, its short header, its options, whether several can be picked.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Question {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(rename = "multiSelect", default, skip_serializing_if = "is_false")]
+    pub multi_select: bool,
+}
+
+/// An option of a question: its label and what it means.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The questions an agent sent (any JSON: a model writes them), each read as the Inbox takes it: one with no text
+/// left out, its options' falsy ones too, an option that's only a value taken as its label.
+fn read_questions<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Question>, D::Error> {
+    let given = Value::deserialize(d)?;
+    let str_of = crate::text::str_of;
+    Ok(given
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| {
+            let question = q["question"].as_str().filter(|t| !str::trim(t).is_empty())?.to_owned();
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|o| truthy(o))
+                .map(|o| match o {
+                    Value::Object(_) => QuestionOption {
+                        label: o.get("label").map(str_of).unwrap_or_default(),
+                        description: o.get("description").filter(|d| truthy(d)).map(str_of),
+                    },
+                    other => QuestionOption { label: str_of(other), description: None },
+                })
+                .collect();
+            Some(Question {
+                question,
+                header: Some(&q["header"]).filter(|h| truthy(h)).map(str_of),
+                options,
+                multi_select: truthy(&q["multiSelect"]),
+            })
+        })
+        .collect())
 }
 
 pub(crate) type Status = wire::InboxAskStatus;
@@ -152,9 +214,9 @@ pub(crate) struct Answer {
     /// The button pressed (-1: none, as a reply or a dismissal has it).
     pub button: i64,
     pub label: String,
-    /// Its form's values, by field (a field's value is the JSON its type has).
+    /// Its form's values, by field.
     #[serde(default)]
-    pub values: Map<String, Value>,
+    pub values: forms::Values,
     #[serde(default)]
     pub by: Option<String>,
     pub at: f64,
@@ -171,7 +233,7 @@ impl Answer {
         wire::InboxAnswer {
             button: self.button.into(),
             label: self.label.clone(),
-            values: self.values.clone().into_iter().collect(),
+            values: forms::wire_values(&self.values),
             by: Some(self.by.clone()),
             at: number(self.at),
             text: self.text.clone().map(Some),
@@ -286,10 +348,6 @@ pub(crate) struct Inbox {
     pub woken: bool,
 }
 
-fn s(v: &Value) -> &str {
-    v.as_str().unwrap_or_default()
-}
-
 /// What an ask's called in the list: its title, else its body's first line that says something.
 pub(crate) fn title_of(version: &KeptVersion) -> String {
     if let Some(t) = version.title.as_deref().filter(|t| !t.is_empty()) {
@@ -350,8 +408,9 @@ fn answer_said(ask: &KeptAsk, whole: bool) -> String {
             .map(|l| format!(" label=\"{}\"", x(l)))
             .unwrap_or_default();
         let said = match val {
-            Value::String(t) => t.clone(),
-            other => crate::text::json_str(other),
+            forms::FieldValue::Text(t) => t.clone(),
+            forms::FieldValue::Number(n) => n.to_string(),
+            forms::FieldValue::Flag(b) => b.to_string(),
         };
         lines.push(format!("<field name=\"{}\"{label}>{}</field>", x(k), x(&said)));
     }
@@ -390,59 +449,26 @@ fn said(ask: &KeptAsk, version: Option<&KeptVersion>) -> String {
     lines.join("\n")
 }
 
-fn options(q: &Value) -> Vec<Value> {
-    q["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|o| truthy(o))
-        .map(|o| {
-            if o.is_object() {
-                o.clone()
-            } else {
-                json!({"label": crate::text::str_of(o)})
-            }
-        })
-        .collect()
-}
-
-fn questions(inp: &Value) -> Vec<&Value> {
-    inp["questions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|q| {
-            q["question"]
-                .as_str()
-                .is_some_and(|t| !str::trim(t).is_empty())
-        })
-        .collect()
-}
-
-fn option_line(o: &Value) -> String {
-    let label = o.get("label").map(crate::text::str_of).unwrap_or_default();
-    match o.get("description").filter(|d| truthy(d)) {
-        Some(d) => format!("- **{label}**: {}", crate::text::str_of(d)),
-        None => format!("- **{label}**"),
+fn option_line(o: &QuestionOption) -> String {
+    match &o.description {
+        Some(d) => format!("- **{}**: {d}", o.label),
+        None => format!("- **{}**", o.label),
     }
 }
 
 /// An AskUserQuestion's questions as an Inbox ask, or None if it has none.
-fn question_version(inp: &Value) -> Option<Given> {
-    let qs = questions(inp);
+fn question_version(inp: &QuestionInput) -> Option<Given> {
+    let qs = &inp.questions;
     if qs.is_empty() {
         return None;
     }
-    let label_of = |o: &Value| o.get("label").map(crate::text::str_of).unwrap_or_default();
-    if qs.len() == 1 && !truthy(&qs[0]["multiSelect"]) {
-        let opts: Vec<Value> = options(qs[0])
-            .into_iter()
-            .filter(|o| !str::trim(&label_of(o)).is_empty())
-            .collect();
+    let label_of = |o: &QuestionOption| o.label.clone();
+    if qs.len() == 1 && !qs[0].multi_select {
+        let opts: Vec<&QuestionOption> = qs[0].options.iter().filter(|o| !str::trim(&o.label).is_empty()).collect();
         if opts.is_empty() || opts.len() > 30 {
             return None;
         }
-        let body = opts.iter().map(option_line).collect::<Vec<_>>().join("\n");
+        let body = opts.iter().map(|o| option_line(o)).collect::<Vec<_>>().join("\n");
         let buttons = opts
             .iter()
             .map(|o| {
@@ -451,7 +477,7 @@ fn question_version(inp: &Value) -> Option<Given> {
             })
             .collect();
         return Some(Given {
-            title: qs[0]["question"].as_str().map(str::to_owned),
+            title: Some(qs[0].question.clone()),
             body: Some(body),
             buttons: Some(buttons),
             form: Some(vec![]),
@@ -462,18 +488,14 @@ fn question_version(inp: &Value) -> Option<Given> {
     let mut parts = Vec::new();
     let other = say("common.other", &[]);
     for (i, q) in qs.iter().enumerate() {
-        let opts = options(q);
+        let opts = &q.options;
         parts.push(format!(
             "**{}**\n\n{}",
-            s(&q["question"]),
+            q.question,
             opts.iter().map(option_line).collect::<Vec<_>>().join("\n")
         ));
-        let label = if truthy(&q["header"]) {
-            crate::text::str_of(&q["header"])
-        } else {
-            s(&q["question"]).to_owned()
-        };
-        if truthy(&q["multiSelect"]) {
+        let label = q.header.clone().unwrap_or_else(|| q.question.clone());
+        if q.multi_select {
             for (j, o) in opts.iter().enumerate() {
                 form.push(wire::TaskField {
                     name: format!("q{i}_{j}"),
@@ -508,7 +530,7 @@ fn question_version(inp: &Value) -> Option<Given> {
     let title = if qs.len() > 1 {
         Some(say_with("asks.has_question", &[("name", "Claude".into())]))
     } else {
-        qs[0]["question"].as_str().map(str::to_owned)
+        Some(qs[0].question.clone())
     };
     Some(Given {
         title,
@@ -528,36 +550,38 @@ fn question_version(inp: &Value) -> Option<Given> {
 
 /// What an AskUserQuestion's call is given for a press of its ask: {question: answer}, or None for Skip.
 fn question_answers(
-    inp: &Value,
+    inp: &QuestionInput,
     version: &KeptVersion,
     button: usize,
-    values: &Map<String, Value>,
-) -> Option<Value> {
-    let qs = questions(inp);
+    values: &forms::Values,
+) -> Option<BTreeMap<String, String>> {
+    let qs = &inp.questions;
     if version.form.is_empty() {
-        let opts = qs.first().map(|q| options(q)).unwrap_or_default();
-        return Some(match opts.get(button) {
-            Some(o) => {
-                json!({s(&qs[0]["question"]): o.get("label").map(crate::text::str_of).unwrap_or_default()})
-            }
-            None => json!({}),
-        });
+        let mut out = BTreeMap::new();
+        if let Some(q) = qs.first()
+            && let Some(o) = q.options.get(button)
+        {
+            out.insert(q.question.clone(), o.label.clone());
+        }
+        return Some(out);
     }
     if button == 1 {
         return None;
     }
-    let mut out = Map::new();
+    let text = |v: &forms::FieldValue| crate::text::str_of(&v.to_value());
+    let mut out = BTreeMap::new();
     for (i, q) in qs.iter().enumerate() {
         let other = values
             .get(&format!("q{i}_other"))
-            .map(|v| str::trim(&crate::text::str_of(v)).to_owned())
+            .map(|v| str::trim(&text(v)).to_owned())
             .unwrap_or_default();
-        let said = if truthy(&q["multiSelect"]) {
-            let mut picked: Vec<String> = options(q)
+        let said = if q.multi_select {
+            let mut picked: Vec<String> = q
+                .options
                 .iter()
                 .enumerate()
-                .filter(|(j, _)| values.get(&format!("q{i}_{j}")).is_some_and(truthy))
-                .map(|(_, o)| o.get("label").map(crate::text::str_of).unwrap_or_default())
+                .filter(|(j, _)| values.get(&format!("q{i}_{j}")).is_some_and(|v| truthy(&v.to_value())))
+                .map(|(_, o)| o.label.clone())
                 .collect();
             if !other.is_empty() {
                 picked.push(other);
@@ -566,16 +590,13 @@ fn question_answers(
         } else if !other.is_empty() {
             other
         } else {
-            values
-                .get(&format!("q{i}"))
-                .map(crate::text::str_of)
-                .unwrap_or_default()
+            values.get(&format!("q{i}")).map(text).unwrap_or_default()
         };
         if !said.is_empty() {
-            out.insert(s(&q["question"]).to_owned(), json!(said));
+            out.insert(q.question.clone(), said);
         }
     }
-    Some(Value::Object(out))
+    Some(out)
 }
 
 /// What a chat's called, as an ask from it says: its Bot's name, else its title.
@@ -1012,7 +1033,7 @@ fn run_ask(server: &Server, run: &Run, aid: &str) -> Result<(String, String)> {
 }
 
 /// A line in the asking run's log, for an ask of a task's run.
-fn run_log(server: &Server, ask: &KeptAsk, kind: wire::TaskLogLineKind, said: &str, values: Option<BTreeMap<String, Value>>) {
+fn run_log(server: &Server, ask: &KeptAsk, kind: wire::TaskLogLineKind, said: &str, values: Option<&forms::Values>) {
     if let Some(rid) = ask.run.as_deref().filter(|r| !r.is_empty()) {
         crate::tasks::run_log(server, &ask.session, rid, kind, said, values);
     }
@@ -1125,7 +1146,7 @@ fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(St
 }
 
 /// Its status and answer as its asker's told them, for an inbox_answered.
-fn answered_reply(req: Req, aid: &str, ask: Option<&KeptAsk>, version: Option<i64>) -> Value {
+fn answered_reply(req: Req, aid: &str, ask: Option<&KeptAsk>, version: Option<i64>) -> wire::InboxAnswered {
     let (status, answer) = ask.map_or((Status::Stopped, None), KeptAsk::asker_sees);
     let status = match status {
         Status::Waiting => wire::InboxAnsweredStatus::Waiting,
@@ -1133,21 +1154,21 @@ fn answered_reply(req: Req, aid: &str, ask: Option<&KeptAsk>, version: Option<i6
         Status::Withdrawn => wire::InboxAnsweredStatus::Withdrawn,
         Status::Stopped => wire::InboxAnsweredStatus::Stopped,
     };
-    encode(wire::InboxAnswered {
+    wire::InboxAnswered {
         req,
         ask: aid.to_owned(),
         status,
         answer: Some(answer.map(Answer::shown)),
         version: version.map(|v| Some(v.into())),
         ..Default::default()
-    })
+    }
 }
 
 type Req = Option<Option<baude_wire::Integer>>;
 
 /// inbox_wait of a task's script: the ask as it is once it isn't waiting, or timeout's up (its run waiting for input
 /// meanwhile, its clock stopped), or its run's stopped.
-fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, run: &Run, req: Req) -> Option<Value> {
+fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, run: &Run, req: Req) -> Option<Outgoing> {
     let (aid, _sid) = match run_ask(server, run, &w.ask) {
         Ok(got) => got,
         Err(issue) => return Some(error_req(req, issue)),
@@ -1190,7 +1211,7 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, ru
             crate::tasks::run_waiting(&mut server, &rid, false);
         }
         let answer = answered_reply(req, &aid, server.inbox.get(&aid), None);
-        server.send(conn, answer);
+        server.send_out(conn, answer);
     });
     None
 }
@@ -1241,7 +1262,7 @@ fn picked(
     button: i64,
     values: Option<&BTreeMap<String, Value>>,
     version: Option<i64>,
-) -> Result<(KeptVersion, usize, Map<String, Value>)> {
+) -> Result<(KeptVersion, usize, forms::Values)> {
     let v = ask.last().cloned().unwrap_or_default();
     if version.is_some_and(|n| n != ask.version_n()) {
         return Err(say("inbox.changed", &[]));
@@ -1249,7 +1270,7 @@ fn picked(
     if !(0..v.buttons.len() as i64).contains(&button) {
         return Err(say_with("inbox.no_button", &[("n", button.into())]));
     }
-    let mut picked_values = Map::new();
+    let mut picked_values = forms::Values::new();
     if !v.form.is_empty() {
         let mut given = Map::new();
         for f in &v.form {
@@ -1260,14 +1281,18 @@ fn picked(
         for (k, val) in values.into_iter().flatten() {
             given.insert(k.clone(), val.clone());
         }
-        picked_values = forms::wire_values(&forms::answered(&Value::Object(given), &v.form)?)
-            .into_iter()
-            .collect();
+        picked_values = forms::answered(&Value::Object(given), &v.form)?;
     }
     Ok((v, button as usize, picked_values))
 }
 
-fn answer_question(server: &mut Server, sid: &str, rid: &str, answers: Option<Value>, said: Option<&str>) -> Result<()> {
+fn answer_question(
+    server: &mut Server,
+    sid: &str,
+    rid: &str,
+    answers: Option<BTreeMap<String, String>>,
+    said: Option<&str>,
+) -> Result<()> {
     let Some(session) = server.sessions.get_mut(sid) else {
         return Err(say("inbox.not_waiting", &[]));
     };
@@ -1281,7 +1306,7 @@ fn answer_question(server: &mut Server, sid: &str, rid: &str, answers: Option<Va
     let inp = held["request"]["input"].clone();
     let decision = if let Some(answers) = answers {
         let mut updated = if inp.is_object() { inp } else { json!({}) };
-        updated["answers"] = answers;
+        updated["answers"] = json!(answers);
         json!({"behavior": "allow", "updatedInput": updated})
     } else if let Some(said) = said.filter(|t| !t.is_empty()) {
         json!({"behavior": "deny", "message": format!("The user didn't pick from your questions; they wrote instead:\n\n{said}")})
@@ -1302,8 +1327,7 @@ fn answer_by_question(server: &mut Server, aid: &str, p: &wire::InboxPress) -> R
         return Err(say("inbox.not_waiting", &[]));
     }
     let (v, n, values) = picked(&ask, button_of(p), p.values.clone().flatten().as_ref(), version_of(p))?;
-    let empty = Value::Null;
-    let answers = question_answers(ask.question_input.as_ref().unwrap_or(&empty), &v, n, &values);
+    let answers = question_answers(&ask.question_input.clone().unwrap_or_default(), &v, n, &values);
     answer_question(server, &ask.session, ask.question.as_deref().unwrap_or_default(), answers, None)?;
     let at = now();
     let label = v.buttons[n].label.clone();
@@ -1362,7 +1386,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Result<String>
                 name: by.clone(),
                 status: wire::InboxProposalStatus::Ready,
                 button: Some(Some((n as i64).into())),
-                values: Some(Some(values.clone().into_iter().collect())),
+                values: Some(Some(forms::wire_values(&values))),
                 text: Some(None),
             });
         } else {
@@ -1389,8 +1413,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Result<String>
         } else {
             format!("{label} {}", crate::text::json_str(&json!(values)))
         };
-        let values = (!values.is_empty()).then(|| values.clone().into_iter().collect());
-        run_log(server, &ask, wire::TaskLogLineKind::Answer, &said, values);
+        run_log(server, &ask, wire::TaskLogLineKind::Answer, &said, Some(&values).filter(|v| !v.is_empty()));
     }
     tell(server, &aid, false);
     Ok(aid)
@@ -1501,23 +1524,52 @@ fn remove(server: &mut Server, conn: u64, aid: &str) -> Result<String> {
     Ok(aid)
 }
 
-/// An attachment of a reply (a content block, as its agent will be sent it: any JSON a head sends of one), kept.
-fn attachment(server: &mut Server, block: &BTreeMap<String, Value>) -> Result<wire::InboxAskCommentsItemAttachmentsItem> {
-    let null = Value::Null;
-    let field = |k: &str| block.get(k).unwrap_or(&null);
-    let src = field("source");
-    let kind = field("type").as_str().unwrap_or_default();
+/// A content block of an image or a PDF, as an agent's sent one (its bytes base64) and a head attaches one.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Block {
+    #[serde(rename = "type", default, deserialize_with = "crate::given::string")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::string")]
+    title: Option<String>,
+}
+
+/// Where a block's bytes are: base64 in it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Source {
+    #[serde(rename = "type", default, deserialize_with = "crate::given::string")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    media_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::string")]
+    data: Option<String>,
+}
+
+impl Block {
+    /// An attachment as a head sends it (any JSON, in the schema), read as a block.
+    fn given(given: &BTreeMap<String, Value>) -> Self {
+        crate::given::read_as(&json!(given)).unwrap_or_default()
+    }
+}
+
+/// An attachment of a reply (a content block, as its agent will be sent it), kept.
+fn attachment(server: &mut Server, block: &Block) -> Result<wire::InboxAskCommentsItemAttachmentsItem> {
+    let kind = block.kind.as_deref().unwrap_or_default();
     let only = || "only images and PDFs can be attached here".to_owned();
-    if !matches!(kind, "image" | "document") || !src.is_object() || src["type"] != "base64" {
+    let Some(src) = block.source.as_ref().filter(|s| s.kind.as_deref() == Some("base64")) else {
+        return Err(only());
+    };
+    if !matches!(kind, "image" | "document") {
         return Err(only());
     }
-    let mime = src["media_type"].as_str().unwrap_or_default();
+    let mime = src.media_type.as_deref().unwrap_or_default();
     if kind == "image" && !mime.starts_with("image/") || kind == "document" && mime != "application/pdf" {
         return Err(only());
     }
-    let title = field("title").as_str().filter(|t| !t.is_empty());
+    let title = block.title.as_deref().filter(|t| !t.is_empty());
     let too_big = || say_with("inbox.too_big", &[("name", (title.unwrap_or(kind)).into()), ("max", ATTACHMENT_MAX.into())]);
-    let Some(data) = src["data"].as_str() else {
+    let Some(data) = src.data.as_deref() else {
         return Err(too_big());
     };
     if data.len() > ATTACHMENT_MAX * 4 / 3 + 4 {
@@ -1562,8 +1614,8 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Result<String> 
         tell(server, &aid, false);
         return Ok(aid);
     }
-    let blocks: Vec<&BTreeMap<String, Value>> = w.attachments.iter().flatten().take(ATTACHMENTS_MOST).collect();
-    if blocks.iter().any(|b| b.get("type").is_some_and(|t| t == "document"))
+    let blocks: Vec<Block> = w.attachments.iter().flatten().take(ATTACHMENTS_MOST).map(Block::given).collect();
+    if blocks.iter().any(|b| b.kind.as_deref() == Some("document"))
         && server
             .sessions
             .get(&ask.session)
@@ -1571,7 +1623,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Result<String> 
     {
         return Err("this chat's model takes images, not PDFs".into());
     }
-    let kept = blocks.into_iter().map(|b| attachment(server, b)).collect::<Result<Vec<_>>>()?;
+    let kept = blocks.iter().map(|b| attachment(server, b)).collect::<Result<Vec<_>>>()?;
     if str::trim(written).is_empty() && kept.is_empty() {
         return Err("nothing to send".into());
     }
@@ -1930,7 +1982,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
         json!(words)
     } else {
         let mut blocks = vec![json!({"type": "text", "text": words})];
-        blocks.extend(sent.into_iter().filter_map(|k| block(&server.inbox.folder, k)));
+        blocks.extend(sent.into_iter().filter_map(|k| block(&server.inbox.folder, k)).map(|b| json!(b)));
         json!(blocks)
     };
     let sender = wire::Sender { session: Some(sid.clone()), ..server.sender(wire::SenderKind::Host, say("inbox.title", &[])) };
@@ -1960,15 +2012,17 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
 }
 
 /// A kept attachment as its agent's sent it (a content block), None if its bytes are gone.
-fn block(folder: &Path, kept: &wire::InboxAskCommentsItemAttachmentsItem) -> Option<Value> {
+fn block(folder: &Path, kept: &wire::InboxAskCommentsItemAttachmentsItem) -> Option<Block> {
     let data = fs::read(folder.join("pictures").join(&kept.sha)).ok()?;
-    let src = json!({"type": "base64", "media_type": kept.media_type,
-                     "data": base64::engine::general_purpose::STANDARD.encode(data)});
-    let mut out = json!({"type": kept.kind, "source": src});
-    if let Some(name) = kept.name.as_deref().filter(|n| kept.kind == "document" && !n.is_empty()) {
-        out["title"] = json!(name);
-    }
-    Some(out)
+    Some(Block {
+        kind: Some(kept.kind.clone()),
+        source: Some(Source {
+            kind: Some("base64".to_owned()),
+            media_type: kept.media_type.clone(),
+            data: Some(base64::engine::general_purpose::STANDARD.encode(data)),
+        }),
+        title: kept.name.clone().filter(|n| kept.kind == "document" && !n.is_empty()),
+    })
 }
 
 /// Whether any ask's answer waits to be told its chat.
@@ -2036,8 +2090,8 @@ pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
 }
 
 /// A chat's model asked the person questions (its AskUserQuestion call, waiting as permission request rid: inp its
-/// input, any JSON the agent sent): an ask of the chat's for them. The session is the caller's, out of the map.
-pub(crate) fn question(server: &mut Server, session: &crate::state::Session, rid: &str, inp: &Value) {
+/// input): an ask of the chat's for them. The session is the caller's, out of the map.
+pub(crate) fn question(server: &mut Server, session: &crate::state::Session, rid: &str, inp: &QuestionInput) {
     let Some(given) = question_version(inp) else {
         return;
     };
@@ -2145,51 +2199,55 @@ pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
     }
 }
 
-fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> Result<Value> {
+fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> Result<Outgoing> {
     let aid = find(server, conn, d.ask.as_deref().unwrap_or_default(), None, true)?;
     let was = server.inbox.get(&aid).unwrap().draft.clone();
     match crate::drafts::save(was.as_ref(), d) {
-        crate::drafts::SaveOutcome::Invalid => Ok(encode(wire::Error {
+        crate::drafts::SaveOutcome::Invalid => Ok(wire::Error {
             req,
             error: "invalid data type".into(),
             code: Some(wire::ErrorCode::InvalidDataType),
             ..Default::default()
-        })),
-        crate::drafts::SaveOutcome::Stale { draft } => Ok(encode(wire::Error {
+        }
+        .into()),
+        crate::drafts::SaveOutcome::Stale { draft } => Ok(wire::Error {
             req,
             ask: Some(aid),
             error: "written before the last send".into(),
             code: Some(wire::ErrorCode::StaleDraft),
             draft: Some(draft),
             ..Default::default()
-        })),
+        }
+        .into()),
         crate::drafts::SaveOutcome::Saved { draft, keep } => {
             if let Some(kept) = keep {
                 mut_ask(server, &aid).draft = Some(kept.clone());
                 server.inbox.save();
                 let session = server.sessions.get(&server.inbox.get(&aid).unwrap().session);
-                let changed = encode(wire::DraftChanged {
+                let changed = Outgoing::from(wire::DraftChanged {
                     ask: Some(aid.clone()),
                     draft: kept,
                     ..Default::default()
-                });
+                })
+                .to_json();
                 for (&other, c) in &server.connections {
                     if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
                         server.send(other, changed.clone());
                     }
                 }
             }
-            Ok(encode(wire::DraftSaved {
+            Ok(wire::DraftSaved {
                 req,
                 ask: Some(aid),
                 draft,
                 ..Default::default()
-            }))
+            }
+            .into())
         }
     }
 }
 
-fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<Value> {
+fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<Outgoing> {
     let aid = find(server, conn, &p.ask, None, false)?;
     let ask = server.inbox.get(&aid).unwrap();
     let n = p.version.as_i64().filter(|n| (1..=ask.versions.len() as i64).contains(n));
@@ -2200,17 +2258,18 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
         return Err(format!("no picture {}", p.name));
     };
     let data = fs::read(server.inbox.folder.join("pictures").join(&picture.sha)).map_err(|e| e.to_string())?;
-    Ok(encode(wire::InboxPictureReply {
+    Ok(wire::InboxPictureReply {
         req,
         mime: picture.mime.clone(),
         data: base64::engine::general_purpose::STANDARD.encode(data),
         ..Default::default()
-    }))
+    }
+    .into())
 }
 
 /// A chat's model waiting on its ask (inbox_wait with its session): answered as it isn't waiting, or the time's up,
 /// or its turn's over. Done off the lock, on a task of its own.
-fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, req: Req) -> Option<Value> {
+fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, req: Req) -> Option<Outgoing> {
     let aid = match chat_ask(server, conn, &w.ask, w.session.as_deref()) {
         Ok(aid) => aid,
         Err(issue) => return Some(error_req(req, issue)),
@@ -2264,14 +2323,14 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, r
         } else if server.inbox.get(&aid).is_some_and(|a| a.tell) {
             server.inbox.woken = true;
         }
-        server.send(conn, out);
+        server.send_out(conn, out);
     });
     None
 }
 
-fn error_req(req: Req, issue: String) -> Value {
+fn error_req(req: Req, issue: String) -> Outgoing {
     let issue = if issue.is_empty() { "invalid request".to_owned() } else { issue };
-    encode(wire::Error { req, error: issue, ..Default::default() })
+    wire::Error { req, error: issue, ..Default::default() }.into()
 }
 
 /// Whether a request is one of the Inbox's (draft_save of an ask's box too).
@@ -2295,8 +2354,7 @@ pub(crate) fn takes(request: &Request) -> bool {
 }
 
 /// One of the Inbox's requests (takes): its reply, or None for one answered later.
-pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Option<Value> {
-    let req: Req = Some(request.req().cloned());
+pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request, req: Req) -> Option<Outgoing> {
     // (a task's script's: on this machine's own socket, never through the mesh)
     let run = match request {
         Request::InboxRaise(r) => r.run.clone(),
@@ -2310,21 +2368,21 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
         Request::InboxRaise(_) | Request::InboxWithdraw(_) | Request::InboxWait(_) | Request::InboxRevise(_)
     );
     if scripts && run.is_some() && server.connections.get(&conn).is_some_and(|c| c.origin.is_some()) {
-        return Some(deny(msg, "shell"));
+        return Some(denied(req, "shell").into());
     }
     if scripts
         && !matches!(request, Request::InboxRevise(_))
         && run.is_none()
         && tunneled(server, conn)
     {
-        return Some(deny(msg, "manage_write"));
+        return Some(denied(req, "manage_write").into());
     }
     let done = |got: Result<String>| match got {
-        Ok(aid) => encode(wire::InboxDone { req: req.clone(), ask: aid, ..Default::default() }),
+        Ok(aid) => wire::InboxDone { req: req.clone(), ask: aid, ..Default::default() }.into(),
         Err(issue) => error_req(req.clone(), issue),
     };
     Some(match request {
-        Request::Inbox(_) => encode(wire::InboxReply { req, asks: listing(server, conn), ..Default::default() }),
+        Request::Inbox(_) => wire::InboxReply { req, asks: listing(server, conn), ..Default::default() }.into(),
         Request::DraftSave(d) => match save_draft(server, conn, d, req.clone()) {
             Ok(out) => out,
             Err(issue) => error_req(req, issue),
@@ -2337,25 +2395,26 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
         }
         Request::InboxRaise(r) => match raise(server, conn, r) {
             Ok((aid, version)) => {
-                encode(wire::InboxRaised { req, ask: aid, version: version.into(), ..Default::default() })
+                wire::InboxRaised { req, ask: aid, version: version.into(), ..Default::default() }.into()
             }
             Err(issue) => error_req(req, issue),
         },
         Request::InboxRevise(r) => match revise(server, conn, r) {
-            Ok((aid, version, before)) => encode(wire::InboxRaised {
+            Ok((aid, version, before)) => wire::InboxRaised {
                 req,
                 ask: aid,
                 version: version.into(),
                 answered: before.map(|a| Some(a.shown())),
                 ..Default::default()
-            }),
+            }
+            .into(),
             Err(issue) => error_req(req, issue),
         },
         Request::InboxThreadReply(t) => done(thread_reply(server, conn, t)),
         Request::InboxWithdraw(w) => done(withdraw(server, conn, w)),
         Request::InboxPress(p) => done(press(server, conn, p)),
         Request::InboxRoute(r) => match route(host, server, conn, r) {
-            Ok((aid, deliver)) => encode(wire::InboxDone { req, ask: aid, deliver, ..Default::default() }),
+            Ok((aid, deliver)) => wire::InboxDone { req, ask: aid, deliver, ..Default::default() }.into(),
             Err(issue) => error_req(req, issue),
         },
         Request::InboxSay(s) => done(say_op(server, conn, s)),
@@ -2391,6 +2450,32 @@ mod tests {
             Value::Number(n) => json!(n.as_f64()),
             other => other.clone(),
         }
+    }
+
+    /// An AskUserQuestion's input is read as the Inbox takes it, kept, read back the same, and answered by question.
+    #[test]
+    fn a_models_questions_are_read_kept_and_answered() {
+        let given = json!({"questions": [
+            {"question": "Which?", "header": 7, "options": [{"label": "A", "description": "first"}, "B", "", null]},
+            {"question": "  "},
+            {"question": "More?", "multiSelect": true, "options": [{"label": "x"}, {"label": "y", "description": ""}]},
+        ], "answers": {}});
+        let inp: QuestionInput = crate::given::read_as(&given).unwrap();
+        assert_eq!(inp.questions.len(), 2);
+        assert_eq!(inp.questions[0].header.as_deref(), Some("7"));
+        assert_eq!(inp.questions[0].options.len(), 2);
+        assert_eq!(inp.questions[0].options[1].label, "B");
+        assert!(inp.questions[1].multi_select && inp.questions[1].options[1].description.is_none());
+        let again: QuestionInput = serde_json::from_value(json!(inp)).unwrap();
+        assert_eq!(again, inp);
+        let given = question_version(&inp).unwrap();
+        let form = given.form.clone().unwrap();
+        let version = KeptVersion { form: form.clone(), ..Default::default() };
+        let values = forms::answered(&json!({"q0": "B", "q1_1": true, "q1_other": "z"}), &form).unwrap();
+        let said = question_answers(&inp, &version, 0, &values).unwrap();
+        assert_eq!(said.get("Which?").map(String::as_str), Some("B"));
+        assert_eq!(said.get("More?").map(String::as_str), Some("y, z"));
+        assert!(question_answers(&inp, &version, 1, &values).is_none());
     }
 
     /// This machine's host's kept asks load, and saved again say all they said.

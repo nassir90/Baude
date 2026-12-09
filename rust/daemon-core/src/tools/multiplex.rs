@@ -68,8 +68,11 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
         NAME,
         "Multiplex",
         list,
-        Arc::new(move |tool: &str, args: Value, cancel: Cancel| {
+        Arc::new(move |a: &mcp::Arguments, cancel: Cancel| {
             CALL.with(|c| *c.borrow_mut() = Some(cancel));
+            let tool = a.tool.as_str();
+            // (the tool's arguments, passed on to Multiplex's op as they are: its own, not read here)
+            let args: Free = a.read()?;
             let Some(op) = op_of(tool) else {
                 return Err(Error::value(format!("no tool {tool}")));
             };
@@ -82,7 +85,7 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
             let place = mesh.where_(args.get("host").and_then(Value::as_str))?;
             // (the op's fields: the tool's own arguments, its free-form input, passed on as they are)
             let mut call = std::collections::BTreeMap::new();
-            for (k, v) in args.as_object().into_iter().flatten() {
+            for (k, v) in &args {
                 if listed.is_some_and(|t| t.takes(k)) && k != "host" {
                     call.insert(k.clone(), v.clone());
                 }

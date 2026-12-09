@@ -528,9 +528,9 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
     fn told<T: Serialize>(t: R<T>) -> R<Told> {
         t.map(|t| Told::json(&t))
     }
-    serve_tools(NAME, super::mcp::listed(TOOLS, None), move |name, a| {
-        let a: Args = args::read(a)?;
-        match name {
+    serve_tools(NAME, super::mcp::listed(TOOLS, None), move |call| {
+        let a: Args = call.read()?;
+        match call.tool.as_str() {
             "autofix" => told(chat.autofix(&a)),
             "shared_docs" => chat.shared_docs(&a),
             "ask_user" => told(chat.ask_user(a)),

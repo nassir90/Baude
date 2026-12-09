@@ -23,10 +23,34 @@ const PROTOCOL: &str = "2025-06-18";
 /// A call's cancellation, set by notifications/cancelled.
 pub(crate) type Cancel = Arc<AtomicBool>;
 
-/// A call's result: its MCP result (None: nothing said), or the error it raised. Its arguments are the tool's
-/// free-form input, any JSON object its agent gave.
-pub(crate) type Call =
-    dyn Fn(&str, Value, Cancel) -> Result<Option<ToolResult>, Error> + Send + Sync;
+/// A call's result: its MCP result (None: nothing said), or the error it raised.
+pub(crate) type Call = dyn Fn(&Arguments, Cancel) -> Result<Option<ToolResult>, Error> + Send + Sync;
+
+/// A tool call's tool and arguments, as its agent gave them: read once into that tool's own struct.
+pub(crate) struct Arguments {
+    pub tool: String,
+    /// MCP's tool input: any JSON object the agent gave, till the tool it's for reads it as its own.
+    input: Value,
+}
+
+impl Arguments {
+    pub fn new(tool: impl Into<String>, input: Value) -> Self {
+        Arguments { tool: tool.into(), input }
+    }
+
+    /// The arguments as the tool's own (Err: which wasn't as the tool takes it).
+    pub fn read<T: serde::de::DeserializeOwned>(&self) -> Result<T, Error> {
+        args::read(&self.input)
+    }
+}
+
+/// A JSON-RPC id: a number or a text, given back as it came.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(crate) enum RpcId {
+    Number(serde_json::Number),
+    Text(String),
+}
 
 /// A tool call's MCP result: what it says, and whether it failed.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -105,13 +129,13 @@ impl Tool {
     }
 }
 
-/// A JSON-RPC message in: its id is the client's, any JSON, given back as it came.
+/// A JSON-RPC message in: its id is the client's, given back as it came.
 #[derive(Deserialize)]
 struct Incoming {
     #[serde(default, deserialize_with = "args::text")]
     method: Option<String>,
-    #[serde(default)]
-    id: Option<Value>,
+    #[serde(default, deserialize_with = "args::lenient")]
+    id: Option<RpcId>,
     #[serde(default, deserialize_with = "params")]
     params: Params,
 }
@@ -122,12 +146,12 @@ struct Params {
     protocol_version: Option<String>,
     #[serde(default, deserialize_with = "args::text")]
     name: Option<String>,
-    /// The tool's arguments: its free-form input.
+    /// The tool's arguments: MCP's tool input, any JSON object (Arguments holds it till its tool reads it).
     #[serde(default)]
     arguments: Value,
-    /// The cancelled request's id: any JSON, as its id was.
-    #[serde(default, rename = "requestId")]
-    request_id: Value,
+    /// The cancelled request's id.
+    #[serde(default, rename = "requestId", deserialize_with = "args::lenient")]
+    request_id: Option<RpcId>,
 }
 
 /// params as given if they're an object of them, else none.
@@ -139,7 +163,7 @@ fn params<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Params, D::Error> {
 #[derive(Serialize)]
 struct Outgoing<'a, R: Serialize> {
     jsonrpc: &'static str,
-    id: &'a Value,
+    id: &'a RpcId,
     #[serde(flatten)]
     body: Body<R>,
 }
@@ -180,11 +204,11 @@ struct Listed<'a> {
     tools: &'a [Tool],
 }
 
-fn key(id: &Value) -> String {
-    serde_json::to_string(&crate::text::sort_keys(id)).unwrap_or_default()
+fn key(id: &RpcId) -> String {
+    serde_json::to_string(id).unwrap_or_default()
 }
 
-fn line<R: Serialize>(id: &Value, body: Body<R>) -> String {
+fn line<R: Serialize>(id: &RpcId, body: Body<R>) -> String {
     serde_json::to_string(&Outgoing {
         jsonrpc: "2.0",
         id,
@@ -212,12 +236,12 @@ pub(crate) fn serve(name: &str, title: &str, list: Vec<Tool>, call: Arc<Call>) {
         let method = msg.method.unwrap_or_default();
         let params = msg.params;
         if method == "notifications/cancelled" {
-            if let Some(c) = cancels.lock().unwrap().get(&key(&params.request_id)) {
+            if let Some(c) = params.request_id.as_ref().and_then(|id| cancels.lock().unwrap().get(&key(id)).cloned()) {
                 c.store(true, Ordering::SeqCst);
             }
             continue;
         }
-        let Some(mid) = msg.id.filter(|id| !id.is_null()) else {
+        let Some(mid) = msg.id else {
             continue;
         };
         match method.as_str() {
@@ -239,12 +263,12 @@ pub(crate) fn serve(name: &str, title: &str, list: Vec<Tool>, call: Arc<Call>) {
                     a @ Value::Object(_) => a,
                     _ => Value::Object(Default::default()),
                 };
-                let tool = params.name.unwrap_or_default();
+                let call_of = Arguments::new(params.name.unwrap_or_default(), args);
                 let cancel: Cancel = Arc::default();
                 cancels.lock().unwrap().insert(key(&mid), cancel.clone());
                 let (call, send, cancels) = (call.clone(), send.clone(), cancels.clone());
                 std::thread::spawn(move || {
-                    let result = match call(&tool, args, cancel.clone()) {
+                    let result = match call(&call_of, cancel.clone()) {
                         Ok(result) => result,
                         Err(e) => Some(failed(&e)),
                     };
@@ -299,7 +323,7 @@ mod tests {
 
     #[test]
     fn answers_carry_their_id_back() {
-        let id: Value = serde_json::from_str(r#""a-1""#).unwrap();
+        let id = RpcId::Text("a-1".into());
         assert_eq!(
             line::<()>(
                 &id,

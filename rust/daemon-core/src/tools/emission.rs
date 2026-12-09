@@ -141,7 +141,7 @@ fn answered(result: Free) -> Free {
     out
 }
 
-/// A value Emission said, as text (a string as it is, null as None, anything else as JSON).
+/// A value Emission said (any JSON its op's answer has), as text: a string as it is, null as None, else as JSON.
 fn text_of(v: &Value) -> String {
     if v.is_null() {
         "None".to_owned()
@@ -213,10 +213,24 @@ impl Shown {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Step {
-    /// The tool's name; anything else shown as it's given.
-    name: Option<Value>,
-    /// The tool's own arguments: its free-form input.
-    input: Option<Value>,
+    /// The tool's name; anything else said as what it is.
+    name: Option<StepName>,
+    input: Option<StepInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StepName {
+    Text(String),
+    Not(crate::given::Scalar),
+}
+
+/// A step's input: the tool's own arguments (passed on to Emission's op as they are), or something that isn't any.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StepInput {
+    Arguments(Free),
+    Not(serde::de::IgnoredAny),
 }
 
 impl Browser {
@@ -268,14 +282,14 @@ impl Browser {
         Ok(got.result.unwrap_or_default().into_iter().collect())
     }
 
-    /// A tool's call (its arguments: the tool's free-form input, passed on to Emission's op as they are).
-    fn call(&self, tool: &str, args: &Value) -> R<Free> {
+    /// A tool's call (args: the tool's own arguments, passed on to Emission's op as they are).
+    fn call(&self, tool: &str, args: &Free) -> R<Free> {
         if self.me.as_deref().is_none_or(str::is_empty) && self.as_.is_none() {
             return Err(Error::value(
                 "these tools are a chat's (its chat's id wasn't given)",
             ));
         }
-        let mut args: Free = args.as_object().cloned().unwrap_or_default();
+        let mut args: Free = args.clone();
         let host = args.shift_remove("host");
         let place = self.mesh.where_(host.as_ref().and_then(Value::as_str))?;
         let key = place.key();
@@ -360,7 +374,7 @@ impl Browser {
     }
 
     /// browser_batch: each action called as that tool would be, in order, till one fails.
-    fn batch(&self, actions: Vec<Value>, cancel: &Cancel) -> R<Option<(Vec<Content>, bool)>> {
+    fn batch(&self, actions: Vec<Step>, cancel: &Cancel) -> R<Option<(Vec<Content>, bool)>> {
         if actions.is_empty() {
             return Err(Error::value(
                 "browser_batch needs actions: a list of {name, input}",
@@ -374,12 +388,10 @@ impl Browser {
         let mut steps = Vec::new();
         for (i, a) in actions.into_iter().enumerate() {
             let i = i + 1;
-            let a: Step = Step::deserialize(a).unwrap_or_default();
-            let name = a
-                .name
-                .as_ref()
-                .and_then(Value::as_str)
-                .map(|n| n.strip_prefix(&prefix).unwrap_or(n).to_owned());
+            let name = match &a.name {
+                Some(StepName::Text(n)) => Some(n.strip_prefix(&prefix).unwrap_or(n).to_owned()),
+                _ => None,
+            };
             if let Some(n) = name.as_deref().filter(|n| NOT_BATCHED.contains(n)) {
                 return Err(Error::value(format!(
                     "action {i}: {n} isn't done in a batch: call it on its own"
@@ -392,8 +404,8 @@ impl Browser {
                     .filter(|n| !NOT_BATCHED.contains(n))
                     .collect();
                 let shown = match &a.name {
-                    Some(Value::String(s)) => format!("{:?}", s.strip_prefix(&prefix).unwrap_or(s)),
-                    Some(other) => crate::text::json_str(other),
+                    Some(StepName::Text(s)) => format!("{:?}", s.strip_prefix(&prefix).unwrap_or(s)),
+                    Some(StepName::Not(other)) => other.py_str(),
                     None => "null".into(),
                 };
                 return Err(Error::value(format!(
@@ -403,8 +415,8 @@ impl Browser {
             };
             let input = match a.input {
                 None => Map::new(),
-                Some(Value::Object(input)) => input,
-                Some(_) => {
+                Some(StepInput::Arguments(input)) => input,
+                Some(StepInput::Not(_)) => {
                     return Err(Error::value(format!(
                         "action {i}: its input is an object of {name}'s arguments"
                     )));
@@ -430,7 +442,7 @@ impl Browser {
                     args.insert("max_chars".into(), 1.max(cap.min(room - 600)).into());
                 }
             }
-            let result = match self.call(name, &Value::Object(args)) {
+            let result = match self.call(name, &args) {
                 Ok(r) => r,
                 Err(e) => {
                     let said = e.said();
@@ -516,8 +528,8 @@ impl Browser {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Batch {
-    #[serde(deserialize_with = "args::each")]
-    actions: Vec<Value>,
+    #[serde(deserialize_with = "args::every")]
+    actions: Vec<Step>,
 }
 
 pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
@@ -535,13 +547,14 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
         NAME,
         "Emission",
         tools().clone(),
-        Arc::new(move |name: &str, a: Value, cancel: Cancel| {
+        Arc::new(move |call: &mcp::Arguments, cancel: Cancel| {
             CALL.with(|c| *c.borrow_mut() = Some(cancel.clone()));
+            let name = call.tool.as_str();
             if tool(name).is_none() {
                 return Err(Error::value(format!("no tool {name}")));
             }
             if name == "browser_batch" {
-                let batch: Batch = args::read(&a)?;
+                let batch: Batch = call.read()?;
                 return Ok(browser
                     .batch(batch.actions, &cancel)?
                     .map(|(got, failed)| ToolResult::of(got, failed)));
@@ -549,6 +562,8 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(None);
             }
+            // (the tool's arguments, passed on to Emission's op as they are: its own, not read here)
+            let a: Free = call.read()?;
             let result = browser.call(name, &a)?;
             let failed = Shown::of(&result).error;
             Ok(Some(ToolResult::of(

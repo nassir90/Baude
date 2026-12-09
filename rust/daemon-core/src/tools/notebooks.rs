@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{
     Error, args,
@@ -234,8 +233,9 @@ fn needs(v: &Option<String>, key: &str) -> R<String> {
 }
 
 /// One notebook tool's call (its arguments: its agent's, any JSON object); by: who's proposing edits.
-pub(crate) fn call(mesh: &Mesh, by: &str, name: &str, a: &Value) -> R<Told> {
-    let a: Args = args::read(a)?;
+pub(crate) fn call(mesh: &Mesh, by: &str, call: &super::mcp::Arguments) -> R<Told> {
+    let name = call.tool.as_str();
+    let a: Args = call.read()?;
     let place = mesh.where_(a.host.as_deref())?;
     let edits = |notebook: Option<String>,
                  page: Option<String>,

@@ -25,7 +25,7 @@ use super::{
     client::{self, Channel, From, Line, Where},
     mcp::{self, Cancel, Content, ToolResult},
 };
-use crate::state::{encode, now, number};
+use crate::state::{now, number};
 
 pub(crate) const NAME: &str = "mesh";
 const WAIT_S: f64 = 600.0;
@@ -104,7 +104,8 @@ pub(crate) fn cut(parts: &[&str]) -> String {
 
 pub(crate) use crate::state::tag;
 
-/// An agent-protocol message (one of the wire's objects of any JSON) read as the fields a tool reads of it.
+/// An agent-protocol message (one of the wire's objects of any JSON: the agent's own, passed on) read as the fields a
+/// tool reads of it.
 fn read_as<T: DeserializeOwned + Default>(m: &BTreeMap<String, Value>) -> T {
     serde_json::to_value(m)
         .ok()
@@ -112,7 +113,7 @@ fn read_as<T: DeserializeOwned + Default>(m: &BTreeMap<String, Value>) -> T {
         .unwrap_or_default()
 }
 
-/// A struct as one of the wire's objects of any JSON.
+/// A struct as one of the wire's objects of any JSON (an agent-protocol message, as the wire passes them on).
 fn object_of<T: Serialize>(t: &T) -> BTreeMap<String, Value> {
     serde_json::to_value(t)
         .ok()
@@ -243,9 +244,8 @@ impl AgentMsg {
 }
 
 /// The tool a permission (or question) among an attach's asks asks its user for.
-fn asked_tool(asks: &[BTreeMap<String, Value>]) -> Option<String> {
-    asks.iter()
-        .find_map(|m| read_as::<AgentMsg>(m).asked_tool())
+fn asked_tool(asks: &[AgentMsg]) -> Option<String> {
+    asks.iter().find_map(AgentMsg::asked_tool)
 }
 
 /// A transcript record as a chat's reader takes it: (who, text, a tool's call or result is in it).
@@ -771,7 +771,7 @@ impl Mesh {
             .map_or(30.0, |t| t as f64);
         let got = self.exchange(
             &self.where_(a.host.as_deref())?,
-            Value::Object(msg),
+            &msg,
             timeout,
         )?;
         // (any op's answer, so any JSON: given as it came, but the request number this end picked)
@@ -789,12 +789,13 @@ impl Mesh {
         q: Q,
         timeout: f64,
     ) -> R<A> {
-        self.exchange(place, encode(q), timeout)?.as_()
+        self.exchange(place, &q, timeout)?.as_()
     }
 
     /// msg sent to a host (any of its requests: call_op's are as its agent gave them), and its answer: the line
     /// that answers it, an error refused.
-    fn exchange(&self, place: &Where, msg: Value, timeout: f64) -> R<Line> {
+    fn exchange(&self, place: &Where, msg: &impl Serialize, timeout: f64) -> R<Line> {
+        let msg = serde_json::to_value(msg).map_err(|e| Error::value(e.to_string()))?;
         let (ch, _) = self.channel(place)?;
         let ch = Arc::new(ch);
         let done = Arc::new(AtomicBool::new(false));
@@ -1087,7 +1088,9 @@ impl Mesh {
                             return Ok(Answered::answer(session, &chat.answer, false));
                         }
                         if asks
-                            && let Some(tool) = asked_tool(got.asks.as_deref().unwrap_or_default())
+                            && let Some(tool) = asked_tool(
+                                &got.asks.iter().flatten().map(read_as::<AgentMsg>).collect::<Vec<_>>(),
+                            )
                         {
                             c.close();
                             return Ok(Answered {
@@ -1911,33 +1914,34 @@ impl Mesh {
         Ok(got.on(&named))
     }
 
-    /// A mesh tool's call: its arguments (its agent's, any JSON object) read as that tool's.
-    pub fn call(&self, name: &str, a: &Value) -> R<Told> {
+    /// A mesh tool's call: its arguments read as that tool's.
+    pub fn call(&self, a: &mcp::Arguments) -> R<Told> {
+        let name = a.tool.as_str();
         match name {
             "hosts" => told(&self.hosts()?),
-            "subscriptions" => told(&self.subscriptions(&args::read(a)?)?),
-            "start_session" => told(&self.start_session(&args::read(a)?)?),
-            "chats" => told(&self.chats(&args::read(a)?)?),
-            "bot_docs" => told(&self.bot_docs(&args::read(a)?)?),
-            "read_chat" => told(&self.read_chat(&args::read(a)?)?),
-            "search_chats" => told(&self.search_chats(&args::read(a)?)?),
-            "message_chat" => told(&self.message_chat(&args::read(a)?)?),
-            "tasks" => told(&self.tasks(&args::read(a)?)?),
-            "task" => told(&self.task(&args::read(a)?)?),
-            "set_task" => self.set_task(&args::read(a)?),
-            "run_task" => self.run_task(&args::read(a)?, false),
-            "inline_task" => self.run_task(&args::read(a)?, true),
-            "task_sdk" => self.task_sdk(&args::read(a)?),
+            "subscriptions" => told(&self.subscriptions(&a.read()?)?),
+            "start_session" => told(&self.start_session(&a.read()?)?),
+            "chats" => told(&self.chats(&a.read()?)?),
+            "bot_docs" => told(&self.bot_docs(&a.read()?)?),
+            "read_chat" => told(&self.read_chat(&a.read()?)?),
+            "search_chats" => told(&self.search_chats(&a.read()?)?),
+            "message_chat" => told(&self.message_chat(&a.read()?)?),
+            "tasks" => told(&self.tasks(&a.read()?)?),
+            "task" => told(&self.task(&a.read()?)?),
+            "set_task" => self.set_task(&a.read()?),
+            "run_task" => self.run_task(&a.read()?, false),
+            "inline_task" => self.run_task(&a.read()?, true),
+            "task_sdk" => self.task_sdk(&a.read()?),
             "task_run" => {
-                let a: TaskRunArgs = args::read(a)?;
+                let a: TaskRunArgs = a.read()?;
                 let (place, sid) = self.bot_at(&a.on)?;
                 let run = a.run.ok_or_else(|| Error::key("run"))?;
                 Ok(self.task_run_of(&place, &sid, &run, true)?.told())
             }
-            "answer_task" => told(&self.answer_task(&args::read(a)?)?),
-            "answer_ask" => told(&self.answer_ask(&args::read(a)?)?),
-            "revise_ask" => told(&self.revise_ask(&args::read(a)?)?),
-            "call_op" => told(&self.call_op(&args::read(a)?)?),
+            "answer_task" => told(&self.answer_task(&a.read()?)?),
+            "answer_ask" => told(&self.answer_ask(&a.read()?)?),
+            "revise_ask" => told(&self.revise_ask(&a.read()?)?),
+            "call_op" => told(&self.call_op(&a.read()?)?),
             _ => Err(Error::value(format!("unknown mesh tool {name:?}"))),
         }
     }
@@ -2455,11 +2459,11 @@ fn subscriptions_of(info: &wire::Info, got: &wire::AccountsReply) -> R<Vec<Subsc
         .collect())
 }
 
-/// An MCP server of tools, each called as call(name, args), its answer told as JSON or text.
+/// An MCP server of tools, each called as call(its tool and arguments), its answer told as JSON or text.
 pub(crate) fn serve_tools(
     name: &'static str,
     list: Vec<mcp::Tool>,
-    call: impl Fn(&str, &Value) -> R<Told> + Send + Sync + 'static,
+    call: impl Fn(&mcp::Arguments) -> R<Told> + Send + Sync + 'static,
 ) {
     let names: Vec<String> = list.iter().map(|t| t.name.clone()).collect();
     let title = match name {
@@ -2473,12 +2477,12 @@ pub(crate) fn serve_tools(
         name,
         title,
         list,
-        Arc::new(move |tool: &str, args: Value, cancel: Cancel| {
+        Arc::new(move |a: &mcp::Arguments, cancel: Cancel| {
             CALL.with(|c| *c.borrow_mut() = Some(cancel));
-            if !names.iter().any(|n| n == tool) {
-                return Err(Error::value(format!("no tool {tool}")));
+            if !names.iter().any(|n| *n == a.tool) {
+                return Err(Error::value(format!("no tool {}", a.tool)));
             }
-            Ok(Some(call(tool, &args)?.content()))
+            Ok(Some(call(a)?.content()))
         }),
     );
 }
@@ -2493,7 +2497,7 @@ pub(crate) fn serve(
     serve_tools(
         NAME,
         mcp::listed(TOOLS, only.as_deref()),
-        move |name, args| mesh.call(name, args),
+        move |a| mesh.call(a),
     );
 }
 
@@ -2520,11 +2524,11 @@ pub(crate) fn serve_outside(socket: Option<PathBuf>, by: String) {
     let notebook_names: Vec<String> = notebooks.iter().map(|t| t.name.clone()).collect();
     tools.extend(notebooks);
     let mesh = Mesh::new(None, socket, false, Some(by.clone()));
-    serve_tools("baude", tools, move |name, args| {
-        if notebook_names.iter().any(|n| n == name) {
-            super::notebooks::call(&mesh, &by, name, args)
+    serve_tools("baude", tools, move |a| {
+        if notebook_names.contains(&a.tool) {
+            super::notebooks::call(&mesh, &by, a)
         } else {
-            mesh.call(name, args)
+            mesh.call(a)
         }
     });
 }
@@ -2565,7 +2569,7 @@ mod tests {
             r#"{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Bash"}}"#,
         )
         .unwrap();
-        assert_eq!(asked_tool(&[ask]), Some("Bash".into()));
+        assert_eq!(asked_tool(&[read_as(&ask)]), Some("Bash".into()));
         assert_eq!(asked_tool(&[]), None);
     }
 

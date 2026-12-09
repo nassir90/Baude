@@ -3,6 +3,7 @@
 mod access;
 mod accounts;
 mod agent;
+mod agentout;
 mod agentproxy;
 mod agenttools;
 mod antigravity;

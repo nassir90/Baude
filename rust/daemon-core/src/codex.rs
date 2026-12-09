@@ -15,6 +15,11 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::{
     agent::{Io, Wire},
+    agentout::{
+        self, Answer, Applied, AssistantMessage, Block, CanUseTool, CompactMetadata, ContextUsage,
+        ControlResponse, ImageData, MessageId, Out, ResultBlock, RpcId, StreamEvent, System,
+        TextDelta, TextStart, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
+    },
     wording::say,
 };
 
@@ -122,20 +127,33 @@ fn text_of(v: &Option<Loose<String>>) -> &str {
     v.as_ref().and_then(Loose::get).map_or("", String::as_str)
 }
 
-/// One of Codex's JSON-RPC lines: a request or notification of its own (method), or the answer to one of ours.
-#[derive(Deserialize)]
+/// One of Codex's JSON-RPC lines: a request or notification of its own (method), or the answer to one of ours. Its
+/// params (or result) are decoded from its line as its method (or the request it answers) says they are.
 struct Incoming {
+    head: Head,
+    line: String,
+}
+
+#[derive(Deserialize)]
+struct Head {
     #[serde(default)]
-    id: Option<Value>,
+    id: Option<Loose<RpcId>>,
     #[serde(default)]
     method: Option<Loose<String>>,
-    // (a request's params, or an answer's result: decoded as the method, or the request it answers, says)
-    #[serde(default)]
-    params: Option<Value>,
-    #[serde(default)]
-    result: Option<Value>,
     #[serde(default)]
     error: Option<Loose<RpcError>>,
+}
+
+#[derive(Deserialize)]
+struct WithParams<T> {
+    #[serde(default = "Option::default")]
+    params: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct WithResult<T> {
+    #[serde(default = "Option::default")]
+    result: Option<T>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -147,8 +165,13 @@ struct RpcError {
 }
 
 impl Incoming {
+    fn id(&self) -> Option<RpcId> {
+        self.head.id.as_ref().and_then(Loose::get).cloned()
+    }
+
     fn method(&self) -> Option<&str> {
-        self.method
+        self.head
+            .method
             .as_ref()
             .and_then(Loose::get)
             .map(String::as_str)
@@ -157,7 +180,7 @@ impl Incoming {
 
     /// The error it answers with, as its message says it (Codex request failed, if it says none).
     fn error(&self) -> Option<(Option<i64>, String)> {
-        self.error.as_ref().map(|e| {
+        self.head.error.as_ref().map(|e| {
             let e = e.get().cloned().unwrap_or_default();
             let message = e
                 .message
@@ -172,16 +195,19 @@ impl Incoming {
 
     /// Its result, decoded as the request it answers wants it (its Default if there's none, or it isn't that).
     fn result<T: serde::de::DeserializeOwned + Default>(&self) -> T {
-        decoded(self.result.clone())
+        serde_json::from_str::<WithResult<T>>(&self.line)
+            .ok()
+            .and_then(|r| r.result)
+            .unwrap_or_default()
     }
-}
 
-/// What's decoded where it's wanted, its Default if it isn't what it should be (as a missing field is).
-fn decoded<T: serde::de::DeserializeOwned + Default>(value: Option<Value>) -> T {
-    value
-        .filter(crate::state::truthy)
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+    /// Its params, decoded as its method says they are (their Default if there are none, or they aren't that).
+    fn params<T: serde::de::DeserializeOwned + Default>(&self) -> T {
+        serde_json::from_str::<WithParams<T>>(&self.line)
+            .ok()
+            .and_then(|r| r.params)
+            .unwrap_or_default()
+    }
 }
 
 // ---- what's sent to Codex
@@ -199,14 +225,14 @@ struct Notification {
 }
 
 #[derive(Serialize)]
-struct Answer<R> {
-    id: Value,
+struct Answered<R> {
+    id: RpcId,
     result: R,
 }
 
 #[derive(Serialize)]
 struct Refusal {
-    id: Value,
+    id: RpcId,
     error: RpcErrorOut,
 }
 
@@ -216,9 +242,10 @@ struct RpcErrorOut {
     message: String,
 }
 
-/// A message to Codex, as it's written.
-fn line(msg: impl Serialize) -> Value {
-    serde_json::to_value(msg).expect("a Codex message encodes")
+/// A message written to Codex (agent.rs's Io takes it as JSON).
+fn write(io: &mut Io, msg: impl Serialize) {
+    io.write
+        .push(serde_json::to_value(msg).expect("a Codex message encodes"));
 }
 
 #[derive(Serialize)]
@@ -451,7 +478,7 @@ struct LogLine {
     fields: Option<Loose<Map<String, Value>>>,
 }
 
-/// (level, target, fields) of one line of Codex's tracing log, JSON or plain text (its message, without the
+/// (level, target, fields: free form, a tracing record's own) of one line of Codex's tracing log, JSON or plain text (its message, without the
 /// error= its field's named), or None for any other line.
 fn log_record(line: &str) -> Option<(String, String, Map<String, Value>)> {
     let Ok(record) = serde_json::from_str::<Loose<LogLine>>(line) else {
@@ -623,20 +650,17 @@ impl Tokens {
     }
 }
 
-/// A turn's tokens, in a Claude Code result's usage's shape.
-#[derive(Debug, Default, PartialEq, Serialize)]
-pub(crate) struct TurnUsage {
-    input_tokens: i64,
-    cache_read_input_tokens: i64,
-    cache_creation_input_tokens: i64,
-    output_tokens: i64,
-}
-
 /// A turn's tokens, the thread's totals before it (before) and after (now): input not read from a cache or written
 /// to it apart from those that were.
-fn turn_usage(before: Option<Tokens>, now: Option<Tokens>) -> TurnUsage {
+fn turn_usage(before: Option<Tokens>, now: Option<Tokens>) -> Usage {
     let Some(now) = now else {
-        return TurnUsage::default();
+        let none = Some(0);
+        return Usage {
+            input_tokens: none,
+            cache_read_input_tokens: none,
+            cache_creation_input_tokens: none,
+            output_tokens: none,
+        };
     };
     let d = now.minus(&before.unwrap_or_default());
     let (input, cached, written) = (
@@ -644,11 +668,11 @@ fn turn_usage(before: Option<Tokens>, now: Option<Tokens>) -> TurnUsage {
         d.cached_input_tokens.max(0),
         d.cache_write_input_tokens.max(0),
     );
-    TurnUsage {
-        input_tokens: (input - cached - written).max(0),
-        cache_read_input_tokens: cached,
-        cache_creation_input_tokens: written,
-        output_tokens: d.output_tokens.max(0),
+    Usage {
+        input_tokens: Some((input - cached - written).max(0)),
+        cache_read_input_tokens: Some(cached),
+        cache_creation_input_tokens: Some(written),
+        output_tokens: Some(d.output_tokens.max(0)),
     }
 }
 
@@ -664,15 +688,14 @@ enum HeadIn {
     },
     ControlRequest {
         #[serde(default)]
-        request_id: Value,
+        request_id: Option<RpcId>,
         #[serde(default)]
         request: HeadRequest,
     },
     #[serde(rename = "_codex_catalog")]
     Catalog {
-        // (the catalog as models() hands it out)
         #[serde(default)]
-        catalog: Vec<Value>,
+        catalog: Vec<Choice>,
     },
     #[serde(other)]
     Other,
@@ -704,7 +727,7 @@ enum UserContent {
 #[derive(Clone, Debug, Default, Deserialize)]
 struct UserBlock {
     #[serde(rename = "type", default)]
-    kind: Option<Value>,
+    kind: Option<Said>,
     #[serde(default)]
     text: Option<Loose<String>>,
     #[serde(default)]
@@ -754,7 +777,7 @@ fn user_input(content: &UserContent) -> Result<Vec<UserInput>, String> {
     let mut items = vec![];
     for block in blocks {
         let block = block.get().ok_or("Invalid Codex content block")?;
-        let kind = block.kind.as_ref().and_then(Value::as_str);
+        let kind = block.kind.as_ref().map(|k| k.0.as_str());
         let text = block.text.as_ref().and_then(Loose::get);
         if kind == Some("text")
             && let Some(text) = text
@@ -781,10 +804,7 @@ fn user_input(content: &UserContent) -> Result<Vec<UserInput>, String> {
             });
         } else {
             // (its type as Python's f-string says it: a string's text, anything else its JSON)
-            let kind = block
-                .kind
-                .as_ref()
-                .map_or_else(|| "None".to_owned(), crate::text::str_of);
+            let kind = kind.unwrap_or("None");
             return Err(format!(
                 "Codex does not support {kind} attachments in Baude"
             ));
@@ -796,7 +816,7 @@ fn user_input(content: &UserContent) -> Result<Vec<UserInput>, String> {
 #[derive(Default, Deserialize)]
 struct HeadAnswer {
     #[serde(default)]
-    request_id: Value,
+    request_id: Option<RpcId>,
     #[serde(default)]
     response: Behavior,
 }
@@ -826,15 +846,6 @@ struct FlagSettings {
     effort_level: Option<Loose<String>>,
 }
 
-/// A chat's context use, as get_context_usage answers and codex_context says it.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ContextUsage {
-    total_tokens: i64,
-    max_tokens: Option<Number>,
-    show_without_limit: bool,
-}
-
 // ---- Codex's items and requests
 
 /// What a command run (a commandExecution item, or an approval asked for one) says it is.
@@ -845,9 +856,8 @@ struct CommandInfo {
     reason: Option<Loose<String>>,
     #[serde(default)]
     command_actions: Option<Loose<Vec<Loose<CommandAction>>>>,
-    // (the command as Codex has it: a string, given the Bash call as it is)
     #[serde(default)]
-    command: Option<Value>,
+    command: Option<Loose<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -866,7 +876,7 @@ struct CommandAction {
 
 impl CommandInfo {
     fn command_text(&self) -> &str {
-        self.command.as_ref().and_then(Value::as_str).unwrap_or("")
+        text_of(&self.command)
     }
 }
 
@@ -892,20 +902,19 @@ struct Item {
     exit_code: Option<Truthy>,
     #[serde(default)]
     status: Option<Loose<String>>,
-    // (a file change's changes, as Codex has them: shown as they are)
     #[serde(default)]
-    changes: Option<Value>,
+    changes: Option<Loose<Vec<FileChange>>>,
     #[serde(default)]
     server: Option<Said>,
     #[serde(default)]
     tool: Option<Said>,
-    // (an MCP tool's arguments, result and error, as its server gave them: any JSON)
+    // (an MCP tool's arguments: free form, its own input schema's)
     #[serde(default)]
     arguments: Option<Value>,
     #[serde(default)]
-    result: Option<Value>,
+    result: Option<Loose<McpResult>>,
     #[serde(default)]
-    error: Option<Value>,
+    error: Option<McpError>,
     #[serde(default)]
     query: Option<Loose<String>>,
     #[serde(default)]
@@ -930,23 +939,64 @@ struct SearchResult {
     title: Option<Loose<String>>,
 }
 
+/// One of a file change's files, as Codex says it (and a Codex file changes call's input shows it).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct FileChange {
+    #[serde(default)]
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<ChangeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diff: Option<String>,
+}
+
+/// What a change does to its file: its name (add, delete, update), or that and where it's moved to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ChangeKind {
+    Named(String),
+    Tagged(PatchKind),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PatchKind {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    move_path: Option<String>,
+}
+
 /// An MCP tool call's result.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct McpResult {
     #[serde(default)]
     content: Option<Loose<Vec<McpContent>>>,
+    // (the tool's structured result: free form, its own output schema's; shown as its JSON)
+    #[serde(default, deserialize_with = "present")]
+    structured_content: Option<Value>,
 }
 
-#[derive(Deserialize)]
+/// An MCP tool call's error: its text, or an object with its message.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum McpError {
+    Text(String),
+    Said {
+        #[serde(default)]
+        message: Option<Loose<String>>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
 enum McpContent {
     Known(McpBlock),
-    // (any other content: shown as its JSON)
+    // (any other content block, of the tool's: passed on unread, shown as its JSON)
     Other(Value),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum McpBlock {
     Text {
@@ -966,7 +1016,7 @@ enum McpBlock {
 struct Approval {
     #[serde(flatten)]
     command: CommandInfo,
-    // (the network access asked for, as Codex says it: shown as the ask's input)
+    // (the network access asked for, as Codex says it: passed on unread, the ask's input)
     #[serde(default)]
     network_approval_context: Option<Value>,
     #[serde(default)]
@@ -1022,7 +1072,7 @@ struct Turn {
     #[serde(default)]
     id: Option<Said>,
     #[serde(default)]
-    status: Option<Value>,
+    status: Option<Said>,
     #[serde(default)]
     error: Option<Loose<TurnError>>,
     #[serde(default)]
@@ -1033,10 +1083,29 @@ struct Turn {
 #[serde(rename_all = "camelCase")]
 struct TurnError {
     #[serde(default)]
-    message: Option<Value>,
-    // (Codex's kind of error: a string, or an object of one, as its kinds are)
+    message: Option<Said>,
     #[serde(default)]
-    codex_error_info: Option<Value>,
+    codex_error_info: Option<ErrorInfo>,
+}
+
+/// Codex's kind of error: its name, or an object named by it (and what it says of it).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum ErrorInfo {
+    Name(String),
+    Detail(BTreeMap<String, IgnoredAny>),
+    Other(IgnoredAny),
+}
+
+impl ErrorInfo {
+    /// Whether it says a usage limit stopped the turn.
+    fn usage_limit(&self) -> bool {
+        match self {
+            ErrorInfo::Name(n) => n.contains("usageLimitExceeded"),
+            ErrorInfo::Detail(d) => d.keys().any(|k| k.contains("usageLimitExceeded")),
+            ErrorInfo::Other(_) => false,
+        }
+    }
 }
 
 impl Turn {
@@ -1069,25 +1138,75 @@ struct ItemEvent {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LimitsEvent {
-    // (a rate-limits snapshot, as the App Server has it: handed on as it is, to accounts and hostresume)
     #[serde(default)]
-    rate_limits: Option<Value>,
+    rate_limits: Option<Loose<RateLimits>>,
 }
 
-/// What's read of a rate-limits snapshot here: whose it is, and whether a limit's reached.
-#[derive(Default, Deserialize)]
+/// A rate-limits snapshot, as the App Server has it (accounts and hostresume read it as JSON).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LimitHead {
-    #[serde(default)]
-    limit_id: Option<Loose<String>>,
-    #[serde(default)]
-    rate_limit_reached_type: Option<Truthy>,
+pub(crate) struct RateLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary: Option<RateWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secondary: Option<RateWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate_limit_reached_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spend_control_reached: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits: Option<Credits>,
 }
 
-fn limit_head(snapshot: &Value) -> Option<LimitHead> {
-    snapshot
-        .is_object()
-        .then(|| serde_json::from_value(snapshot.clone()).unwrap_or_default())
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateWindow {
+    #[serde(default)]
+    used_percent: Option<Number>,
+    #[serde(default)]
+    window_duration_mins: Option<i64>,
+    #[serde(default)]
+    resets_at: Option<ResetAt>,
+}
+
+/// When a window resets: a time in seconds (or milliseconds), or an ISO time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ResetAt {
+    Number(Number),
+    Text(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Credits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spend_control_reached: Option<bool>,
+}
+
+impl RateLimits {
+    /// Whether it's Codex's own (not another limit's).
+    fn codex(&self) -> bool {
+        self.limit_id.as_deref().is_none_or(|id| id == "codex")
+    }
+
+    fn reached(&self) -> bool {
+        self.rate_limit_reached_type
+            .as_deref()
+            .is_some_and(|r| !r.is_empty())
+    }
+
+    /// Whether its subscription's used up (accounts.codex_exhausted's, which reads it as JSON).
+    fn exhausted(&self) -> bool {
+        baude_accounts::codex_exhausted(&json!(self))
+    }
+
+    /// When its used-up windows reset (hostresume.codex_reset's, which reads it as JSON).
+    fn reset(&self) -> Option<f64> {
+        crate::hostresume::codex_reset(&json!(self))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -1111,9 +1230,8 @@ struct TokenUsage {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Resolved {
-    // (the request's JSON-RPC id: a number or a string)
     #[serde(default)]
-    request_id: Option<Value>,
+    request_id: Option<RpcId>,
 }
 
 /// thread/start's or thread/resume's answer.
@@ -1213,21 +1331,28 @@ fn command_summary(item: &CommandInfo) -> String {
 }
 
 /// An item that's a tool call: (its Claude Code name, its input, its result's content).
-fn tool(item: &Item) -> Option<(String, Value, Value)> {
+fn tool(item: &Item) -> Option<(String, ToolInput, ToolContent)> {
     match item.kind.as_ref()?.0.as_str() {
         "commandExecution" => {
-            let mut inp = json!({"command": item.command.command.clone().unwrap_or(json!("")),
-                "cwd": item.cwd.as_ref().and_then(Loose::get)});
             let desc = command_summary(&item.command);
-            if !desc.is_empty() {
-                inp["description"] = json!(desc);
-            }
-            Some(("Bash".into(), inp, json!(text_of(&item.aggregated_output))))
+            let input = ToolInput::Bash {
+                command: Some(text_of(&item.command.command).to_owned()),
+                cwd: item.cwd.as_ref().and_then(Loose::get).cloned(),
+                description: (!desc.is_empty()).then_some(desc),
+            };
+            Some((
+                "Bash".into(),
+                input,
+                ToolContent::Text(text_of(&item.aggregated_output).to_owned()),
+            ))
         }
         "fileChange" => Some((
             "Codex file changes".into(),
-            json!({"changes": item.changes.clone().unwrap_or(json!([]))}),
-            json!(text_of(&item.status)),
+            ToolInput::FileChanges {
+                changes: item.changes(),
+                reason: None,
+            },
+            ToolContent::Text(text_of(&item.status).to_owned()),
         )),
         "mcpToolCall" => {
             let args = item
@@ -1241,11 +1366,22 @@ fn tool(item: &Item) -> Option<(String, Value, Value)> {
             };
             Some((
                 format!("mcp__{}__{}", name(&item.server), name(&item.tool)),
-                args,
+                ToolInput::Free(args),
                 mcp_output(item),
             ))
         }
         _ => None,
+    }
+}
+
+impl Item {
+    /// Its file changes (none if it says none).
+    fn changes(&self) -> Vec<FileChange> {
+        self.changes
+            .as_ref()
+            .and_then(Loose::get)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -1255,30 +1391,25 @@ fn dumps(v: &impl Serialize) -> String {
 
 /// An MCP tool call's result as its tool_result's content, as Claude Code's is: its text and pictures as blocks of
 /// their own (a screenshot a picture, not its base64 in a JSON string); an error, its message.
-fn mcp_output(item: &Item) -> Value {
-    if let Some(error) = item.error.as_ref().filter(|e| crate::state::truthy(e)) {
-        #[derive(Deserialize)]
-        struct Said_ {
-            #[serde(default)]
-            message: Option<Value>,
+fn mcp_output(item: &Item) -> ToolContent {
+    match &item.error {
+        Some(McpError::Text(t)) if !t.is_empty() => return ToolContent::Text(t.clone()),
+        Some(McpError::Said { message: Some(m) }) => {
+            return ToolContent::Text(match m.get().filter(|m| !m.is_empty()) {
+                Some(m) => m.clone(),
+                None => "{}".to_owned(),
+            });
         }
-        return match error {
-            Value::Object(_) => match serde_json::from_value::<Said_>(error.clone()) {
-                Ok(Said_ { message: Some(m) }) if crate::state::truthy(&m) => m,
-                _ => json!(dumps(error)),
-            },
-            other => json!(crate::text::str_of(other)),
-        };
+        _ => {}
     }
-    let empty = json!({});
     let result = item
         .result
         .as_ref()
-        .filter(|r| r.is_object())
-        .unwrap_or(&empty);
-    let parsed: McpResult = decoded(Some(result.clone()));
+        .and_then(Loose::get)
+        .cloned()
+        .unwrap_or_default();
     let mut blocks = vec![];
-    for c in parsed
+    for c in result
         .content
         .as_ref()
         .and_then(Loose::get)
@@ -1291,35 +1422,36 @@ fn mcp_output(item: &Item) -> Value {
                     .as_ref()
                     .map(|t| t.0.as_str())
                     .filter(|t| !t.is_empty() && *t != "null");
-                blocks.push(json!({"type": "text", "text": text.unwrap_or("")}));
+                blocks.push(ResultBlock::Text {
+                    text: text.unwrap_or("").to_owned(),
+                });
             }
             McpContent::Known(McpBlock::Image { data, mime_type }) => {
                 let kind = mime_type
                     .as_ref()
                     .and_then(Loose::get)
                     .filter(|m| !m.is_empty());
-                blocks.push(json!({"type": "image", "source": {"type": "base64",
-                    "media_type": kind.map_or("image/png", String::as_str), "data": data}}));
+                blocks.push(ResultBlock::Image {
+                    source: ImageData {
+                        kind: "base64",
+                        media_type: kind.map_or("image/png", String::as_str).to_owned(),
+                        data: data.clone(),
+                    },
+                });
             }
             McpContent::Other(c) if c.is_object() => {
-                blocks.push(json!({"type": "text", "text": dumps(c)}))
+                blocks.push(ResultBlock::Text { text: dumps(c) })
             }
             McpContent::Other(_) => {}
         }
     }
     if !blocks.is_empty() {
-        return Value::Array(blocks);
+        return ToolContent::Blocks(blocks);
     }
-    #[derive(Deserialize)]
-    struct Structured {
-        // (the tool's structured result: any JSON, shown as its JSON)
-        #[serde(rename = "structuredContent", default, deserialize_with = "present")]
-        structured: Option<Value>,
-    }
-    let structured = serde_json::from_value::<Structured>(result.clone())
-        .ok()
-        .and_then(|s| s.structured);
-    json!(dumps(structured.as_ref().unwrap_or(result)))
+    ToolContent::Text(match &result.structured_content {
+        Some(structured) => dumps(structured),
+        None => "{}".to_owned(),
+    })
 }
 
 // ---- the model catalog (models.py's codex_choices and codex_effort; server.py's codex_models)
@@ -1403,7 +1535,7 @@ fn default_choice() -> Choice {
     }
 }
 
-/// The catalog as it's handed about (models()'s, a chat's Start's): its choices.
+/// The catalog as effort()'s callers hand it (JSON: sessions.rs, another session's file), as its choices.
 fn catalog_of(catalog: &[Value]) -> Vec<Choice> {
     catalog
         .iter()
@@ -1512,10 +1644,12 @@ fn title(word: &str) -> String {
 
 /// The selected model's own effort default where a prior setting doesn't apply (catalog: as models() hands it out).
 pub(crate) fn effort(catalog: &[Value], value: &str, effort: Option<String>) -> Option<String> {
+    // (the catalog as sessions.rs has it, JSON: another session's file, typed when it is)
     effort_of(&catalog_of(catalog), value, effort)
 }
 
-fn effort_of(catalog: &[Choice], value: &str, effort: Option<String>) -> Option<String> {
+/// The selected model's own effort default where a prior setting doesn't apply.
+pub(crate) fn effort_of(catalog: &[Choice], value: &str, effort: Option<String>) -> Option<String> {
     let Some(choice) = catalog
         .iter()
         .find(|m| m.value == value)
@@ -1576,11 +1710,12 @@ pub(crate) fn start(host: &crate::server::Host) {
 /// Codex's models for an account (None: the one selected), as last listed; looked for again on a thread of its own
 /// once that's due (a minute after a failure, five after a listing). None without codex.
 pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
-    // (hello's catalog, and the host's sessions' checks of a chat's model and effort, are JSON as yet)
+    // (as server.rs's hello and sessions.rs's checks take it, JSON: another session's files, typed when they are)
     catalog(profile).iter().map(|c| json!(c)).collect()
 }
 
-fn catalog(profile: Option<&str>) -> Vec<Choice> {
+/// Codex's models for an account (None: the one selected), as last listed (models()'s, typed).
+pub(crate) fn catalog(profile: Option<&str>) -> Vec<Choice> {
     let Some(exe) = exe() else { return vec![] };
     let profile = profile.map_or_else(|| baude_accounts::selected("codex"), str::to_owned);
     let mut c = CATALOGS.lock().unwrap();
@@ -1678,7 +1813,11 @@ fn incoming(line: &str) -> Option<Incoming> {
     if !line.trim_start().starts_with('{') {
         return None;
     }
-    serde_json::from_str(line).ok()
+    let head = serde_json::from_str(line).ok()?;
+    Some(Incoming {
+        head,
+        line: line.to_owned(),
+    })
 }
 
 /// A short-lived App Server: initialized, one exchange run through `talk`, then killed.
@@ -1752,7 +1891,7 @@ impl OneOff {
             match self.lines.recv_timeout(left) {
                 Ok(Some(msg)) => {
                     if let Some(method) = msg.method() {
-                        if let Some(rid) = msg.id.clone().filter(|r| !r.is_null()) {
+                        if let Some(rid) = msg.id() {
                             let message = format!("Unsupported Codex request: {method}");
                             self.write(Refusal {
                                 id: rid,
@@ -1764,7 +1903,7 @@ impl OneOff {
                         }
                         continue;
                     }
-                    if msg.id.as_ref().and_then(Value::as_u64) != Some(id) {
+                    if msg.id() != Some(RpcId::Num(id as i64)) {
                         continue;
                     }
                     if let Some((code, message)) = msg.error() {
@@ -1882,9 +2021,8 @@ fn list_models(exe: &Path, profile: &str, timeout: Duration) -> Result<Vec<Model
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RateLimitsRead {
-    // (a rate-limits snapshot, as the App Server has it: handed on as it is)
     #[serde(default)]
-    rate_limits: Option<Value>,
+    rate_limits: Option<Loose<RateLimits>>,
 }
 
 /// Codex's App Server asked for a plan's limits: it refreshes an expired login first. None for a sign-in with no
@@ -1893,7 +2031,7 @@ fn rate_limits_app_server(
     exe: &Path,
     profile: &str,
     timeout: Duration,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<RateLimits>, String> {
     let deadline = Instant::now() + timeout;
     let mut app = OneOff::start(exe, profile)?;
     let timed_out = || "Codex rate limits timed out".to_owned();
@@ -1910,7 +2048,10 @@ fn rate_limits_app_server(
         Ok(msg) => Ok(msg
             .result::<RateLimitsRead>()
             .rate_limits
-            .filter(Value::is_object)),
+            .and_then(|r| match r {
+                Loose::Is(r) => Some(r),
+                Loose::Not(_) => None,
+            })),
         Err(Fail::Said(code, m)) => {
             let lower = m.to_lowercase();
             if code == Some(-32600) && SIGN_IN_ERRORS.iter().any(|t| lower.contains(t)) {
@@ -1964,6 +2105,16 @@ pub(crate) fn rate_limits(
     profile: &str,
     timeout: Duration,
 ) -> Result<Option<Value>, LimitsError> {
+    // (as providers.rs takes it, to accounts' codex_limits, JSON: another session's file, typed when it is)
+    read_limits(exe, profile, timeout).map(|r| r.map(|r| json!(r)))
+}
+
+/// A ChatGPT plan's Codex quota (rate_limits's, typed).
+fn read_limits(
+    exe: Option<&Path>,
+    profile: &str,
+    timeout: Duration,
+) -> Result<Option<RateLimits>, LimitsError> {
     let home = if profile.is_empty() {
         std::env::var("CODEX_HOME")
             .ok()
@@ -1994,14 +2145,14 @@ pub(crate) fn rate_limits(
     };
     match fetch_usage(&tokens, timeout) {
         Ok(snapshot) => Ok(snapshot),
-        Err(Usage::Status(401)) if exe.is_some() => app(exe.unwrap()),
-        Err(Usage::Status(code)) => Err(LimitsError::Failed(format!(
+        Err(UsageError::Status(401)) if exe.is_some() => app(exe.unwrap()),
+        Err(UsageError::Status(code)) => Err(LimitsError::Failed(format!(
             "Codex usage request failed ({code})"
         ))),
-        Err(Usage::Other(e)) => Err(LimitsError::Failed(format!(
+        Err(UsageError::Other(e)) => Err(LimitsError::Failed(format!(
             "Codex usage request failed: {e}"
         ))),
-        Err(Usage::Invalid) => Err(LimitsError::Failed(
+        Err(UsageError::Invalid) => Err(LimitsError::Failed(
             "Codex returned invalid usage data".into(),
         )),
     }
@@ -2038,13 +2189,13 @@ fn auth_tokens(auth: &[u8]) -> Option<Bearer> {
     })
 }
 
-enum Usage {
+enum UsageError {
     Status(u16),
     Other(String),
     Invalid,
 }
 
-fn fetch_usage(tokens: &Bearer, timeout: Duration) -> Result<Option<Value>, Usage> {
+fn fetch_usage(tokens: &Bearer, timeout: Duration) -> Result<Option<RateLimits>, UsageError> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
@@ -2060,30 +2211,30 @@ fn fetch_usage(tokens: &Bearer, timeout: Duration) -> Result<Option<Value>, Usag
     if let Some(account) = &tokens.account_id {
         req = req.header("ChatGPT-Account-Id", account);
     }
-    let req = req.body(()).map_err(|e| Usage::Other(e.to_string()))?;
-    let mut resp = agent
-        .run(req)
-        .map_err(|e| Usage::Other(format!("<urlopen error {}>", crate::providers::reason(&e))))?;
+    let req = req.body(()).map_err(|e| UsageError::Other(e.to_string()))?;
+    let mut resp = agent.run(req).map_err(|e| {
+        UsageError::Other(format!("<urlopen error {}>", crate::providers::reason(&e)))
+    })?;
     if resp.status().as_u16() >= 400 {
-        return Err(Usage::Status(resp.status().as_u16()));
+        return Err(UsageError::Status(resp.status().as_u16()));
     }
     let body = resp
         .body_mut()
         .with_config()
         .limit(16 << 20)
         .read_to_vec()
-        .map_err(|e| Usage::Other(e.to_string()))?;
+        .map_err(|e| UsageError::Other(e.to_string()))?;
     usage_snapshot(&body)
 }
 
 /// The usage endpoint's answer.
 #[derive(Default, Deserialize)]
 struct UsageBody {
-    // (two names for the one thing: whichever is set is decoded once it's picked)
+    // (two names for the one thing: whichever says something)
     #[serde(default)]
-    rate_limit: Option<Value>,
+    rate_limit: Option<Loose<UsageLimit>>,
     #[serde(default)]
-    rate_limits: Option<Value>,
+    rate_limits: Option<Loose<UsageLimit>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -2106,64 +2257,57 @@ struct UsageWindow {
     reset_at: Option<Loose<Number>>,
 }
 
-/// A rate-limits snapshot, as the App Server has it (primary, secondary and whether a limit's reached).
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Snapshot {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    primary: Option<Window>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    secondary: Option<Window>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rate_limit_reached_type: Option<&'static str>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Window {
-    used_percent: Option<Number>,
-    window_duration_mins: Option<i64>,
-    resets_at: Option<Number>,
-}
-
 /// The usage endpoint's answer as a rate-limits snapshot (the App Server's shape), or None for none.
-fn usage_snapshot(body: &[u8]) -> Result<Option<Value>, Usage> {
+fn usage_snapshot(body: &[u8]) -> Result<Option<RateLimits>, UsageError> {
     if !String::from_utf8_lossy(body).trim_start().starts_with('{') {
         return match serde_json::from_slice::<IgnoredAny>(body) {
-            Ok(_) => Err(Usage::Invalid),
-            Err(e) => Err(Usage::Other(e.to_string())),
+            Ok(_) => Err(UsageError::Invalid),
+            Err(e) => Err(UsageError::Other(e.to_string())),
         };
     }
-    let body: UsageBody = serde_json::from_slice(body).map_err(|e| Usage::Other(e.to_string()))?;
-    let limit = [body.rate_limit, body.rate_limits]
-        .into_iter()
-        .flatten()
-        .find(crate::state::truthy)
-        .unwrap_or(json!({}));
-    if !limit.is_object() {
-        return Err(Usage::Invalid);
+    let body: UsageBody =
+        serde_json::from_slice(body).map_err(|e| UsageError::Other(e.to_string()))?;
+    let says = |l: &UsageLimit| {
+        l.primary_window.is_some() || l.secondary_window.is_some() || l.limit_reached.is_some()
+    };
+    let mut limit = UsageLimit::default();
+    for l in [body.rate_limit, body.rate_limits].into_iter().flatten() {
+        match l {
+            Loose::Is(l) if says(&l) => {
+                limit = l;
+                break;
+            }
+            Loose::Is(_) => {}
+            // (one that's there but not an object)
+            Loose::Not(_) => return Err(UsageError::Invalid),
+        }
     }
-    let limit: UsageLimit = serde_json::from_value(limit).map_err(|_| Usage::Invalid)?;
     let window = |w: &Option<Loose<UsageWindow>>| {
-        w.as_ref().and_then(Loose::get).map(|w| Window {
+        w.as_ref().and_then(Loose::get).map(|w| RateWindow {
             used_percent: w.used_percent.as_ref().and_then(Loose::get).cloned(),
             window_duration_mins: w
                 .limit_window_seconds
                 .as_ref()
                 .and_then(Loose::get)
                 .map(|s| s.div_euclid(60)),
-            resets_at: w.reset_at.as_ref().and_then(Loose::get).cloned(),
+            resets_at: w
+                .reset_at
+                .as_ref()
+                .and_then(Loose::get)
+                .cloned()
+                .map(ResetAt::Number),
         })
     };
-    let snapshot = Snapshot {
+    let snapshot = RateLimits {
         primary: window(&limit.primary_window),
         secondary: window(&limit.secondary_window),
-        rate_limit_reached_type: limit.limit_reached.is_some_and(|r| r.0).then_some("quota"),
+        rate_limit_reached_type: limit
+            .limit_reached
+            .is_some_and(|r| r.0)
+            .then(|| "quota".to_owned()),
+        ..Default::default()
     };
-    let empty = snapshot.primary.is_none()
-        && snapshot.secondary.is_none()
-        && snapshot.rate_limit_reached_type.is_none();
-    Ok((!empty).then(|| json!(snapshot)))
+    Ok((snapshot != RateLimits::default()).then_some(snapshot))
 }
 
 // ---- a chat's Codex thread (CodexProc)
@@ -2172,14 +2316,32 @@ fn usage_snapshot(body: &[u8]) -> Result<Option<Value>, Usage> {
 /// the mesh's that run code here, asked about), its longest wait.
 #[derive(Clone, Debug, Serialize)]
 struct ServerConfig {
-    // (the server's own config, as agent_tools has it: any JSON, passed on as it is)
     #[serde(flatten)]
-    entry: Map<String, Value>,
+    entry: McpServerSpec,
     default_tools_approval_mode: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_timeout_sec: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<BTreeMap<String, ToolApproval>>,
+}
+
+/// One of agent_tools's MCP servers: how it's run (a command, its args and env) or reached (a URL).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct McpServerSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// agent_tools's servers ({name: spec}), as its config (JSON, as sessions.rs and proxied.rs take it) has them.
+pub(crate) fn server_specs(servers: &Value) -> BTreeMap<String, McpServerSpec> {
+    // (agent_tools's config: JSON as yet, its other readers another session's files)
+    serde_json::from_value(servers.clone()).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2194,16 +2356,18 @@ pub(crate) struct McpServers(BTreeMap<String, ServerConfig>);
 /// agent_tools's servers as a Codex thread's mcp_servers config (serversessions.codex_servers): each tool run without
 /// asking, as claude's --allowedTools has them, but for the mesh's that run code here (ASKED), asked about as a command
 /// is but in full access; chat's and the mesh's given as long as their longest wait. None for none.
-pub(crate) fn servers(servers: &Value, mode: &str, asked: &[&str]) -> Option<McpServers> {
-    let servers = servers.as_object().filter(|s| !s.is_empty())?;
+pub(crate) fn servers(
+    servers: &BTreeMap<String, McpServerSpec>,
+    mode: &str,
+    asked: &[&str],
+) -> Option<McpServers> {
+    if servers.is_empty() {
+        return None;
+    }
     let mut out = BTreeMap::new();
     for (name, entry) in servers {
-        let mut entry = entry.as_object().cloned().unwrap_or_default();
-        for k in ["default_tools_approval_mode", "tool_timeout_sec", "tools"] {
-            entry.remove(k);
-        }
         let mut config = ServerConfig {
-            entry,
+            entry: entry.clone(),
             default_tools_approval_mode: "approve",
             tool_timeout_sec: None,
             tools: None,
@@ -2241,8 +2405,8 @@ pub(crate) struct Start {
     pub resume: Option<String>,
     pub effort: Option<String>,
     pub ephemeral: bool,
-    /// Its account's catalog, as models() hands it out.
-    pub catalog: Vec<Value>,
+    /// Its account's catalog (catalog()'s).
+    pub catalog: Vec<Choice>,
     pub mode: String,
     pub recover_empty: bool,
     pub profile: String,
@@ -2273,12 +2437,12 @@ pub(crate) struct CodexWire {
     params: ThreadParams,
     ids: u64,
     pending: HashMap<u64, Pending>,
-    asks: HashMap<String, (Value, Approval)>, // (its request's id, as text → (that id, what it asked))
+    asks: HashMap<String, (RpcId, Approval)>, // (its request's id, as text → (that id, what it asked))
     inputs: VecDeque<UserIn>,
     context_usage: Option<ContextUsage>,
     last_text: String,
     streams: HashMap<String, u64>,
-    patches: HashMap<String, Value>,
+    patches: HashMap<String, Vec<FileChange>>,
     held: HashMap<String, String>,
     tools: HashSet<String>,
     steers: Vec<UserIn>,
@@ -2287,7 +2451,7 @@ pub(crate) struct CodexWire {
     turn: Option<String>,
     starting: bool,
     interrupting: bool,
-    limits: Option<Value>,
+    limits: Option<RateLimits>,
     limits_at: f64,
     turn_at: f64,
     used_from: Option<Tokens>,
@@ -2328,7 +2492,7 @@ fn wire(start: Start) -> CodexWire {
     } else {
         mode(Some(&start.mode)).to_owned()
     };
-    let catalog = catalog_of(&start.catalog);
+    let catalog = start.catalog;
     let effort = effort_of(&catalog, &start.model, start.effort.clone());
     let config = ThreadConfig {
         mcp_servers: start.servers.clone().filter(|s| !s.0.is_empty()),
@@ -2385,48 +2549,44 @@ fn wire(start: Start) -> CodexWire {
     }
 }
 
-fn emit(io: &mut Io, kind: &str, fields: Value) {
-    let mut v = json!({"type": kind});
-    if let Value::Object(fields) = fields {
-        v.as_object_mut().unwrap().extend(fields);
-    }
-    io.emit.push(v);
-}
-
 impl CodexWire {
     fn rpc(&mut self, io: &mut Io, method: &'static str, params: impl Serialize, then: Pending) {
         self.ids += 1;
         self.pending.insert(self.ids, then);
-        io.write.push(line(Request {
-            id: self.ids,
-            method,
-            params,
-        }));
+        write(
+            io,
+            Request {
+                id: self.ids,
+                method,
+                params,
+            },
+        );
     }
 
-    fn reply(&self, io: &mut Io, rid: &Value, result: Option<Value>, error: Option<&str>) {
-        let response = match error {
-            Some(error) => json!({"request_id": rid, "subtype": "error", "error": error}),
-            None => {
-                json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))})
-            }
+    fn reply(&self, io: &mut Io, rid: Option<RpcId>, answer: Result<Answer, &str>) {
+        let response = match answer {
+            Ok(response) => ControlResponse::Success {
+                request_id: rid,
+                response,
+            },
+            Err(error) => ControlResponse::Error {
+                request_id: rid,
+                error: error.to_owned(),
+            },
         };
-        emit(io, "control_response", json!({"response": response}));
+        agentout::emit(io, Out::ControlResponse { response });
     }
 
-    fn reject(&self, io: &mut Io, rid: &Value, message: &str) {
+    fn reject(&self, io: &mut Io, rid: RpcId, message: &str) {
         let error = RpcErrorOut {
             code: -32601,
             message: message.to_owned(),
         };
-        io.write.push(line(Refusal {
-            id: rid.clone(),
-            error,
-        }));
+        write(io, Refusal { id: rid, error });
     }
 
     fn result(&mut self, io: &mut Io, error: Option<&str>, interrupted: bool, duration: Number) {
-        let used = turn_usage(self.used_from.take(), self.used.take());
+        let usage = turn_usage(self.used_from.take(), self.used.take());
         let subtype = if interrupted {
             "error_during_execution"
         } else if error.is_some() {
@@ -2434,18 +2594,23 @@ impl CodexWire {
         } else {
             "success"
         };
-        emit(
+        agentout::emit(
             io,
-            "result",
-            json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
-            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": used}),
+            Out::Result(TurnResult {
+                subtype,
+                result: error.map_or(self.last_text.clone(), str::to_owned),
+                is_error: error.is_some(),
+                duration_ms: duration,
+                num_turns: 1,
+                usage,
+            }),
         );
     }
 
     /// It can't go on: its start refused, the turn ended with why, and it's stopped.
     fn fail(&mut self, io: &mut Io, error: &str) {
-        emit(io, "_stopping", json!({}));
-        self.reply(io, &json!(INIT_RID), None, Some(error));
+        agentout::emit(io, Out::Stopping {});
+        self.reply(io, Some(RpcId::Text(INIT_RID.into())), Err(error));
         self.result(io, Some(error), false, 0.into());
         io.kill = true;
     }
@@ -2493,7 +2658,7 @@ impl CodexWire {
             return; // (each once: Codex repeats its warnings for every request)
         }
         self.said.insert(text.clone(), kind);
-        emit(io, "_stderr", json!({"text": text}));
+        agentout::emit(io, Out::Stderr { text });
     }
 
     fn forget(&mut self, kinds: &[&str]) {
@@ -2521,47 +2686,47 @@ impl CodexWire {
         } else {
             model.to_owned()
         };
-        emit(
+        agentout::emit(
             io,
-            "system",
-            json!({"subtype": "init", "session_id": thread, "model": model}),
+            Out::System(System::Init {
+                session_id: Some(thread),
+                model,
+            }),
         );
-        self.reply(
-            io,
-            &json!(INIT_RID),
-            Some(json!({"current_permission_mode": self.mode, "commands": [],
-            "applied": {"model": self.model, "effort": self.effort}})),
-            None,
-        );
+        let applied = Applied {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        };
+        let answer = Answer::Initialize {
+            current_permission_mode: self.mode.clone(),
+            commands: [],
+            applied,
+        };
+        self.reply(io, Some(RpcId::Text(INIT_RID.into())), Ok(answer));
         self.advance(io);
         Ok(())
     }
 
-    fn event(
-        &mut self,
-        io: &mut Io,
-        method: &str,
-        rid: Option<Value>,
-        params: Option<Value>,
-    ) -> Result<(), String> {
-        let of: ThreadOf = decoded(params.clone());
+    fn event(&mut self, io: &mut Io, method: &str, msg: &Incoming) -> Result<(), String> {
+        let of: ThreadOf = msg.params();
+        let rid = msg.id();
         if let Some(thread) = &of.thread_id
             && !thread
                 .get()
                 .is_some_and(|t| Some(t.as_str()) == self.thread.as_deref())
         {
             if let Some(rid) = rid {
-                self.reject(io, &rid, "Request is for a different Codex thread");
+                self.reject(io, rid, "Request is for a different Codex thread");
             }
             return Ok(());
         }
         if let Some(rid) = rid {
-            self.approval(io, method, rid, decoded(params));
+            self.approval(io, method, rid, msg.params());
             return Ok(());
         }
         match method {
             "turn/started" => {
-                let turn = need(decoded::<TurnEvent>(params).turn, "turn")?;
+                let turn = need(msg.params::<TurnEvent>().turn, "turn")?;
                 self.turn = Some(need(turn.id, "id")?.0);
                 self.turn_at = now();
                 self.starting = false;
@@ -2573,14 +2738,11 @@ impl CodexWire {
                     }
                 }
                 self.steers.clear();
-                emit(
-                    io,
-                    "system",
-                    json!({"subtype": "codex_turn_started", "session_id": self.thread}),
-                );
+                let session_id = self.thread.clone();
+                agentout::emit(io, Out::System(System::CodexTurnStarted { session_id }));
             }
             "turn/completed" => {
-                let turn = need(decoded::<TurnEvent>(params).turn, "turn")?;
+                let turn = need(msg.params::<TurnEvent>().turn, "turn")?;
                 let (error, status) = completed_error(&turn);
                 if error.is_some() && status != "interrupted" {
                     if let Some(job) = self.stopped_by_limit(&turn) {
@@ -2597,30 +2759,20 @@ impl CodexWire {
                 );
             }
             "account/rateLimits/updated" => {
-                let snapshot = decoded::<LimitsEvent>(params)
-                    .rate_limits
-                    .unwrap_or(Value::Null);
-                if let Some(head) = limit_head(&snapshot) {
-                    if head
-                        .limit_id
-                        .as_ref()
-                        .is_none_or(|id| id.get().is_some_and(|id| id == "codex"))
-                    {
+                if let Some(Loose::Is(snapshot)) = msg.params::<LimitsEvent>().rate_limits {
+                    if snapshot.codex() {
                         self.limits = Some(snapshot.clone());
                         self.limits_at = now();
                     }
-                    if baude_accounts::codex_exhausted(&snapshot) {
+                    if snapshot.exhausted() {
                         // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
-                        emit(
-                            io,
-                            "_codex_exhausted",
-                            json!({"reset": crate::hostresume::codex_reset(&snapshot), "profile": self.profile}),
-                        );
+                        let (reset, profile) = (snapshot.reset(), self.profile.clone());
+                        agentout::emit(io, Out::CodexExhausted { reset, profile });
                     }
                 }
             }
             "thread/tokenUsage/updated" => {
-                let usage = decoded::<TokenUsageEvent>(params).token_usage;
+                let usage = msg.params::<TokenUsageEvent>().token_usage;
                 let usage = usage.as_ref().and_then(Loose::get);
                 let total = usage
                     .and_then(|u| u.total.as_ref())
@@ -2637,41 +2789,33 @@ impl CodexWire {
                     .and_then(|l| l.total_tokens.as_ref())
                     .and_then(Loose::get)
                 {
+                    let max = usage
+                        .and_then(|u| u.model_context_window.as_ref())
+                        .and_then(Loose::get)
+                        .cloned();
                     let usage = ContextUsage {
-                        total_tokens: *used,
-                        max_tokens: usage
-                            .and_then(|u| u.model_context_window.as_ref())
-                            .and_then(Loose::get)
-                            .cloned(),
+                        total_tokens: Some(Some(*used)),
+                        max_tokens: Some(max),
                         show_without_limit: true,
                     };
                     self.context_usage = Some(usage.clone());
-                    emit(
-                        io,
-                        "system",
-                        json!({"subtype": "codex_context", "usage": usage}),
-                    );
+                    agentout::emit(io, Out::System(System::CodexContext { usage }));
                 }
             }
             "item/agentMessage/delta" => {
-                let delta: DeltaEvent = decoded(params);
+                let delta: DeltaEvent = msg.params();
                 let item = need(delta.item_id, "itemId")?.0;
                 let delta = need(delta.delta, "delta")?;
                 let delta = delta.get().ok_or("can only concatenate str")?;
                 self.delta(io, &item, delta, false);
             }
             "item/started" | "item/completed" => {
-                let item = need(decoded::<ItemEvent>(params).item, "item")?;
+                let item = need(msg.params::<ItemEvent>().item, "item")?;
                 self.item(io, &item, method == "item/completed")?;
             }
             "serverRequest/resolved" => {
-                let resolved: Resolved = decoded(params);
-                if let Some(key) = resolved
-                    .request_id
-                    .as_ref()
-                    .and_then(crate::sessions::ask_key)
-                {
-                    self.asks.remove(&key);
+                if let Some(rid) = msg.params::<Resolved>().request_id {
+                    self.asks.remove(&rid.key());
                 }
             }
             _ => {}
@@ -2681,13 +2825,14 @@ impl CodexWire {
 
     /// A job reading the plan's limits, where a failed turn's error says a usage limit stopped it and none's been read
     /// since it began (stopped_by_limit's fetch); else the reset's worked out now and None.
+    // (a job answers as JSON: agent.rs's Io)
     fn stopped_by_limit(&mut self, turn: &Turn) -> Option<Box<dyn FnOnce() -> Value + Send>> {
         let info = turn
             .error
             .as_ref()
             .and_then(Loose::get)
             .and_then(|e| e.codex_error_info.as_ref());
-        let said_limit = info.is_some_and(|i| dumps(i).contains("usageLimitExceeded"));
+        let said_limit = info.is_some_and(ErrorInfo::usage_limit);
         let fresh = self
             .limits
             .clone()
@@ -2697,8 +2842,9 @@ impl CodexWire {
             && let Some(exe) = exe()
         {
             let profile = self.profile.clone();
+            // (a job's answer: JSON, as agent.rs's Io hands it back to back())
             return Some(Box::new(move || {
-                let fresh = rate_limits(Some(&exe), &profile, Duration::from_secs(10))
+                let fresh = read_limits(Some(&exe), &profile, Duration::from_secs(10))
                     .ok()
                     .flatten();
                 json!(Back { fresh })
@@ -2711,7 +2857,7 @@ impl CodexWire {
     fn finish(&mut self, io: &mut Io, error: Option<&str>, duration: Number, interrupted: bool) {
         if let Some(reset) = self.reset.take() {
             // (when the usage limit that stopped it resets: the host's, hostresume.rs)
-            emit(io, "_limit_reset", json!({"reset": reset}));
+            agentout::emit(io, Out::LimitReset { reset });
         }
         self.turn = None;
         self.interrupting = false;
@@ -2750,14 +2896,15 @@ impl CodexWire {
             } else {
                 self.resolved_default()
             };
-            let params = line(TurnParams {
-                thread_id: self.thread.as_deref(),
+            let thread = self.thread.clone();
+            let params = TurnParams {
+                thread_id: thread.as_deref(),
                 input,
                 client_user_message_id: msg.uuid(),
                 model,
                 effort: self.effort.clone().filter(|e| !e.is_empty()),
                 permissions: permission_params(&self.mode, true, self.read_only, &self.writable),
-            });
+            };
             self.starting = true;
             self.forget(&["error", "raw"]); // (a turn's own: one that comes back on a later turn is said again)
             self.rpc(io, "turn/start", params, Pending::TurnStart);
@@ -2772,12 +2919,13 @@ impl CodexWire {
         let Ok(input) = msg.input() else {
             return self.refused(io, msg); // (said as the turn it runs as fails, advance)
         };
-        let params = line(SteerParams {
-            thread_id: self.thread.as_deref(),
-            expected_turn_id: self.turn.as_deref(),
+        let (thread, turn) = (self.thread.clone(), self.turn.clone());
+        let params = SteerParams {
+            thread_id: thread.as_deref(),
+            expected_turn_id: turn.as_deref(),
             input,
             client_user_message_id: msg.uuid(),
-        });
+        };
         self.rpc(io, "turn/steer", params, Pending::Steer(msg));
     }
 
@@ -2789,10 +2937,11 @@ impl CodexWire {
     fn interrupt(&mut self, io: &mut Io) {
         self.interrupting = self.turn.is_none() && (self.starting || !self.inputs.is_empty());
         if let Some(turn) = self.turn.clone() {
-            let params = line(InterruptParams {
-                thread_id: self.thread.as_deref(),
+            let thread = self.thread.clone();
+            let params = InterruptParams {
+                thread_id: thread.as_deref(),
                 turn_id: &turn,
-            });
+            };
             self.rpc(io, "turn/interrupt", params, Pending::Interrupt);
         }
     }
@@ -2820,39 +2969,59 @@ impl CodexWire {
             let index = self.indices;
             self.indices += 1;
             self.streams.insert(item_id.to_owned(), index);
-            emit(
+            let message = MessageId {
+                id: item_id.to_owned(),
+            };
+            agentout::emit(
                 io,
-                "stream_event",
-                json!({"event": {"type": "message_start", "message": {"id": item_id}}}),
+                Out::StreamEvent {
+                    event: StreamEvent::MessageStart { message },
+                },
             );
-            emit(
-                io,
-                "stream_event",
-                json!({"event": {"type": "content_block_start", "index": index, "content_block": {"type": "text"}}}),
-            );
+            let event = StreamEvent::ContentBlockStart {
+                index,
+                content_block: TextStart::Text,
+            };
+            agentout::emit(io, Out::StreamEvent { event });
         }
-        emit(
+        let event = StreamEvent::ContentBlockDelta {
+            index: self.streams[item_id],
+            delta: TextDelta::TextDelta { text },
+        };
+        agentout::emit(io, Out::StreamEvent { event });
+    }
+
+    fn assistant(&self, io: &mut Io, item_id: &str, block: Block) {
+        let message = AssistantMessage::of(item_id, None, vec![block]);
+        agentout::emit(
             io,
-            "stream_event",
-            json!({"event": {"type": "content_block_delta", "index": self.streams[item_id],
-            "delta": {"type": "text_delta", "text": text}}}),
+            Out::Assistant {
+                parent_tool_use_id: None,
+                message,
+            },
         );
     }
 
-    fn assistant(&self, io: &mut Io, item_id: &str, block: Value) {
-        emit(
+    fn tool_use(&self, io: &mut Io, item_id: &str, name: &str, input: ToolInput) {
+        self.assistant(
             io,
-            "assistant",
-            json!({"message": {"id": item_id, "role": "assistant", "content": [block]}}),
+            item_id,
+            Block::ToolUse {
+                id: item_id.to_owned(),
+                name: name.to_owned(),
+                input,
+            },
         );
     }
 
-    fn tool_result(&self, io: &mut Io, item_id: &str, content: Value, is_error: bool) {
-        emit(
+    fn tool_result(&self, io: &mut Io, item_id: &str, content: ToolContent, is_error: bool) {
+        let message = ToolResults::one(item_id, content, is_error);
+        agentout::emit(
             io,
-            "user",
-            json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": item_id,
-            "content": content, "is_error": is_error}]}}),
+            Out::User {
+                parent_tool_use_id: None,
+                message,
+            },
         );
     }
 
@@ -2878,7 +3047,7 @@ impl CodexWire {
                 if kind == "agentMessage" {
                     self.last_text = text.clone();
                 }
-                self.assistant(io, &item_id, json!({"type": "text", "text": text}));
+                self.assistant(io, &item_id, Block::Text { text });
             }
             "reasoning" if completed && summary.is_some() => {
                 let summary: Vec<&str> = summary
@@ -2889,27 +3058,29 @@ impl CodexWire {
                 self.assistant(
                     io,
                     &item_id,
-                    json!({"type": "thinking", "thinking": summary.join("\n")}),
+                    Block::Thinking {
+                        thinking: summary.join("\n"),
+                    },
                 );
             }
             "contextCompaction" => {
                 // (its conversation compacted: marked in the chat as Claude Code's is, #324)
                 if !completed {
-                    emit(
-                        io,
-                        "system",
-                        json!({"subtype": "status", "status": "compacting"}),
-                    );
+                    let status = System::Status {
+                        status: Some("compacting"),
+                        compact_result: None,
+                    };
+                    agentout::emit(io, Out::System(status));
                 } else {
-                    emit(
+                    let status = System::Status {
+                        status: None,
+                        compact_result: Some("success"),
+                    };
+                    agentout::emit(io, Out::System(status));
+                    let compact_metadata = CompactMetadata { trigger: "auto" };
+                    agentout::emit(
                         io,
-                        "system",
-                        json!({"subtype": "status", "status": null, "compact_result": "success"}),
-                    );
-                    emit(
-                        io,
-                        "system",
-                        json!({"subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}),
+                        Out::System(System::CompactBoundary { compact_metadata }),
                     );
                 }
             }
@@ -2928,7 +3099,14 @@ impl CodexWire {
                 .find(|q| !q.is_empty())
                 .unwrap_or("");
                 if self.tools.insert(item_id.clone()) {
-                    self.assistant(io, &item_id, json!({"type": "tool_use", "id": item_id, "name": "WebSearch", "input": {"query": query}}));
+                    self.tool_use(
+                        io,
+                        &item_id,
+                        "WebSearch",
+                        ToolInput::WebSearch {
+                            query: query.to_owned(),
+                        },
+                    );
                 }
                 let results = item.results.as_ref().and_then(Loose::get);
                 let found: Vec<String> = results
@@ -2949,23 +3127,19 @@ impl CodexWire {
                         )
                     })
                     .collect();
-                self.tool_result(io, &item_id, json!(found.join("\n")), false);
+                self.tool_result(io, &item_id, ToolContent::Text(found.join("\n")), false);
             }
             _ => {
                 if let Some((name, inp, output)) = tool(item) {
                     if kind == "fileChange" && !completed {
-                        self.patches
-                            .insert(item_id.clone(), need(item.changes.clone(), "changes")?);
+                        need(item.changes.as_ref(), "changes")?;
+                        self.patches.insert(item_id.clone(), item.changes());
                     }
                     if completed {
                         self.patches.remove(&item_id);
                     }
                     if self.tools.insert(item_id.clone()) {
-                        self.assistant(
-                            io,
-                            &item_id,
-                            json!({"type": "tool_use", "id": item_id, "name": name, "input": inp}),
-                        );
+                        self.tool_use(io, &item_id, &name, inp);
                     }
                     if completed {
                         let failed = matches!(text_of(&item.status), "failed" | "declined")
@@ -2984,7 +3158,14 @@ impl CodexWire {
         if !self.tools.insert(item_id.to_owned()) {
             return;
         }
-        self.assistant(io, item_id, json!({"type": "tool_use", "id": item_id, "name": "Read", "input": {"file_path": path}}));
+        self.tool_use(
+            io,
+            item_id,
+            "Read",
+            ToolInput::Read {
+                file_path: path.to_owned(),
+            },
+        );
         let read = || -> std::io::Result<Vec<u8>> {
             let mut data = vec![];
             std::io::Read::read_to_end(
@@ -3004,47 +3185,59 @@ impl CodexWire {
         let (content, error) = match read() {
             Ok(data) => {
                 use base64::Engine;
+                let source = ImageData {
+                    kind: "base64",
+                    media_type: image_type(path).to_owned(),
+                    data: base64::engine::general_purpose::STANDARD.encode(data),
+                };
                 (
-                    json!([{"type": "image", "source": {"type": "base64", "media_type": image_type(path),
-                    "data": base64::engine::general_purpose::STANDARD.encode(data)}}]),
+                    ToolContent::Blocks(vec![ResultBlock::Image { source }]),
                     false,
                 )
             }
             Err(e) => (
-                json!(crate::state::os_text(&e, Some(Path::new(path)))),
+                ToolContent::Text(crate::state::os_text(&e, Some(Path::new(path)))),
                 true,
             ),
         };
         self.tool_result(io, item_id, content, error);
     }
 
-    fn approval(&mut self, io: &mut Io, method: &str, rid: Value, params: Approval) {
+    fn approval(&mut self, io: &mut Io, method: &str, rid: RpcId, params: Approval) {
         let elicited = params.meta.clone().flatten().and_then(|m| match m {
             Loose::Is(m) => Some(m),
             Loose::Not(_) => None,
         });
-        let truthy = |v: &Option<Value>| v.as_ref().filter(|v| crate::state::truthy(v)).cloned();
         let item_id = params.item_id.as_ref().and_then(Loose::get).cloned();
+        let command = text_of(&params.command.command);
         let (name, inp) = if method == "item/commandExecution/requestApproval"
-            && let Some(network) = truthy(&params.network_approval_context)
+            && let Some(network) = params
+                .network_approval_context
+                .clone()
+                .filter(crate::state::truthy)
         {
-            ("Codex network access".to_owned(), network)
+            ("Codex network access".to_owned(), ToolInput::Free(network))
         } else if method == "item/commandExecution/requestApproval"
-            && let Some(command) = truthy(&params.command.command)
+            && !command.is_empty()
             && !params.additional_permissions.is_some_and(|p| p.0)
         {
-            (
-                "Bash".to_owned(),
-                json!({"command": command, "cwd": params.cwd.as_ref().and_then(Loose::get),
-                "description": command_summary(&params.command)}),
-            )
+            let input = ToolInput::Bash {
+                command: Some(command.to_owned()),
+                cwd: params.cwd.as_ref().and_then(Loose::get).cloned(),
+                description: Some(command_summary(&params.command)),
+            };
+            ("Bash".to_owned(), input)
         } else if method == "item/fileChange/requestApproval"
             && !params.grant_root.is_some_and(|g| g.0)
             && let Some(changes) = item_id.as_ref().and_then(|i| self.patches.get(i))
         {
+            let reason = Some(text_of(&params.command.reason).to_owned());
             (
                 "Codex file changes".to_owned(),
-                json!({"changes": changes, "reason": text_of(&params.command.reason)}),
+                ToolInput::FileChanges {
+                    changes: changes.clone(),
+                    reason,
+                },
             )
         } else if method == "mcpServer/elicitation/request"
             && let Some(meta) = elicited.as_ref()
@@ -3061,19 +3254,24 @@ impl CodexWire {
                 .server_name
                 .as_ref()
                 .map_or_else(|| "null".to_owned(), |s| s.0.clone());
-            (format!("mcp__{server}__{tool}"), inp)
+            (format!("mcp__{server}__{tool}"), ToolInput::Free(inp))
         } else {
-            return self.reject(io, &rid, &format!("Unsupported Codex request: {method}"));
+            return self.reject(io, rid, &format!("Unsupported Codex request: {method}"));
         };
         let tool_use_id = if name == "Bash" { item_id } else { None };
-        if let Some(key) = crate::sessions::ask_key(&rid) {
-            self.asks.insert(key, (rid.clone(), params));
-        }
-        emit(
+        self.asks.insert(rid.key(), (rid.clone(), params));
+        let request = CanUseTool {
+            subtype: "can_use_tool",
+            tool_name: name,
+            input: inp,
+            tool_use_id,
+        };
+        agentout::emit(
             io,
-            "control_request",
-            json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
-            "input": inp, "tool_use_id": tool_use_id}}),
+            Out::ControlRequest {
+                request_id: Some(rid),
+                request,
+            },
         );
     }
 
@@ -3093,21 +3291,23 @@ impl CodexWire {
         true
     }
 
-    fn decide(&mut self, io: &mut Io, rid: &Value, allow: bool) {
-        let Some((rid, params)) = crate::sessions::ask_key(rid).and_then(|k| self.asks.remove(&k))
-        else {
+    fn decide(&mut self, io: &mut Io, rid: Option<&RpcId>, allow: bool) {
+        let Some((rid, params)) = rid.and_then(|r| self.asks.remove(&r.key())) else {
             return;
         };
         let mut decision = if allow { "accept" } else { "decline" };
         if params.meta.is_some() {
             // (an MCP tool's: an elicitation's answer)
-            return io.write.push(line(Answer {
-                id: rid,
-                result: Elicited {
-                    action: decision,
-                    content: None,
+            return write(
+                io,
+                Answered {
+                    id: rid,
+                    result: Elicited {
+                        action: decision,
+                        content: None,
+                    },
                 },
-            }));
+            );
         }
         if let Some(available) = params
             .available_decisions
@@ -3120,32 +3320,37 @@ impl CodexWire {
         {
             decision = "cancel";
         }
-        io.write.push(line(Answer {
-            id: rid,
-            result: Decision { decision },
-        }));
+        write(
+            io,
+            Answered {
+                id: rid,
+                result: Decision { decision },
+            },
+        );
     }
 
-    fn request(&mut self, io: &mut Io, rid: &Value, request: HeadRequest) {
+    fn request(&mut self, io: &mut Io, rid: Option<RpcId>, request: HeadRequest) {
         let subtype = request.subtype.as_ref().map(|s| s.0.as_str());
+        let applied = || Applied {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        };
         match subtype {
             Some("get_context_usage") => {
                 // (as the host answers it for a Codex chat: what it last said, else that it has no limit to show)
-                let usage = self
-                    .context_usage
-                    .as_ref()
-                    .map_or(json!({"showWithoutLimit": true}), |u| json!(u));
-                self.reply(io, rid, Some(usage), None)
+                let usage = self.context_usage.clone().unwrap_or(ContextUsage {
+                    total_tokens: None,
+                    max_tokens: None,
+                    show_without_limit: true,
+                });
+                self.reply(io, rid, Ok(Answer::Usage(usage)))
             }
-            Some("get_settings") => self.reply(
-                io,
-                rid,
-                Some(json!({"applied": {"model": self.model, "effort": self.effort}})),
-                None,
-            ),
+            Some("get_settings") => {
+                self.reply(io, rid, Ok(Answer::Settings { applied: applied() }))
+            }
             Some("interrupt") => {
                 self.interrupt(io);
-                self.reply(io, rid, None, None);
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
             Some("set_model")
                 if request
@@ -3157,7 +3362,7 @@ impl CodexWire {
                 self.model = request.model.map(|m| m.0).unwrap_or_default();
                 self.forget(&["model"]); // (back to a model it can't use: said again)
                 self.effort = effort_of(&self.catalog, &self.model, self.effort.clone());
-                self.reply(io, rid, None, None);
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
             Some("set_permission_mode")
                 if request
@@ -3167,7 +3372,7 @@ impl CodexWire {
                     .is_some_and(|m| MODES.contains(&m.as_str())) =>
             {
                 self.mode = text_of(&request.mode).to_owned();
-                self.reply(io, rid, None, None);
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
             Some("apply_flag_settings") => {
                 let settings = request.settings.as_ref().and_then(Loose::get);
@@ -3176,22 +3381,23 @@ impl CodexWire {
                     .and_then(Loose::get)
                     .cloned();
                 self.effort = effort_of(&self.catalog, &self.model, level);
-                self.reply(io, rid, None, None);
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
-            _ => self.reply(
-                io,
-                rid,
-                None,
-                Some(&format!(
+            _ => {
+                let error = format!(
                     "Codex backend does not support {}",
                     subtype.unwrap_or("null")
-                )),
-            ),
+                );
+                self.reply(io, rid, Err(&error))
+            }
         }
     }
 
     fn answered(&mut self, io: &mut Io, msg: &Incoming) -> Result<(), String> {
-        let rid = msg.id.as_ref().and_then(Value::as_u64);
+        let rid = match msg.id() {
+            Some(RpcId::Num(n)) => u64::try_from(n).ok(),
+            _ => None,
+        };
         let Some(then) = rid.and_then(|r| self.pending.remove(&r)) else {
             return Ok(());
         };
@@ -3206,11 +3412,7 @@ impl CodexWire {
                     {
                         self.params.thread_id = None;
                         self.params.exclude_turns = None;
-                        emit(
-                            io,
-                            "system",
-                            json!({"subtype": "codex_discard_empty_thread"}),
-                        );
+                        agentout::emit(io, Out::System(System::CodexDiscardEmptyThread {}));
                         let params = self.params.clone();
                         self.rpc(io, "thread/start", params, Pending::Open { resume: false });
                     } else {
@@ -3218,15 +3420,18 @@ impl CodexWire {
                     }
                 }
                 Pending::Steer(msg) => self.refused(io, msg),
-                Pending::Interrupt => emit(io, "_stderr", json!({"text": message})),
+                Pending::Interrupt => agentout::emit(io, Out::Stderr { text: message }),
             }
             return Ok(());
         }
         match then {
             Pending::Initialize => {
-                io.write.push(line(Notification {
-                    method: "initialized",
-                }));
+                write(
+                    io,
+                    Notification {
+                        method: "initialized",
+                    },
+                );
                 self.open(io);
             }
             Pending::Open { .. } => self.opened(io, msg.result())?,
@@ -3239,21 +3444,17 @@ impl CodexWire {
 /// A limits job's answer (stopped_by_limit's): the snapshot it read, if it read one.
 #[derive(Default, Serialize, Deserialize)]
 struct Back {
-    // (a rate-limits snapshot, as the App Server has it)
     #[serde(default)]
-    fresh: Option<Value>,
+    fresh: Option<RateLimits>,
 }
 
 /// When the usage limit that stopped a failed turn resets, where one did: its error says so (said_limit), or the
 /// snapshot of its rate limits read since the turn began (fresh) says one's reached.
-fn reset_of(said_limit: bool, fresh: Option<&Value>) -> Option<f64> {
-    let reached = fresh
-        .and_then(limit_head)
-        .is_some_and(|h| h.rate_limit_reached_type.is_some_and(|r| r.0));
-    if !said_limit && !reached {
+fn reset_of(said_limit: bool, fresh: Option<&RateLimits>) -> Option<f64> {
+    if !said_limit && !fresh.is_some_and(RateLimits::reached) {
         return None;
     }
-    fresh.and_then(crate::hostresume::codex_reset)
+    fresh.and_then(RateLimits::reset)
 }
 
 /// A picture's type by its name, as Python's mimetypes guesses it; else PNG.
@@ -3277,6 +3478,7 @@ fn image_type(path: &str) -> &'static str {
     }
 }
 
+// (Wire's input and back are agent.rs's: they hand a head's message, and a job's answer, as JSON)
 impl Wire for CodexWire {
     fn start(&mut self, io: &mut Io) {
         let params = InitializeParams {
@@ -3299,11 +3501,10 @@ impl Wire for CodexWire {
             }
             return;
         };
-        let rid = msg.id.clone().filter(|r| !r.is_null());
         let done = match msg.method() {
             Some(method) => {
                 let method = method.to_owned();
-                self.event(io, &method, rid, msg.params)
+                self.event(io, &method, &msg)
             }
             None => self.answered(io, &msg),
         };
@@ -3334,14 +3535,14 @@ impl Wire for CodexWire {
                     .as_ref()
                     .and_then(Loose::get)
                     .is_some_and(|b| b == "allow");
-                self.decide(io, &response.request_id, allow);
+                self.decide(io, response.request_id.as_ref(), allow);
             }
             HeadIn::ControlRequest {
                 request_id,
                 request,
-            } => self.request(io, &request_id, request),
+            } => self.request(io, request_id, request),
             HeadIn::Catalog { catalog } => {
-                self.catalog = catalog_of(&catalog);
+                self.catalog = catalog;
                 self.effort = effort_of(&self.catalog, &self.model, self.effort.clone());
             }
             HeadIn::Other => {}
@@ -3353,7 +3554,7 @@ impl Wire for CodexWire {
             return;
         };
         let back: Back = serde_json::from_value(back).unwrap_or_default();
-        self.reset = reset_of(true, back.fresh.as_ref().filter(|f| !f.is_null()));
+        self.reset = reset_of(true, back.fresh.as_ref());
         let (error, status) = completed_error(&turn);
         self.finish(
             io,
@@ -3369,17 +3570,17 @@ fn completed_error(turn: &Turn) -> (Option<String>, String) {
     let status = turn
         .status
         .as_ref()
-        .filter(|s| !s.is_null())
-        .map(crate::text::str_of)
+        .map(|s| s.0.clone())
         .unwrap_or_default();
     let message = turn
         .error
         .as_ref()
         .and_then(Loose::get)
         .and_then(|e| e.message.as_ref())
-        .filter(|m| crate::state::truthy(m));
+        .map(|m| m.0.clone())
+        .filter(|m| !m.is_empty());
     let error = if let Some(message) = message {
-        Some(crate::text::str_of(message))
+        Some(message)
     } else if !status.is_empty() && status != "completed" {
         Some(status.clone())
     } else {
@@ -3529,16 +3730,16 @@ mod tests {
             resume: resume.map(str::to_owned),
             effort: Some("high".into()),
             ephemeral: false,
-            catalog: listed(&[
+            catalog: catalog_of(&listed(&[
                 json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}),
                 json!({"model": "o3", "displayName": "o3", "description": "old"}),
-            ]),
+            ])),
             mode: "default".into(),
             recover_empty: true,
             profile: "p".into(),
             servers: servers(
-                &json!({"mesh": {"command": "m", "args": []}, "chat": {"url": "u"}}),
+                &server_specs(&json!({"mesh": {"command": "m", "args": []}, "chat": {"url": "u"}})),
                 "default",
                 &["run"],
             ),
@@ -3961,7 +4162,7 @@ mod tests {
         ]
         .map(|b| match usage_snapshot(&serde_json::to_vec(&b).unwrap()) {
             Ok(s) => json!({"ok": s}),
-            Err(Usage::Invalid) => json!("invalid"),
+            Err(UsageError::Invalid) => json!("invalid"),
             Err(_) => json!("other"),
         });
         let auth = [

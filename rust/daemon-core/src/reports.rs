@@ -5,7 +5,7 @@
 //! take: tried again after AGAIN_S.
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     server::Server,
@@ -88,7 +88,7 @@ fn give(server: &mut Server, sid: &str) {
     }
     let value =
         json!({"type": "user", "uuid": r.id, "message": {"role": "user", "content": r.text}});
-    let sender = r.sender.as_ref().map_or(Value::Null, |s| json!(s));
+    let sender: Option<wire::Sender> = r.sender.as_ref().map(crate::state::from_json);
     let sent = sessions::take_input(server, sid, value, sender);
     let Some(mut s) = server.sessions.remove(sid) else {
         return;

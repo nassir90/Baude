@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use baude_wire::types as wire;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
@@ -389,10 +390,7 @@ async fn find(host: &Host) -> (Option<String>, bool) {
     };
     let mut sure = sure;
     for member in members.into_iter().filter(|m| *m != me) {
-        let asked = [
-            json!({"op": "bot_docs", "session": SESSION, "action": "list"}),
-            json!({"op": "bot_docs", "session": SESSION, "action": "read", "path": "Home.md"}),
-        ];
+        let asked = [docs_ask(wire::BotDocsAction::List, None), docs_ask(wire::BotDocsAction::Read, Some("Home.md"))];
         let Ok(got) = Mesh::ask_all(host, &member, &asked, Duration::from_secs(10)).await else {
             sure = false;
             continue;
@@ -406,19 +404,14 @@ async fn find(host: &Host) -> (Option<String>, bool) {
                 continue;
             }
         };
-        let entries: Vec<String> = listed["entries"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["directory"] != true)
-            .filter_map(|e| e["path"].as_str().map(str::to_owned))
-            .collect();
+        let entries = pages_of(listed);
         let home = got[1]
             .as_ref()
             .ok()
-            .and_then(|h| h["text"].as_str())
+            .and_then(|h| h.as_::<wire::BotDocsReply>().ok())
+            .and_then(|h| h.text)
             .unwrap_or_default();
-        if has_pages(&entries, home) {
+        if has_pages(&entries, &home) {
             return (Some(member), true);
         }
     }
@@ -437,20 +430,30 @@ async fn listed(host: &Host, at: &str) -> Option<Vec<String>> {
             .await
             .ok();
     }
-    let asked = [json!({"op": "bot_docs", "session": SESSION, "action": "list"})];
+    let asked = [docs_ask(wire::BotDocsAction::List, None)];
     let got = Mesh::ask_all(host, at, &asked, Duration::from_secs(10))
         .await
         .ok()?;
     let listed = got.into_iter().next()?.ok()?;
-    Some(
-        listed["entries"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["directory"] != true)
-            .filter_map(|e| e["path"].as_str().map(str::to_owned))
-            .collect(),
-    )
+    Some(pages_of(&listed))
+}
+
+/// The Shared notebook's request of another host's: its pages listed, or one read.
+fn docs_ask(action: wire::BotDocsAction, path: Option<&str>) -> wire::BotDocs {
+    wire::BotDocs { session: SESSION.into(), action, path: path.map(str::to_owned), ..Default::default() }
+}
+
+/// The pages (not folders) a bot_docs list answer lists.
+fn pages_of(listed: &crate::mesh::Answer) -> Vec<String> {
+    listed
+        .as_::<wire::BotDocsReply>()
+        .ok()
+        .and_then(|l| l.entries)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| !e.directory)
+        .map(|e| e.path)
+        .collect()
 }
 
 /// One refresh: the host that keeps it found, its pages read, its skills written out; when to look again sooner than
@@ -519,17 +522,14 @@ async fn refresh(host: &Host) -> Option<Duration> {
         .await
         .unwrap_or_default()
     } else {
-        let asked: Vec<Value> = paths
-            .iter()
-            .map(|p| json!({"op": "bot_docs", "session": SESSION, "action": "read", "path": p}))
-            .collect();
+        let asked: Vec<wire::BotDocs> = paths.iter().map(|p| docs_ask(wire::BotDocsAction::Read, Some(p))).collect();
         match Mesh::ask_all(host, &at, &asked, Duration::from_secs(10)).await {
             Ok(got) => paths
                 .iter()
                 .cloned()
                 .zip(
                     got.into_iter()
-                        .map(|g| g.map(|v| v["text"].as_str().unwrap_or_default().to_owned())),
+                        .map(|g| g.map(|v| v.as_::<wire::BotDocsReply>().ok().and_then(|r| r.text).unwrap_or_default())),
                 )
                 .collect(),
             Err(_) => return host.lock().unwrap().shared.soon(),

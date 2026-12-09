@@ -489,7 +489,7 @@ struct Group {
 enum TokenValue {
     Text(String),
     Colour(ColourGiven),
-    Not(Scalar),
+    Not(serde::de::IgnoredAny),
 }
 
 /// A colour as a token gives it: {colorSpace, components, alpha} or {hex} (each read as given, said if it's wrong).
@@ -507,7 +507,7 @@ struct ColourGiven {
 #[serde(untagged)]
 enum Components {
     List(Vec<Scalar>),
-    Not(Scalar),
+    Not(serde::de::IgnoredAny),
 }
 
 /// $extensions: what of them the tokens read (GTK's, for alpha() of another colour).
@@ -522,7 +522,7 @@ struct Extensions {
 #[serde(untagged)]
 enum Member {
     Node(Node),
-    Not(Scalar),
+    Not(serde::de::IgnoredAny),
 }
 
 impl<'de> Deserialize<'de> for Node {
@@ -568,7 +568,7 @@ impl<'de> Deserialize<'de> for Node {
 /// A resolver document (DTCG): its sets and modifiers, in the order they're written, and the order they're merged in.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Resolver {
+pub(crate) struct Resolver {
     #[serde(rename = "resolutionOrder")]
     resolution_order: Option<Order>,
     #[serde(deserialize_with = "crate::given::lenient")]
@@ -582,7 +582,7 @@ struct Resolver {
 #[serde(untagged)]
 enum PartGiven {
     Part(Part),
-    Not(Scalar),
+    Not(serde::de::IgnoredAny),
 }
 
 impl Ordered<PartGiven> {
@@ -635,7 +635,7 @@ impl<'de> Deserialize<'de> for Sources {
 enum Source {
     Ref(Step),
     Tree(Node),
-    Not(Scalar),
+    Not,
 }
 
 /// Sources as written (anything but a list: none).
@@ -644,7 +644,7 @@ fn sources_given<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Sou
     #[serde(untagged)]
     enum Listed {
         List(Vec<SourceSaid>),
-        Not(Scalar),
+        Not(serde::de::IgnoredAny),
     }
     /// An object with a $ref is a reference; any other object, tokens.
     #[derive(Deserialize)]
@@ -652,7 +652,7 @@ fn sources_given<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Sou
     enum SourceSaid {
         Ref(RefOnly),
         Tree(Node),
-        Not(Scalar),
+        Not(serde::de::IgnoredAny),
     }
     #[derive(Deserialize)]
     struct RefOnly {
@@ -671,7 +671,7 @@ fn sources_given<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Vec<Sou
                 }),
                 SourceSaid::Tree(Node::Group(g)) => Source::Tree(Node::Group(g)),
                 SourceSaid::Tree(t) => Source::Tree(t),
-                SourceSaid::Not(n) => Source::Not(n),
+                SourceSaid::Not(_) => Source::Not,
             })
             .collect(),
         Listed::Not(_) => Vec::new(),

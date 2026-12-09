@@ -646,7 +646,7 @@ pub(crate) fn spawn_adapter(
                 home: None,
                 servers: tools
                     .as_ref()
-                    .map(|t| crate::antigravity::mcp_servers(&t.config["mcpServers"]))
+                    .map(|t| crate::antigravity::mcp_servers(&crate::codex::server_specs(&t.config["mcpServers"])))
                     .unwrap_or_default(),
                 allowed_tools: tools.map(|t| t.rules).unwrap_or_default(),
             };

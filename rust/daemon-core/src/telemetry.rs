@@ -1620,9 +1620,16 @@ fn tail_since(path: &Path, start: f64) -> std::io::Result<Vec<String>> {
 /// errors.json: the errors kept, the latest ERRORS_KEPT.
 #[derive(Deserialize)]
 struct ErrorsFile {
-    // (each decoded alone: one an older or newer app wrote that isn't a TelemetryError loses only itself)
     #[serde(default)]
-    errors: Vec<serde_json::Value>,
+    errors: Vec<KeptError>,
+}
+
+/// One of errors.json's rows: an error, or one an older or newer app wrote that isn't one (passed over alone).
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum KeptError {
+    Error(Box<wire::TelemetryError>),
+    Other(serde::de::IgnoredAny),
 }
 
 #[derive(Serialize)]
@@ -2244,7 +2251,10 @@ impl Telemetry {
                 .map(|k| {
                     k.errors
                         .into_iter()
-                        .filter_map(|e| serde_json::from_value(e).ok())
+                        .filter_map(|e| match e {
+                            KeptError::Error(e) => Some(*e),
+                            KeptError::Other(_) => None,
+                        })
                         .collect()
                 })
                 .unwrap_or_default();

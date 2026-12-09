@@ -90,7 +90,7 @@ impl ExtensionFiles {
 }
 
 fn truthy(v: &serde_json::Value) -> bool {
-    crate::models::truthy(v)
+    crate::state::truthy(v)
 }
 
 /// pi-claude's main: `--serve` keeps the MLX server; else a chat on stdin and stdout.

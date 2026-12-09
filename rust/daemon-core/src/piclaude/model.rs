@@ -44,7 +44,7 @@ impl Model {
         Self {
             display_name: e.display_name.unwrap_or_else(|| e.value.clone()),
             input: e.input.unwrap_or_else(|| vec!["text".into()]),
-            thinking: models::truthy(&e.thinking),
+            thinking: e.thinking,
             tools: true,
             kind: Kind::Mlx,
             gone: false,

@@ -35,10 +35,10 @@ fn run(tx: &Sender, me: &str, msg: &Value) {
                 .is_some_and(|s| !s.is_empty())
     });
     let path = match &msg["path"] {
-        v if crate::models::truthy(v) => v.clone(),
+        v if crate::state::truthy(v) => v.clone(),
         _ => json!("/"),
     };
-    let method = if crate::models::truthy(&msg["method"]) {
+    let method = if crate::state::truthy(&msg["method"]) {
         crate::text::str_of(&msg["method"])
     } else {
         "POST".into()

@@ -1405,8 +1405,7 @@ impl Chat {
 
 /// The server's count of this chat's request in flight (None if none, or not known).
 fn in_flight(url: &str) -> Option<InFlight> {
-    let v = providers::fetch(url, None, Duration::from_secs(2), None, None).ok()?;
-    serde_json::from_value(v).ok()
+    providers::fetch::<Option<InFlight>>(url, None::<&()>, Duration::from_secs(2), None, None).ok()?
 }
 
 /// Is the MLX server's gate one that counts each chat's request in flight (/c/<pid>: a keeper from before that
@@ -1417,8 +1416,8 @@ fn find_route() -> String {
         "http://127.0.0.1:{}/baude/flight?chat={pid}",
         models::mlx_port()
     );
-    match providers::fetch(&url, None, Duration::from_secs(2), None, None) {
-        Ok(v) if v.is_object() => format!("/c/{pid}"),
+    match providers::fetch::<Option<providers::Nothing>>(&url, None::<&()>, Duration::from_secs(2), None, None) {
+        Ok(Some(_)) => format!("/c/{pid}"),
         _ => String::new(),
     }
 }
@@ -1481,18 +1480,20 @@ fn boot(mut model: Model, window: i64) -> Result<Booted, String> {
                     route: String::new(),
                 });
             }
-            let loaded = |url: &str| {
-                providers::ollama_loaded(url, providers::TIMEOUT)
-                    .get(&s.repo)
-                    .cloned()
-            };
+            let loaded = |url: &str| providers::ollama_loaded(url, providers::TIMEOUT).get(&s.repo).copied().flatten();
             let mut now = loaded(&s.url);
             if now.is_none() {
                 say(&format!("loading {} in Ollama…", s.repo));
                 // (a request with no prompt loads it, and says so)
-                providers::fetch(
+                /// What loads a model in Ollama: a generate with no prompt.
+                #[derive(serde::Serialize)]
+                struct Generate<'a> {
+                    model: &'a str,
+                    stream: bool,
+                }
+                providers::fetch::<providers::Nothing>(
                     &format!("{}/api/generate", s.url),
-                    Some(&serde_json::json!({"model": s.repo, "stream": false})),
+                    Some(&Generate { model: &s.repo, stream: false }),
                     Duration::from_secs(600),
                     None,
                     None,
@@ -1500,7 +1501,7 @@ fn boot(mut model: Model, window: i64) -> Result<Booted, String> {
                 .map_err(|e| format!("Ollama didn't load {}: {}", s.repo, fetch_text(&e)))?;
                 now = loaded(&s.url);
             }
-            if let Some(n) = now.as_ref().and_then(Value::as_i64).filter(|n| *n > 0) {
+            if let Some(n) = now.filter(|n| *n > 0) {
                 window = n;
             }
             if window < SMALL_WINDOW {

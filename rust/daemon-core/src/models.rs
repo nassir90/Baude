@@ -11,9 +11,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::state::{home, read_json, xdg};
+use crate::state::{home, xdg};
 
 /// An MLX model as pi-claude/models.json, settings.json, and scanned folders describe it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -24,8 +24,9 @@ pub(crate) struct MlxEntry {
     pub display_name: Option<String>,
     #[serde(default)]
     pub input: Option<Vec<String>>,
-    #[serde(default)]
-    pub thinking: Value,
+    /// Whether it thinks (its truthiness, as models.json and settings.json have said it).
+    #[serde(default, deserialize_with = "crate::given::truthy", skip_serializing_if = "std::ops::Not::not")]
+    pub thinking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found: Option<String>,
 }
@@ -60,8 +61,6 @@ pub(crate) struct ModelEntry {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, Value>,
 }
 
 impl ModelEntry {
@@ -84,7 +83,8 @@ impl ModelEntry {
             .unwrap_or(&self.value)
     }
 
-    /// As Info.models lists non-catalog models: just value and displayName.
+    /// As Info.models lists non-catalog models: just value and displayName (the schema has each listed model as an
+    /// object of any JSON).
     pub(crate) fn listed_pair(&self) -> BTreeMap<String, Value> {
         BTreeMap::from([
             ("value".into(), Value::String(self.value.clone())),
@@ -147,50 +147,69 @@ fn entry(m: &MlxEntry) -> ModelEntry {
         input: m.input.clone(),
         ..Default::default()
     };
-    if truthy(&m.thinking) {
+    if m.thinking {
         out = out.with_effort();
     }
     out
 }
 
-pub(crate) fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
-
 /// pi-claude/models.json's MLX models.
 fn mlx_own() -> Vec<MlxEntry> {
-    read_json(&repo().join("pi-claude/models.json"))
-        .and_then(|v| v.as_array().cloned())
+    #[derive(Default, Deserialize)]
+    struct List(#[serde(deserialize_with = "crate::given::each")] Vec<MlxEntry>);
+    fs::read(repo().join("pi-claude/models.json"))
+        .ok()
+        .and_then(|b| crate::given::parse::<List>(&b))
         .unwrap_or_default()
+        .0
         .into_iter()
-        .filter_map(|v| serde_json::from_value::<MlxEntry>(v).ok())
         .filter(|m| !m.value.is_empty() && !m.repo.is_empty())
         .collect()
 }
 
-fn settings() -> Value {
-    read_json(&settings_path())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+/// settings.json (Baude's Settings, as the apps save them), as far as the host reads it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    #[serde(deserialize_with = "crate::given::every")]
+    pub endpoints: Vec<EndpointGiven>,
+    #[serde(deserialize_with = "crate::given::string")]
+    pub ollama_url: Option<String>,
+    #[serde(deserialize_with = "crate::given::each")]
+    pub mlx_models: Vec<MlxEntry>,
+    #[serde(deserialize_with = "crate::given::every")]
+    pub mlx_dirs: Vec<crate::given::Scalar>,
+    #[serde(deserialize_with = "crate::given::only_true")]
+    pub auto_update: bool,
+}
+
+/// An OpenAI-compatible endpoint as settings.json gives it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct EndpointGiven {
+    #[serde(deserialize_with = "crate::given::string")]
+    pub id: Option<String>,
+    #[serde(deserialize_with = "crate::given::string")]
+    pub url: Option<String>,
+    pub name: Option<crate::given::Scalar>,
+    #[serde(deserialize_with = "crate::given::string")]
+    pub key: Option<String>,
+    #[serde(deserialize_with = "crate::given::whole")]
+    pub window: Option<i64>,
+}
+
+/// settings.json as the host reads it (nothing for one that isn't there or isn't one).
+pub(crate) fn settings() -> Settings {
+    std::fs::read(settings_path()).ok().and_then(|b| crate::given::parse(&b)).unwrap_or_default()
 }
 
 /// The MLX models settings.json adds (mlx_models), named as models.json's are.
 pub(crate) fn mlx_added() -> Vec<MlxEntry> {
     let own: BTreeSet<String> = mlx_own().into_iter().map(|m| m.value).collect();
     let st = settings();
-    st["mlx_models"]
-        .as_array()
+    st.mlx_models
         .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            let mut m = serde_json::from_value::<MlxEntry>(v.clone()).ok()?;
+        .filter_map(|mut m| {
             let name = m.display_name.as_deref()?;
             if m.value.is_empty() || own.contains(&m.value) || m.repo.is_empty() {
                 return None;
@@ -248,13 +267,12 @@ pub(crate) fn mlx_dirs() -> Vec<PathBuf> {
         home().join(".cache/lm-studio/models"),
     ];
     out.extend(
-        st["mlx_dirs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|d| !d.trim().is_empty())
-            .map(expanduser),
+        st.mlx_dirs
+            .iter()
+            .filter_map(|d| match d {
+                crate::given::Scalar::Text(d) if !d.trim().is_empty() => Some(expanduser(d)),
+                _ => None,
+            }),
     );
     let mut seen = BTreeSet::new();
     out.into_iter()
@@ -280,12 +298,24 @@ fn talks(snap: &Path) -> bool {
     {
         return true;
     }
-    read_json(&snap.join("tokenizer_config.json")).is_some_and(|k| truthy(&k["chat_template"]))
+    /// A tokenizer's config, as far as it says whether the model takes chats.
+    #[derive(Default, Deserialize)]
+    struct Tokenizer {
+        #[serde(default, deserialize_with = "crate::given::truthy")]
+        chat_template: bool,
+    }
+    fs::read(snap.join("tokenizer_config.json")).ok().and_then(|b| crate::given::parse::<Tokenizer>(&b)).is_some_and(|k| k.chat_template)
 }
 
 /// A model's folder as MLX loads it, if it's one to talk to with its weights there in full: (size, vision).
 fn mlx_folder(snap: &Path) -> Option<(u64, bool)> {
-    let config = read_json(&snap.join("config.json")).filter(Value::is_object)?;
+    /// A model's config.json, as far as what it is is read from it: whether it sees.
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(default)]
+        vision_config: Option<serde::de::IgnoredAny>,
+    }
+    let config: Config = fs::read(snap.join("config.json")).ok().and_then(|b| crate::given::parse(&b))?;
     if !talks(snap) {
         return None;
     }
@@ -294,15 +324,20 @@ fn mlx_folder(snap: &Path) -> Option<(u64, bool)> {
         .into_iter()
         .filter(|n| n.ends_with(".safetensors") && snap.join(n).exists())
         .collect();
-    let shards: BTreeSet<String> = read_json(&snap.join("model.safetensors.index.json"))
-        .and_then(|i| {
-            i["weight_map"].as_object().map(|w| {
-                w.values()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-        })
-        .unwrap_or_default();
+    /// The safetensors index: which file has each weight.
+    #[derive(Default, Deserialize)]
+    struct Index {
+        #[serde(default, deserialize_with = "crate::given::lenient")]
+        weight_map: BTreeMap<String, crate::given::Scalar>,
+    }
+    let shards: BTreeSet<String> = fs::read(snap.join("model.safetensors.index.json"))
+        .ok()
+        .and_then(|b| crate::given::parse::<Index>(&b))
+        .unwrap_or_default()
+        .weight_map
+        .into_values()
+        .filter_map(|v| if let crate::given::Scalar::Text(t) = v { Some(t) } else { None })
+        .collect();
     let have: BTreeSet<String> = weights.iter().cloned().collect();
     if have.is_empty() || !shards.is_subset(&have) {
         return None;
@@ -311,7 +346,7 @@ fn mlx_folder(snap: &Path) -> Option<(u64, bool)> {
         .iter()
         .map(|w| fs::metadata(snap.join(w)).map_or(0, |m| m.len()))
         .sum();
-    Some((size, config.get("vision_config").is_some()))
+    Some((size, config.vision_config.is_some()))
 }
 
 /// The snapshot of a repo's folder in the Hugging Face cache that refs/main names, else the newest.
@@ -480,7 +515,7 @@ fn mlx_found(named: &BTreeSet<String>, mut taken: BTreeSet<String>) -> Vec<MlxEn
             } else {
                 vec!["text".into()]
             }),
-            thinking: Value::Null,
+            thinking: false,
             found: Some(m.place.to_owned()),
         });
     }

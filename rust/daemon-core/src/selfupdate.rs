@@ -90,8 +90,7 @@ fn allowed() -> bool {
 
 /// Settings → Auto restart on update, as Baude on this machine last saved it.
 fn setting_on() -> bool {
-    crate::state::read_json(&crate::models::settings_path())
-        .is_some_and(|s| s["auto_update"] == true)
+    crate::models::settings().auto_update
 }
 
 fn host_enabled(asked: bool) -> bool {

@@ -4,11 +4,11 @@
 //! thread: a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     server::{Host, Sender, Server, deny, req_of},
-    state::{encode, from_json},
+    state::encode,
 };
 
 /// The access rule op is checked for, as Python's access.OPS has it for these modules' ops.
@@ -166,28 +166,35 @@ pub(crate) fn handle(
                 Err(e) => crate::server::error(msg, crate::state::os_text(&e, None)),
             })
         }
-        "telemetry_set" | "telemetry_read" => {
+        "telemetry_set" => {
             // (any head's, from anywhere in the mesh: on a blocking task of its own)
-            let telemetry = telemetry(server);
+            let baude_wire::Request::TelemetrySet(set) = request else {
+                return Some(None);
+            };
+            let (telemetry, set) = (telemetry(server), set.clone());
+            later(tx, msg, move |_| {
+                let state = telemetry.set(&set).map_err(|e| crate::state::os_text(&e, None))?;
+                Ok(encode(wire::TelemetrySetReply {
+                    req: Some(set.req.clone().flatten()),
+                    state,
+                    ..Default::default()
+                }))
+            });
+            None
+        }
+        "telemetry_read" => {
+            let baude_wire::Request::TelemetryRead(read) = request else {
+                return Some(None);
+            };
+            let (telemetry, read) = (telemetry(server), read.clone());
             let host_id = server.id().to_owned();
             let chats = local_chats(server);
-            later(tx, msg, move |msg| {
-                let failed = |e: std::io::Error| crate::state::os_text(&e, None);
-                if msg["op"] == "telemetry_set" {
-                    let state = telemetry.set(msg).map_err(failed)?;
-                    Ok(encode(wire::TelemetrySetReply {
-                        req: req_of(msg),
-                        state,
-                        ..Default::default()
-                    }))
-                } else {
-                    let mut out =
-                        telemetry.read(msg, &host_id, || crate::providers::local_models(&chats));
-                    out.insert("op".into(), json!("telemetry_read"));
-                    let mut reply: wire::TelemetryReadReply = from_json(Value::Object(out));
-                    reply.req = req_of(msg);
-                    Ok(encode(reply))
-                }
+            later(tx, msg, move |_| {
+                let reply = telemetry.read(&read, &host_id, || crate::providers::local_models(&chats));
+                Ok(encode(wire::TelemetryReadReply {
+                    req: Some(read.req.clone().flatten()),
+                    ..reply
+                }))
             });
             None
         }
@@ -404,12 +411,14 @@ pub(crate) fn info(server: &Server) -> (wire::TelemetryState, Vec<wire::Telemetr
 /// A turn of a session of this host's ended (its result, msg): its tokens kept (telemetry's turn_ended).
 pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Session, msg: &Value) {
     if let Some(t) = &server.setup.telemetry {
+        // (the agent's result: what it says of the turn's tokens and models)
+        let result: crate::telemetry::TurnResult = serde_json::from_value(msg.clone()).unwrap_or_default();
         t.turn(
             server.id(),
             session.session_id(),
-            msg,
-            &json!(session.meta.model),
-            &json!(session.meta.effort),
+            &result,
+            session.meta.model.as_deref(),
+            session.meta.effort.as_deref(),
             None,
         );
     }
@@ -487,10 +496,11 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
         (t, origin, server.id().to_owned())
     };
     let req = msg.get("req").cloned().unwrap_or(Value::Null);
+    // (the request's trace as it sent it, if it's one)
     let (op, trace) = match asked.asked.iter().find(|(r, ..)| *r == req) {
-        Some((_, op, trace)) if trace.is_object() => (op.clone(), trace.clone()),
-        Some((_, op, _)) => (op.clone(), untraced(asked, origin, &host_id)),
-        None => (Value::Null, untraced(asked, origin, &host_id)),
+        Some((_, op, trace)) if trace.is_object() => (op.clone(), serde_json::from_value(trace.clone()).ok()),
+        Some((_, op, _)) => (op.clone(), Some(untraced(asked, origin, &host_id))),
+        None => (Value::Null, Some(untraced(asked, origin, &host_id))),
     };
     let code = [&msg["code"], &msg["denied"]]
         .into_iter()
@@ -513,27 +523,35 @@ pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
     } else {
         crate::text::str_of(&code)
     };
-    let mut err = serde_json::json!({"kind": "wire", "type": type_.chars().take(300).collect::<String>(),
-        "message": if message.is_empty() { type_.clone() } else { message },
-        "fingerprint": format!("wire:{type_}:{key}"), "stack": [], "wire_op": op, "code": code});
-    if trace.is_object() {
-        err["trace"] = trace;
-    }
-    telemetry.note(&err);
+    let mut err = crate::telemetry::own_error(
+        wire::TelemetryErrorKind::Wire,
+        &type_.chars().take(300).collect::<String>(),
+        if message.is_empty() { type_.clone() } else { message },
+        format!("wire:{type_}:{key}"),
+    );
+    err.wire_op = Some(op.as_str().map(str::to_owned));
+    // (an error's code, or what it denied: a string or a number)
+    err.code = Some(serde_json::from_value(code).ok());
+    err.trace = Some(trace);
+    telemetry.note(err);
 }
 
-fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> Value {
+/// Who sent a request that had no trace of its own: the connection's hello's app and commit, from its member (or this
+/// host, if it's here). Its ids aren't any: only who it's from is kept of it.
+fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> wire::Trace {
     let hello = &asked.hello;
-    let app = hello["app"]
-        .as_str()
-        .filter(|a| !a.is_empty())
-        .unwrap_or("?");
-    let here = origin.map(Value::from).unwrap_or(if hello["here"] == true {
-        Value::from(host_id)
-    } else {
-        Value::Null
-    });
-    serde_json::json!({"from": {"app": app, "pid": null, "commit": hello["commit"], "host": here}})
+    let app = hello["app"].as_str().filter(|a| !a.is_empty()).unwrap_or("?");
+    let here = origin.or_else(|| (hello["here"] == true).then(|| host_id.to_owned()));
+    wire::Trace {
+        from: Some(wire::TraceFrom {
+            app: app.to_owned(),
+            host: Some(here),
+            pid: Some(None),
+            commit: Some(hello["commit"].as_str().map(str::to_owned)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 /// errorbook.plain: text's first line, as an error's message says it.

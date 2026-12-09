@@ -918,8 +918,8 @@ pub(crate) fn probe(name: &str) -> Option<i64> {
 }
 
 /// Every local model loaded on this machine now (localmodels.loaded's: MLX's first), each with its chats.
-pub(crate) fn local_models(chats: &[Value]) -> Value {
-    json!(crate::localmodels::loaded(chats))
+pub(crate) fn local_models(chats: &[Value]) -> Vec<baude_wire::types::TelemetryLocalModel> {
+    crate::state::from_json(crate::localmodels::loaded(chats))
 }
 
 /// A body read in chunks of at most `size` (a provider's answer, as it comes).

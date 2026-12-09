@@ -251,6 +251,19 @@ impl<'de> Deserialize<'de> for Scalar {
                 Ok(Scalar::Other(Kind::List))
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Scalar, A::Error> {
+                // (a number, as serde_json's arbitrary_precision hands one on inside an untagged enum: its text)
+                const NUMBER: &str = "$serde_json::private::Number";
+                let first = map.next_key::<String>()?;
+                if first.as_deref() == Some(NUMBER) {
+                    let text: String = map.next_value()?;
+                    return Ok(match text.parse::<i64>() {
+                        Ok(n) => Scalar::Int(n),
+                        Err(_) => Scalar::Float(text.parse().unwrap_or(f64::NAN)),
+                    });
+                }
+                if first.is_some() {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
                 while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
                 Ok(Scalar::Other(Kind::Object))
             }
@@ -316,4 +329,14 @@ pub(crate) fn every<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d:
         Value::Array(items) => items.into_iter().map(|x| T::deserialize(x).unwrap_or_default()).collect(),
         _ => Vec::new(),
     })
+}
+
+/// What's given as T, or T's default if it isn't one (a field of a document another version or person wrote).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lenient<T>(pub T);
+
+impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        lenient(d).map(Lenient)
+    }
 }

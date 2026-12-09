@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 
 use crate::{
     edits::{Edits, imported},
-    server::{Host, Server, error},
-    state::{encode, now},
+    server::{Host, Server},
+    state::now,
     wording::say,
 };
 
@@ -47,7 +47,7 @@ pub(crate) struct Notes {
     pub seen: String,
     /// info's edits: edits.json as last written (edits_stamp).
     pub edits_seen: String,
-    queue: Option<mpsc::UnboundedSender<(u64, Request, Value)>>,
+    queue: Option<mpsc::UnboundedSender<(u64, Request, crate::server::Req)>>,
 }
 
 impl Notes {
@@ -95,6 +95,7 @@ fn edits_path() -> PathBuf {
 struct Saved {
     #[serde(default, deserialize_with = "books_of")]
     records: Vec<Book>,
+    /// The rest of records.json: Record's own data, passed through unread.
     #[serde(flatten)]
     rest: Map<String, Value>,
 }
@@ -409,8 +410,8 @@ fn write(changes: &[Change], moved: Option<&Moved>) -> Result<(Vec<String>, Opti
     Ok(out)
 }
 
-/// An edit op, its answer encoded (with no req yet).
-fn edit_op(request: &Request) -> Result<Value, String> {
+/// An edit op, its answer.
+fn edit_op(request: &Request) -> Result<baude_wire::Outgoing, String> {
     let saved = read().map_err(|e| format!("Record's store here: {e}"))?;
     let mut edits = edits_read(&saved).map_err(|e| format!("Record's store here: {e}"))?;
     let mut tools = Edits::new(&mut edits, &saved.records);
@@ -431,8 +432,10 @@ fn edit_op(request: &Request) -> Result<Value, String> {
         edits_write(&edits).map_err(|e| format!("edits.json: {e}"))?;
     }
     Ok(match answer {
-        Answer::Edit(reply) => encode(wire::EditReply { req: request.req().cloned().map(Some), ..reply }),
-        Answer::Edits(reply) => encode(wire::EditsReply { req: request.req().cloned().map(Some), stamp: Some(edits_stamp()), ..reply }),
+        Answer::Edit(reply) => wire::EditReply { req: request.req().cloned().map(Some), ..reply }.into(),
+        Answer::Edits(reply) => {
+            wire::EditsReply { req: request.req().cloned().map(Some), stamp: Some(edits_stamp()), ..reply }.into()
+        }
     })
 }
 
@@ -603,9 +606,9 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
 }
 
 /// One notes or edit op, off the lock but for what's the host's (its Bots' docs): its answer, or why it couldn't be.
-async fn run(host: &Host, request: Request) -> Result<Value, String> {
+async fn run(host: &Host, request: Request) -> Result<baude_wire::Outgoing, String> {
     match request {
-        Request::Notes(asked) => notes(host, asked).await.map(encode),
+        Request::Notes(asked) => notes(host, asked).await.map(Into::into),
         request => tokio::task::spawn_blocking(move || edit_op(&request)).await.unwrap_or_else(|e| Err(e.to_string())),
     }
 }
@@ -625,23 +628,23 @@ pub(crate) fn takes(request: &Request) -> bool {
 }
 
 /// A notes or edit op: queued, answered once those before it are.
-pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request, msg: &Value) {
+pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request, req: crate::server::Req) {
     if server.notes.queue.is_none() {
-        let (tx, mut rx) = mpsc::unbounded_channel::<(u64, Request, Value)>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<(u64, Request, crate::server::Req)>();
         server.notes.queue = Some(tx);
         let host = host.clone();
         tokio::spawn(async move {
-            while let Some((conn, request, msg)) = rx.recv().await {
-                let answer = run(&host, request).await.unwrap_or_else(|e| error(&msg, e));
+            while let Some((conn, request, req)) = rx.recv().await {
+                let answer = run(&host, request).await.unwrap_or_else(|e| crate::server::failed(req, e).into());
                 let mut server = host.lock().unwrap();
                 let seen = edits_stamp();
                 if seen != server.notes.edits_seen {
                     server.notes.edits_seen = seen;
                     server.info_dirty = true;
                 }
-                server.send(conn, answer);
+                server.send_out(conn, answer);
             }
         });
     }
-    let _ = server.notes.queue.as_ref().unwrap().send((conn, request.clone(), msg.clone()));
+    let _ = server.notes.queue.as_ref().unwrap().send((conn, request.clone(), req));
 }

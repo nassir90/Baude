@@ -15,7 +15,10 @@ use std::{
     os::unix::net::UnixStream,
 };
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::phones::Free;
 
 use crate::state::{os_text, own_dir, runtime_dir, uid};
 
@@ -60,15 +63,16 @@ fn say(e: &io::Error) -> String {
     }
 }
 
-/// A line of JSON to a process listening at path, its answer read: the same as Python's socket ask.
+/// A line of JSON to a process listening at path, its answer read (an object, its error said as one): the same as
+/// Python's socket ask.
 #[cfg(unix)]
-pub(crate) fn line_call(
+pub(crate) fn line_call<A: DeserializeOwned>(
     path: &Path,
-    msg: &Value,
+    msg: &impl Serialize,
     timeout: Duration,
     gone: &str,
     what: &str,
-) -> Result<Value, Failed> {
+) -> Result<A, Failed> {
     let mut s = UnixStream::connect(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Failed::Gone(e),
         _ => Failed::Os(say(&e)),
@@ -95,17 +99,17 @@ pub(crate) fn line_call(
             other => other.to_string(),
         }));
     }
-    Ok(got)
+    A::deserialize(got).map_err(|e| Failed::Value(e.to_string()))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn line_call(
+pub(crate) fn line_call<A: DeserializeOwned>(
     _path: &Path,
-    _msg: &Value,
+    _msg: &impl Serialize,
     _timeout: Duration,
     _gone: &str,
     _what: &str,
-) -> Result<Value, Failed> {
+) -> Result<A, Failed> {
     Err(Failed::Os("Multiplex isn't on Windows yet".into()))
 }
 
@@ -120,7 +124,7 @@ fn timed(e: &io::Error) -> String {
     }
 }
 
-fn ask(path: &Path, msg: &Value, timeout: Duration) -> Result<Value, Failed> {
+fn ask<A: DeserializeOwned>(path: &Path, msg: &impl Serialize, timeout: Duration) -> Result<A, Failed> {
     line_call(
         path,
         msg,
@@ -130,8 +134,29 @@ fn ask(path: &Path, msg: &Value, timeout: Duration) -> Result<Value, Failed> {
     )
 }
 
+/// What a process says of itself (info), as far as it's read here: whether it's the one that opens new terminals.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Info {
+    #[serde(deserialize_with = "crate::given::truthy")]
+    opens: bool,
+}
+
+/// What list says, as far as it's read: its terminals (each Multiplex's own, passed on unread).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Listed {
+    #[serde(deserialize_with = "crate::given::each")]
+    terminals: Vec<Free>,
+}
+
+#[derive(Serialize)]
+struct Op {
+    op: &'static str,
+}
+
 /// [(path, its info)] for each process listening here; a socket whose process is gone is removed.
-fn processes() -> Vec<(PathBuf, Value)> {
+fn processes() -> Vec<(PathBuf, Info)> {
     let Ok(base) = folder() else {
         return Vec::new();
     };
@@ -146,7 +171,7 @@ fn processes() -> Vec<(PathBuf, Value)> {
     let mut out = Vec::new();
     for name in names {
         let path = base.join(&name);
-        match ask(&path, &json!({"op": "info"}), Duration::from_secs(3)) {
+        match ask(&path, &Op { op: "info" }, Duration::from_secs(3)) {
             Ok(info) => out.push((path, info)),
             Err(Failed::Gone(_)) => {
                 let _ = fs::remove_file(&path);
@@ -157,13 +182,13 @@ fn processes() -> Vec<(PathBuf, Value)> {
     out
 }
 
-/// A Bot's tool's request done here (blocking: on a thread of its own). bot ({id, name}): who's asking.
+/// A Bot's tool's request done here (blocking: on a thread of its own). bot: who's asking.
 pub(crate) fn call(
-    msg: &Value,
-    bot: Value,
+    msg: &Free,
+    bot: Option<&baude_wire::types::BotRef>,
     checkout: &Path,
     python: &str,
-) -> Result<Value, String> {
+) -> Result<Free, String> {
     #[cfg(not(unix))]
     {
         let _ = (msg, bot, checkout, python);
@@ -171,35 +196,37 @@ pub(crate) fn call(
     }
     #[cfg(unix)]
     {
-        let op = msg["op"].as_str().unwrap_or_default();
-        if !OPS.contains(&op) || !msg["op"].is_string() {
+        let asked_op = msg.get("op").unwrap_or(&Value::Null);
+        let op = asked_op.as_str().unwrap_or_default();
+        if !OPS.contains(&op) {
             return Err(format!(
                 "multiplex takes {}, not {}",
                 OPS.join(", "),
-                crate::text::json_str(&msg["op"])
+                crate::text::json_str(asked_op)
             ));
         }
         let mut msg = msg.clone();
-        if crate::state::truthy(&bot) {
-            msg["bot"] = bot;
+        if let Some(bot) = bot {
+            msg.insert("bot".into(), serde_json::to_value(bot).unwrap_or_default());
         }
         if op == "list" {
             let mut terminals = Vec::new();
             for (path, _) in processes() {
-                if let Ok(got) = ask(&path, &msg, Duration::from_secs(30)) {
-                    terminals.extend(got["terminals"].as_array().cloned().unwrap_or_default());
+                if let Ok(got) = ask::<Listed>(&path, &msg, Duration::from_secs(30)) {
+                    terminals.extend(got.terminals.into_iter().map(|t| Value::Object(t.into_iter().collect())));
                 }
             }
-            return Ok(json!({"terminals": terminals}));
+            return Ok(Free::from([("terminals".to_owned(), Value::Array(terminals))]));
         }
         if op == "open" {
             return opened(&msg, checkout, python).map_err(Failed::said);
         }
-        if !crate::state::truthy(&msg["terminal"]) {
+        let tid = msg.get("terminal").unwrap_or(&Value::Null);
+        if !crate::state::truthy(tid) {
             return Err(format!("{op} needs a terminal (list_terminals' id)"));
         }
         let wait = if matches!(op, "wait" | "type" | "key") {
-            let asked = match &msg["timeout"] {
+            let asked = match msg.get("timeout").unwrap_or(&Value::Null) {
                 Value::Number(n) => n.as_f64().unwrap_or(30.0),
                 Value::String(s) => s.parse().unwrap_or(30.0),
                 _ => 30.0,
@@ -209,7 +236,6 @@ pub(crate) fn call(
         } else {
             0.0
         };
-        let tid = &msg["terminal"];
         let pid = tid
             .as_str()
             .map(|t| t.split('.').next().unwrap_or_default())
@@ -232,11 +258,8 @@ pub(crate) fn call(
 }
 
 /// A new terminal in Multiplex's window here, started (and shown) if none's running: what it said.
-fn opened(msg: &Value, checkout: &Path, python: &str) -> Result<Value, Failed> {
-    let found = |list: Vec<(PathBuf, Value)>| {
-        list.into_iter()
-            .find(|(_, info)| crate::state::truthy(&info["opens"]))
-    };
+fn opened(msg: &Free, checkout: &Path, python: &str) -> Result<Free, Failed> {
+    let found = |list: Vec<(PathBuf, Info)>| list.into_iter().find(|(_, info)| info.opens);
     if let Some((path, _)) = found(processes()) {
         return ask(&path, msg, Duration::from_secs(30));
     }

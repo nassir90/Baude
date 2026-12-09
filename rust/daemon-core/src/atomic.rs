@@ -10,7 +10,6 @@ use std::{
     sync::Mutex,
 };
 
-use serde_json::Value;
 
 /// Paths a full disk kept from being written, said once each till they're written again.
 static SAID: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
@@ -72,19 +71,19 @@ pub(crate) fn write(path: &Path, bytes: &[u8], options: Options) -> io::Result<b
 }
 
 /// Serialize value as JSON (pretty-printed when indent is set, compact otherwise).
-pub(crate) fn dumps(value: &Value, indent: Option<usize>) -> Vec<u8> {
+pub(crate) fn dumps(value: &(impl serde::Serialize + ?Sized), indent: Option<usize>) -> Vec<u8> {
     if indent.is_some() {
         serde_json::to_vec_pretty(value)
     } else {
         serde_json::to_vec(value)
     }
-    .expect("a JSON value always serializes")
+    .expect("the host's own JSON always serializes")
 }
 
 /// value written to path as JSON.
 pub(crate) fn write_json(
     path: &Path,
-    value: &Value,
+    value: &(impl serde::Serialize + ?Sized),
     indent: Option<usize>,
     options: Options,
 ) -> io::Result<bool> {
@@ -94,7 +93,7 @@ pub(crate) fn write_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn json_roundtrips_compact_and_pretty() {

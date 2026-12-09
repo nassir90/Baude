@@ -2519,13 +2519,13 @@ fn peek(peeks: &BTreeMap<String, Value>, browser: &baude_wire::types::BotRef, ch
     }
     if let Some(terminal) = peeks.get("terminal").and_then(|t| t["id"].as_str())
         && let Ok(screen) = crate::multiplex::call(
-            &json!({"op": "read", "terminal": terminal}),
-            Value::Null,
+            &crate::phones::Free::from([("op".to_owned(), "read".into()), ("terminal".to_owned(), terminal.into())]),
+            None,
             checkout,
             python,
         )
     {
-        let text = screen["screen"].as_str().unwrap_or_default();
+        let text = screen.get("screen").and_then(Value::as_str).unwrap_or_default();
         let lines: Vec<String> = crate::text::splitlines(text)
             .into_iter()
             .filter(|l| !str::trim(l).is_empty())

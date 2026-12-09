@@ -126,7 +126,7 @@ pub(crate) fn handle(
             );
             later(tx, msg, move |msg| {
                 let mut got = crate::catalogue::answer(
-                    &msg["cwd"],
+                    msg["cwd"].as_str(),
                     crate::state::truthy(&msg["wait"]),
                     &folders,
                     kube,

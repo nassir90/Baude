@@ -79,7 +79,7 @@ use serde_json::{Map, json};
 
 use crate::{
     models::{self, ModelEntry},
-    wording::say,
+    wording::{say, say_with},
 };
 
 /// An OpenAI-compatible endpoint configured in settings.json.
@@ -324,13 +324,13 @@ fn unreachable(url: &str, e: &Fetch) -> String {
     };
     let low = text.to_lowercase();
     if low.contains("refused") {
-        say("model_providers.not_running", &[("url", json!(url))])
+        say_with("model_providers.not_running", &[("url", url.into())])
     } else if low.contains("timed out") {
-        say("model_providers.not_answering", &[("url", json!(url))])
+        say_with("model_providers.not_answering", &[("url", url.into())])
     } else {
-        say(
+        say_with(
             "model_providers.said",
-            &[("url", json!(url)), ("why", json!(text))],
+            &[("url", url.into()), ("why", text.into())],
         )
     }
 }
@@ -553,7 +553,7 @@ pub(crate) fn endpoint(ep: &EndpointConfig, timeout: Duration) -> FoundProvider 
         }
     };
     if !listed["data"].is_array() {
-        out.error = Some(say("model_providers.not_openai", &[("url", json!(url))]));
+        out.error = Some(say_with("model_providers.not_openai", &[("url", url.into())]));
         return out;
     }
     let props = if url.ends_with("/v1") && ep.window.is_none() {
@@ -1127,11 +1127,11 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
             Err(e) => {
                 let lacks = matches!(&e, Fetch::Os(t) if t.contains("not found"));
                 out.error = Some(if lacks {
-                    say("model_providers.ollama_lacks", &[("name", json!(name))])
+                    say_with("model_providers.ollama_lacks", &[("name", name.into())])
                 } else {
-                    say(
+                    say_with(
                         "model_providers.ollama_unreachable",
-                        &[("why", json!(unreachable(&url, &e)))],
+                        &[("why", (unreachable(&url, &e)).into())],
                     )
                 });
                 return Some(out);
@@ -1145,7 +1145,7 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
             loaded.get(name).unwrap_or(&Value::Null),
             None,
         ) else {
-            out.error = Some(say("model_providers.only_embeds", &[("name", json!(name))]));
+            out.error = Some(say_with("model_providers.only_embeds", &[("name", name.into())]));
             return Some(out);
         };
         if let Some(input) = entry.input.filter(|i| !i.is_empty()) {
@@ -1221,9 +1221,9 @@ pub(crate) fn resolve(value: &str, timeout: Duration) -> Option<Resolved> {
             .filter(|k| !k.is_empty())
             .unwrap_or_else(|| "none".into());
     } else {
-        out.error = Some(say(
+        out.error = Some(say_with(
             "model_providers.no_endpoint",
-            &[("endpoint", json!(eid))],
+            &[("endpoint", eid.into())],
         ));
     }
     Some(out)

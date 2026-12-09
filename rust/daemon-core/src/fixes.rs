@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::{
     server::{Host, error, req_of},
     state::{encode, now, read_json, text, truthy, xdg},
-    wording::say,
+    wording::{say, say_with},
 };
 
 const PRIVATE_FEEDBACK: &[(&str, &str)] = &[("nassir90/Baude", "nassir90/BaudeInternal")];
@@ -119,21 +119,21 @@ pub(crate) fn gh_missing(feature: &str) -> String {
     let name = say(feature, &[]).trim_end_matches('…').to_owned();
     let fix = gh_fix();
     if fix.is_empty() {
-        return say(
+        return say_with(
             "deps.needs_link",
             &[
-                ("feature", json!(name)),
-                ("dep", json!("GitHub CLI")),
-                ("link", json!("https://cli.github.com")),
+                ("feature", name.into()),
+                ("dep", "GitHub CLI".into()),
+                ("link", "https://cli.github.com".into()),
             ],
         );
     }
-    say(
+    say_with(
         "deps.needs_fix",
         &[
-            ("feature", json!(name)),
-            ("dep", json!("GitHub CLI")),
-            ("fix", json!(fix)),
+            ("feature", name.into()),
+            ("dep", "GitHub CLI".into()),
+            ("fix", fix.into()),
         ],
     )
 }

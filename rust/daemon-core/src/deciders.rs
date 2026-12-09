@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::{
     server::{Host, Server, error},
     state::{encode, number, truthy},
-    wording::say,
+    wording::{say, say_with},
 };
 
 const FILE: &str = "deciders.json";
@@ -164,13 +164,13 @@ fn local(url: &str) -> bool {
 fn unreachable(url: &str, why: &str) -> String {
     let low = why.to_lowercase();
     if low.contains("refused") {
-        say("model_providers.not_running", &[("url", json!(url))])
+        say_with("model_providers.not_running", &[("url", url.into())])
     } else if low.contains("timed out") {
-        say("model_providers.not_answering", &[("url", json!(url))])
+        say_with("model_providers.not_answering", &[("url", url.into())])
     } else {
-        say(
+        say_with(
             "model_providers.said",
-            &[("url", json!(url)), ("why", json!(why))],
+            &[("url", url.into()), ("why", why.into())],
         )
     }
 }
@@ -231,13 +231,13 @@ fn fetch(url: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, Fa
         )));
     }
     serde_json::from_slice(&data)
-        .map_err(|_| Failed::Unavailable(say("deciders.not_decider", &[("url", json!(base))])))
+        .map_err(|_| Failed::Unavailable(say_with("deciders.not_decider", &[("url", base.into())])))
 }
 
 /// Whether entry's server answers as a decider now.
 fn look(entry: &Entry, timeout: Duration) -> Status {
     let not_one = || Status {
-        error: Some(say("deciders.not_decider", &[("url", json!(entry.url))])),
+        error: Some(say_with("deciders.not_decider", &[("url", (&entry.url).into())])),
         looked: true,
         ..Status::default()
     };
@@ -332,7 +332,7 @@ impl Deciders {
                 .iter()
                 .any(|e| e.name.to_lowercase() == name.to_lowercase())
             {
-                return Err(say("deciders.taken", &[("name", json!(name))]));
+                return Err(say_with("deciders.taken", &[("name", name.into())]));
             }
             let sid = slug(&name);
             let (mut id, mut n) = (sid.clone(), 2);
@@ -482,7 +482,7 @@ impl Deciders {
             Err(other) => return Err(other),
         };
         let Ok(got) = serde_json::from_value::<Answered>(got) else {
-            return Err(Failed::Unavailable(say("deciders.not_decider", &[("url", json!(entry.url))])));
+            return Err(Failed::Unavailable(say_with("deciders.not_decider", &[("url", (&entry.url).into())])));
         };
         let model = got.model.filter(|m| !m.is_empty());
         {
@@ -640,7 +640,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
         unavailable: Some(why),
         ..Default::default()
     };
-    let gone = |host_name: &str| say("deciders.host_gone", &[("host", json!(host_name))]);
+    let gone = |host_name: &str| say_with("deciders.host_gone", &[("host", host_name.into())]);
     if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != me {
         let member = {
             let server = host.lock().unwrap();
@@ -673,9 +673,9 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
         let entry = if which.is_empty() { deciders.entries().into_iter().next() } else { deciders.find(&which) };
         let Some(entry) = entry else {
             let why = if which.is_empty() {
-                say("deciders.none_here", &[("host", json!(here))])
+                say_with("deciders.none_here", &[("host", (&here).into())])
             } else {
-                say("deciders.no_such", &[("host", json!(here)), ("name", json!(which))])
+                say_with("deciders.no_such", &[("host", (&here).into()), ("name", (&which).into())])
             };
             return Ok(unavailable(&which, &here, why));
         };

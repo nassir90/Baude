@@ -1,7 +1,6 @@
 //! The small sayings Kubernetes', Docker's and the databases' answers share with Baude's views (lookup.py,
 //! lookupkube.py, paths.py): an age said short, a time in full, a path with its home as ~.
 
-use serde_json::json;
 
 use crate::{state::home, wording};
 
@@ -26,7 +25,7 @@ pub(crate) fn full_time(at: f64) -> String {
     format!(
         "{}{} {}",
         z.strftime("%H:%M %a "),
-        wording::say("time.day_of_month", &[("day", json!(z.day()))]),
+        wording::say_with("time.day_of_month", &[("day", z.day().into())]),
         z.strftime("%B %Y")
     )
 }

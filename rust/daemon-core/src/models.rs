@@ -547,7 +547,7 @@ pub(crate) fn mlx_server() -> Option<PathBuf> {
 
 /// What MLX's models need here and haven't, each with how it's put right: [] when they run.
 pub(crate) fn mlx_missing() -> Vec<String> {
-    use crate::wording::say;
+    use crate::wording::{say, say_with};
     let mut out = Vec::new();
     if !pi_installed() {
         let pi = pi_path();
@@ -556,9 +556,9 @@ pub(crate) fn mlx_missing() -> Vec<String> {
             .and_then(Path::parent)
             .and_then(Path::parent)
             .unwrap_or(Path::new(""));
-        out.push(say(
+        out.push(say_with(
             "model_providers.pi_missing",
-            &[("folder", json!(folder.to_string_lossy()))],
+            &[("folder", folder.to_string_lossy().into())],
         ));
     }
     if mlx_server().is_none() {

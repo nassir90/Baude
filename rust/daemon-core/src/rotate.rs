@@ -12,13 +12,13 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     server::{Server, req_of},
     sessions::program,
     state::{Session, encode, now, session_file, truthy},
-    wording::say,
+    wording::{say, say_with},
 };
 
 const ROTATE_SLOW_S: f64 = 1.0;
@@ -314,9 +314,9 @@ fn rotate_to(
         return Err("model is a model's name".to_owned().into());
     };
     if !crate::sessions::can_run(server, Some(name)) {
-        return Err(say(
+        return Err(say_with(
             "host_errors.cant_run",
-            &[("host", json!(server.name())), ("model", json!(name))],
+            &[("host", server.name().into()), ("model", name.into())],
         )
         .into());
     }

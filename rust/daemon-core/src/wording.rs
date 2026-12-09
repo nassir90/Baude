@@ -1,4 +1,4 @@
-//! Baude's copy (schema/copy), said as baudelib/wording.py says it: `say("group.key", &[("name", json!(v))])`.
+//! Baude's copy (schema/copy): `say_with("group.key", &[("name", v.into())])`, each argument an Arg.
 //! A message is MessageFormat 2's subset the copy uses: text with `{$name}` (or `{$n :number}`, its thousands
 //! grouped), `\{ \} \\ \|` escapes, or `.input {$n :number}` declarations then `.match $n` and its variants (an exact
 //! value, English's `one`/`other`, or `*`).
@@ -187,44 +187,149 @@ fn messages() -> &'static HashMap<String, Message> {
     })
 }
 
-/// Python's `f"{v:,}"` for an int, `f"{v:,.3f}"` (zeros after the point dropped) for a float.
-pub(crate) fn number(value: &Value) -> String {
-    fn group(digits: &str) -> String {
-        let (sign, digits) = digits.strip_prefix('-').map_or(("", digits), |d| ("-", d));
-        let mut out = String::new();
-        for (i, c) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
-                out.push(',');
-            }
-            out.push(c);
-        }
-        format!("{sign}{out}")
-    }
-    if let Some(n) = value.as_i64() {
-        return group(&n.to_string());
-    }
-    if let Some(n) = value.as_u64() {
-        return group(&n.to_string());
-    }
-    let f = value.as_f64().unwrap_or(0.0);
-    let fixed = format!("{f:.3}");
-    let (whole, fraction) = fixed.split_once('.').unwrap_or((&fixed, ""));
-    let mut out = format!("{}.{fraction}", group(whole));
-    while out.ends_with('0') {
-        out.pop();
-    }
-    if out.ends_with('.') {
-        out.pop();
-    }
-    out
+/// A value a message is said with, as the copy puts it in: text, a number (grouped where the copy says `:number`),
+/// a flag, or nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Arg {
+    Text(String),
+    Int(i64),
+    Float(f64),
+    Flag(bool),
+    Nothing,
 }
 
-/// Python's `str(v)`: a string as it is, a number as Python prints it.
+impl Arg {
+    /// As text: a string as it is, a number as JSON writes it, a flag as true or false, nothing as null.
+    pub fn plain(&self) -> String {
+        match self {
+            Arg::Text(s) => s.clone(),
+            Arg::Int(n) => n.to_string(),
+            Arg::Float(f) => serde_json::Number::from_f64(*f).map_or_else(|| "null".into(), |n| n.to_string()),
+            Arg::Flag(b) => b.to_string(),
+            Arg::Nothing => "null".into(),
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Arg::Int(n) => Some(*n as f64),
+            Arg::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// `f"{v:,}"` for an integer, `f"{v:,.3f}"` (zeros after the point dropped) for a float; 0 for anything else.
+    pub fn number(&self) -> String {
+        fn group(digits: &str) -> String {
+            let (sign, digits) = digits.strip_prefix('-').map_or(("", digits), |d| ("-", d));
+            let mut out = String::new();
+            for (i, c) in digits.chars().enumerate() {
+                if i > 0 && (digits.len() - i) % 3 == 0 {
+                    out.push(',');
+                }
+                out.push(c);
+            }
+            format!("{sign}{out}")
+        }
+        if let Arg::Int(n) = self {
+            return group(&n.to_string());
+        }
+        let f = self.as_f64().unwrap_or(0.0);
+        let fixed = format!("{f:.3}");
+        let (whole, fraction) = fixed.split_once('.').unwrap_or((&fixed, ""));
+        let mut out = format!("{}.{fraction}", group(whole));
+        while out.ends_with('0') {
+            out.pop();
+        }
+        if out.ends_with('.') {
+            out.pop();
+        }
+        out
+    }
+}
+
+impl From<&str> for Arg {
+    fn from(s: &str) -> Self {
+        Arg::Text(s.to_owned())
+    }
+}
+
+impl From<String> for Arg {
+    fn from(s: String) -> Self {
+        Arg::Text(s)
+    }
+}
+
+impl From<std::borrow::Cow<'_, str>> for Arg {
+    fn from(s: std::borrow::Cow<'_, str>) -> Self {
+        Arg::Text(s.into_owned())
+    }
+}
+
+/// Anything an Arg is made of, by reference.
+impl<T: Clone + Into<Arg>> From<&T> for Arg {
+    fn from(t: &T) -> Self {
+        t.clone().into()
+    }
+}
+
+macro_rules! ints {
+    ($($t:ty),*) => {$(
+        impl From<$t> for Arg {
+            fn from(n: $t) -> Self {
+                i64::try_from(n).map_or(Arg::Float(n as f64), Arg::Int)
+            }
+        }
+    )*};
+}
+ints!(i8, i16, i32, i64, u8, u16, u32, u64, usize);
+
+impl From<f64> for Arg {
+    fn from(f: f64) -> Self {
+        Arg::Float(f)
+    }
+}
+
+impl From<f32> for Arg {
+    fn from(f: f32) -> Self {
+        Arg::Float(f as f64)
+    }
+}
+
+impl From<bool> for Arg {
+    fn from(b: bool) -> Self {
+        Arg::Flag(b)
+    }
+}
+
+impl<T: Into<Arg>> From<Option<T>> for Arg {
+    fn from(v: Option<T>) -> Self {
+        v.map_or(Arg::Nothing, Into::into)
+    }
+}
+
+/// A JSON value as an argument (for messages said with what a module still holds as JSON).
+impl From<Value> for Arg {
+    fn from(v: Value) -> Self {
+        match v {
+            Value::String(s) => Arg::Text(s),
+            Value::Number(n) => n
+                .as_i64()
+                .map(Arg::Int)
+                .unwrap_or_else(|| Arg::Float(n.as_f64().unwrap_or(0.0))),
+            Value::Bool(b) => Arg::Flag(b),
+            Value::Null => Arg::Nothing,
+            other => Arg::Text(other.to_string()),
+        }
+    }
+}
+
+/// A value as text: a string as it is, a number as JSON writes it.
 pub(crate) fn plain(value: &Value) -> String {
     crate::text::str_of(value)
 }
 
-fn rank(function: Option<&str>, key: &str, value: &Value) -> Option<u8> {
+fn rank(function: Option<&str>, key: &str, value: &Arg) -> Option<u8> {
     if key == "*" {
         return Some(2);
     }
@@ -235,18 +340,24 @@ fn rank(function: Option<&str>, key: &str, value: &Value) -> Option<u8> {
         }
         return (key == if n == 1.0 { "one" } else { "other" }).then_some(1);
     }
-    (key == plain(value)).then_some(0)
+    (key == value.plain()).then_some(0)
+}
+
+/// say_with for arguments held as JSON.
+pub(crate) fn say(key: &str, args: &[(&str, Value)]) -> String {
+    let args: Vec<(&str, Arg)> = args.iter().map(|(n, v)| (*n, Arg::from(v))).collect();
+    say_with(key, &args)
 }
 
 /// The message key ("group.key") says, args put in it. A key that isn't there is said as itself.
-pub(crate) fn say(key: &str, args: &[(&str, Value)]) -> String {
+pub(crate) fn say_with(key: &str, args: &[(&str, Arg)]) -> String {
     let Some(message) = messages().get(key) else {
         return key.to_owned();
     };
     let arg = |name: &str| {
         args.iter()
             .find(|(n, _)| *n == name)
-            .map_or(Value::Null, |(_, v)| v.clone())
+            .map_or(Arg::Nothing, |(_, v)| v.clone())
     };
     let declared = |name: &str| {
         message
@@ -279,9 +390,9 @@ pub(crate) fn say(key: &str, args: &[(&str, Value)]) -> String {
             Part::Var(name, function) => {
                 let value = arg(name);
                 if function.as_deref().or(declared(name)) == Some("number") {
-                    number(&value)
+                    value.number()
                 } else {
-                    plain(&value)
+                    value.plain()
                 }
             }
         })
@@ -295,8 +406,11 @@ mod tests {
 
     #[test]
     fn says_copy() {
-        assert_eq!(number(&json!(1234567)), "1,234,567");
-        assert_eq!(number(&json!(1.5)), "1.5");
+        assert_eq!(Arg::from(1234567).number(), "1,234,567");
+        assert_eq!(Arg::from(1.5).number(), "1.5");
+        assert_eq!(Arg::from(json!(2.0)).plain(), "2.0");
+        assert_eq!(Arg::from(Some("x")).plain(), "x");
+        assert_eq!(Arg::from(None::<String>).plain(), "null");
         assert!(!say("kube.no_kubeconfig", &[]).is_empty());
         assert_ne!(say("kube.no_kubeconfig", &[]), "kube.no_kubeconfig");
     }

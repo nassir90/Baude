@@ -37,15 +37,15 @@ pub(crate) struct Gone {
 impl Gone {
     fn new(why: String, folder: Option<&str>, in_project: bool) -> Self {
         let said = match folder {
-            Some(f) if in_project => wording::say(
+            Some(f) if in_project => wording::say_with(
                 "worktree.carry_on_in_project",
-                &[("why", json!(why)), ("folder", json!(tilde(f)))],
+                &[("why", (&why).into()), ("folder", tilde(f).into())],
             ),
-            Some(f) => wording::say(
+            Some(f) => wording::say_with(
                 "worktree.carry_on",
-                &[("why", json!(why)), ("folder", json!(tilde(f)))],
+                &[("why", (&why).into()), ("folder", tilde(f).into())],
             ),
-            None => wording::say("worktree.carry_on_elsewhere", &[("why", json!(why))]),
+            None => wording::say_with("worktree.carry_on_elsewhere", &[("why", (&why).into())]),
         };
         Gone {
             said,

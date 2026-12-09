@@ -15,11 +15,6 @@ pub(crate) fn json_str(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
 
-/// Pretty-printed JSON string via serde_json.
-pub(crate) fn json_pretty(value: &Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_default()
-}
-
 /// Split on Unicode whitespace into non-empty words.
 pub(crate) fn words(text: &str) -> Vec<&str> {
     text.split_whitespace().collect()

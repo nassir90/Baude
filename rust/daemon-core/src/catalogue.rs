@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     lookupgit::{self, git},
     lookupkube::{self as kube, Chart, Release},
-    wording::say,
+    wording::{say, say_with},
 };
 
 const CATALOGUE_TTL: f64 = 120.0;
@@ -311,18 +311,18 @@ impl Ref {
             return say("lookup.plain", &[]);
         }
         if self.status == "ambiguous" {
-            let n = json!(self.locations.len());
+            let n = crate::wording::Arg::from(self.locations.len());
             if crate::state::truthy(&d["pick"]) {
-                return say(
+                return say_with(
                     "lookup.matches_pick",
                     &[
-                        ("n", n),
-                        ("pick", d["pick"].clone()),
-                        ("why", json!(self.reason)),
+                        ("n", n.clone()),
+                        ("pick", d["pick"].clone().into()),
+                        ("why", (&self.reason).into()),
                     ],
                 );
             }
-            return say("lookup.matches", &[("n", n), ("why", json!(self.reason))]);
+            return say_with("lookup.matches", &[("n", n.clone()), ("why", (&self.reason).into())]);
         }
         let num = |k: &str| {
             if d[k].is_null() {
@@ -357,9 +357,9 @@ impl Ref {
                     .replace("  ", " ");
             }
             "env" => {
-                return say(
+                return say_with(
                     "lookup.env_var_counts",
-                    &[("counts", json!(self.env_counts()))],
+                    &[("counts", self.env_counts().into())],
                 );
             }
             "tool" => {
@@ -370,12 +370,12 @@ impl Ref {
                     self.canonical.clone()
                 };
                 let mut out = if inputs > 0 {
-                    say(
+                    say_with(
                         "lookup.tool_inputs",
-                        &[("name", json!(name)), ("n", json!(inputs))],
+                        &[("name", name.into()), ("n", inputs.into())],
                     )
                 } else {
-                    say("lookup.tool_named", &[("name", json!(name))])
+                    say_with("lookup.tool_named", &[("name", name.into())])
                 };
                 if crate::state::truthy(&d["description"]) {
                     out += &format!(
@@ -442,18 +442,18 @@ impl Ref {
             }
             let role = crate::text::capitalize(get("role").as_str().unwrap_or(""));
             if crate::state::truthy(&get("rev")) {
-                return say(
+                return say_with(
                     "lookup.located_on",
                     &[
-                        ("role", json!(role)),
-                        ("where", json!(where_)),
-                        ("rev", get("rev")),
+                        ("role", role.into()),
+                        ("where", where_.into()),
+                        ("rev", get("rev").into()),
                     ],
                 );
             }
-            return say(
+            return say_with(
                 "lookup.located",
-                &[("role", json!(role)), ("where", json!(where_))],
+                &[("role", role.into()), ("where", where_.into())],
             );
         }
         self.canonical.clone()
@@ -1357,7 +1357,7 @@ impl Names {
                 cat.add(
                     &made,
                     "k8s",
-                    &say("lookup.made_cluster", &[("tool", json!(tool))]),
+                    &say_with("lookup.made_cluster", &[("tool", tool.into())]),
                     name,
                     Some("context"),
                     None,
@@ -1542,7 +1542,7 @@ impl Folder {
                 _ => "code",
             };
             let more = if sources.len() > 1 {
-                say("lookup.more", &[("n", json!(sources.len() - 1))])
+                say_with("lookup.more", &[("n", (sources.len() - 1).into())])
             } else {
                 String::new()
             };

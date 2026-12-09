@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::{
     server::{Host, Server},
     state::{Session, encode, now, text},
-    wording::say,
+    wording::{say, say_with},
 };
 
 const AGAIN: f64 = 60.0;
@@ -376,7 +376,7 @@ fn find(cwd: &Path) -> Result<Kept, GhFailed> {
     let Some(p) = prs.into_iter().find(|p| {
         p.head_repository_owner.as_ref().is_some_and(|o| !o.login.is_empty() && o.login.to_lowercase() == owner)
     }) else {
-        return Err(GhFailed::Other(say("autofix.no_pr", &[("branch", json!(branch))])));
+        return Err(GhFailed::Other(say_with("autofix.no_pr", &[("branch", branch.into())])));
     };
     Ok(Kept {
         repo,
@@ -512,19 +512,19 @@ fn told(af: &Kept, found: &[Found]) -> String {
     for f in found {
         match f {
             Found::Check { name, url } => {
-                let name = ("name", json!(name));
+                let name = ("name", crate::wording::Arg::from(name));
                 lines.push(format!(
                     "- {}",
                     if url.is_empty() {
-                        say("autofix.failing", &[name])
+                        say_with("autofix.failing", &[name])
                     } else {
-                        say("autofix.failing_at", &[name, ("url", json!(url))])
+                        say_with("autofix.failing_at", &[name, ("url", url.into())])
                     }
                 ));
             }
             Found::Conflict { base } => {
                 let base = if base.is_empty() { "main" } else { base };
-                lines.push(format!("- {}", say("autofix.conflict", &[("base", json!(base))])));
+                lines.push(format!("- {}", say_with("autofix.conflict", &[("base", base.into())])));
             }
             Found::Comment { .. } => {}
         }
@@ -533,13 +533,13 @@ fn told(af: &Kept, found: &[Found]) -> String {
         let Found::Comment { who, url, body, path, state, .. } = f else {
             continue;
         };
-        let who = ("who", json!(who));
+        let who = ("who", crate::wording::Arg::from(who));
         let head = if let Some(state) = state.as_deref().filter(|s| !s.is_empty()) {
-            say("autofix.review", &[who, ("state", json!(state))])
+            say_with("autofix.review", &[who, ("state", state.into())])
         } else if let Some(path) = path.as_deref().filter(|p| !p.is_empty()) {
-            say("autofix.comment_on", &[who, ("path", json!(path))])
+            say_with("autofix.comment_on", &[who, ("path", path.into())])
         } else {
-            say("autofix.comment", &[who])
+            say_with("autofix.comment", &[who])
         };
         let url = if url.is_empty() { String::new() } else { format!(" {url}") };
         lines.extend([String::new(), head + &url]);
@@ -556,7 +556,7 @@ fn told(af: &Kept, found: &[Found]) -> String {
         if lines.last().is_some_and(|l| !l.is_empty()) {
             lines.push(String::new());
         }
-        lines.extend(outside.iter().map(|who| format!("- {}", say("autofix.outside", &[("who", json!(who))]))));
+        lines.extend(outside.iter().map(|who| format!("- {}", say_with("autofix.outside", &[("who", who.into())]))));
     }
     if !asks.is_empty() {
         lines.extend([String::new(), say("autofix.ask", &[])]);
@@ -713,7 +713,7 @@ fn read(host: &Host, sid: &str, af: &Kept) {
             eprintln!("baude-server: auto-fix of {sid}: {}", e.said());
             if signed_out >= STOP_AFTER {
                 session.meta.autofix = None;
-                note(&server, &mut session, &say("autofix.stopped", &[("why", json!(e.said()))]));
+                note(&server, &mut session, &say_with("autofix.stopped", &[("why", e.said().into())]));
             } else {
                 session.meta.autofix = Some(Kept {
                     error: Some(e.said().to_owned()),

@@ -416,7 +416,7 @@ fn card_github(top: &str, sha: &str) -> Result<Said, Failure> {
 
 fn card(top: &str, sha: &str) -> Result<Said, Failure> {
     let Some(d) = gitread::git_commit_card(top, sha) else {
-        return Ok(Said { error: Some(wording::say("git.no_commit", &[("sha", json!(sha))])), ..said("card") });
+        return Ok(Said { error: Some(wording::say_with("git.no_commit", &[("sha", sha.into())])), ..said("card") });
     };
     let refs = host_git(
         top,
@@ -704,18 +704,18 @@ fn summary(
         return say("lookup.plain");
     }
     if status == "ambiguous" {
-        let n = json!(locations.len());
+        let n = wording::Arg::from(locations.len());
         if truthy(&d["pick"]) {
-            return wording::say(
+            return wording::say_with(
                 "lookup.matches_pick",
                 &[
-                    ("n", n),
-                    ("pick", d["pick"].clone()),
-                    ("why", json!(reason)),
+                    ("n", n.clone()),
+                    ("pick", d["pick"].clone().into()),
+                    ("why", reason.into()),
                 ],
             );
         }
-        return wording::say("lookup.matches", &[("n", n), ("why", json!(reason))]);
+        return wording::say_with("lookup.matches", &[("n", n.clone()), ("why", reason.into())]);
     }
     let description = |d: &Value| -> String {
         if truthy(&d["description"]) {
@@ -777,7 +777,7 @@ fn summary(
             } else {
                 said.join(", ")
             };
-            return wording::say("lookup.env_var_counts", &[("counts", json!(counts))]);
+            return wording::say_with("lookup.env_var_counts", &[("counts", counts.into())]);
         }
         "tool" => {
             let n = d["input"].as_array().map_or(0, Vec::len);
@@ -787,12 +787,12 @@ fn summary(
                 canonical.to_owned()
             };
             let head = if truthy(&d["input"]) {
-                wording::say(
+                wording::say_with(
                     "lookup.tool_inputs",
-                    &[("name", json!(name)), ("n", json!(n))],
+                    &[("name", name.into()), ("n", n.into())],
                 )
             } else {
-                wording::say("lookup.tool_named", &[("name", json!(name))])
+                wording::say_with("lookup.tool_named", &[("name", name.into())])
             };
             return head + &description(d);
         }
@@ -840,18 +840,18 @@ fn summary(
         }
         let role = crate::text::capitalize(&crate::text::str_of(&loc["role"]));
         if truthy(&loc["rev"]) {
-            return wording::say(
+            return wording::say_with(
                 "lookup.located_on",
                 &[
-                    ("role", json!(role)),
-                    ("where", json!(where_)),
-                    ("rev", loc["rev"].clone()),
+                    ("role", role.into()),
+                    ("where", where_.into()),
+                    ("rev", loc["rev"].clone().into()),
                 ],
             );
         }
-        return wording::say(
+        return wording::say_with(
             "lookup.located",
-            &[("role", json!(role)), ("where", json!(where_))],
+            &[("role", role.into()), ("where", where_.into())],
         );
     }
     canonical.to_owned()

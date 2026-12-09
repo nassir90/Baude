@@ -31,7 +31,7 @@ use crate::{
         encode, id, new_id, now, output, own_socket, read_json, shorten, text, timestamp,
         write_json, write_strict,
     },
-    wording::say,
+    wording::{say, say_with},
 };
 
 const OPEN: Duration = Duration::from_secs(constants::OPEN_S as u64);
@@ -2261,9 +2261,9 @@ fn telling(failed: &[(Where, String, bool)]) -> Option<String> {
         .all(|(_, e, reached)| unresolved(e) && !reached)
     {
         let names: Vec<String> = failed.iter().map(|(w, _, _)| said_where(w)).collect();
-        return Some(say(
+        return Some(say_with(
             "host_status.none_resolved",
-            &[("names", json!(names.join(", ")))],
+            &[("names", (names.join(", ")).into())],
         ));
     }
     let (place, error, reached) = failed
@@ -2275,18 +2275,18 @@ fn telling(failed: &[(Where, String, bool)]) -> Option<String> {
     }
     let said = said_where(place);
     if error.to_lowercase().contains("port 22: connection refused") {
-        return Some(say(
+        return Some(say_with(
             "host_status.remote_login_off",
-            &[("where", json!(said))],
+            &[("where", said.into())],
         ));
     }
-    Some(say(
+    Some(say_with(
         "host_status.failed_at",
         &[
-            ("where", json!(said)),
+            ("where", said.into()),
             (
                 "why",
-                json!(SSH_SAID.replace(error.trim(), "").into_owned()),
+                (SSH_SAID.replace(error.trim(), "").into_owned()).into(),
             ),
         ],
     ))

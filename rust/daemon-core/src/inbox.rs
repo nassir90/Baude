@@ -26,7 +26,7 @@ use crate::{
     forms,
     server::{Host, Server, deny},
     state::{encode, now, number, truthy},
-    wording::say,
+    wording::{say, say_with},
 };
 
 const BODY_MAX: usize = 200_000;
@@ -506,7 +506,7 @@ fn question_version(inp: &Value) -> Option<Given> {
         });
     }
     let title = if qs.len() > 1 {
-        Some(say("asks.has_question", &[("name", json!("Claude"))]))
+        Some(say_with("asks.has_question", &[("name", "Claude".into())]))
     } else {
         qs[0]["question"].as_str().map(str::to_owned)
     };
@@ -689,10 +689,10 @@ impl Inbox {
 
     fn picture_kept(&mut self, p: &wire::InboxPictureData) -> Result<KeptPicture> {
         if !valid_name(&p.name) {
-            return Err(say("inbox.bad_name", &[("name", json!(p.name))]));
+            return Err(say_with("inbox.bad_name", &[("name", (&p.name).into())]));
         }
         let name = p.name.clone();
-        let bad = || say("inbox.bad_picture", &[("name", json!(name))]);
+        let bad = || say_with("inbox.bad_picture", &[("name", (&name).into())]);
         let data = base64::engine::general_purpose::STANDARD
             .decode(&p.data)
             .map_err(|_| bad())?;
@@ -703,7 +703,7 @@ impl Inbox {
             baude_wire::constants::IMAGE_BYTES_MAX as usize
         };
         if data.len() > limit {
-            return Err(say("inbox.too_big", &[("name", json!(name)), ("max", json!(limit))]));
+            return Err(say_with("inbox.too_big", &[("name", name.into()), ("max", limit.into())]));
         }
         let size = crate::imagehead::size_of(&data, mime);
         let sha = self.keep(&data)?;
@@ -941,7 +941,7 @@ fn own(server: &Server, conn: u64, sid: Option<&str>) -> Result<String> {
 }
 
 fn no_ask(aid: &str) -> String {
-    say("inbox.no_ask", &[("ask", json!(aid))])
+    say_with("inbox.no_ask", &[("ask", aid.into())])
 }
 
 /// The ask aid a chat's request (of session sid) names: Err if it isn't that chat's own, or conn isn't its tools'.
@@ -1226,7 +1226,7 @@ fn picked(
         return Err(say("inbox.changed", &[]));
     }
     if !(0..v.buttons.len() as i64).contains(&button) {
-        return Err(say("inbox.no_button", &[("n", json!(button))]));
+        return Err(say_with("inbox.no_button", &[("n", button.into())]));
     }
     let mut picked_values = Map::new();
     if !v.form.is_empty() {
@@ -1481,7 +1481,7 @@ fn attachment(server: &mut Server, block: &BTreeMap<String, Value>) -> Result<wi
         return Err(only());
     }
     let title = field("title").as_str().filter(|t| !t.is_empty());
-    let too_big = || say("inbox.too_big", &[("name", json!(title.unwrap_or(kind))), ("max", json!(ATTACHMENT_MAX))]);
+    let too_big = || say_with("inbox.too_big", &[("name", (title.unwrap_or(kind)).into()), ("max", ATTACHMENT_MAX.into())]);
     let Some(data) = src["data"].as_str() else {
         return Err(too_big());
     };
@@ -1638,27 +1638,27 @@ fn send_now(server: &mut Server, conn: u64, n: &wire::InboxSendNow) -> Result<St
 
 fn sent_text(server: &Server, ask: &KeptAsk, note: Option<&str>, host: bool) -> String {
     let mut head = if ask.is_chats() {
-        say(
+        say_with(
             "inbox.chat_sent",
-            &[("chat", json!(ask.chat.as_deref().unwrap_or_default())), ("ask", json!(ask.id))],
+            &[("chat", ask.chat.as_deref().unwrap_or_default().into()), ("ask", (&ask.id).into())],
         )
     } else {
-        say(
+        say_with(
             "inbox.bot_sent",
             &[
-                ("task", json!(ask.task_name)),
-                ("ask", json!(ask.id)),
-                ("bot", json!(ask.bot.as_deref().filter(|b| !b.is_empty()).unwrap_or("Bot"))),
+                ("task", (&ask.task_name).into()),
+                ("ask", (&ask.id).into()),
+                ("bot", (ask.bot.as_deref().filter(|b| !b.is_empty()).unwrap_or("Bot")).into()),
             ],
         )
     };
     if host {
         head += " ";
-        head += &say("inbox.sent_host", &[("host", json!(server.name())), ("id", json!(server.id()))]);
+        head += &say_with("inbox.sent_host", &[("host", server.name().into()), ("id", server.id().into())]);
     }
     let mut parts = Vec::new();
     if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
-        parts.push(say("inbox.forward_note", &[("note", json!(note))]));
+        parts.push(say_with("inbox.forward_note", &[("note", note.into())]));
     }
     parts.push(head);
     parts.push(said(ask, None));
@@ -1709,7 +1709,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
         json!({"kind": if ask.bot.is_some() { "bot" } else { "chat" }, "name": ask.chat.as_deref().unwrap_or_default(),
                "host": server.id(), "host_name": server.name(), "session": ask.session})
     } else {
-        json!({"kind": "host", "name": say("tasks.sender", &[("name", json!(ask.task_name))]),
+        json!({"kind": "host", "name": say_with("tasks.sender", &[("name", ask.task_name.into())]),
                "host": server.id(), "host_name": server.name(), "session": ask.session,
                "task": ask.task, "run": ask.run})
     };
@@ -1729,7 +1729,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
 
 fn to_model(host: &Host, server: &mut Server, aid: &str, model: &str, effort: Option<String>) -> Result<String> {
     if !crate::sessions::can_run(server, Some(model)) {
-        return Err(say("host_errors.cant_run", &[("host", json!(server.name())), ("model", json!(model))]));
+        return Err(say_with("host_errors.cant_run", &[("host", server.name().into()), ("model", model.into())]));
     }
     let name = server
         .models

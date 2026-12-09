@@ -30,7 +30,7 @@ use tokio::{
 use crate::{
     agent::{Agent, Event, Input},
     state::{GRACE_S, Session, home, text},
-    wording::say,
+    wording::{say, say_with},
 };
 
 /// The flags of a caller's run that say what it is (agentproxy.NAMED).
@@ -459,16 +459,16 @@ impl Run {
             .iter()
             .map(|n| {
                 if n.as_str() == crate::tools::host::NAME {
-                    say(
+                    say_with(
                         "agent_proxy.chat_tools",
-                        &[("names", json!(self.start.host_tools.join(", ")))],
+                        &[("names", (self.start.host_tools.join(", ")).into())],
                     )
                 } else {
                     let mut c = n.chars();
                     let name = c.next().map_or(String::new(), |f| {
                         f.to_uppercase().collect::<String>() + c.as_str()
                     });
-                    say("agent_proxy.server_tools", &[("name", json!(name))])
+                    say_with("agent_proxy.server_tools", &[("name", name.into())])
                 }
             })
             .collect();
@@ -478,9 +478,9 @@ impl Run {
             f.to_uppercase().collect::<String>() + c.as_str()
         });
         self.say(
-            say(
+            say_with(
                 "agent_proxy.tools_missing",
-                &[("tools", json!(tools)), ("host", json!(host))],
+                &[("tools", tools.into()), ("host", host.into())],
             ),
             true,
         );
@@ -528,13 +528,13 @@ impl Run {
             Ok(c) => c,
             Err(e) => {
                 self.say(
-                    say(
+                    say_with(
                         "agent_proxy.tools_not_started",
                         &[
-                            ("name", json!(name)),
+                            ("name", name.into()),
                             (
                                 "why",
-                                json!(crate::state::os_text(&e, Some(Path::new(&command)))),
+                                (crate::state::os_text(&e, Some(Path::new(&command)))).into(),
                             ),
                         ],
                     ),
@@ -764,9 +764,9 @@ async fn run(
         Ok(got) => got,
         Err(why) => {
             me.say(
-                say(
+                say_with(
                     "agent_proxy.unreachable",
-                    &[("host", json!(short)), ("why", json!(why))],
+                    &[("host", short.into()), ("why", why.into())],
                 ),
                 false,
             );
@@ -815,9 +815,9 @@ async fn run(
             s
         };
         me.say(
-            say(
+            say_with(
                 "agent_proxy.didnt_run",
-                &[("host", json!(host)), ("why", json!(why))],
+                &[("host", host.into()), ("why", why.into())],
             ),
             false,
         );

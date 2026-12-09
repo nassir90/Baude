@@ -327,7 +327,7 @@ pub(crate) fn info(key: &str) -> wire::Dep {
         } else {
             d.ready.as_deref().unwrap_or("deps.installed")
         };
-        wording::say(ready, &[("n", json!(n.unwrap_or(0)))])
+        wording::say_with(ready, &[("n", (n.unwrap_or(0)).into())])
     });
     wire::Dep {
         dep: key.to_owned(),
@@ -419,14 +419,14 @@ pub(crate) fn say(dep: &wire::Dep, feature: &str) -> String {
     let args = |extra: (&'static str, Value)| vec![("feature", json!(name)), ("dep", json!(depname)), extra];
     if let Some(fix) = given(&dep.fix) {
         if depname.to_lowercase().contains(&name.to_lowercase()) {
-            return wording::say("deps.not_installed_fix", &[("dep", json!(depname)), ("fix", json!(fix))]);
+            return wording::say_with("deps.not_installed_fix", &[("dep", depname.into()), ("fix", fix.into())]);
         }
         return wording::say("deps.needs_fix", &args(("fix", json!(fix))));
     }
     if let Some(link) = given(&dep.link) {
         return wording::say("deps.needs_link", &args(("link", json!(link))));
     }
-    wording::say("deps.needs", &[("feature", json!(name)), ("dep", json!(depname))])
+    wording::say_with("deps.needs", &[("feature", name.into()), ("dep", depname.into())])
 }
 
 /// Settings → Dependencies' groups, in its order.

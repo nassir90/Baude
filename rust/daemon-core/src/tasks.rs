@@ -42,7 +42,7 @@ use crate::{
         write_json_indented,
     },
     taskvars,
-    wording::say,
+    wording::{say, say_with},
 };
 
 const TASKS_MAX: usize = 50;
@@ -90,11 +90,11 @@ fn copy(key: &str) -> String {
 }
 
 fn sender_name(name: &str) -> String {
-    say("tasks.sender", &[("name", json!(name))])
+    say_with("tasks.sender", &[("name", name.into())])
 }
 
 fn not_as_asked(wrong: &str) -> String {
-    say("tasks.not_as_asked", &[("wrong", json!(wrong))])
+    say_with("tasks.not_as_asked", &[("wrong", wrong.into())])
 }
 
 // ---------------------------------------------------------------------------------------------------- Python's ways
@@ -435,9 +435,9 @@ fn clean_stop_on(given: &Value) -> Result<Vec<String>, String> {
                 .is_some_and(|p| !p.is_empty() && p.chars().count() <= STOP_ON_LEN)
         });
     if !ok {
-        return Err(say(
+        return Err(say_with(
             "host_errors.stop_on_list",
-            &[("n", json!(STOP_ON_MAX)), ("chars", json!(STOP_ON_LEN))],
+            &[("n", STOP_ON_MAX.into()), ("chars", STOP_ON_LEN.into())],
         ));
     }
     let mut out: Vec<String> = Vec::new();
@@ -867,7 +867,7 @@ fn asked_head(name: &str, tid: &str, run: &KeptRun, error: &str) -> String {
         (copy("tasks.asked_ended"), at(ended)),
         (
             copy("tasks.asked_duration"),
-            seconds.map(|s| say("tasks.asked_seconds", &[("seconds", json!((s * 10.0).round() / 10.0))])),
+            seconds.map(|s| say_with("tasks.asked_seconds", &[("seconds", ((s * 10.0).round() / 10.0).into())])),
         ),
         (copy("tasks.asked_version"), run.version.clone()),
         (copy("tasks.asked_command"), run.command.clone()),
@@ -883,9 +883,9 @@ fn asked_head(name: &str, tid: &str, run: &KeptRun, error: &str) -> String {
         "" => "ask",
         _ => "error",
     };
-    let head = say(
+    let head = say_with(
         "tasks.asked",
-        &[("name", json!(name)), ("error", json!(kind))],
+        &[("name", name.into()), ("error", kind.into())],
     );
     let mut out = vec![
         head,
@@ -936,12 +936,12 @@ fn picture_name_ok(name: &str) -> bool {
 fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
     let name = p["name"].as_str().filter(|n| picture_name_ok(n));
     let Some(name) = name else {
-        return Err(say(
+        return Err(say_with(
             "inbox.bad_name",
-            &[("name", json!(py_str(&p["name"])))],
+            &[("name", (py_str(&p["name"])).into())],
         ));
     };
-    let bad = || say("inbox.bad_picture", &[("name", json!(name))]);
+    let bad = || say_with("inbox.bad_picture", &[("name", name.into())]);
     let given = match &p["data"] {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
@@ -955,9 +955,9 @@ fn picture(p: &Value) -> Result<(Value, Vec<u8>), String> {
         PICTURE_MAX
     };
     if data.len() > limit {
-        return Err(say(
+        return Err(say_with(
             "inbox.too_big",
-            &[("name", json!(name)), ("max", json!(limit))],
+            &[("name", name.into()), ("max", limit.into())],
         ));
     }
     let size = imagehead::size_of(&data, mime);
@@ -1253,7 +1253,7 @@ impl Store {
             .as_array()
             .filter(|g| have.len() + g.len() <= PICTURES_KEPT)
         else {
-            return Err(say("tasks.pictures_max", &[("n", json!(PICTURES_KEPT))]));
+            return Err(say_with("tasks.pictures_max", &[("n", PICTURES_KEPT.into())]));
         };
         let mut out = Vec::new();
         for p in given {
@@ -1264,7 +1264,7 @@ impl Store {
                 .unwrap_or_default()
                 .starts_with("image/")
             {
-                return Err(say("inbox.bad_picture", &[("name", json!(original))]));
+                return Err(say_with("inbox.bad_picture", &[("name", original.into())]));
             }
             let (mut name, mut n) = (original.clone(), 1);
             while have.contains(&name) {
@@ -1363,7 +1363,7 @@ impl Store {
             }
         }
         if have.len() + new.len() > SECRETS_MAX {
-            return Err(say("host_errors.secrets_max", &[("n", json!(SECRETS_MAX))]));
+            return Err(say_with("host_errors.secrets_max", &[("n", SECRETS_MAX.into())]));
         }
         let mut all = [have, new].concat();
         all.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
@@ -1984,7 +1984,7 @@ fn begin(
         fill(task, if payload.is_null() { &empty } else { &payload }, trigger.and_then(|t| t.fills.as_ref()), given)?
     };
     if !missing.is_empty() {
-        return Err(say("tasks.missing", &[("fields", json!(missing.join(", ")))]));
+        return Err(say_with("tasks.missing", &[("fields", (missing.join(", ")).into())]));
     }
     let at = now();
     let runner = runner(server, task);
@@ -2033,7 +2033,7 @@ fn begin(
             return Ok(st.update(&last.id, |r| {
                 r.skips = Some(n);
                 r.ended = Some(at);
-                r.error = Some(say("tasks.still_running_n", &[("n", json!(n))]));
+                r.error = Some(say_with("tasks.still_running_n", &[("n", n.into())]));
             }));
         }
         run.status = wire::TaskRunStatus::Skipped;
@@ -2143,7 +2143,7 @@ async fn go(host: Host, sid: String, task: KeptTask, run: KeptRun, token: String
                 .map(|x| format!("{}: {}", py_str(&x["kind"]), py_str(&x["text"])))
                 .collect::<Vec<_>>()
                 .join("\n");
-            say("tasks.handed", &[("error", json!(why.clone().unwrap_or_default())), ("log", json!(tail))])
+            say_with("tasks.handed", &[("error", why.clone().unwrap_or_default().into()), ("log", tail.into())])
         });
         server.tasks.running.remove(&rid);
         server.tasks.polled.retain(|k, _| k.0 != sid);
@@ -2179,7 +2179,7 @@ fn warn(server: &mut Server, sid: &str, task: &KeptTask, rid: &str) -> BTreeMap<
             st.log(
                 rid,
                 "warning",
-                &say("tasks.variable_warning", &[("name", json!(name)), ("warning", json!(w))]),
+                &say_with("tasks.variable_warning", &[("name", name.into()), ("warning", w.into())]),
                 &[("variable", json!(name))],
             );
         }
@@ -2198,10 +2198,10 @@ fn finished_text(st: &Store, task: &KeptTask, rid: &str) -> String {
         .collect();
     let said: Vec<&Value> = log.iter().filter(|x| x["kind"] == "say").collect();
     let end = if let Some(last) = said.last() {
-        say("tasks.finished_said", &[("text", json!(tail(&py_str(&last["text"]), ENDING_MAX)))])
+        say_with("tasks.finished_said", &[("text", (tail(&py_str(&last["text"]), ENDING_MAX)).into())])
     } else if !log.is_empty() {
         let lines: Vec<String> = log[log.len().saturating_sub(LOG_ENDING)..].iter().map(|x| py_str(&x["text"])).collect();
-        say("tasks.finished_output", &[("text", json!(tail(&lines.join("\n"), ENDING_MAX)))])
+        say_with("tasks.finished_output", &[("text", (tail(&lines.join("\n"), ENDING_MAX)).into())])
     } else {
         String::new()
     };
@@ -2355,13 +2355,13 @@ async fn run_script(
     let error = if timed_out || stopped {
         kill(&mut child, pid).await;
         code = child.wait().await.ok().map(exit_code);
-        timed_out.then(|| say("tasks.timed_out", &[("seconds", json!(task.timeout_s))]))
+        timed_out.then(|| say_with("tasks.timed_out", &[("seconds", task.timeout_s.into())]))
     } else if code == Some(0) {
         None
     } else {
-        Some(say(
+        Some(say_with(
             "tasks.exited",
-            &[("code", code.map_or(json!("None"), |c| json!(c)))],
+            &[("code", code.map_or("None".into(), |c| c.into()))],
         ))
     };
     let join = if timed_out || stopped {
@@ -2467,9 +2467,9 @@ fn line(server: &mut Server, sid: &str, rid: &str, kind: &str, text: &str, more:
     stop(
         server,
         rid,
-        &say(
+        &say_with(
             "tasks.stopped_on",
-            &[("line", json!(cut(&said, ENDING_MAX)))],
+            &[("line", (cut(&said, ENDING_MAX)).into())],
         ),
     );
 }
@@ -2795,7 +2795,7 @@ fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
             st.log(
                 &rid,
                 "warning",
-                &say("tasks.secret_short", &[("n", json!(SECRET_MIN))]),
+                &say_with("tasks.secret_short", &[("n", SECRET_MIN.into())]),
                 &[],
             );
         }
@@ -2823,7 +2823,7 @@ fn report(server: &mut Server, msg: &Value) -> Result<(), String> {
         st.log(
             &rid,
             "warning",
-            &say("tasks.pictures_not_kept", &[("why", json!(why))]),
+            &say_with("tasks.pictures_not_kept", &[("why", why.into())]),
             &[],
         );
     }
@@ -3111,14 +3111,14 @@ async fn ask_turn(
         }
         reminded = true;
         w.done = false;
-        said = say("tasks.answer_reminder", &[("run", json!(rid))]);
+        said = say_with("tasks.answer_reminder", &[("run", rid.into())]);
         w.said = new_id();
     }
     let mut server = host.lock().unwrap();
     let mut w = server.tasks.waits.remove(&key).unwrap();
     if tool && !w.answered && !w.failed {
         w.text = Some(match &w.refused {
-            Some(wrong) => say("tasks.answer_refused", &[("wrong", json!(wrong))]),
+            Some(wrong) => say_with("tasks.answer_refused", &[("wrong", wrong.into())]),
             None => copy("tasks.not_answered"),
         });
         w.failed = true;
@@ -3269,9 +3269,9 @@ fn answer(server: &mut Server, s: &Session, msg: &Value, req: Req) -> Result<Val
         })
     });
     let Some(key) = key else {
-        return Err(say(
+        return Err(say_with(
             "host_errors.task_not_asking",
-            &[("run", json!(py_str(rid)))],
+            &[("run", (py_str(rid)).into())],
         ));
     };
     let w = server.tasks.waits.get_mut(&key).unwrap();
@@ -3574,12 +3574,12 @@ async fn tell(host: &Host, cid: &str) {
                             eprintln!("baude-server: telling {bot} what {cid} said: {e}");
                             let key = ("error".to_owned(), at.clone().unwrap_or_default());
                             if said.insert(key) {
-                                let note = say(
+                                let note = say_with(
                                     "tasks.agent_not_told",
                                     &[
-                                        ("bot", json!(bot_name(&server, &bot))),
-                                        ("name", sender["name"].clone()),
-                                        ("error", json!(e)),
+                                        ("bot", (bot_name(&server, &bot)).into()),
+                                        ("name", sender["name"].clone().into()),
+                                        ("error", e.into()),
                                     ],
                                 );
                                 said_on_run(&mut server, &bot, &came.run.run, &note);
@@ -3600,9 +3600,9 @@ async fn tell(host: &Host, cid: &str) {
                 {
                     let title = server.sessions[cid].title().unwrap_or_default();
                     let name = bot_name(&server, &bot);
-                    let note = say(
+                    let note = say_with(
                         "tasks.agent_waiting",
-                        &[("bot", json!(name)), ("name", json!(title))],
+                        &[("bot", name.into()), ("name", title.into())],
                     );
                     said_on_run(&mut server, &bot, &came.run.run, &note);
                 }

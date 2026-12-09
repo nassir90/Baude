@@ -155,9 +155,9 @@ pub(crate) fn start(
         return error(msg, format!("not a model run as an agent here: {model}"));
     }
     if !model_v.is_string() || !can_run_here(&model) {
-        let said = crate::wording::say(
+        let said = crate::wording::say_with(
             "host_errors.cant_run",
-            &[("host", json!(server.name())), ("model", model_v.clone())],
+            &[("host", server.name().into()), ("model", model_v.clone().into())],
         );
         return error(msg, said);
     }
@@ -515,9 +515,9 @@ pub(crate) fn blockers(server: &Server) -> Vec<wire::RestartBlocker> {
                 name: run.model.clone(),
                 session: run.chat.clone(),
                 host: run.member.clone(),
-                what: Some(crate::wording::say(
+                what: Some(crate::wording::say_with(
                     "hosts.restart_agent",
-                    &[("model", json!(run.model)), ("host", json!(host))],
+                    &[("model", (&run.model).into()), ("host", host.into())],
                 )),
                 ..Default::default()
             }

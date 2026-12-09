@@ -408,7 +408,7 @@ pub(crate) fn git_checkouts(top: &str) -> Vec<Branch> {
                 name: Some(None),
                 sha: Some(t.sha.clone()),
                 worktree: Some(Some(t.worktree.clone())),
-                label: Some(wording::say("git.detached_at", &[("sha", json!(short)), ("folder", json!(here))])),
+                label: Some(wording::say_with("git.detached_at", &[("sha", short.into()), ("folder", here.into())])),
                 ..plain("", "")
             });
         }

@@ -516,7 +516,14 @@ fn write_bot_notebooks(
                     }
                 }
                 Some(text) => {
-                    crate::docs::bot_docs(dir, meta, &json!({"action": "write", "path": path, "text": text}))?;
+                    let write = baude_wire::types::BotDocs {
+                        session: sid.to_owned(),
+                        action: baude_wire::types::BotDocsAction::Write,
+                        path: Some(path),
+                        text: Some(text),
+                        ..Default::default()
+                    };
+                    crate::docs::bot_docs(dir, meta, &write)?;
                 }
             }
         }

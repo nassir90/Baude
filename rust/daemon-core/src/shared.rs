@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 use crate::{
     docs,
     mesh::Mesh,
-    server::{Host, Server, deny, error},
+    server::{Host, Server},
     state::{bot_dir, read_json},
 };
 
@@ -579,43 +579,46 @@ pub(crate) fn start(host: &Host) {
 }
 
 /// bot_docs and memory on this host's Shared notebook (session SESSION), answered as a Bot's docs are.
-pub(crate) fn op(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let write = if msg["op"] == "memory" {
-        !msg["text"].is_null() || !msg["seen"].is_null()
-    } else {
-        msg["action"] == "write"
+pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<Value> {
+    use baude_wire::{Request, types::BotDocsAction};
+    let (write, req) = match request {
+        Request::Memory(m) => (m.text.is_some() || m.seen.is_some(), m.req.clone()),
+        Request::BotDocs(d) => (d.action == BotDocsAction::Write, d.req.clone()),
+        _ => return None,
     };
     let cap = if write { "manage_write" } else { "manage_read" };
     if !server.allowed(conn, cap, None) {
-        return Some(deny(msg, cap));
+        return Some(baude_wire::Outgoing::from(crate::server::denied(req, cap)).to_json());
     }
-    let (meta, dir, request) = (owner(), server.dir.clone(), msg.clone());
-    if msg["op"] == "bot_docs" {
-        let changed = matches!(msg["action"].as_str(), Some("write" | "review"));
+    let (meta, dir) = (owner(), server.dir.clone());
+    if let Request::BotDocs(asked) = request {
+        let changed = matches!(asked.action, BotDocsAction::Write | BotDocsAction::Review);
+        let asked = asked.clone();
         return crate::sessions::docs_off_lock(
             server,
             conn,
-            move || match docs::bot_docs(&dir, &meta, &request) {
+            move || match docs::bot_docs(&dir, &meta, &asked) {
                 Ok(mut out) => {
-                    out.req = crate::server::req_of(&request);
+                    out.req = asked.req.clone();
                     out.session = SESSION.to_owned();
-                    crate::state::encode(out)
+                    out.into()
                 }
-                Err(issue) => error(&request, issue),
+                Err(issue) => crate::server::failed(asked.req.clone(), issue).into(),
             },
             move |server, answer| {
-                if changed && answer["op"] == "bot_docs" {
+                if changed && answer.op() == "bot_docs" {
                     server.shared.poke();
                     server.info_dirty = true;
                 }
             },
         );
     }
-    let written = !msg["text"].is_null();
+    let Request::Memory(asked) = request else { return None };
+    let (asked, written) = (asked.clone(), asked.text.is_some());
     crate::sessions::docs_off_lock(
         server,
         conn,
-        move || crate::sessions::memory_reply(&dir, &request, &meta),
+        move || crate::sessions::memory_reply(&dir, &asked, &meta),
         move |server, _| {
             if written {
                 server.shared.poke();

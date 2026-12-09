@@ -1202,7 +1202,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             None
         }
         Request::BotDocs(_) | Request::Memory(_) if request.session() == Some(crate::shared::SESSION) => {
-            crate::shared::op(&mut server, conn, &msg)
+            crate::shared::op(&mut server, conn, &request)
         }
         _ if crate::inbox::takes(&request) => {
             crate::inbox::op(host, &mut server, conn, &request, req_of(&msg)).map(|o| o.to_json())

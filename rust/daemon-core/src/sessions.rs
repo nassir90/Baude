@@ -515,11 +515,11 @@ fn folder(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// memory's answer for a Bot (or the Shared notebook: meta its owner's): its memory, or why it was refused.
-pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &crate::meta::SessionMeta) -> Value {
+pub(crate) fn memory_reply(dir: &Path, asked: &wire::Memory, meta: &crate::meta::SessionMeta) -> baude_wire::Outgoing {
     let sid = meta.id.clone();
-    let req = crate::server::req_of(msg);
-    match crate::docs::memory(dir, meta, msg) {
-        Ok((mem, None)) => encode(wire::MemoryReply {
+    let req = asked.req.clone();
+    match crate::docs::memory(dir, meta, asked) {
+        Ok((mem, None)) => wire::MemoryReply {
             req,
             session: sid,
             text: Some(mem.text),
@@ -527,8 +527,9 @@ pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &crate::meta::SessionM
             mtime: Some(mem.mtime),
             path: Some(mem.path),
             ..Default::default()
-        }),
-        Ok((mem, Some(refused))) => encode(wire::Error {
+        }
+        .into(),
+        Ok((mem, Some(refused))) => wire::Error {
             req,
             error: refused,
             session: Some(sid),
@@ -537,8 +538,9 @@ pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &crate::meta::SessionM
             mtime: Some(mem.mtime),
             path: Some(mem.path),
             ..Default::default()
-        }),
-        Err(issue) => error(msg, issue),
+        }
+        .into(),
+        Err(issue) => crate::server::failed(req, issue).into(),
     }
 }
 
@@ -548,19 +550,19 @@ pub(crate) fn memory_reply(dir: &Path, msg: &Value, meta: &crate::meta::SessionM
 pub(crate) fn docs_off_lock(
     server: &Server,
     conn: u64,
-    work: impl FnOnce() -> Value + Send + 'static,
-    after: impl FnOnce(&mut Server, &Value) + Send + 'static,
+    work: impl FnOnce() -> baude_wire::Outgoing + Send + 'static,
+    after: impl FnOnce(&mut Server, &baude_wire::Outgoing) + Send + 'static,
 ) -> Option<Value> {
     let (Some(tx), Some(host)) = (
         server.connections.get(&conn).map(|c| c.tx.clone()),
         crate::tasks::host_of(server),
     ) else {
-        return Some(crate::docs::one_at_a_time(work));
+        return Some(crate::docs::one_at_a_time(work).to_json());
     };
     tokio::task::spawn_blocking(move || {
         let answer = crate::docs::one_at_a_time(work);
         after(&mut host.lock().unwrap(), &answer);
-        let _ = tx.send(answer);
+        crate::server::send_on(&tx, answer);
     });
     None
 }
@@ -997,12 +999,12 @@ fn session_request(
         }
         Request::BotPicture(_) => bot::picture(server, session, msg)?,
         Request::Rotate(_) => crate::rotate::op(server, session, msg),
-        Request::Memory(_) => {
+        Request::Memory(asked) => {
             if session.meta.bot.is_none() {
                 bot::not_a_bot(msg)
             } else {
-                let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
-                let written = !msg["text"].is_null();
+                let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), asked.clone());
+                let written = asked.text.is_some();
                 return Ok(docs_off_lock(
                     server,
                     conn,
@@ -1012,21 +1014,21 @@ fn session_request(
                 ));
             }
         }
-        Request::BotDocs(_) => {
-            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), msg.clone());
-            let changed = msg["action"] == "write" || msg["action"] == "review";
+        Request::BotDocs(asked) => {
+            let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), asked.clone());
+            let changed = matches!(asked.action, wire::BotDocsAction::Write | wire::BotDocsAction::Review);
             return Ok(docs_off_lock(
                 server,
                 conn,
                 move || match crate::docs::bot_docs(&dir, &meta, &request) {
                     Ok(mut out) => {
-                        out.req = crate::server::req_of(&request);
+                        out.req = request.req.clone();
                         out.session = sid;
-                        encode(out)
+                        out.into()
                     }
-                    Err(issue) => error(&request, issue),
+                    Err(issue) => crate::server::failed(request.req.clone(), issue).into(),
                 },
-                move |server, answer| server.info_dirty |= changed && answer["op"] == "bot_docs",
+                move |server, answer| server.info_dirty |= changed && answer.op() == "bot_docs",
             ));
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),

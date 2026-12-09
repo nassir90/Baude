@@ -12,7 +12,7 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::{atomic, state::{bot_dir, number}, wording::say};
 
@@ -68,8 +68,8 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// A page's path in docs, or why it can't be one (empty, `.` or `..` parts, a backslash, leaving docs, a link).
-pub(crate) fn doc_path(docs: &Path, name: &Value) -> Result<PathBuf, Said> {
-    let Some(name) = name.as_str().filter(|n| {
+pub(crate) fn doc_path(docs: &Path, name: Option<&str>) -> Result<PathBuf, Said> {
+    let Some(name) = name.filter(|n| {
         !n.is_empty() && !n.contains('\\') && !n.split('/').any(|p| matches!(p, "" | "." | ".."))
     }) else {
         return Err("invalid Bot doc path".into());
@@ -102,8 +102,8 @@ fn resolve(path: &Path) -> PathBuf {
     }
 }
 
-fn write_doc(path: &Path, text: &Value) -> Result<(), Said> {
-    match text.as_str().filter(|t| t.len() <= MAX_BYTES) {
+fn write_doc(path: &Path, text: Option<&str>) -> Result<(), Said> {
+    match text.filter(|t| t.len() <= MAX_BYTES) {
         Some(text) => write(path, text, Some(0o600)),
         None => Err("Bot doc text must be at most 1 MiB".into()),
     }
@@ -133,20 +133,27 @@ fn fold_memory(old: &Path, home: &Path) -> Result<bool, Said> {
         .map(|f| f.join("docs.seen.json"));
     if let Some(snapshot) = snapshot
         && !is_link(&snapshot)
-        && let Some(Value::Object(seen)) = crate::state::read_json(&snapshot)
+        && let Some(seen) = read_seen(&snapshot)
         && (seen.contains_key(MEMORY) || seen.contains_key(OLD_MEMORY))
     {
-        let kept: Map<String, Value> = seen
-            .into_iter()
-            .filter(|(k, _)| k != MEMORY && k != OLD_MEMORY)
-            .collect();
+        let kept: Seen = seen.into_iter().filter(|(k, _)| k != MEMORY && k != OLD_MEMORY).collect();
         save_seen(&snapshot, &kept)?;
     }
     Ok(true)
 }
 
-fn save_seen(snapshot: &Path, seen: &Map<String, Value>) -> Result<(), Said> {
-    let text = crate::text::json_str(&Value::Object(seen.clone()));
+/// The pages as they were last accepted (docs.seen.json): each page's text, by its path.
+type Seen = BTreeMap<String, String>;
+
+/// docs.seen.json as it's kept, if it's there and an object (a page's text that isn't one as JSON says it).
+fn read_seen(snapshot: &Path) -> Option<Seen> {
+    let kept = fs::read(snapshot).ok()?;
+    let kept: serde_json::Map<String, Value> = serde_json::from_slice(&kept).ok()?;
+    Some(kept.into_iter().map(|(k, v)| (k, crate::text::str_of(&v))).collect())
+}
+
+fn save_seen(snapshot: &Path, seen: &Seen) -> Result<(), Said> {
+    let text = serde_json::to_string(seen).unwrap_or_default();
     write(snapshot, &text, Some(0o600))
 }
 
@@ -332,7 +339,7 @@ pub(crate) fn local_list(docs: &Path) -> Vec<String> {
 
 /// A page's text as Shared._local reads it ("" if it isn't there).
 pub(crate) fn local_read(docs: &Path, path: &str) -> Result<String, Said> {
-    let at = doc_path(docs, &json!(path))?;
+    let at = doc_path(docs, Some(path))?;
     Ok(text_at(&at)?.unwrap_or_default())
 }
 
@@ -349,7 +356,7 @@ struct Review {
     snapshot: PathBuf,
     current: BTreeMap<String, String>,
     skipped: BTreeSet<String>,
-    seen: Map<String, Value>,
+    seen: Seen,
     moves: BTreeMap<String, String>,
     moved_from: BTreeSet<String>,
 }
@@ -388,23 +395,16 @@ impl Review {
             snapshot,
             current,
             skipped,
-            seen: Map::new(),
+            seen: Seen::new(),
             moves: BTreeMap::new(),
             moved_from: BTreeSet::new(),
         };
-        match fs::read(&review.snapshot) {
-            Ok(bytes) => {
-                review.seen = serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
+        match fs::metadata(&review.snapshot) {
+            Ok(_) => {
+                review.seen = read_seen(&review.snapshot).unwrap_or_default();
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                review.seen = review
-                    .current
-                    .iter()
-                    .map(|(k, v)| (k.clone(), json!(v)))
-                    .collect();
+                review.seen = review.current.clone();
                 review.save()?;
             }
             Err(e) => return Err(os(&e, &review.snapshot)),
@@ -414,7 +414,7 @@ impl Review {
         for (name, text) in &review.seen {
             if !review.current.contains_key(name) && !review.skipped.contains(name) {
                 old_paths
-                    .entry(crate::text::str_of(text))
+                    .entry(text.clone())
                     .or_default()
                     .push(name.clone());
             }
@@ -444,7 +444,7 @@ impl Review {
     }
 
     fn seen_of(&self, name: &str) -> Option<String> {
-        self.seen.get(name).map(crate::text::str_of)
+        self.seen.get(name).cloned()
     }
 
     fn changes(&self) -> Result<BTreeMap<String, String>, Said> {
@@ -523,41 +523,38 @@ impl Review {
         })
     }
 
-    fn decide(mut self, msg: &Value, name: &str, path: &Path) -> Result<wire::BotDocsReply, Said> {
+    fn decide(mut self, asked: &wire::BotDocs, name: &str, path: &Path) -> Result<wire::BotDocsReply, Said> {
         let before = self.read(name, path)?;
         let changed = || say("host_errors.doc_changed", &[]);
-        if !crate::state::truthy(&msg["revision"])
-            || msg["revision"].as_str() != before.revision.as_deref()
-            || self.moved_from.contains(name)
-        {
+        let revision = asked.revision.as_deref().filter(|r| !r.is_empty());
+        if revision.is_none() || revision != before.revision.as_deref() || self.moved_from.contains(name) {
             return Err(changed());
         }
         let kind = before.change.flatten();
-        let decision = &msg["decision"];
         let source = before.from.flatten();
-        match (decision.as_bool(), kind) {
+        match (asked.decision, kind) {
             (Some(yes), Some(wire::BotDocsReplyChange::Added)) => {
                 if yes {
-                    self.seen
-                        .insert(name.into(), json!(before.text.unwrap_or_default()));
+                    self.seen.insert(name.into(), before.text.unwrap_or_default());
                 } else {
                     fs::remove_file(path).map_err(|e| os(&e, path))?;
                 }
             }
             (Some(yes), Some(wire::BotDocsReplyChange::Removed)) => {
                 if yes {
-                    self.seen.shift_remove(name);
+                    self.seen.remove(name);
                 } else {
-                    write_doc(path, &json!(before.seen.unwrap_or_default()))?;
+                    write_doc(path, Some(&before.seen.unwrap_or_default()))?;
                 }
             }
             (Some(yes), Some(wire::BotDocsReplyChange::Moved)) => {
                 let source = source.unwrap_or_default();
                 if yes {
-                    let was = self.seen.shift_remove(&source).unwrap_or(Value::Null);
-                    self.seen.insert(name.into(), was);
+                    if let Some(was) = self.seen.remove(&source) {
+                        self.seen.insert(name.into(), was);
+                    }
                 } else {
-                    let old_path = doc_path(&self.docs, &json!(source))?;
+                    let old_path = doc_path(&self.docs, Some(&source))?;
                     if let Some(parent) = old_path.parent() {
                         fs::create_dir_all(parent).map_err(|e| os(&e, parent))?;
                     }
@@ -568,13 +565,13 @@ impl Review {
                 }
             }
             (_, None | Some(wire::BotDocsReplyChange::Edited)) => {
-                let Some(seen) = msg["seen"].as_str().filter(|s| s.len() <= MAX_BYTES) else {
+                let Some(seen) = asked.seen.as_deref().filter(|s| s.len() <= MAX_BYTES) else {
                     return Err("Bot doc text must be at most 1 MiB".into());
                 };
-                if msg["text"].as_str() != before.text.as_deref() || !path.is_file() {
-                    write_doc(path, &msg["text"])?;
+                if asked.text.as_deref() != before.text.as_deref() || !path.is_file() {
+                    write_doc(path, asked.text.as_deref())?;
                 }
-                self.seen.insert(name.into(), json!(seen));
+                self.seen.insert(name.into(), seen.to_owned());
             }
             _ => return Err(changed()),
         }
@@ -587,21 +584,22 @@ impl Review {
 pub(crate) fn bot_docs(
     dir: &Path,
     meta: &crate::meta::SessionMeta,
-    msg: &Value,
+    asked: &wire::BotDocs,
 ) -> Result<wire::BotDocsReply, Said> {
+    use wire::BotDocsAction as Action;
     if meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]));
     }
     let folder = bot_dir(dir, meta);
     let docs = docs_folder(&folder)?;
-    let action = msg["action"].as_str().unwrap_or_default();
-    if action == "list" {
+    let action = asked.action;
+    if action == Action::List {
         version(&folder)?;
         let entries: Vec<wire::BotDocsReplyEntriesItem> = walk(&docs, false)
             .into_iter()
             .map(|(path, directory)| wire::BotDocsReplyEntriesItem { path, directory })
             .collect();
-        let changes = if crate::state::truthy(&msg["review"]) {
+        let changes = if asked.review == Some(true) {
             Some(Review::new(&docs)?.changes()?)
         } else {
             None
@@ -612,27 +610,24 @@ pub(crate) fn bot_docs(
             ..Default::default()
         });
     }
-    if !matches!(action, "read" | "write" | "review") {
-        return Err("unknown Bot docs action".into());
-    }
-    let path = doc_path(&docs, &msg["path"])?;
-    let name = msg["path"].as_str().unwrap_or_default();
+    let path = doc_path(&docs, asked.path.as_deref())?;
+    let name = asked.path.as_deref().unwrap_or_default();
     if name.ends_with(".md") && name != MEMORY {
-        if action == "review" {
-            let reviewed = Review::new(&docs)?.decide(msg, name, &path)?;
+        if action == Action::Review {
+            let reviewed = Review::new(&docs)?.decide(asked, name, &path)?;
             version(&folder)?;
             return Ok(reviewed);
         }
-        if action == "read" && crate::state::truthy(&msg["review"]) {
+        if action == Action::Read && asked.review == Some(true) {
             version(&folder)?;
             return Review::new(&docs)?.read(name, &path);
         }
     }
-    if action == "review" {
+    if action == Action::Review {
         return Err("invalid Bot doc path".into());
     }
-    if action == "write" {
-        write_doc(&path, &msg["text"])?;
+    if action == Action::Write {
+        write_doc(&path, asked.text.as_deref())?;
     }
     version(&folder)?;
     let text = match fs::read(&path) {
@@ -660,10 +655,6 @@ fn mtime_num(path: &Path) -> Option<serde_json::Number> {
     })
 }
 
-fn mtime(path: &Path) -> Value {
-    mtime_num(path).map_or(Value::Null, Value::Number)
-}
-
 /// A Bot's memory as it is: {text, seen, mtime, path}; seen made as the memory is if there's none.
 fn memory_now(path: &Path, seen_path: &Path) -> Result<MemoryNow, Said> {
     let text = text_at(path)?.unwrap_or_default();
@@ -689,7 +680,7 @@ fn memory_now(path: &Path, seen_path: &Path) -> Result<MemoryNow, Said> {
 pub(crate) fn memory(
     dir: &Path,
     meta: &crate::meta::SessionMeta,
-    msg: &Value,
+    asked: &wire::Memory,
 ) -> Result<(MemoryNow, Option<Said>), Said> {
     if meta.bot.is_none() {
         return Err(say("host_errors.not_a_bot", &[]));
@@ -697,18 +688,18 @@ pub(crate) fn memory(
     let folder = bot_dir(dir, meta);
     let path = docs_folder(&folder)?.join(MEMORY);
     let seen_path = folder.join("memory.seen.md");
-    if !msg["text"].is_null() {
-        if let Some(base) = msg.get("base_mtime")
-            && mtime(&path) != *base
+    if let Some(text) = &asked.text {
+        if let Some(base) = &asked.base_mtime
+            && mtime_num(&path) != *base
         {
             return Ok((
                 memory_now(&path, &seen_path)?,
                 Some(say("host_errors.memory_changed", &[])),
             ));
         }
-        write(&path, &crate::text::str_of(&msg["text"]), None)?;
-        if !msg["seen"].is_null() {
-            write(&seen_path, &crate::text::str_of(&msg["seen"]), None)?;
+        write(&path, text, None)?;
+        if let Some(seen) = &asked.seen {
+            write(&seen_path, seen, None)?;
         }
     }
     version(&folder)?;

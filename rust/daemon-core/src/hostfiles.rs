@@ -22,7 +22,7 @@ use crate::{
     gitread::{self, git as quiet_git},
     hostops::Failure,
     server::Host,
-    state::{expand, real, truthy},
+    state::{expand, real},
     wording,
 };
 
@@ -38,15 +38,6 @@ const CARD_PRS: usize = 10;
 
 fn say(key: &str) -> String {
     wording::say(key, &[])
-}
-
-/// Python's `str(x or "")`.
-fn or_empty(v: &Value) -> String {
-    if truthy(v) {
-        crate::text::str_of(v)
-    } else {
-        String::new()
-    }
 }
 
 /// git's output (its first limit bytes: stopped past that), or Err(why) if it failed (hostfiles._git).
@@ -630,233 +621,7 @@ fn signal_place(folder: &str) -> Place {
     place
 }
 
-fn kind_name(kind: &str) -> String {
-    say(match kind {
-        "file" => "lookup.file",
-        "commit" => "lookup.commit",
-        "branch" => "lookup.branch",
-        "pr" => "lookup.pull_request",
-        "env" => "lookup.env_var",
-        "constant" => "lookup.constant",
-        "symbol" => "lookup.code_symbol",
-        "config" => "lookup.config_key",
-        "service" => "lookup.service",
-        "k8s" => "lookup.kubernetes_object",
-        "package" => "lookup.package",
-        "cli" => "common.command",
-        "external" => "lookup.external_tool",
-        "tool" => "lookup.tool",
-        "subagent" => "lookup.subagent_type",
-        "skill" => "lookup.skill",
-        "route" => "lookup.http_route",
-        _ => "common.name",
-    })
-}
-
-/// An ISO time as local '17 Oct 2026, 14:03' (lookup.ref_date).
-fn ref_date(iso: &Value) -> String {
-    let Some(iso) = iso.as_str().filter(|s| !s.is_empty()) else {
-        return String::new();
-    };
-    let fixed = iso.replace('Z', "+00:00");
-    let zoned = fixed
-        .parse::<jiff::Timestamp>()
-        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
-        .or_else(|_| {
-            fixed
-                .parse::<jiff::civil::DateTime>()
-                .and_then(|d| d.to_zoned(jiff::tz::TimeZone::system()))
-        });
-    match zoned {
-        Ok(z) => z.strftime("%-d %b %Y, %H:%M").to_string(),
-        Err(_) => iso.to_owned(),
-    }
-}
-
-fn get_str(d: &Value, key: &str, default: &str) -> String {
-    d.get(key).map_or(default.to_owned(), crate::text::str_of)
-}
-
-/// One line on what a name is (lookup.Ref.summary).
-fn summary(
-    kind: &str,
-    status: &str,
-    canonical: &str,
-    reason: &str,
-    d: &Value,
-    locations: &[Value],
-) -> String {
-    match status {
-        "pending" => return say("lookup.looking_it_up"),
-        "not_found" => return format!("Not found: {reason}"),
-        "stale" => {
-            let t = say("lookup.stale");
-            let mut chars = t.chars();
-            let first: String = chars
-                .next()
-                .map(|c| c.to_lowercase().collect())
-                .unwrap_or_default();
-            return format!("Stale: {first}{}", chars.as_str());
-        }
-        _ => {}
-    }
-    if truthy(&d["plain"]) {
-        return say("lookup.plain");
-    }
-    if status == "ambiguous" {
-        let n = wording::Arg::from(locations.len());
-        if truthy(&d["pick"]) {
-            return wording::say_with(
-                "lookup.matches_pick",
-                &[
-                    ("n", n.clone()),
-                    ("pick", d["pick"].clone().into()),
-                    ("why", reason.into()),
-                ],
-            );
-        }
-        return wording::say_with("lookup.matches", &[("n", n.clone()), ("why", reason.into())]);
-    }
-    let description = |d: &Value| -> String {
-        if truthy(&d["description"]) {
-            format!(
-                " · {}",
-                crate::text::str_of(&d["description"])
-                    .chars()
-                    .take(90)
-                    .collect::<String>()
-            )
-        } else {
-            String::new()
-        }
-    };
-    match kind {
-        "commit" => {
-            return format!(
-                "{} ({}, +{} −{})",
-                get_str(d, "subject", ""),
-                ref_date(&d["date"]),
-                get_str(d, "added", "0"),
-                get_str(d, "removed", "0")
-            );
-        }
-        "branch" => return format!("{} ({})", get_str(d, "subject", ""), ref_date(&d["date"])),
-        "pr" => {
-            let state = if truthy(&d["state"]) {
-                crate::text::str_of(&d["state"])
-            } else {
-                say("lookup.on_github")
-            };
-            return format!(
-                "#{} {} ({state})",
-                get_str(d, "number", "None"),
-                or_empty(&d["title"])
-            )
-            .replace("  ", " ");
-        }
-        "env" => {
-            let mut counts: Vec<(String, usize)> = Vec::new();
-            for loc in locations {
-                let role = crate::text::str_of(&loc["role"]);
-                match counts.iter_mut().find(|(r, _)| *r == role) {
-                    Some(c) => c.1 += 1,
-                    None => counts.push((role, 1)),
-                }
-            }
-            let said: Vec<String> = ["secret source", "set", "read"]
-                .iter()
-                .filter_map(|r| {
-                    counts
-                        .iter()
-                        .find(|(c, _)| c == r)
-                        .map(|(_, n)| format!("{n} {r}"))
-                })
-                .collect();
-            let counts = if said.is_empty() {
-                say("lookup.env_var_mentioned")
-            } else {
-                said.join(", ")
-            };
-            return wording::say_with("lookup.env_var_counts", &[("counts", counts.into())]);
-        }
-        "tool" => {
-            let n = d["input"].as_array().map_or(0, Vec::len);
-            let name = if truthy(&d["tool"]) {
-                crate::text::str_of(&d["tool"])
-            } else {
-                canonical.to_owned()
-            };
-            let head = if truthy(&d["input"]) {
-                wording::say_with(
-                    "lookup.tool_inputs",
-                    &[("name", name.into()), ("n", n.into())],
-                )
-            } else {
-                wording::say_with("lookup.tool_named", &[("name", name.into())])
-            };
-            return head + &description(d);
-        }
-        "subagent" | "skill" => {
-            return format!("{} {canonical}{}", kind_name(kind), description(d));
-        }
-        _ => {}
-    }
-    if matches!(kind, "service" | "k8s" | "package" | "cli" | "external")
-        || truthy(&d["note"]) && locations.is_empty()
-    {
-        let where_ = locations.first().map_or(String::new(), |loc| {
-            let path = crate::text::str_of(&loc["path"]);
-            let path = if path.starts_with('/') {
-                path.rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            } else {
-                path
-            };
-            let line = if truthy(&loc["line"]) {
-                format!(":{}", crate::text::str_of(&loc["line"]))
-            } else {
-                String::new()
-            };
-            format!(" ({path}{line})")
-        });
-        let head = if truthy(&d["note"]) {
-            crate::text::str_of(&d["note"])
-        } else {
-            kind_name(kind)
-        };
-        return head + &where_;
-    }
-    if matches!(kind, "constant" | "route" | "symbol" | "config")
-        && let Some(loc) = locations.first()
-    {
-        let mut where_ = crate::text::str_of(&loc["path"]);
-        if truthy(&loc["line"]) {
-            where_ += &format!(":{}", crate::text::str_of(&loc["line"]));
-        }
-        if truthy(&loc["note"]) {
-            where_ += &format!(" ({})", crate::text::str_of(&loc["note"]));
-        }
-        let role = crate::text::capitalize(&crate::text::str_of(&loc["role"]));
-        if truthy(&loc["rev"]) {
-            return wording::say_with(
-                "lookup.located_on",
-                &[
-                    ("role", role.into()),
-                    ("where", where_.into()),
-                    ("rev", loc["rev"].clone().into()),
-                ],
-            );
-        }
-        return wording::say_with(
-            "lookup.located",
-            &[("role", role.into()), ("where", where_.into())],
-        );
-    }
-    canonical.to_owned()
-}
-
+/// A SQLite column's value as JSON (a glossary location's: the wire's free-form location, in the schema).
 fn sql_value(v: rusqlite::types::ValueRef) -> Value {
     use rusqlite::types::ValueRef;
     match v {
@@ -967,8 +732,10 @@ pub(crate) fn signal_names(host: &Host, asked: &wire::SignalNames) -> Result<wir
                 },
                 None => Map::new(),
             };
-            let locations: Vec<Value> = locs.iter().map(|l| json!(l)).collect();
-            let said = summary(&row.kind, &status, &canonical, &reason, &Value::Object(data.clone()), &locations);
+            let locations: Vec<crate::catalogue::Location> =
+                locs.iter().map(|l| crate::given::read_as(&json!(l)).unwrap_or_default()).collect();
+            let d: crate::catalogue::RefData = crate::given::read_as(&Value::Object(data.clone())).unwrap_or_default();
+            let said = crate::catalogue::summary(&row.kind, &status, &canonical, &reason, &d, &locations);
             refs.push(wire::SignalRef {
                 surface: Some(row.surface),
                 kind: Some(row.kind),

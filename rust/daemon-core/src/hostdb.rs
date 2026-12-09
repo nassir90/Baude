@@ -132,8 +132,13 @@ fn docker_servers() -> R<Vec<Value>> {
         "{{json .Name}} {{json .Config.Image}} {{json .Config.Env}}",
     ];
     args.extend(ids);
+    Ok(docker_servers_of(&docker(&args, 30)?))
+}
+
+/// docker inspect's lines (name, image, env) as the database servers among them.
+fn docker_servers_of(text: &str) -> Vec<Value> {
     let mut servers = Vec::new();
-    for line in crate::text::splitlines(&docker(&args, 30)?) {
+    for line in crate::text::splitlines(text) {
         let mut parts = line.splitn(3, ' ');
         let (Some(name), Some(image), Some(env)) = (parts.next(), parts.next(), parts.next())
         else {
@@ -168,7 +173,7 @@ fn docker_servers() -> R<Vec<Value>> {
         }
     }
     servers.sort_by(|a, b| a["container"].as_str().cmp(&b["container"].as_str()));
-    Ok(servers)
+    servers
 }
 
 /// Postgres and ArangoDB in running pods of local Kubernetes clusters (pg_k8s_servers).
@@ -178,7 +183,7 @@ fn k8s_servers() -> Vec<Value> {
         .filter(|c| !c.cluster_only && kube_local(c.server.as_deref()))
         .cloned()
         .collect();
-    let pods: Vec<Vec<Value>> = std::thread::scope(|scope| {
+    let pods: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = local
             .iter()
             .map(|c| {
@@ -194,11 +199,6 @@ fn k8s_servers() -> Vec<Value> {
                         ],
                         10.0,
                     )
-                    .ok()
-                    .and_then(|t| {
-                        serde_json::from_str::<Value>(if t.is_empty() { "{}" } else { &t }).ok()
-                    })
-                    .and_then(|v| v["items"].as_array().cloned())
                     .unwrap_or_default()
                 })
             })
@@ -211,6 +211,21 @@ fn k8s_servers() -> Vec<Value> {
     let kubectl = kube_tool("kubectl");
     let mut out = Vec::new();
     for (c, pods) in local.iter().zip(pods) {
+        out.extend(k8s_servers_of(&c.name, &kubectl, &pods));
+    }
+    out.sort_by(|a, b| a["container"].as_str().cmp(&b["container"].as_str()));
+    out
+}
+
+/// A context's kubectl get pods -o json as the database servers in its running pods.
+fn k8s_servers_of(context: &str, kubectl: &str, pods: &str) -> Vec<Value> {
+    let pods = serde_json::from_str::<Value>(if pods.is_empty() { "{}" } else { pods })
+        .ok()
+        .and_then(|v| v["items"].as_array().cloned())
+        .unwrap_or_default();
+    let c = (context,);
+    let mut out = Vec::new();
+    {
         for p in pods {
             if p["status"]["phase"] != "Running" {
                 continue;
@@ -223,7 +238,7 @@ fn k8s_servers() -> Vec<Value> {
                 let exec = json!([
                     kubectl,
                     "--context",
-                    c.name,
+                    c.0,
                     "exec",
                     "-i",
                     "-n",
@@ -233,7 +248,7 @@ fn k8s_servers() -> Vec<Value> {
                     cname,
                     "--"
                 ]);
-                let container = format!("{}/{ns}/{pod}", c.name);
+                let container = format!("{}/{ns}/{pod}", c.0);
                 if repo == "arangodb" {
                     out.push(json!({"container": container, "engine": "arango", "version": tag, "exec": exec}));
                     continue;
@@ -261,7 +276,6 @@ fn k8s_servers() -> Vec<Value> {
             }
         }
     }
-    out.sort_by(|a, b| a["container"].as_str().cmp(&b["container"].as_str()));
     out
 }
 
@@ -948,6 +962,53 @@ pub(crate) fn answer(_host: &Host, msg: &Value) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What recorded docker and kubectl output, and queries, come out as: kept in hostdb_golden.json (written by the
+    /// code before its typing, BaudeInternal#618) to be the same.
+    #[test]
+    fn what_docker_and_kubectl_say_comes_out_as_it_did() {
+        let inspect = [
+            r#""/pg" "postgres:16" ["PG_MAJOR=16","POSTGRES_USER=app","PATH=/bin"]"#,
+            r#""/pg2" "registry.io/lib/postgis/postgis:15-3.4@sha256:abc" ["PGDATA=/var/lib/x","POSTGRES_USER="]"#,
+            r#""/arango" "arangodb:3.11" null"#,
+            r#""/web" "nginx" ["A=1"]"#,
+            r#"bad line"#,
+            r#""/x" 5 []"#,
+        ]
+        .join("\n");
+        let pods = serde_json::to_string(&json!({"items": [
+            {"metadata": {"namespace": "db", "name": "pg-0"}, "status": {"phase": "Running"}, "spec": {"containers": [
+                {"name": "pg", "image": "postgres:16.2", "env": [{"name": "POSTGRES_USER", "value": "a"},
+                    {"name": "POSTGRES_USER", "valueFrom": {}}, {"name": "POSTGRES_USER", "value": "b"}]},
+                {"name": "side", "image": "busybox"}]}},
+            {"metadata": {"namespace": "db", "name": "ar-0"}, "status": {"phase": "Running"},
+                "spec": {"containers": [{"name": "ar", "image": "arangodb/arangodb:3.12"}]}},
+            {"metadata": {"namespace": "db", "name": "old"}, "status": {"phase": "Pending"},
+                "spec": {"containers": [{"name": "pg", "image": "postgres"}]}},
+            5]}))
+        .unwrap();
+        let arango = json!({"container": "a", "engine": "arango"});
+        let pg = json!({"container": "p", "user": "u"});
+        let selects: Vec<Value> = [
+            (&arango, json!("select 1")),
+            (&pg, json!("")),
+            (&pg, json!(null)),
+            (&pg, json!("select 1; select 2")),
+            (&pg, json!("select pg_read_file('/etc/passwd')")),
+            (&pg, json!("select U&\"x\"")),
+        ]
+        .iter()
+        .map(|(server, sql)| json!(select(server, "d", sql, 10).err()))
+        .collect();
+        let got = json!({"docker": docker_servers_of(&inspect), "k8s": k8s_servers_of("kind-dev", "kubectl", &pods),
+            "empty": k8s_servers_of("c", "kubectl", ""), "selects": selects});
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hostdb_golden.json");
+        if std::env::var_os("GOLDEN_WRITE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(got, want);
+    }
 
     fn out((tables, links): Schema) -> Value {
         let mut tables = tables;

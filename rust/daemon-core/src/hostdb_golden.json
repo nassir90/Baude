@@ -1,0 +1,66 @@
+{
+  "docker": [
+    {
+      "container": "arango",
+      "engine": "arango",
+      "version": "3.11"
+    },
+    {
+      "container": "pg",
+      "user": "app",
+      "version": "16"
+    },
+    {
+      "container": "pg2",
+      "user": "postgres",
+      "version": ""
+    }
+  ],
+  "k8s": [
+    {
+      "container": "kind-dev/db/pg-0",
+      "user": "b",
+      "version": "16",
+      "exec": [
+        "kubectl",
+        "--context",
+        "kind-dev",
+        "exec",
+        "-i",
+        "-n",
+        "db",
+        "pg-0",
+        "-c",
+        "pg",
+        "--"
+      ]
+    },
+    {
+      "container": "kind-dev/db/ar-0",
+      "engine": "arango",
+      "version": "3.12",
+      "exec": [
+        "kubectl",
+        "--context",
+        "kind-dev",
+        "exec",
+        "-i",
+        "-n",
+        "db",
+        "ar-0",
+        "-c",
+        "ar",
+        "--"
+      ]
+    }
+  ],
+  "empty": [],
+  "selects": [
+    "Queries are run on Postgres servers only",
+    "There's no query to run",
+    "There's no query to run",
+    "A query is one statement, with no ; in it",
+    "Queries can't call pg_read_file",
+    "Queries can't call U&\""
+  ]
+}

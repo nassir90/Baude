@@ -18,10 +18,12 @@ use std::{
     time::Duration,
 };
 
-use baude_wire::{constants, unnull::unnulled};
-use serde_json::{Value, json};
+use baude_wire::{constants, types as wire, unnull::unnulled};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::Value;
 
-use super::Error;
+use super::{Error, args};
+use crate::state::encode;
 
 /// Where a host process is: this machine's (its socket), or a member of the mesh reached through it.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,7 +58,7 @@ pub(crate) struct From {
 #[cfg(unix)]
 pub(crate) struct Channel {
     /// Answers made here, read before what comes: a request the schema doesn't have, refused as it went.
-    inbox: Mutex<std::collections::VecDeque<Value>>,
+    inbox: Mutex<std::collections::VecDeque<Line>>,
     reader: Mutex<BufReader<UnixStream>>,
     writer: Mutex<UnixStream>,
     stream: UnixStream,
@@ -66,7 +68,7 @@ pub(crate) struct Channel {
 #[cfg(windows)]
 pub(crate) struct Channel {
     /// Answers made here, read before what comes: a request the schema doesn't have, refused as it went.
-    inbox: Mutex<std::collections::VecDeque<Value>>,
+    inbox: Mutex<std::collections::VecDeque<Line>>,
     lines: Mutex<std::sync::mpsc::Receiver<Option<String>>>,
     out: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
     timeout: Mutex<Option<Duration>>,
@@ -85,7 +87,69 @@ pub(crate) fn os_said(e: &std::io::Error, path: Option<&Path>) -> String {
     e.to_string()
 }
 
-/// wire.said: an error reply as a person reads it, its error and its detail.
+/// A line read off the wire: its head read, the whole kept to be read as the message its op says it is.
+pub(crate) struct Line {
+    pub head: Head,
+    /// The message as it came: any of the wire's messages, read by its op with as_.
+    raw: Value,
+}
+
+/// What every message read says of itself: its op, the request it answers, the chat it's of.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct Head {
+    #[serde(default, deserialize_with = "args::text")]
+    pub op: Option<String>,
+    #[serde(default, deserialize_with = "args::whole")]
+    pub req: Option<i64>,
+    #[serde(default, deserialize_with = "args::text")]
+    pub session: Option<String>,
+}
+
+impl Line {
+    fn of(raw: Value) -> Option<Line> {
+        let head = Head::deserialize(&raw).ok()?;
+        Some(Line { head, raw })
+    }
+
+    pub fn is(&self, op: &str) -> bool {
+        self.head.op.as_deref() == Some(op)
+    }
+
+    /// The message as T (the type its op says it is).
+    pub fn as_<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        T::deserialize(&self.raw)
+            .map_err(|e| Error::value(format!("the host's answer wasn't as expected: {e}")))
+    }
+
+    /// The error it says, if it's an error reply.
+    pub fn error(&self) -> Option<wire::Error> {
+        self.is("error")
+            .then(|| self.as_::<wire::Error>().unwrap_or_default())
+    }
+
+    /// What an error reply says, as a person reads it (nothing for any other message).
+    pub fn said(&self) -> String {
+        self.error().map(|e| said_of(&e)).unwrap_or_default()
+    }
+
+    /// The message as it came, for a request whose answer is any JSON (call_op's).
+    pub fn into_raw(self) -> Value {
+        self.raw
+    }
+}
+
+/// An error reply as a person reads it: its error and its detail.
+pub(crate) fn said_of(e: &wire::Error) -> String {
+    [Some(e.error.as_str()), e.detail.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// said_of for a reply held as JSON, by the host's own relays outside these tools (any reply: its error and detail
+/// read as they are, a non-string said as JSON).
 pub(crate) fn said(reply: &Value) -> String {
     ["error", "detail"]
         .iter()
@@ -116,19 +180,14 @@ impl Channel {
             .set_write_timeout(timeout.filter(|t| !t.is_zero()));
     }
 
-    /// false once the other end's gone. Fields given as null that can't be are left out.
+    /// false once the other end's gone. Fields given as null that can't be are left out. msg is any message, as
+    /// call_op's are made from what its agent gives; send_msg sends one of the wire's own.
     pub fn send(&self, msg: &Value) -> bool {
         let msg = unnulled(msg.clone());
         if let Some(bad) = baude_wire::unnull::check(&msg) {
             // (one of this end's own requests the schema hasn't: answered here, as if the other end had)
-            let op = msg["op"].as_str().unwrap_or_default();
-            if msg.get("req").is_some_and(|r| !r.is_null())
-                && (baude_wire::unnull::is_request(op) || !msg["op"].is_string() || !known(op))
-            {
-                self.inbox.lock().unwrap().push_back(
-                    json!({"op": "error", "req": msg["req"], "error": "invalid data type",
-                    "code": "invalid_data_type", "detail": bad}),
-                );
+            if asks_unknown(&msg) {
+                self.inbox.lock().unwrap().push_back(refused(&msg, bad));
                 return !self.closed.load(Ordering::SeqCst);
             }
         }
@@ -149,7 +208,7 @@ impl Channel {
     }
 
     /// The next message, or None at the end (closed, timed out, or a line that isn't one).
-    pub fn read(&self) -> Option<Value> {
+    pub fn read(&self) -> Option<Line> {
         if let Some(msg) = self.inbox.lock().unwrap().pop_front() {
             return Some(msg);
         }
@@ -165,8 +224,9 @@ impl Channel {
             if text.is_empty() {
                 continue;
             }
+            // (a line: any of the wire's messages, read by its head)
             let msg: Value = serde_json::from_str(text).ok()?;
-            return msg.is_object().then_some(msg);
+            return if msg.is_object() { Line::of(msg) } else { None };
         }
     }
 
@@ -248,18 +308,13 @@ impl Channel {
         *self.timeout.lock().unwrap() = timeout.filter(|t| !t.is_zero());
     }
 
-    /// false once the other end's gone. Fields given as null that can't be are left out.
+    /// false once the other end's gone. Fields given as null that can't be are left out. msg is any message, as
+    /// call_op's are made from what its agent gives; send_msg sends one of the wire's own.
     pub fn send(&self, msg: &Value) -> bool {
         let msg = unnulled(msg.clone());
         if let Some(bad) = baude_wire::unnull::check(&msg) {
-            let op = msg["op"].as_str().unwrap_or_default();
-            if msg.get("req").is_some_and(|r| !r.is_null())
-                && (baude_wire::unnull::is_request(op) || !msg["op"].is_string() || !known(op))
-            {
-                self.inbox.lock().unwrap().push_back(
-                    json!({"op": "error", "req": msg["req"], "error": "invalid data type",
-                    "code": "invalid_data_type", "detail": bad}),
-                );
+            if asks_unknown(&msg) {
+                self.inbox.lock().unwrap().push_back(refused(&msg, bad));
                 return !self.closed.load(Ordering::SeqCst);
             }
         }
@@ -279,7 +334,7 @@ impl Channel {
     }
 
     /// The next message, or None at the end (closed, timed out, or a line that isn't one).
-    pub fn read(&self) -> Option<Value> {
+    pub fn read(&self) -> Option<Line> {
         if let Some(msg) = self.inbox.lock().unwrap().pop_front() {
             return Some(msg);
         }
@@ -294,8 +349,9 @@ impl Channel {
             if text.is_empty() {
                 continue;
             }
+            // (a line: any of the wire's messages, read by its head)
             let msg: Value = serde_json::from_str(text).ok()?;
-            return msg.is_object().then_some(msg);
+            return if msg.is_object() { Line::of(msg) } else { None };
         }
     }
 
@@ -311,11 +367,16 @@ impl Channel {
 }
 
 impl Channel {
+    /// Sends one of the wire's messages: false once the other end's gone.
+    pub fn send_msg(&self, msg: impl baude_wire::Message) -> bool {
+        self.send(&encode(msg))
+    }
+
     /// The next message that isn't a ping, or None.
-    pub fn reply(&self) -> Option<Value> {
+    pub fn reply(&self) -> Option<Line> {
         loop {
             let msg = self.read()?;
-            if msg["op"] != "ping" {
+            if !msg.is("ping") {
                 return Some(msg);
             }
         }
@@ -327,7 +388,7 @@ impl Channel {
         std::thread::spawn(move || {
             loop {
                 let Some(ch) = channel.upgrade() else { return };
-                if ch.closed.load(Ordering::SeqCst) || !ch.send(&json!({"op": "ping"})) {
+                if ch.closed.load(Ordering::SeqCst) || !ch.send_msg(wire::Ping::default()) {
                     return;
                 }
                 drop(ch);
@@ -343,9 +404,37 @@ impl Drop for Channel {
     }
 }
 
+/// Is a message the schema refused one of this end's requests to answer here: a request (it has a req) whose op is
+/// one of the schema's requests, or no op the schema has. msg: any message, as send takes it.
+fn asks_unknown(msg: &Value) -> bool {
+    let asked = msg.get("req").is_some_and(|r| !r.is_null());
+    let op = msg.get("op").and_then(Value::as_str);
+    asked && op.is_none_or(|op| baude_wire::unnull::is_request(op) || !known(op))
+}
+
+/// The answer to a request the schema refused as it went: an error reply, as the other end would have made it.
+fn refused(msg: &Value, bad: String) -> Line {
+    let req = msg
+        .get("req")
+        .and_then(|r| Option::<baude_wire::Integer>::deserialize(r).ok());
+    let raw = encode(wire::Error {
+        req,
+        error: "invalid data type".into(),
+        code: Some(wire::ErrorCode::InvalidDataType),
+        detail: Some(bad),
+        ..Default::default()
+    });
+    Line::of(raw).expect("an error reply has a head")
+}
+
 /// Is op one of the schema's (any message's)?
 fn known(op: &str) -> bool {
-    baude_wire::unnull::check(&json!({"op": op})).is_none_or(|bad| !bad.starts_with("no op "))
+    #[derive(serde::Serialize)]
+    struct OpOnly<'a> {
+        op: &'a str,
+    }
+    let only = serde_json::to_value(OpOnly { op }).unwrap_or_default();
+    baude_wire::unnull::check(&only).is_none_or(|bad| !bad.starts_with("no op "))
 }
 
 fn socket_path(path: &Option<PathBuf>) -> PathBuf {
@@ -367,6 +456,36 @@ fn connect(path: &Path, timeout: Duration) -> Result<Channel, Error> {
     }
 }
 
+/// The host's Info as its hello gave it. A host a version apart may say what this one can't read: then only its
+/// id and name are taken, which is all a tool needs of it to reach it.
+fn info_of(hello: &Line) -> wire::Info {
+    if let Ok(reply) = hello.as_::<wire::HelloReply>() {
+        return reply.server.unwrap_or_default();
+    }
+    #[derive(Default, Deserialize)]
+    struct Named {
+        #[serde(default, deserialize_with = "args::text")]
+        id: Option<String>,
+        #[serde(default, deserialize_with = "args::text")]
+        name: Option<String>,
+    }
+    #[derive(Default, Deserialize)]
+    struct Hello {
+        #[serde(default)]
+        server: Option<Named>,
+    }
+    let named = hello
+        .as_::<Hello>()
+        .unwrap_or_default()
+        .server
+        .unwrap_or_default();
+    wire::Info {
+        id: named.id.unwrap_or_default(),
+        name: named.name,
+        ..Default::default()
+    }
+}
+
 /// (channel, the server's info) past hello, or an OSError: what didn't answer.
 fn hello(
     ch: Channel,
@@ -374,20 +493,19 @@ fn hello(
     what: &str,
     here: bool,
     as_: Option<&str>,
-) -> Result<(Channel, Value), Error> {
+) -> Result<(Channel, wire::Info), Error> {
     ch.set_timeout(Some(timeout));
-    let mut msg = json!({"op": "hello", "client": "tool", "version": constants::VERSION});
-    if here {
-        msg["here"] = json!(true);
-    }
-    if let Some(as_) = as_.filter(|a| !a.is_empty()) {
-        msg["as"] = json!(as_);
-    }
-    ch.send(&msg);
+    ch.send_msg(wire::Hello {
+        client: Some("tool".into()),
+        version: Some(constants::VERSION.into()),
+        here: here.then_some(true),
+        r#as: as_.filter(|a| !a.is_empty()).map(str::to_owned),
+        ..Default::default()
+    });
     let got = ch.reply();
-    let Some(reply) = got.clone().filter(|r| r["op"] == "hello") else {
+    let Some(reply) = got.as_ref().filter(|r| r.is("hello")) else {
         ch.close();
-        let said = got.map(|r| said(&r)).unwrap_or_default();
+        let said = got.map(|r| r.said()).unwrap_or_default();
         return Err(Error::os(if said.is_empty() {
             format!("{what} isn't a Baude host")
         } else {
@@ -395,12 +513,7 @@ fn hello(
         }));
     };
     ch.set_timeout(None);
-    let info = if reply["server"].is_object() {
-        reply["server"].clone()
-    } else {
-        json!({})
-    };
-    Ok((ch, info))
+    Ok((ch, info_of(reply)))
 }
 
 /// (channel, info) for a host process wherever it is (wire.reach): as_, meta, agent say who it's from.
@@ -408,7 +521,7 @@ pub(crate) fn reach(
     place: &Where,
     timeout: Duration,
     from: &From,
-) -> Result<(Channel, Value), Error> {
+) -> Result<(Channel, wire::Info), Error> {
     match place {
         Where::Local(path) => {
             let path = socket_path(path);
@@ -426,25 +539,22 @@ pub(crate) fn reach(
             ch.set_timeout(Some(
                 timeout.max(Duration::from_secs(constants::OPEN_S as u64 + 5)),
             ));
-            let mut relay = json!({"op": "relay", "to": host, "req": 0});
-            if let Some(me) = from.me.as_deref().filter(|m| !m.is_empty()) {
-                relay["as"] = json!(me);
-            }
-            if from.meta {
-                relay["as_meta"] = json!(true);
-            }
-            if let Some(agent) = from
-                .agent
-                .as_deref()
-                .filter(|_| from.me.is_none() && !from.meta)
-            {
-                relay["as_agent"] = json!(agent);
-            }
-            ch.send(&relay);
+            let me = from.me.as_deref().filter(|m| !m.is_empty());
+            ch.send_msg(wire::Relay {
+                to: Some(host.clone()),
+                req: Some(Some(0.into())),
+                r#as: me.map(str::to_owned),
+                as_meta: from.meta.then_some(true),
+                as_agent: from
+                    .agent
+                    .clone()
+                    .filter(|_| from.me.is_none() && !from.meta),
+                ..Default::default()
+            });
             let reply = ch.reply();
-            let Some(_) = reply.as_ref().filter(|r| r["op"] == "relayed") else {
+            let Some(_) = reply.as_ref().filter(|r| r.is("relayed")) else {
                 ch.close();
-                let said = reply.map(|r| said(&r)).unwrap_or_default();
+                let said = reply.map(|r| r.said()).unwrap_or_default();
                 return Err(Error::os(if said.is_empty() {
                     "the host process here didn't answer".into()
                 } else {

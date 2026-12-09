@@ -12,9 +12,10 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 
-use super::Error;
+use super::{Error, args, mcp};
 
 /// The server's name: its tools are mcp__host__Read, ...
 pub(crate) const NAME: &str = "host";
@@ -47,79 +48,179 @@ pub(crate) fn wanted(tools: Option<&[String]>) -> Vec<String> {
         .collect()
 }
 
-fn schema(name: &str) -> Value {
-    let s = |d: &str| json!({"type": "string", "description": d});
-    let (description, properties, required) = match name {
-        "Read" => (
-            "Read a text file: its lines, numbered (from offset, limit of them; 2000 at most).",
-            json!({"file_path": s("The file: absolute, or from the working folder"),
-                   "offset": {"type": "integer", "description": "The line to start at (1 is the first)"},
-                   "limit": {"type": "integer", "description": "How many lines"}}),
-            json!(["file_path"]),
-        ),
-        "Write" => (
-            "Write a file, all of it (made, or replaced).",
-            json!({"file_path": {"type": "string"}, "content": {"type": "string"}}),
-            json!(["file_path", "content"]),
-        ),
-        "Edit" => (
-            "Replace text in a file: old_string, which must be there once (or every time, with replace_all), by new_string.",
-            json!({"file_path": {"type": "string"}, "old_string": {"type": "string"},
-                   "new_string": {"type": "string"}, "replace_all": {"type": "boolean"}}),
-            json!(["file_path", "old_string", "new_string"]),
-        ),
-        "Bash" => (
-            "Run a shell command in the working folder: its output and exit status.",
-            json!({"command": {"type": "string"},
-                   "timeout": {"type": "integer", "description": "Seconds (default 120, 600 at most)"}}),
-            json!(["command"]),
-        ),
-        "Grep" => (
-            "Search files for a regular expression: the matching lines, as path:line:text.",
-            json!({"pattern": {"type": "string"},
-                   "path": s("A folder or file (default: the working folder)"),
-                   "glob": s("Only files whose names match, as *.py")}),
-            json!(["pattern"]),
-        ),
-        _ => (
-            "Files whose paths match a pattern (**/*.py, say), newest first.",
-            json!({"pattern": {"type": "string"}, "path": {"type": "string"}}),
-            json!(["pattern"]),
-        ),
-    };
-    json!({"name": name, "description": description,
-           "inputSchema": {"type": "object", "properties": properties, "required": required}})
-}
+/// The tools' list, as tools/list gives it (their inputs' JSON Schemas).
+const LIST: &str = r#"[
+  {
+    "name": "Read",
+    "description": "Read a text file: its lines, numbered (from offset, limit of them; 2000 at most).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "The file: absolute, or from the working folder"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "The line to start at (1 is the first)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many lines"
+        }
+      },
+      "required": [
+        "file_path"
+      ]
+    }
+  },
+  {
+    "name": "Write",
+    "description": "Write a file, all of it (made, or replaced).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "content"
+      ]
+    }
+  },
+  {
+    "name": "Edit",
+    "description": "Replace text in a file: old_string, which must be there once (or every time, with replace_all), by new_string.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "old_string": {
+          "type": "string"
+        },
+        "new_string": {
+          "type": "string"
+        },
+        "replace_all": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file_path",
+        "old_string",
+        "new_string"
+      ]
+    }
+  },
+  {
+    "name": "Bash",
+    "description": "Run a shell command in the working folder: its output and exit status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Seconds (default 120, 600 at most)"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    }
+  },
+  {
+    "name": "Grep",
+    "description": "Search files for a regular expression: the matching lines, as path:line:text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "A folder or file (default: the working folder)"
+        },
+        "glob": {
+          "type": "string",
+          "description": "Only files whose names match, as *.py"
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  },
+  {
+    "name": "Glob",
+    "description": "Files whose paths match a pattern (**/*.py, say), newest first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  }
+]"#;
 
 fn os(e: io::Error, path: Option<&Path>) -> Error {
     Error::os(crate::state::os_text(&e, path))
 }
 
-fn int_or(v: &Value, default: i64) -> Result<i64, Error> {
-    if !crate::state::truthy(v) {
-        return Ok(default);
-    }
-    match v {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().map(|f| f.trunc() as i64))
-            .ok_or_else(|| Error::value("int too large")),
-        Value::Bool(b) => Ok(*b as i64),
-        Value::String(s) => s
-            .trim()
-            .parse()
-            .map_err(|_| Error::value(format!("invalid integer: {s:?}"))),
-        other => Err(Error::value(format!("expected an integer, got {other}"))),
-    }
+/// str(v or ""): a string as it is, anything else as JSON says it (a falsy one as nothing).
+fn loose_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => s,
+        v if !crate::state::truthy(&v) => String::new(),
+        v => v.to_string(),
+    })
 }
 
-/// str(v or ""): a string as it is, anything else as JSON says it.
-fn str_or_empty(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        v if !crate::state::truthy(v) => String::new(),
-        v => v.to_string(),
-    }
+/// A tool's arguments, each tool's own (its free-form input read as the fields it takes).
+#[derive(Deserialize)]
+struct Args {
+    #[serde(default, deserialize_with = "args::text")]
+    file_path: Option<String>,
+    #[serde(default, deserialize_with = "args::int")]
+    offset: Option<i64>,
+    #[serde(default, deserialize_with = "args::int")]
+    limit: Option<i64>,
+    #[serde(default, deserialize_with = "loose_text")]
+    content: String,
+    #[serde(default, deserialize_with = "loose_text")]
+    old_string: String,
+    #[serde(default, deserialize_with = "loose_text")]
+    new_string: String,
+    #[serde(default, deserialize_with = "args::truthy")]
+    replace_all: bool,
+    #[serde(default, deserialize_with = "loose_text")]
+    command: String,
+    #[serde(default, deserialize_with = "args::int")]
+    timeout: Option<i64>,
+    #[serde(default, deserialize_with = "loose_text")]
+    pattern: String,
+    #[serde(default, deserialize_with = "args::text")]
+    path: Option<String>,
+    #[serde(default, deserialize_with = "args::text")]
+    glob: Option<String>,
 }
 
 /// Text as Python's text mode reads it: \r\n and \r as \n.
@@ -231,18 +332,18 @@ struct Tools {
 }
 
 impl Tools {
-    fn path(&self, p: &Value) -> Result<PathBuf, Error> {
-        let p = p
-            .as_str()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(|| Error::value("no path given"))?;
+    fn path(&self, p: Option<&str>) -> Result<PathBuf, Error> {
+        let p = p.ok_or_else(|| Error::value("no path given"))?;
         Ok(normpath(&self.cwd.join(expanduser(p))))
     }
 
+    /// A tool's call: a, its arguments as its agent gave them (any JSON object), read as Args.
     fn call(&self, name: &str, a: &Value) -> Result<String, Error> {
         if !self.only.iter().any(|t| t == name) {
             return Err(Error::value(format!("no tool {name}")));
         }
+        let a: Args = args::read(a)?;
+        let a = &a;
         match name {
             "Read" => self.read(a),
             "Write" => self.write(a),
@@ -253,10 +354,10 @@ impl Tools {
         }
     }
 
-    fn read(&self, a: &Value) -> Result<String, Error> {
-        let path = self.path(&a["file_path"])?;
-        let start = int_or(&a["offset"], 1)?.max(1);
-        let count = int_or(&a["limit"], READ_LINES)?.clamp(1, READ_LINES);
+    fn read(&self, a: &Args) -> Result<String, Error> {
+        let path = self.path(a.file_path.as_deref())?;
+        let start = a.offset.unwrap_or(1).max(1);
+        let count = a.limit.unwrap_or(READ_LINES).clamp(1, READ_LINES);
         let bytes = fs::read(&path).map_err(|e| os(e, Some(&path)))?;
         let text = universal(&String::from_utf8_lossy(&bytes));
         let mut out = Vec::new();
@@ -276,21 +377,18 @@ impl Tools {
         })
     }
 
-    fn write(&self, a: &Value) -> Result<String, Error> {
-        let path = self.path(&a["file_path"])?;
+    fn write(&self, a: &Args) -> Result<String, Error> {
+        let path = self.path(a.file_path.as_deref())?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| os(e, Some(dir)))?;
         }
-        fs::write(&path, str_or_empty(&a["content"])).map_err(|e| os(e, Some(&path)))?;
+        fs::write(&path, &a.content).map_err(|e| os(e, Some(&path)))?;
         Ok(format!("wrote {}", path.display()))
     }
 
-    fn edit(&self, a: &Value) -> Result<String, Error> {
-        let path = self.path(&a["file_path"])?;
-        let (old, new) = (
-            str_or_empty(&a["old_string"]),
-            str_or_empty(&a["new_string"]),
-        );
+    fn edit(&self, a: &Args) -> Result<String, Error> {
+        let path = self.path(a.file_path.as_deref())?;
+        let (old, new) = (&a.old_string, &a.new_string);
         let bytes = fs::read(&path).map_err(|e| os(e, Some(&path)))?;
         let text = String::from_utf8(bytes).map_err(|e| Error::value(e.to_string()))?;
         let text = universal(&text);
@@ -305,7 +403,7 @@ impl Tools {
                 path.display()
             )));
         }
-        let all = crate::state::truthy(&a["replace_all"]);
+        let all = a.replace_all;
         if found > 1 && !all {
             return Err(Error::value(format!(
                 "old_string is in {} {found} times: give more of it, or replace_all",
@@ -313,9 +411,9 @@ impl Tools {
             )));
         }
         let changed = if all {
-            text.replace(old.as_str(), &new)
+            text.replace(old.as_str(), new)
         } else {
-            text.replacen(old.as_str(), &new, 1)
+            text.replacen(old.as_str(), new, 1)
         };
         fs::write(&path, changed).map_err(|e| os(e, Some(&path)))?;
         Ok(format!(
@@ -325,10 +423,10 @@ impl Tools {
         ))
     }
 
-    fn bash(&self, a: &Value) -> Result<String, Error> {
-        let timeout = int_or(&a["timeout"], BASH_S)?.clamp(1, BASH_MAX_S);
+    fn bash(&self, a: &Args) -> Result<String, Error> {
+        let timeout = a.timeout.unwrap_or(BASH_S).clamp(1, BASH_MAX_S);
         let mut child = Command::new("/bin/bash")
-            .args(["-c", &str_or_empty(&a["command"])])
+            .args(["-c", &a.command])
             .current_dir(&self.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -386,15 +484,10 @@ impl Tools {
             })
     }
 
-    fn grep(&self, a: &Value) -> Result<String, Error> {
-        let dot = json!(".");
-        let where_ = self.path(if crate::state::truthy(&a["path"]) {
-            &a["path"]
-        } else {
-            &dot
-        })?;
-        let pattern = str_or_empty(&a["pattern"]);
-        let glob = a["glob"].as_str().filter(|g| !g.is_empty());
+    fn grep(&self, a: &Args) -> Result<String, Error> {
+        let where_ = self.path(Some(a.path.as_deref().unwrap_or(".")))?;
+        let pattern = a.pattern.clone();
+        let glob = a.glob.as_deref();
         if let Ok(rg) = which::which("rg") {
             let mut args: Vec<String> = ["-n", "--no-heading", "--color", "never"]
                 .map(String::from)
@@ -447,17 +540,12 @@ impl Tools {
         })
     }
 
-    fn glob(&self, a: &Value) -> Result<String, Error> {
-        let dot = json!(".");
-        let where_ = self.path(if crate::state::truthy(&a["path"]) {
-            &a["path"]
+    fn glob(&self, a: &Args) -> Result<String, Error> {
+        let where_ = self.path(Some(a.path.as_deref().unwrap_or(".")))?;
+        let pattern = if a.pattern.is_empty() {
+            "*".to_owned()
         } else {
-            &dot
-        })?;
-        let pattern = if crate::state::truthy(&a["pattern"]) {
-            str_or_empty(&a["pattern"])
-        } else {
-            "*".into()
+            a.pattern.clone()
         };
         let mut tops = vec![pattern.clone()];
         if let Some(rest) = pattern.strip_prefix("**/") {
@@ -509,7 +597,11 @@ pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
         cwd,
         only: wanted(only.as_deref()),
     });
-    let list = json!(tools.only.iter().map(|n| schema(n)).collect::<Vec<_>>());
+    let list: Vec<mcp::Tool> = serde_json::from_str::<Vec<mcp::Tool>>(LIST)
+        .expect("host tools list")
+        .into_iter()
+        .filter(|t| tools.only.contains(&t.name))
+        .collect();
     super::mcp::serve(
         NAME,
         "Host",
@@ -517,7 +609,7 @@ pub(crate) fn serve(cwd: &str, only: Option<Vec<String>>) {
         Arc::new(move |name: &str, args: Value, _cancel| {
             tools
                 .call(name, &args)
-                .map(|text| Some(json!({"content": [{"type": "text", "text": text}]})))
+                .map(|text| Some(mcp::ToolResult::of(vec![mcp::Content::text(text)], false)))
         }),
     );
 }

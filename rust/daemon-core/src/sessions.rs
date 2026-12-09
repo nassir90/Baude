@@ -981,27 +981,27 @@ fn session_request(
             changed = true;
             encode(wire::ResumeCancelled { req, session: sid, ..Default::default() })
         }
-        Request::Bot(_) => {
-            if msg["bot"].is_object() {
+        Request::Bot(asked) => {
+            if matches!(asked.bot, Some(Some(_))) {
                 for capability in ["shell", "browser_write"] {
                     if !server.allowed(conn, capability, Some(session)) {
                         return Ok(Some(deny(msg, capability)));
                     }
                 }
             }
-            match bot::set(server, session, msg) {
+            match bot::set(server, session, asked) {
                 Ok(result) => {
                     server.dirty = true;
-                    result
+                    encode(result)
                 }
                 Err(detail) => return Err(invalid(detail)),
             }
         }
-        Request::BotPicture(_) => bot::picture(server, session, msg)?,
+        Request::BotPicture(_) => encode(bot::picture(server, session, req.clone())?),
         Request::Rotate(_) => crate::rotate::op(server, session, msg),
         Request::Memory(asked) => {
             if session.meta.bot.is_none() {
-                bot::not_a_bot(msg)
+                encode(bot::not_a_bot(req.clone()))
             } else {
                 let (dir, meta, request) = (server.dir.clone(), session.meta.clone(), asked.clone());
                 let written = asked.text.is_some();

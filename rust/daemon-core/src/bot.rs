@@ -5,23 +5,20 @@ use baude_wire::{
     constants,
     types::{self as wire, BotOf},
 };
-use serde_json::{Value, json};
+use baude_wire::Request;
 
 use crate::{
-    server::{Server, error, req_of},
-    state::{Session, bot_dir, encode, mkdir, now, shorten, tidy, truthy, write_atomic, write_strict},
+    server::{Req, Server},
+    state::{Session, bot_dir, mkdir, now, shorten, tidy, write_atomic, write_strict},
 };
 
-pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result<Value, String> {
-    let bot = &msg["bot"];
-    if bot.is_null() {
-        session.meta.bot = Default::default();
-    } else {
-        let name = tidy(bot["name"].as_str().unwrap_or_default(), 80);
+pub(crate) fn set(server: &Server, session: &mut Session, asked: &wire::Bot) -> Result<wire::BotSetReply, String> {
+    if let Some(Some(bot)) = &asked.bot {
+        let name = tidy(&bot.name, 80);
         if name.is_empty() {
             return Err("a Bot has a name".into());
         }
-        let picture = bot["picture"].as_str();
+        let picture = bot.picture.as_ref().and_then(|p| p.as_deref());
         let data = picture
             .filter(|picture| !picture.is_empty())
             .map(|picture| {
@@ -59,13 +56,11 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
             fs::remove_file(&path).map_err(|e| e.to_string())?;
         }
         session.scan.picture_mtime = fs::metadata(&path).ok().map(|st| crate::state::mtime(&st));
+    } else {
+        session.meta.bot = Default::default();
     }
     session.save(&server.dir).map_err(|e| e.to_string())?;
-    Ok(encode(wire::BotSetReply {
-        req: req_of(msg),
-        session: Some(listing(server, session)),
-        ..Default::default()
-    }))
+    Ok(wire::BotSetReply { req: asked.req.clone(), session: Some(listing(server, session)), ..Default::default() })
 }
 
 /// A Bot's folder (bot_dir) named after it (bots/<Name>, a number after it if another Bot's has it), as it's named:
@@ -178,19 +173,14 @@ pub(crate) fn settle(server: &mut Server) {
     }
 }
 
-pub(crate) fn picture(server: &Server, session: &Session, msg: &Value) -> io::Result<Value> {
+pub(crate) fn picture(server: &Server, session: &Session, req: Req) -> io::Result<wire::BotPictureReply> {
     let path = bot_dir(&server.dir, &session.meta).join("picture");
     let picture = match fs::read(path) {
         Ok(data) => Some(STANDARD.encode(data)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    Ok(encode(wire::BotPictureReply {
-        req: req_of(msg),
-        session: session.session_id().to_owned(),
-        picture: Some(picture),
-        ..Default::default()
-    }))
+    Ok(wire::BotPictureReply { req, session: session.session_id().to_owned(), picture: Some(picture), ..Default::default() })
 }
 
 pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {
@@ -209,8 +199,8 @@ pub(crate) fn recover(dir: &Path, session: &mut Session) -> io::Result<()> {
     session.save(dir)
 }
 
-pub(crate) fn not_a_bot(msg: &Value) -> Value {
-    error(msg, "not a Bot")
+pub(crate) fn not_a_bot(req: Req) -> wire::Error {
+    crate::server::failed(req, "not a Bot")
 }
 
 /// Each Bot's docs folder (docs_key's, listed under the lock).
@@ -319,14 +309,10 @@ pub(crate) fn clean_bot_of(bot: &BotOf, default_host: &str) -> Option<BotOf> {
     Some(BotOf { id: bot.id.clone(), name: Some(Some(name)), host: Some(host) })
 }
 
-/// The BotOf a JSON value a head sent says, cleaned (clean_bot_of); None if it isn't one.
-pub(crate) fn bot_of_sent(bot: &Value, default_host: &str) -> Option<BotOf> {
-    let mut bot = bot.clone();
-    // (a name of another type, as an older head may send, read as none: "Bot")
-    if !bot["name"].is_string() && bot.is_object() {
-        bot["name"] = Value::Null;
-    }
-    clean_bot_of(&serde_json::from_value(bot).ok()?, default_host)
+/// The BotOf a start names, cleaned (clean_bot_of); None if it isn't one.
+pub(crate) fn bot_of_sent(bot: &wire::StartBotOf, default_host: &str) -> Option<BotOf> {
+    let bot = BotOf { id: bot.id.clone(), name: Some(bot.name.clone()), host: Some(bot.host.clone()) };
+    clean_bot_of(&bot, default_host)
 }
 
 /// A Bot chat itself, as a chat of it names it.
@@ -674,10 +660,14 @@ async fn remote_memory(socket: &Path, bot: &BotOf) -> String {
     };
     let fetch = async {
         let (mut r, mut w, _) = crate::proxied::reach(socket, &member).await.ok()?;
-        baude_wire::write_line(
-            &mut w,
-            &json!({"op": "bot_docs", "session": bot_id, "action": "read", "path": "Home.md", "req": 1}),
-        )
+        let read = wire::BotDocs {
+            req: Some(Some(1.into())),
+            session: bot_id,
+            action: wire::BotDocsAction::Read,
+            path: Some(crate::docs::MEMORY.to_owned()),
+            ..Default::default()
+        };
+        baude_wire::write_line(&mut w, &read)
         .await
         .ok()?;
         loop {
@@ -698,21 +688,26 @@ async fn remote_memory(socket: &Path, bot: &BotOf) -> String {
     fetch.await.unwrap_or_default()
 }
 
+/// An id given, if it's one.
+fn given_id(s: &Option<String>) -> Option<&str> {
+    s.as_deref().filter(|s| crate::state::is_id(s))
+}
+
 /// (not under the lock) A remote Bot's Home.md fetched before a chat's agent is started for msg, for its child (or
 /// its sub-Bot) to be told it: an input or a held message sent (Python's prefetch_bot_memory), or a chat started with
 /// a prompt under a Bot elsewhere (start's prefetched_memory: kept for conn's start, Server.prefetched).
-pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, msg: &Value) {
-    if msg["op"] == "start" {
-        if msg["ephemeral"] == true || msg["prompt"].as_str().is_none_or(|p| p.trim().is_empty()) {
+pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, request: &Request) {
+    if let Request::Start(start) = request {
+        if start.ephemeral == Some(true) || start.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
             return;
         }
+
         let (bot, socket) = {
             let server = host.lock().unwrap();
-            let origin =
-                crate::state::id(&msg["fork_from"]).and_then(|sid| server.sessions.get(sid));
-            let spawned_by = crate::state::id(&msg["spawned_by"]);
+            let origin = given_id(&start.fork_from).and_then(|sid| server.sessions.get(sid));
+            let spawned_by = given_id(&start.spawned_by);
             let parent = origin.or_else(|| spawned_by.and_then(|sid| server.sessions.get(sid)));
-            let bot = bot_of_sent(&msg["bot_of"], "").or_else(|| {
+            let bot = start.bot_of.as_ref().and_then(|b| bot_of_sent(b, "")).or_else(|| {
                 parent
                     .filter(|_| spawned_by.is_some() || origin.is_some())
                     .and_then(|p| bot_of(&server, p))
@@ -729,11 +724,10 @@ pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, msg: &Value)
         }
         return;
     }
-    if !(msg["op"] == "input" || msg["op"] == "held" && truthy(&msg["send"])) {
-        return;
-    }
-    let Some(sid) = msg["session"].as_str() else {
-        return;
+    let sid = match request {
+        Request::Input(i) => i.session.as_str(),
+        Request::HeldOp(h) if h.send == Some(true) => h.session.as_str(),
+        _ => return,
     };
     let (bot, socket) = {
         let server = host.lock().unwrap();

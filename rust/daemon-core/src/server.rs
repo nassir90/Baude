@@ -1412,7 +1412,12 @@ where
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 asked.asking(&message);
-                crate::bot::prefetch(&host, conn, &message).await; // (a remote Bot's memory, for its child: not under the lock)
+                // (a remote Bot's memory, for its child: not under the lock)
+                if matches!(message["op"].as_str(), Some("start" | "input" | "held"))
+                    && let Ok(request) = Request::decode(&message)
+                {
+                    crate::bot::prefetch(&host, conn, &request).await;
+                }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
                 let mut next = dispatch(&host, conn, message);
                 host.lock().unwrap().prefetched = None;

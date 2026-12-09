@@ -245,7 +245,7 @@ struct Ref {
 /// it's shown here.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct RefData {
+pub(crate) struct RefData {
     plain: Scalar,
     pick: Scalar,
     date: Scalar,
@@ -278,7 +278,7 @@ fn live_db<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LiveDb>, D::Error> 
 /// A glossary's location of a name (its columns, each any value SQLite keeps), as far as it's shown here.
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Location {
+pub(crate) struct Location {
     #[serde(deserialize_with = "crate::given::string")]
     role: Option<String>,
     #[serde(deserialize_with = "crate::given::string")]
@@ -331,170 +331,8 @@ impl Ref {
         }
     }
 
-    fn env_counts(&self) -> String {
-        let mut c: Vec<(String, usize)> = Vec::new();
-        for l in &self.locations {
-            let role = l.role.clone().unwrap_or_default();
-            match c.iter_mut().find(|(r, _)| *r == role) {
-                Some((_, n)) => *n += 1,
-                None => c.push((role, 1)),
-            }
-        }
-        let said: Vec<String> = ["secret source", "set", "read"]
-            .iter()
-            .filter_map(|r| {
-                c.iter()
-                    .find(|(k, _)| k == r)
-                    .map(|(_, n)| format!("{n} {r}"))
-            })
-            .collect();
-        if said.is_empty() {
-            say("lookup.env_var_mentioned", &[])
-        } else {
-            said.join(", ")
-        }
-    }
-
     fn summary(&self) -> String {
-        let d = &self.data;
-        match self.status.as_str() {
-            "pending" => return say("lookup.looking_it_up", &[]),
-            "not_found" => return format!("Not found: {}", self.reason),
-            "stale" => {
-                let t = say("lookup.stale", &[]);
-                let mut c = t.chars();
-                return format!(
-                    "Stale: {}{}",
-                    c.next()
-                        .map(|f| f.to_lowercase().to_string())
-                        .unwrap_or_default(),
-                    c.as_str()
-                );
-            }
-            _ => {}
-        }
-        if d.plain.truthy() {
-            return say("lookup.plain", &[]);
-        }
-        if self.status == "ambiguous" {
-            let n = crate::wording::Arg::from(self.locations.len());
-            if d.pick.truthy() {
-                return say_with(
-                    "lookup.matches_pick",
-                    &[
-                        ("n", n.clone()),
-                        ("pick", said(&d.pick).into()),
-                        ("why", (&self.reason).into()),
-                    ],
-                );
-            }
-            return say_with("lookup.matches", &[("n", n.clone()), ("why", (&self.reason).into())]);
-        }
-        let num = |v: &Scalar| if *v == Scalar::Other(Kind::Null) { "0".to_owned() } else { said(v) };
-        match self.kind.as_str() {
-            "commit" => {
-                return format!(
-                    "{} ({}, +{} −{})",
-                    text(&d.subject),
-                    ref_date(&d.date),
-                    num(&d.added),
-                    num(&d.removed)
-                );
-            }
-            "branch" => return format!("{} ({})", text(&d.subject), ref_date(&d.date)),
-            "pr" => {
-                let state = if d.state.truthy() { said(&d.state) } else { say("lookup.on_github", &[]) };
-                let title = if d.title.truthy() { said(&d.title) } else { String::new() };
-                return format!("#{} {title} ({state})", said(&d.number))
-                    .replace("  ", " ");
-            }
-            "env" => {
-                return say_with(
-                    "lookup.env_var_counts",
-                    &[("counts", self.env_counts().into())],
-                );
-            }
-            "tool" => {
-                let inputs = d.input.len();
-                let name = if d.tool.truthy() {
-                    said(&d.tool)
-                } else {
-                    self.canonical.clone()
-                };
-                let mut out = if inputs > 0 {
-                    say_with(
-                        "lookup.tool_inputs",
-                        &[("name", name.into()), ("n", inputs.into())],
-                    )
-                } else {
-                    say_with("lookup.tool_named", &[("name", name.into())])
-                };
-                if d.description.truthy() {
-                    out += &format!(" · {}", text(&d.description).chars().take(90).collect::<String>());
-                }
-                return out;
-            }
-            "subagent" | "skill" => {
-                let mut out = format!(
-                    "{} {}",
-                    ref_kind(&self.kind).unwrap_or_default(),
-                    self.canonical
-                );
-                if d.description.truthy() {
-                    out += &format!(" · {}", text(&d.description).chars().take(90).collect::<String>());
-                }
-                return out;
-            }
-            _ => {}
-        }
-        let has_note = d.note.truthy();
-        if matches!(
-            self.kind.as_str(),
-            "service" | "k8s" | "package" | "cli" | "external"
-        ) || (has_note && self.locations.is_empty())
-        {
-            let where_ = self.locations.first().map_or(String::new(), |loc| {
-                let path = loc.path.as_deref().unwrap_or("");
-                let path = if path.starts_with('/') {
-                    basename(path)
-                } else {
-                    path
-                };
-                let line = Some(&loc.line).filter(|l| l.truthy()).map_or(String::new(), |l| format!(":{}", said(l)));
-                format!(" ({path}{line})")
-            });
-            let head = if has_note {
-                text(&d.note).to_owned()
-            } else {
-                ref_kind(&self.kind).unwrap_or_else(|| say("common.name", &[]))
-            };
-            return head + &where_;
-        }
-        if matches!(
-            self.kind.as_str(),
-            "constant" | "route" | "symbol" | "config"
-        ) && let Some(loc) = self.locations.first()
-        {
-            let mut where_ = loc.path.clone().unwrap_or_default();
-            if loc.line.truthy() {
-                where_ += &format!(":{}", said(&loc.line));
-            }
-            if loc.note.truthy() {
-                where_ += &format!(" ({})", said(&loc.note));
-            }
-            let role = crate::text::capitalize(loc.role.as_deref().unwrap_or(""));
-            if loc.rev.truthy() {
-                return say_with(
-                    "lookup.located_on",
-                    &[("role", role.into()), ("where", where_.into()), ("rev", said(&loc.rev).into())],
-                );
-            }
-            return say_with(
-                "lookup.located",
-                &[("role", role.into()), ("where", where_.into())],
-            );
-        }
-        self.canonical.clone()
+        summary(&self.kind, &self.status, &self.canonical, &self.reason, &self.data, &self.locations)
     }
 
     fn line(&self) -> String {
@@ -515,7 +353,7 @@ impl Ref {
             return dirname(self.canonical.trim_end_matches('/')).to_owned();
         }
         if self.kind == "env" && self.status == "resolved" && !plain {
-            return upper_first(&self.env_counts());
+            return upper_first(&env_counts(&self.locations));
         }
         self.summary()
     }
@@ -551,6 +389,182 @@ impl Ref {
         Some(icon.to_owned())
     }
 }
+
+/// How a name's locations count by role (an env var's: where it's set, read, kept secret).
+fn env_counts(locations: &[Location]) -> String {
+    let mut c: Vec<(String, usize)> = Vec::new();
+    for l in locations {
+        let role = l.role.clone().unwrap_or_default();
+        match c.iter_mut().find(|(r, _)| *r == role) {
+            Some((_, n)) => *n += 1,
+            None => c.push((role, 1)),
+        }
+    }
+    let said: Vec<String> = ["secret source", "set", "read"]
+        .iter()
+        .filter_map(|r| {
+            c.iter()
+                .find(|(k, _)| k == r)
+                .map(|(_, n)| format!("{n} {r}"))
+        })
+        .collect();
+    if said.is_empty() {
+        say("lookup.env_var_mentioned", &[])
+    } else {
+        said.join(", ")
+    }
+}
+
+/// One line on what a name is (lookup.Ref.summary), of its kind, its lookup's status and data, and its locations:
+/// the catalogue's and signal_names' both.
+pub(crate) fn summary(
+kind: &str,
+status: &str,
+canonical: &str,
+reason: &str,
+d: &RefData,
+locations: &[Location],
+) -> String {
+    match status {
+        "pending" => return say("lookup.looking_it_up", &[]),
+        "not_found" => return format!("Not found: {}", reason),
+        "stale" => {
+            let t = say("lookup.stale", &[]);
+            let mut c = t.chars();
+            return format!(
+                "Stale: {}{}",
+                c.next()
+                    .map(|f| f.to_lowercase().to_string())
+                    .unwrap_or_default(),
+                c.as_str()
+            );
+        }
+        _ => {}
+    }
+    if d.plain.truthy() {
+        return say("lookup.plain", &[]);
+    }
+    if status == "ambiguous" {
+        let n = crate::wording::Arg::from(locations.len());
+        if d.pick.truthy() {
+            return say_with(
+                "lookup.matches_pick",
+                &[
+                    ("n", n.clone()),
+                    ("pick", said(&d.pick).into()),
+                    ("why", reason.into()),
+                ],
+            );
+        }
+        return say_with("lookup.matches", &[("n", n.clone()), ("why", reason.into())]);
+    }
+    let num = |v: &Scalar| if *v == Scalar::Other(Kind::Null) { "0".to_owned() } else { said(v) };
+    match kind {
+        "commit" => {
+            return format!(
+                "{} ({}, +{} −{})",
+                text(&d.subject),
+                ref_date(&d.date),
+                num(&d.added),
+                num(&d.removed)
+            );
+        }
+        "branch" => return format!("{} ({})", text(&d.subject), ref_date(&d.date)),
+        "pr" => {
+            let state = if d.state.truthy() { said(&d.state) } else { say("lookup.on_github", &[]) };
+            let title = if d.title.truthy() { said(&d.title) } else { String::new() };
+            return format!("#{} {title} ({state})", said(&d.number))
+                .replace("  ", " ");
+        }
+        "env" => {
+            return say_with(
+                "lookup.env_var_counts",
+                &[("counts", env_counts(locations).into())],
+            );
+        }
+        "tool" => {
+            let inputs = d.input.len();
+            let name = if d.tool.truthy() {
+                said(&d.tool)
+            } else {
+                canonical.to_owned()
+            };
+            let mut out = if inputs > 0 {
+                say_with(
+                    "lookup.tool_inputs",
+                    &[("name", name.into()), ("n", inputs.into())],
+                )
+            } else {
+                say_with("lookup.tool_named", &[("name", name.into())])
+            };
+            if d.description.truthy() {
+                out += &format!(" · {}", text(&d.description).chars().take(90).collect::<String>());
+            }
+            return out;
+        }
+        "subagent" | "skill" => {
+            let mut out = format!(
+                "{} {}",
+                ref_kind(kind).unwrap_or_default(),
+                canonical
+            );
+            if d.description.truthy() {
+                out += &format!(" · {}", text(&d.description).chars().take(90).collect::<String>());
+            }
+            return out;
+        }
+        _ => {}
+    }
+    let has_note = d.note.truthy();
+    if matches!(
+        kind,
+        "service" | "k8s" | "package" | "cli" | "external"
+    ) || (has_note && locations.is_empty())
+    {
+        let where_ = locations.first().map_or(String::new(), |loc| {
+            let path = loc.path.as_deref().unwrap_or("");
+            let path = if path.starts_with('/') {
+                basename(path)
+            } else {
+                path
+            };
+            let line = Some(&loc.line).filter(|l| l.truthy()).map_or(String::new(), |l| format!(":{}", said(l)));
+            format!(" ({path}{line})")
+        });
+        let head = if has_note {
+            text(&d.note).to_owned()
+        } else {
+            ref_kind(kind).unwrap_or_else(|| say("common.name", &[]))
+        };
+        return head + &where_;
+    }
+    if matches!(
+        kind,
+        "constant" | "route" | "symbol" | "config"
+    ) && let Some(loc) = locations.first()
+    {
+        let mut where_ = loc.path.clone().unwrap_or_default();
+        if loc.line.truthy() {
+            where_ += &format!(":{}", said(&loc.line));
+        }
+        if loc.note.truthy() {
+            where_ += &format!(" ({})", said(&loc.note));
+        }
+        let role = crate::text::capitalize(loc.role.as_deref().unwrap_or(""));
+        if loc.rev.truthy() {
+            return say_with(
+                "lookup.located_on",
+                &[("role", role.into()), ("where", where_.into()), ("rev", said(&loc.rev).into())],
+            );
+        }
+        return say_with(
+            "lookup.located",
+            &[("role", role.into()), ("where", where_.into())],
+        );
+    }
+    canonical.to_owned()
+}
+
 
 // ---- a folder's names
 

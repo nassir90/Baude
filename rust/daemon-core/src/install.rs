@@ -24,7 +24,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::state::{home, xdg};
 
@@ -51,8 +52,57 @@ pub fn folder() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("baude/daemon")
 }
 
+/// install.json: how the daemon's installed here (what its updates follow, its binary, its checkout, the Python its
+/// launcher had) and the version it is, with an update pending, the one before it, one rolled back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Installed {
+    #[serde(default)]
+    pub follows: Option<String>,
+    #[serde(default)]
+    pub exe: Option<PathBuf>,
+    #[serde(default)]
+    pub checkout: Option<PathBuf>,
+    #[serde(default)]
+    pub python: Option<String>,
+    /// (0: none said, so the feed's is taken)
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    pub version_code: u64,
+    #[serde(default)]
+    pub version_name: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    /// An update put in place, not yet kept (confirm): its version, whether it's been started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+    /// The version an update replaced, to roll back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Version>,
+    /// A version that was rolled back: never installed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back: Option<u64>,
+    /// What another version wrote here that this one doesn't read, passed through unread.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pending {
+    #[serde(default)]
+    pub version_code: Option<u64>,
+    #[serde(default)]
+    pub started: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Version {
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    pub version_code: u64,
+    #[serde(default)]
+    pub version_name: Option<String>,
+}
+
 /// install.json written.
-pub(crate) fn write_info(info: &Value) -> io::Result<()> {
+pub(crate) fn write_info(info: &Installed) -> io::Result<()> {
     write_atomic(
         &folder().join("install.json"),
         serde_json::to_string_pretty(info).unwrap().as_bytes(),
@@ -61,8 +111,8 @@ pub(crate) fn write_info(info: &Value) -> io::Result<()> {
 }
 
 /// install.json, if the Rust daemon's installed here.
-pub fn installed() -> Option<Value> {
-    crate::state::read_json(&folder().join("install.json")).filter(Value::is_object)
+pub fn installed() -> Option<Installed> {
+    crate::given::parse(&std::fs::read(folder().join("install.json")).ok()?)
 }
 
 /// A Baude checkout: the Rust suite and the schema it speaks (no Python file: those go).
@@ -76,7 +126,7 @@ pub fn checkout() -> Option<PathBuf> {
     if let Some(c) = env::var_os("BAUDE_CHECKOUT").filter(|c| !c.is_empty()) {
         return Some(PathBuf::from(c));
     }
-    if let Some(c) = installed().and_then(|i| i["checkout"].as_str().map(PathBuf::from)) {
+    if let Some(c) = installed().and_then(|i| i.checkout) {
         return Some(c);
     }
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -86,7 +136,7 @@ pub fn checkout() -> Option<PathBuf> {
 
 /// Does install.json say updates come from the site (or "release", its old name)?
 pub fn follows_site() -> bool {
-    installed().is_some_and(|i| i["follows"] == "site" || i["follows"] == "release")
+    installed().is_some_and(|i| matches!(i.follows.as_deref(), Some("site" | "release")))
 }
 
 /// The checkout a binary was built in: <checkout>/rust/target/<profile>/baude-daemon (or a target dir inside it).
@@ -118,8 +168,7 @@ fn kept_replaced() -> PathBuf {
     folder().join("baude-headless.replaced")
 }
 
-fn launcher(exe: &Path, checkout: Option<&Path>, python: &str) -> String {
-    let python = shlex::try_quote(python).map_or_else(|_| "python3".into(), |q| q.into_owned());
+fn launcher(exe: &Path, checkout: Option<&Path>) -> String {
     format!(
         "{MARK} this machine's host process, the Rust daemon.\n\
          exe={exe}\ncheckout={checkout}\nkept={kept}\n\
@@ -256,8 +305,8 @@ fn install_unix(args: &[String]) -> io::Result<String> {
     let dir = folder();
     // (the version installed: --version-code's, else (installing the copy already there) the one install.json says)
     let (mut version_code, mut version_name) = (
-        code.map(Value::from),
-        COMMIT.map(|c| json!(&c[..8.min(c.len())])),
+        code,
+        COMMIT.map(|c| c[..8.min(c.len())].to_owned()),
     );
     let exe = if follow == "site" {
         let to = dir.join("baude-daemon");
@@ -272,8 +321,8 @@ fn install_unix(args: &[String]) -> io::Result<String> {
             std::os::unix::fs::symlink("baude-daemon", &pi)?;
             said.push(format!("linked {} to baude-daemon", pi.display()));
         } else if let Some(i) = installed().filter(|_| code.is_none()) {
-            version_code = Some(i["version_code"].clone());
-            version_name = Some(i["version_name"].clone());
+            version_code = Some(i.version_code);
+            version_name = i.version_name;
         }
         to
     } else {
@@ -283,7 +332,7 @@ fn install_unix(args: &[String]) -> io::Result<String> {
     let before = fs::read_to_string(&path).ok();
     let python = match before.as_deref() {
         Some(t) if t.starts_with(MARK) => {
-            installed().and_then(|i| i["python"].as_str().map(str::to_owned))
+            installed().and_then(|i| i.python)
         }
         Some(t) if t.starts_with("#!/bin/sh\nroot=") => {
             // (Python's: kept, for uninstall to put back)
@@ -316,7 +365,7 @@ fn install_unix(args: &[String]) -> io::Result<String> {
     .unwrap_or_else(|| "python3".into());
     write_atomic(
         &path,
-        launcher(&exe, checkout.as_deref(), &python).as_bytes(),
+        launcher(&exe, checkout.as_deref()).as_bytes(),
         0o755,
     )?;
     said.push(format!(
@@ -324,11 +373,16 @@ fn install_unix(args: &[String]) -> io::Result<String> {
         path.display(),
         exe.display()
     ));
-    let info = json!({
-        "follows": follow, "exe": exe, "checkout": checkout, "python": python,
-        "version_code": version_code.unwrap_or(json!(0)), "version_name": version_name,
-        "target": TARGET,
-    });
+    let info = Installed {
+        follows: Some(follow.to_owned()),
+        exe: Some(exe.clone()),
+        checkout: checkout.clone(),
+        python: Some(python.clone()),
+        version_code: version_code.unwrap_or(0),
+        version_name,
+        target: Some(TARGET.to_owned()),
+        ..Default::default()
+    };
     write_info(&info)?;
     said.push(format!(
         "updates follow the {}{}",
@@ -394,9 +448,7 @@ fn uninstall_unix() -> io::Result<String> {
         ));
     } else if let Some(c) = &checkout {
         let _ = fs::remove_file(&path);
-        let python = installed()
-            .and_then(|i| i["python"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| "python3".into());
+        let python = installed().and_then(|i| i.python).unwrap_or_else(|| "python3".into());
         let ok = std::process::Command::new(&python)
             .arg(c.join("baude_headless.py"))
             .arg("install")
@@ -417,4 +469,32 @@ fn uninstall_unix() -> io::Result<String> {
     let _ = fs::remove_file(dir.join("install.json"));
     said.push("a host process running now goes on till it's quit: `baude-headless quit`".into());
     Ok(said.join("\n"))
+}
+
+#[cfg(test)]
+mod installed_tests {
+    use super::*;
+
+    /// install.json as hosts have written it reads as Installed and is written back as it was.
+    #[test]
+    fn install_json_reads_and_writes_back_as_it_was() {
+        let written = serde_json::json!({
+            "follows": "site", "exe": "/x/baude-daemon", "checkout": "/x/Baude", "python": "/usr/bin/python3",
+            "version_code": 1054, "version_name": "dff24f3a", "target": "aarch64-apple-darwin",
+            "previous": {"version_code": 1045, "version_name": "5b52bd97"},
+            "pending": {"version_code": 1054, "started": false}, "rolled_back": 1050, "older": [1, 2]
+        });
+        let info: Installed = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(info.version_code, 1054);
+        assert_eq!(info.pending.as_ref().and_then(|p| p.version_code), Some(1054));
+        assert_eq!(serde_json::to_value(&info).unwrap(), written);
+        // (this machine's own, if it has one)
+        if let Some(home) = std::env::var_os("HOME")
+            && let Ok(text) = std::fs::read(Path::new(&home).join(".local/share/baude/daemon/install.json"))
+        {
+            let kept: Value = serde_json::from_slice(&text).unwrap();
+            let info: Installed = crate::given::parse(&text).unwrap();
+            assert_eq!(serde_json::to_value(&info).unwrap(), kept);
+        }
+    }
 }

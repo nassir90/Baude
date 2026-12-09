@@ -5,11 +5,12 @@ use std::{
 
 use baude_wire::{Request, types as wire};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
-    server::{Origin, Server, error},
-    state::{Session, encode, is_id, shorten},
+    given::Lenient,
+    server::{Origin, Server},
+    state::{Session, is_id, shorten},
 };
 
 const BAD_RULE: &str = "Not a rule: everybody, nobody, or chosen with members";
@@ -146,10 +147,12 @@ impl Access {
     pub fn load(dir: &Path) -> Self {
         #[derive(Default, Deserialize)]
         struct Saved {
+            /// Each rule as it was kept (one that isn't one: nobody's).
             #[serde(default)]
-            rules: BTreeMap<String, Value>,
+            rules: BTreeMap<String, Lenient<Option<Rule>>>,
+            /// Each group's members (one that isn't a list of ids: left out).
             #[serde(default)]
-            groups: BTreeMap<String, Value>,
+            groups: BTreeMap<String, Lenient<Option<Vec<String>>>>,
         }
         let saved: Saved = std::fs::read(dir.join("access.json"))
             .ok()
@@ -164,7 +167,7 @@ impl Access {
                 .get(name)
                 .or_else(|| (cap != "access" || name == "access_write").then(|| saved.rules.get(cap)).flatten());
             let rule = match previous {
-                Some(rule) => serde_json::from_value::<Rule>(rule.clone()).map_or(Rule::Nobody, Rule::clean),
+                Some(Lenient(rule)) => rule.clone().map_or(Rule::Nobody, Rule::clean),
                 None if name == "access_write" => Rule::Nobody,
                 None => Rule::Everybody,
             };
@@ -176,7 +179,7 @@ impl Access {
         let groups = saved
             .groups
             .into_iter()
-            .filter_map(|(name, members)| Some((name, serde_json::from_value::<Vec<String>>(members).ok()?)))
+            .filter_map(|(name, Lenient(members))| Some((name, members?)))
             .collect();
         Self { rules, groups: clean_groups(groups).unwrap_or_default() }
     }
@@ -235,8 +238,9 @@ impl Access {
     }
 }
 
-pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Value) -> Value {
+pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
+    let error = |issue: String| crate::server::failed(req.clone(), issue).into();
     let (sid, set) = match request {
         Request::AccessSet(set) => (set.session.clone().flatten(), Some(set)),
         Request::Access(a) => (a.session.clone().flatten(), None),
@@ -245,15 +249,15 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
     let sid = sid.as_deref();
     if let Some(sid) = sid {
         let Some(session) = server.sessions.get(sid) else {
-            return error(msg, format!("no session {sid}"));
+            return error(format!("no session {sid}"));
         };
         if !server.allowed(conn, "manage_read", Some(session)) {
-            return error(msg, format!("no session {sid}"));
+            return error(format!("no session {sid}"));
         }
     }
     if let Some(set) = set {
         if let Err(issue) = change(server, sid, set) {
-            return error(msg, issue);
+            return error(issue);
         }
         server.dirty = true;
     }
@@ -325,8 +329,8 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
     }));
     let session = Some(sid.map(str::to_owned));
     match request {
-        Request::AccessSet(_) => encode(wire::AccessSetReply { req, state, session, chat, ..Default::default() }),
-        _ => encode(wire::AccessReply { req, state, session, chat, ..Default::default() }),
+        Request::AccessSet(_) => wire::AccessSetReply { req, state, session, chat, ..Default::default() }.into(),
+        _ => wire::AccessReply { req, state, session, chat, ..Default::default() }.into(),
     }
 }
 

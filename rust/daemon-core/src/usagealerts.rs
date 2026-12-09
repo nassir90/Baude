@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{server::Server, state::now};
 
@@ -136,7 +136,7 @@ pub(crate) fn look(server: &mut Server) {
 }
 
 /// usage_alert_dismiss: dismissed for every head, till that window resets.
-pub(crate) fn dismiss(server: &mut Server, d: &wire::UsageAlertDismiss, req: Option<Option<baude_wire::Integer>>) -> Value {
+pub(crate) fn dismiss(server: &mut Server, d: &wire::UsageAlertDismiss, req: Option<Option<baude_wire::Integer>>) -> wire::Accepted {
     let resets = d.resets.clone().flatten().and_then(|r| r.as_f64()).map(round);
     let one = (d.key.clone(), d.window.clone(), resets);
     let alerts = &mut server.usage_alerts;
@@ -145,8 +145,5 @@ pub(crate) fn dismiss(server: &mut Server, d: &wire::UsageAlertDismiss, req: Opt
     }
     alerts.write(&server.dir);
     look(server);
-    crate::state::encode(wire::Accepted {
-        req,
-        ..Default::default()
-    })
+    wire::Accepted { req, ..Default::default() }
 }

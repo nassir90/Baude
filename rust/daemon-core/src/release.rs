@@ -41,9 +41,7 @@ const MISMATCHES: u32 = 3;
 
 /// The version code installed now (install.json's; 0 if it says none, so the feed's is taken).
 fn installed() -> u64 {
-    install::installed()
-        .and_then(|i| i["version_code"].as_u64())
-        .unwrap_or(0)
+    install::installed().map_or(0, |i| i.version_code)
 }
 
 fn agent() -> ureq::Agent {
@@ -350,22 +348,12 @@ pub fn roll_back() -> Option<PathBuf> {
     let to = install::folder().join("baude-daemon");
     let restored = install::put(&previous(), &to).is_ok();
     if let Some(mut info) = install::installed() {
-        let pending = info["pending"]["version_code"].take();
-        if let Some(map) = info.as_object_mut() {
-            map.remove("pending");
-        }
+        let pending = info.pending.take().and_then(|p| p.version_code);
         if restored {
-            info["rolled_back"] = if pending.is_null() {
-                info["version_code"].clone()
-            } else {
-                pending
-            };
-            if let Some(previous) = info.get_mut("previous").map(Value::take) {
-                info["version_code"] = previous["version_code"].clone();
-                info["version_name"] = previous["version_name"].clone();
-            }
-            if let Some(map) = info.as_object_mut() {
-                map.remove("previous");
+            info.rolled_back = Some(pending.unwrap_or(info.version_code));
+            if let Some(previous) = info.previous.take() {
+                info.version_code = previous.version_code;
+                info.version_name = previous.version_name;
             }
         }
         let _ = install::write_info(&info);
@@ -374,11 +362,11 @@ pub fn roll_back() -> Option<PathBuf> {
 }
 
 /// Is this process the installed release binary, with an update pending? install.json if so.
-fn pending_here(exe: &Path) -> Option<Value> {
+fn pending_here(exe: &Path) -> Option<install::Installed> {
     if !install::follows_site() {
         return None;
     }
-    let info = install::installed().filter(|i| i["pending"].is_object())?;
+    let info = install::installed().filter(|i| i.pending.is_some())?;
     let exe = exe.canonicalize().ok()?;
     (exe == install::folder().join("baude-daemon").canonicalize().ok()?).then_some(info)
 }
@@ -395,8 +383,8 @@ pub fn at_start(serving: bool) -> Option<PathBuf> {
 
 fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
     let mut info = pending_here(exe)?;
-    if info["pending"]["started"] == true {
-        let code = info["pending"]["version_code"].clone();
+    if info.pending.as_ref().is_some_and(|p| p.started) {
+        let code = info.pending.as_ref().and_then(|p| p.version_code).map_or_else(|| "null".to_owned(), |c| c.to_string());
         let back = roll_back();
         eprintln!(
             "baude-daemon: version code {code} was started before and didn't stay up for {CONFIRM_S} s: {}",
@@ -409,7 +397,9 @@ fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
         return back;
     }
     if serving {
-        info["pending"]["started"] = Value::Bool(true);
+        if let Some(pending) = &mut info.pending {
+            pending.started = true;
+        }
         let _ = install::write_info(&info);
     }
     None
@@ -422,9 +412,7 @@ pub fn confirm() {
 
 fn confirmed_as(exe: &Path) {
     if let Some(mut info) = pending_here(exe) {
-        if let Some(map) = info.as_object_mut() {
-            map.remove("pending");
-        }
+        info.pending = None;
         let _ = install::write_info(&info);
     }
 }
@@ -467,7 +455,7 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
         return (None, None);
     }
     if BROKEN.lock().unwrap().contains(&code)
-        || install::installed().is_some_and(|i| i["rolled_back"].as_u64() == Some(code))
+        || install::installed().is_some_and(|i| i.rolled_back == Some(code))
     {
         return (None, Some("broken"));
     }
@@ -495,12 +483,11 @@ pub(crate) fn check() -> (Option<String>, Option<&'static str>) {
     }
     let _ = std::fs::remove_dir_all(&new);
     if let Some(mut info) = install::installed() {
-        info["previous"] = serde_json::json!({
-            "version_code": info["version_code"], "version_name": info["version_name"],
-        });
-        info["version_code"] = code.into();
-        info["version_name"] = found.name.clone().into();
-        info["pending"] = serde_json::json!({"version_code": code, "started": false});
+        info.previous =
+            Some(install::Version { version_code: info.version_code, version_name: info.version_name.take() });
+        info.version_code = code;
+        info.version_name = Some(found.name.clone());
+        info.pending = Some(install::Pending { version_code: Some(code), started: false });
         let _ = install::write_info(&info);
     }
     crate::selfupdate::set_restart_exe(to);
@@ -618,7 +605,12 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("baude-daemon"), "old").unwrap();
         install::write_info(
-            &serde_json::json!({"follows": "site", "version_code": 10, "version_name": "c10"}),
+            &install::Installed {
+                follows: Some("site".into()),
+                version_code: 10,
+                version_name: Some("c10".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
 
@@ -669,38 +661,24 @@ mod tests {
         assert_ne!(old(), b"old");
         assert_eq!(std::fs::read(previous()).unwrap(), b"old");
         let info = install::installed().unwrap();
-        assert_eq!(
-            (&info["version_code"], &info["previous"]["version_code"]),
-            (&serde_json::json!(14), &serde_json::json!(10))
-        );
+        assert_eq!((info.version_code, info.previous.as_ref().map(|p| p.version_code)), (14, Some(10)));
         let to = folder.join("baude-daemon");
-        assert_eq!(install::installed().unwrap()["pending"]["started"], false);
+        assert_eq!(install::installed().unwrap().pending.map(|p| p.started), Some(false));
         // (started, kept once it's served a while: nothing rolled back)
         assert_eq!(started_as(&to, true), None);
         confirmed_as(&to);
-        assert!(install::installed().unwrap().get("pending").is_none());
+        assert!(install::installed().unwrap().pending.is_none());
         assert_eq!(started_as(&to, true), None);
         // (pending again, started, then started again without being kept: rolled back)
         let mut info = install::installed().unwrap();
-        info["pending"] = serde_json::json!({"version_code": 14, "started": false});
+        info.pending = Some(install::Pending { version_code: Some(14), started: false });
         install::write_info(&info).unwrap();
         assert_eq!(started_as(&to, true), None);
         assert_eq!(started_as(&to, false), Some(to.clone()));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         let info = install::installed().unwrap();
-        assert_eq!(
-            (
-                &info["version_code"],
-                &info["version_name"],
-                &info["rolled_back"]
-            ),
-            (
-                &serde_json::json!(10),
-                &serde_json::json!("c10"),
-                &serde_json::json!(14)
-            )
-        );
-        assert!(info.get("pending").is_none());
+        assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(14)));
+        assert!(info.pending.is_none());
         // (and that version isn't installed again)
         assert_eq!(check(), (None, Some("broken")));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");

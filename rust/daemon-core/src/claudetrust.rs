@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use crate::{
     atomic,
-    server::{Server, error, req_of},
-    state::{encode, os_text, real},
+    server::Server,
+    state::{os_text, real},
 };
 
 const TRIES: usize = 5;
@@ -94,27 +94,17 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
 }
 
 /// The trust_folder op: the chat's folder trusted, its rules taken.
-pub(crate) fn handle(server: &mut Server, msg: &Value) -> Value {
-    let Some(sid) = crate::state::id(&msg["session"]) else {
-        let shown = msg["session"]
-            .as_str()
-            .map_or_else(|| crate::text::json_str(&msg["session"]), str::to_owned);
-        return error(msg, format!("no session {shown}"));
-    };
-    let Some(s) = server.sessions.get(sid) else {
-        return error(msg, format!("no session {sid}"));
+pub(crate) fn handle(server: &mut Server, asked: &wire::TrustFolder) -> baude_wire::Outgoing {
+    let error = |issue: String| crate::server::failed(asked.req.clone(), issue).into();
+    let sid = asked.session.as_str();
+    let Some(s) = server.sessions.get(sid).filter(|_| crate::state::is_id(sid)) else {
+        return error(format!("no session {sid}"));
     };
     if s.deleting.is_some() {
-        return error(msg, format!("session {sid} is being deleted"));
+        return error(format!("session {sid} is being deleted"));
     }
-    let folder = msg["folder"].as_str().unwrap_or_default();
-    let config = msg["config"].as_str().unwrap_or_default();
-    match trust(folder, config, Some(s.meta.cwd.as_str())) {
-        Ok(()) => encode(wire::Trusted {
-            req: req_of(msg),
-            session: sid.to_owned(),
-            ..Default::default()
-        }),
-        Err(e) => error(msg, e),
+    match trust(&asked.folder, &asked.config, Some(s.meta.cwd.as_str())) {
+        Ok(()) => wire::Trusted { req: asked.req.clone(), session: sid.to_owned(), ..Default::default() }.into(),
+        Err(e) => error(e),
     }
 }

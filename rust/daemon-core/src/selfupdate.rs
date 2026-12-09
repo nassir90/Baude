@@ -180,7 +180,7 @@ fn builds(root: &Path) -> bool {
         .is_some_and(|e| e.components().any(|c| c.as_os_str() == "release"));
     // (the target dir the installed binary's in, install.json's (a checkout's install); else CARGO_TARGET_DIR's, else rust/target)
     let installed = crate::install::installed()
-        .and_then(|i| i["exe"].as_str().map(PathBuf::from))
+        .and_then(|i| i.exe)
         .and_then(|e| e.parent()?.parent().map(Path::to_path_buf));
     let target = installed
         .or_else(|| std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from))

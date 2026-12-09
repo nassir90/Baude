@@ -1096,7 +1096,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 ..Default::default()
             }))
         }
-        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request, &msg)),
+        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request).to_json()),
         Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
             if server.health.seen(seen.kind) {
@@ -1165,7 +1165,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Dispatch::Continue
             };
         }
-        Request::UsageAlertDismiss(d) => Some(crate::usagealerts::dismiss(&mut server, d, req.clone())),
+        Request::UsageAlertDismiss(d) => Some(baude_wire::Outgoing::from(crate::usagealerts::dismiss(&mut server, d, req.clone())).to_json()),
         Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);

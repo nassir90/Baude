@@ -626,10 +626,11 @@ impl Inbox {
     /// The asks kept: one waiting as the host stopped is stopped, unless it's a chat's still there (not a
     /// question's); those done with, let go of.
     pub fn load(dir: &Path, server_sessions: &BTreeMap<String, crate::state::Session>) -> Self {
+        // (each read alone: one a host wrote that isn't an ask is left out, not the rest with it)
         #[derive(Deserialize)]
         struct Kept {
-            #[serde(default)]
-            asks: Vec<Value>,
+            #[serde(default, deserialize_with = "crate::given::each")]
+            asks: Vec<KeptAsk>,
         }
         let folder = dir.join("inbox");
         let mut asks = Asks::new();
@@ -637,11 +638,7 @@ impl Inbox {
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or(Kept { asks: vec![] });
-        // (each read alone: one a host wrote that isn't an ask is left out, not the rest with it)
-        for a in kept.asks {
-            let Ok(mut a) = serde_json::from_value::<KeptAsk>(a) else {
-                continue;
-            };
+        for mut a in kept.asks {
             if !crate::state::is_id(&a.id) || a.versions.is_empty() {
                 continue;
             }
@@ -1256,7 +1253,7 @@ fn withdraw(server: &mut Server, conn: u64, w: &wire::InboxWithdraw) -> Result<S
 }
 
 /// The button a press picks of an ask's latest version (version: the one it was pressed on, if it says), and its
-/// form's values.
+/// form's values (values: as the press gave them, any JSON in the schema).
 fn picked(
     ask: &KeptAsk,
     button: i64,
@@ -1547,7 +1544,7 @@ struct Source {
 }
 
 impl Block {
-    /// An attachment as a head sends it (any JSON, in the schema), read as a block.
+    /// An attachment as a head sends it (any JSON, in the schema: read here), read as a block.
     fn given(given: &BTreeMap<String, Value>) -> Self {
         crate::given::read_as(&json!(given)).unwrap_or_default()
     }

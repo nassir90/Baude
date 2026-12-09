@@ -2762,12 +2762,12 @@ pub(crate) fn run_log(
     rid: &str,
     kind: LogKind,
     text: &str,
-    values: Option<BTreeMap<String, Value>>,
+    values: Option<&forms::Values>,
 ) {
     if let Some(st) = server.tasks.stores.get(sid)
         && st.runs.contains_key(rid)
     {
-        st.log(rid, wire::TaskLogLine { values: values.map(Some), ..log_line(kind, text) });
+        st.log(rid, wire::TaskLogLine { values: values.map(|v| Some(forms::wire_values(v))), ..log_line(kind, text) });
     }
 }
 

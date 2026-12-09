@@ -8,8 +8,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::{
-    server::{Host, Sender, deny, error, req_of},
-    state::{expand, from_json, real, text},
+    server::{Host, Sender, deny, error},
+    state::{expand, real, text},
 };
 
 /// The ops answered here; the rest go on to sessions.
@@ -124,16 +124,17 @@ pub(crate) fn handle(
         }
         "kube_follow" | "docker_follow" => {
             let (host, msg, kube) = (host.clone(), msg.clone(), op == "kube_follow");
-            let docker = match baude_wire::Request::decode(&msg) {
-                Ok(baude_wire::Request::DockerFollow(asked)) => Some(asked),
-                Ok(_) => None,
-                Err(not) if !kube => return Some(error(&msg, not.to_string())),
-                Err(_) => None,
-            };
-            tokio::task::spawn_blocking(move || match docker {
-                Some(asked) => crate::hostdocker::follow(&host, &asked, &tx),
-                None => crate::hostkube::follow(&host, &msg, &tx),
-            });
+            let _ = kube;
+            match baude_wire::Request::decode(&msg) {
+                Ok(baude_wire::Request::DockerFollow(asked)) => {
+                    tokio::task::spawn_blocking(move || crate::hostdocker::follow(&host, &asked, &tx));
+                }
+                Ok(baude_wire::Request::KubeFollow(asked)) => {
+                    tokio::task::spawn_blocking(move || crate::hostkube::follow(&host, &asked, &tx));
+                }
+                Ok(_) => return Some(error(&msg, format!("{op} isn't a follow"))),
+                Err(not) => return Some(error(&msg, not.to_string())),
+            }
             return None;
         }
         "files" => {
@@ -160,14 +161,9 @@ pub(crate) fn handle(
             ("signal_names", Ok(Request::SignalNames(asked))) => crate::hostfiles::signal_names(&host, &asked)
                 .map(|s| encode(wire::SignalNamesReply { req: asked.req.clone(), ..s })),
             ("list_dir" | "git" | "signal_names", Err(not)) => Err(Failure(not.to_string())),
-            ("kube", _) => crate::hostkube::answer(&host, &msg).map(|mut v| {
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("op".into(), serde_json::json!("kube"));
-                }
-                let mut reply: wire::KubeReply = from_json(v);
-                reply.req = req_of(&msg);
-                encode(reply)
-            }),
+            ("kube", Ok(Request::Kube(asked))) => crate::hostkube::answer(&host, &asked)
+                .map(|reply| encode(wire::KubeReply { req: Some(asked.req.clone().flatten()), ..reply })),
+            ("kube", Err(not)) => Err(Failure(not.to_string())),
             ("docker", Ok(Request::Docker(asked))) => Ok(encode(wire::DockerReply {
                 req: Some(asked.req.clone().flatten()),
                 ..crate::hostdocker::answer(&host, &asked)

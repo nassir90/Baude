@@ -67,6 +67,7 @@ impl KErr {
     }
 }
 
+/// kubectl's JSON: an object (any kind's, free form), or a list of them.
 pub(crate) fn loads(text: &str) -> Result<Value, KErr> {
     serde_json::from_str(text).map_err(|e| KErr::expected(e.to_string()))
 }
@@ -881,18 +882,32 @@ pub(crate) fn kube_get_opt(
     kube_run_opt("kubectl", &all, timeout, None)
 }
 
+/// One of kubectl get --watch --output-watch-events' events: what happened, and to what.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub(crate) struct WatchEvent {
+    #[serde(rename = "type", default)]
+    pub kind: Option<crate::jsonfields::Said>,
+    // (the object: any kind's, as kubectl gives it, free form)
+    #[serde(default)]
+    pub object: Value,
+}
+
 /// The watch events whole in what kubectl get --watch --output-watch-events -o json wrote so far, and what's left.
-pub(crate) fn kube_watch_events(buf: &str) -> (Vec<Value>, String) {
+pub(crate) fn kube_watch_events(buf: &str) -> (Vec<WatchEvent>, String) {
     let mut events = Vec::new();
     let mut buf = buf;
     loop {
         buf = py::lstrip(buf);
-        let mut stream = serde_json::Deserializer::from_str(buf).into_iter::<Value>();
+        let mut stream =
+            serde_json::Deserializer::from_str(buf).into_iter::<serde::de::IgnoredAny>();
         match stream.next() {
-            Some(Ok(event)) => {
+            Some(Ok(_)) => {
                 let end = stream.byte_offset();
+                let event: Option<WatchEvent> = serde_json::from_str(&buf[..end]).ok();
                 buf = &buf[end..];
-                if event.get("type").is_some_and(py::truthy) {
+                if let Some(event) =
+                    event.filter(|e| e.kind.as_ref().is_some_and(|k| !k.0.is_empty()))
+                {
                     events.push(event);
                 }
             }

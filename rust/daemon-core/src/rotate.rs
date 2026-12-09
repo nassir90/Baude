@@ -163,7 +163,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     let _ = session.rescan(&server.dir);
     step("read");
     let sid = session.session_id().to_owned();
-    let listed = session.listing(&server.dir);
+    let listed = crate::bot::listing(server, session);
     let mut meta = session.meta.clone();
     meta.clear_bot();
     let created = listed.created.clone().flatten().and_then(|c| c.as_f64()).filter(|c| *c != 0.0);

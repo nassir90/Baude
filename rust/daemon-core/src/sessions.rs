@@ -430,6 +430,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         grace: number(&s.grace).filter(|v| ephemeral && *v > 0.0).map(|v| v.min(constants::GRACE_MAX_S as f64)),
         spawned_by,
         start_key: s.start_key.clone().filter(|k| crate::state::is_id(k)),
+        browser_profile: s.browser_profile.as_deref().and_then(crate::meta::profile_name),
         draft: s.draft == Some(true) && prompt.trim().is_empty(),
         profiles,
         fast: s.fast == Some(true) && program == "claude",

@@ -1438,6 +1438,7 @@ A new session. Its prompt is sent once it's begun.
 | `ephemeral` | boolean |  | A side question's, forked from fork_from (or fresh), keeping nothing, never listed, gone with its last head. |
 | `adopt` | string |  | A conversation claude has here already, by its id, made the host's. |
 | `env` | object |  | A head on this machine's environment for the session's agent (kept in memory only). |
+| `browser_profile` | string |  | The browser profile, by name, that the new chat's browser tools drive (Emission's): its own, rather than its Bot's or the chats' shared one. |
 | `start_key` | string |  | An id the client picks, kept and listed, so it can tell whether a start whose answer it lost was taken. |
 | `app_tools` | array of string |  | Names of MCP servers this head runs itself, for an agent here: each relayed back to it over this connection (mcp_open, mcp, mcp_close), allowed without asking. |
 | `grace` | number |  | Seconds an ephemeral session waits for its head to come back (GRACE_MAX_S at most; else EPHEMERAL_S). |

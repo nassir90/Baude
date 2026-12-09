@@ -588,12 +588,12 @@ pub(crate) fn spawn_adapter(
     match crate::sessions::program(session.meta.model.as_deref()) {
         "codex" => {
             let profile = crate::accounts::profile(&session.meta);
-            let catalog = crate::codex::models(Some(&profile));
+            let catalog = crate::codex::catalog(Some(&profile));
             let ephemeral = session.meta.ephemeral;
             let cli_id = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
             let start = crate::codex::Start {
                 cwd: Some(session.meta.cwd.as_str()).unwrap_or(".").to_owned(),
-                effort: crate::codex::effort(
+                effort: crate::codex::effort_of(
                     &catalog,
                     &model,
                     session.meta.effort.as_deref().filter(|s| !s.is_empty()).map(str::to_owned),
@@ -608,7 +608,7 @@ pub(crate) fn spawn_adapter(
                 // (the host's MCP servers, as claude's; what it tells a chat as it starts: not given claude yet either)
                 servers: tools.as_ref().and_then(|t| {
                     crate::codex::servers(
-                        &t.config["mcpServers"],
+                        &crate::codex::server_specs(&t.config["mcpServers"]),
                         session.meta.mode.as_deref().unwrap_or("default"),
                         &crate::agenttools::ASKED,
                     )

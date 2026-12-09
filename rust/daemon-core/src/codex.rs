@@ -3,17 +3,23 @@
 //! hello lists), and a ChatGPT plan's quota (rate_limits: usage, and when a limit that stopped a turn resets).
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, Weak},
     time::{Duration, Instant},
 };
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
+use serde_json::{Map, Number, Value, json};
 
 use crate::{
     agent::{Io, Wire},
+    agentout::{
+        self, Answer, Applied, AssistantMessage, Block, CanUseTool, CompactMetadata, ContextUsage,
+        ControlResponse, ImageData, MessageId, Out, ResultBlock, RpcId, StreamEvent, System,
+        TextDelta, TextStart, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
+    },
     wording::say,
 };
 
@@ -60,19 +66,227 @@ fn strip(s: &str) -> &str {
     str::trim(s)
 }
 
-fn truthy(v: &Value) -> bool {
-    crate::state::truthy(v)
-}
-
-/// A value as Python's str() says it, for a str its text.
-fn said(v: &Value) -> String {
-    crate::text::str_of(v)
-}
-
 fn now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
+}
+
+// ---- reading what Codex sends: its fields as they're used
+
+/// A field that's what it should be (Is), or something else (Not: there, but not that).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum Loose<T> {
+    Is(T),
+    Not(IgnoredAny),
+}
+
+impl<T> Loose<T> {
+    fn get(&self) -> Option<&T> {
+        match self {
+            Loose::Is(t) => Some(t),
+            Loose::Not(_) => None,
+        }
+    }
+}
+
+/// A field's value as Python's str() says it (a string its text, anything else its JSON), null's "null" too.
+#[derive(Clone, Debug, Default)]
+struct Said(String);
+
+impl<'de> Deserialize<'de> for Said {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // (any JSON: only its text is kept)
+        Ok(Said(crate::text::str_of(&Value::deserialize(d)?)))
+    }
+}
+
+/// Whether a field's value is truthy, as Python's bool() has it (whatever JSON it is).
+#[derive(Clone, Copy, Debug, Default)]
+struct Truthy(bool);
+
+impl<'de> Deserialize<'de> for Truthy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // (any JSON: only whether it's truthy is kept)
+        Ok(Truthy(crate::state::truthy(&Value::deserialize(d)?)))
+    }
+}
+
+/// A count of tokens, from an integer or a float (cut to a whole one); anything else 0.
+fn count<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    // (any JSON: a number's count kept)
+    let v = Value::deserialize(d)?;
+    Ok(v.as_i64()
+        .or_else(|| v.as_f64().map(|f| f as i64))
+        .unwrap_or(0))
+}
+
+/// A text field that's a string and isn't empty.
+fn text_of(v: &Option<Loose<String>>) -> &str {
+    v.as_ref().and_then(Loose::get).map_or("", String::as_str)
+}
+
+/// One of Codex's JSON-RPC lines: a request or notification of its own (method), or the answer to one of ours. Its
+/// params (or result) are decoded from its line as its method (or the request it answers) says they are.
+struct Incoming {
+    head: Head,
+    line: String,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default)]
+    id: Option<Loose<RpcId>>,
+    #[serde(default)]
+    method: Option<Loose<String>>,
+    #[serde(default)]
+    error: Option<Loose<RpcError>>,
+}
+
+#[derive(Deserialize)]
+struct WithParams<T> {
+    #[serde(default = "Option::default")]
+    params: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct WithResult<T> {
+    #[serde(default = "Option::default")]
+    result: Option<T>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct RpcError {
+    #[serde(default)]
+    code: Option<i64>,
+    #[serde(default)]
+    message: Option<Said>,
+}
+
+impl Incoming {
+    fn id(&self) -> Option<RpcId> {
+        self.head.id.as_ref().and_then(Loose::get).cloned()
+    }
+
+    fn method(&self) -> Option<&str> {
+        self.head
+            .method
+            .as_ref()
+            .and_then(Loose::get)
+            .map(String::as_str)
+            .filter(|m| !m.is_empty())
+    }
+
+    /// The error it answers with, as its message says it (Codex request failed, if it says none).
+    fn error(&self) -> Option<(Option<i64>, String)> {
+        self.head.error.as_ref().map(|e| {
+            let e = e.get().cloned().unwrap_or_default();
+            let message = e
+                .message
+                .map(|m| m.0)
+                .filter(|m| !m.is_empty() && m != "null");
+            (
+                e.code,
+                message.unwrap_or_else(|| "Codex request failed".to_owned()),
+            )
+        })
+    }
+
+    /// Its result, decoded as the request it answers wants it (its Default if there's none, or it isn't that).
+    fn result<T: serde::de::DeserializeOwned + Default>(&self) -> T {
+        serde_json::from_str::<WithResult<T>>(&self.line)
+            .ok()
+            .and_then(|r| r.result)
+            .unwrap_or_default()
+    }
+
+    /// Its params, decoded as its method says they are (their Default if there are none, or they aren't that).
+    fn params<T: serde::de::DeserializeOwned + Default>(&self) -> T {
+        serde_json::from_str::<WithParams<T>>(&self.line)
+            .ok()
+            .and_then(|r| r.params)
+            .unwrap_or_default()
+    }
+}
+
+// ---- what's sent to Codex
+
+#[derive(Serialize)]
+struct Request<P> {
+    id: u64,
+    method: &'static str,
+    params: P,
+}
+
+#[derive(Serialize)]
+struct Notification {
+    method: &'static str,
+}
+
+#[derive(Serialize)]
+struct Answered<R> {
+    id: RpcId,
+    result: R,
+}
+
+#[derive(Serialize)]
+struct Refusal {
+    id: RpcId,
+    error: RpcErrorOut,
+}
+
+#[derive(Serialize)]
+struct RpcErrorOut {
+    code: i64,
+    message: String,
+}
+
+/// A message written to Codex (agent.rs's Io takes it as JSON).
+fn write(io: &mut Io, msg: impl Serialize) {
+    io.write
+        .push(serde_json::to_value(msg).expect("a Codex message encodes"));
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    client_info: ClientInfo,
+}
+
+#[derive(Serialize)]
+struct ClientInfo {
+    name: &'static str,
+    version: &'static str,
+}
+
+/// How a thread (thread/start's, thread/resume's) or a turn (turn/start's) may act: who approves, and its sandbox.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Permissions {
+    approval_policy: &'static str,
+    approvals_reviewer: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sandbox: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sandbox_policy: Option<SandboxPolicy>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum SandboxPolicy {
+    #[serde(rename_all = "camelCase")]
+    ReadOnly {
+        network_access: bool,
+    },
+    DangerFullAccess,
+    #[serde(rename_all = "camelCase")]
+    WorkspaceWrite {
+        writable_roots: Vec<String>,
+        network_access: bool,
+        exclude_tmpdir_env_var: bool,
+        exclude_slash_tmp: bool,
+    },
 }
 
 /// Manual and automatic review use the same workspace sandbox; writable: folders it may write besides its own
@@ -82,70 +296,154 @@ pub(crate) fn permission_params(
     turn: bool,
     read_only: bool,
     writable: &[String],
-) -> Map<String, Value> {
-    let mut params = Map::new();
+) -> Permissions {
     if read_only {
-        params.insert("approvalPolicy".into(), json!("on-request"));
-        params.insert("approvalsReviewer".into(), json!("user"));
-        if turn {
-            params.insert(
-                "sandboxPolicy".into(),
-                json!({"type": "readOnly", "networkAccess": false}),
-            );
-        } else {
-            params.insert("sandbox".into(), json!("read-only"));
-        }
-        return params;
+        return Permissions {
+            approval_policy: "on-request",
+            approvals_reviewer: "user",
+            sandbox: (!turn).then_some("read-only"),
+            sandbox_policy: turn.then_some(SandboxPolicy::ReadOnly {
+                network_access: false,
+            }),
+        };
     }
     let full = mode == "bypassPermissions";
-    params.insert(
-        "approvalPolicy".into(),
-        json!(if full { "never" } else { "on-request" }),
-    );
-    params.insert(
-        "approvalsReviewer".into(),
-        json!(if mode == "auto" {
+    Permissions {
+        approval_policy: if full { "never" } else { "on-request" },
+        approvals_reviewer: if mode == "auto" {
             "auto_review"
         } else {
             "user"
+        },
+        sandbox: (!turn).then_some(if full {
+            "danger-full-access"
+        } else {
+            "workspace-write"
         }),
-    );
-    if !turn {
-        params.insert(
-            "sandbox".into(),
-            json!(if full {
-                "danger-full-access"
+        sandbox_policy: turn.then(|| {
+            if full {
+                SandboxPolicy::DangerFullAccess
             } else {
-                "workspace-write"
-            }),
-        );
-    } else if full {
-        params.insert("sandboxPolicy".into(), json!({"type": "dangerFullAccess"}));
-    } else {
-        params.insert(
-            "sandboxPolicy".into(),
-            json!({"type": "workspaceWrite", "writableRoots": writable, "networkAccess": false,
-                   "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}),
-        );
+                SandboxPolicy::WorkspaceWrite {
+                    writable_roots: writable.to_vec(),
+                    network_access: false,
+                    exclude_tmpdir_env_var: false,
+                    exclude_slash_tmp: false,
+                }
+            }
+        }),
     }
-    params
+}
+
+/// A thread's config: its MCP servers, and the folders it may write besides its own.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct ThreadConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp_servers: Option<McpServers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sandbox_workspace_write: Option<WorkspaceWrite>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct WorkspaceWrite {
+    writable_roots: Vec<String>,
 }
 
 /// A thread's config (thread/start's, thread/resume's) for the folders it may write besides its own
 /// (permission_params's writable): only where it writes in a workspace sandbox.
-pub(crate) fn writable_config(
-    mode: &str,
-    writable: &[String],
-    read_only: bool,
-) -> Map<String, Value> {
-    let mut config = Map::new();
-    if !(read_only || writable.is_empty() || mode == "bypassPermissions") {
-        config.insert(
-            "sandbox_workspace_write".into(),
-            json!({"writable_roots": writable}),
-        );
-    }
-    config
+fn writable_config(mode: &str, writable: &[String], read_only: bool) -> Option<WorkspaceWrite> {
+    (!(read_only || writable.is_empty() || mode == "bypassPermissions")).then(|| WorkspaceWrite {
+        writable_roots: writable.to_vec(),
+    })
+}
+
+/// thread/start's and thread/resume's params.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadParams {
+    cwd: String,
+    #[serde(flatten)]
+    permissions: Permissions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exclude_turns: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ephemeral: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<ThreadConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    developer_instructions: Option<String>,
+}
+
+/// One of a turn's input items (Codex's UserInput).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub(crate) enum UserInput {
+    Text {
+        text: String,
+        text_elements: [(); 0],
+    },
+    Image {
+        url: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnParams<'a> {
+    thread_id: Option<&'a str>,
+    input: Vec<UserInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_user_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
+    #[serde(flatten)]
+    permissions: Permissions,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SteerParams<'a> {
+    thread_id: Option<&'a str>,
+    expected_turn_id: Option<&'a str>,
+    input: Vec<UserInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_user_message_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InterruptParams<'a> {
+    thread_id: Option<&'a str>,
+    turn_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct Decision<'a> {
+    decision: &'a str,
+}
+
+#[derive(Serialize)]
+struct Elicited<'a> {
+    action: &'a str,
+    content: Option<()>,
+}
+
+#[derive(Default, Serialize)]
+struct ModelListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RateLimitsParams {
+    exclude_reset_credit_details: bool,
 }
 
 /// text with Codex's directives (DIRECTIVE) said as their titles, in italics, on their lines, else left out.
@@ -168,41 +466,77 @@ pub(crate) fn directives(text: &str) -> String {
         .into_owned()
 }
 
-/// (level, target, fields) of one line of Codex's tracing log, JSON or plain text (its message, without the
+/// One line of Codex's tracing log, as JSON.
+#[derive(Deserialize)]
+struct LogLine {
+    #[serde(default)]
+    level: Option<Said>,
+    #[serde(default)]
+    target: Option<Said>,
+    // (a log record's fields: any names, any JSON, said as they are)
+    #[serde(default)]
+    fields: Option<Loose<Map<String, Value>>>,
+}
+
+/// (level, target, fields: free form, a tracing record's own) of one line of Codex's tracing log, JSON or plain text (its message, without the
 /// error= its field's named), or None for any other line.
 fn log_record(line: &str) -> Option<(String, String, Map<String, Value>)> {
-    let Ok(record) = serde_json::from_str::<Value>(line) else {
+    let Ok(record) = serde_json::from_str::<Loose<LogLine>>(line) else {
         let m = PLAIN_LOG.captures(strip(line))?;
         let message = m[3].strip_prefix("error=").unwrap_or(&m[3]);
         let mut fields = Map::new();
         fields.insert("message".into(), json!(message));
         return Some((m[1].to_owned(), m[2].to_owned(), fields));
     };
-    let level = said(record.get("level").unwrap_or(&json!(""))).to_uppercase();
-    if !record.is_object() || !LEVELS.contains(&level.as_str()) {
+    let record = match record {
+        Loose::Is(r) if strip(line).starts_with('{') => r,
+        _ => return None,
+    };
+    let level = record
+        .level
+        .map_or_else(String::new, |l| l.0)
+        .to_uppercase();
+    if !LEVELS.contains(&level.as_str()) {
         return None;
     }
-    let target = said(record.get("target").unwrap_or(&json!("")));
-    Some((
-        level,
-        target,
-        record["fields"].as_object().cloned().unwrap_or_default(),
-    ))
+    let target = record.target.map_or_else(String::new, |t| t.0);
+    let fields = record
+        .fields
+        .and_then(|f| f.get().cloned())
+        .unwrap_or_default();
+    Some((level, target, fields))
+}
+
+/// An HTTP error's JSON body, as an error message quotes it.
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: Loose<ErrorField>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ErrorField {
+    Text(String),
+    Said {
+        #[serde(default)]
+        message: Option<Loose<String>>,
+    },
 }
 
 /// An error message on one line: an HTTP error's JSON body down to its own message, cut to a sentence's size.
 pub(crate) fn plain(message: &str, limit: usize) -> String {
     let mut message = message.to_owned();
     if let Some((head, body)) = message.split_once(": {")
-        && let Ok(parsed) = serde_json::from_str::<Value>(&format!("{{{body}"))
-        && let Some(error) = parsed.as_object().and_then(|o| o.get("error"))
+        && let Ok(parsed) = serde_json::from_str::<ErrorBody>(&format!("{{{body}"))
     {
-        let inner = if error.is_object() {
-            error.get("message").cloned().unwrap_or(Value::Null)
-        } else {
-            error.clone()
+        let inner = match parsed.error.get() {
+            Some(ErrorField::Text(t)) => Some(t.as_str()),
+            Some(ErrorField::Said { message }) => {
+                message.as_ref().and_then(Loose::get).map(String::as_str)
+            }
+            None => None,
         };
-        if let Some(inner) = inner.as_str().filter(|s| !strip(s).is_empty()) {
+        if let Some(inner) = inner.filter(|s| !strip(s).is_empty()) {
             message = format!("{head}: {inner}");
         }
     }
@@ -235,17 +569,15 @@ pub(crate) fn stderr_notice(
     if strip(line).is_empty() {
         return None;
     }
-    let Some((level, target, mut fields)) = log_record(line) else {
+    let Some((level, target, fields)) = log_record(line) else {
         return Some(("raw", line.to_owned()));
     };
+    let mut message = fields
+        .get("message")
+        .map_or_else(String::new, crate::text::str_of);
     if continues(line) {
-        let message = said(fields.get("message").unwrap_or(&json!("")));
-        fields.insert(
-            "message".into(),
-            json!(rstrip(&message).trim_end_matches(':')),
-        );
+        message = rstrip(&message).trim_end_matches(':').to_owned();
     }
-    let message = said(fields.get("message").unwrap_or(&json!("")));
     if let Some(m) = NOT_SUPPORTED.captures(&message) {
         return match model {
             Some((id, name)) if &m[1] == id => Some((
@@ -265,7 +597,7 @@ pub(crate) fn stderr_notice(
         let joined = fields
             .iter()
             .filter(|(k, _)| *k != "message")
-            .map(|(k, v)| format!("{k}={}", python_str(v)))
+            .map(|(k, v)| format!("{k}={}", crate::text::str_of(v)))
             .collect::<Vec<_>>()
             .join(" ");
         if joined.is_empty() {
@@ -288,80 +620,638 @@ pub(crate) fn stderr_notice(
     ))
 }
 
-/// A value as an f-string says it (a dict's or list's repr).
-fn python_str(v: &Value) -> String {
-    if v.is_string() {
-        said(v)
-    } else {
-        crate::text::json_str(v)
+/// A thread's token totals (a TokenUsageBreakdown's: its inputTokens has its cached and cache-written ones in it,
+/// its outputTokens its reasoning).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tokens {
+    #[serde(default, deserialize_with = "count")]
+    input_tokens: i64,
+    #[serde(default, deserialize_with = "count")]
+    cached_input_tokens: i64,
+    #[serde(default, deserialize_with = "count")]
+    cache_write_input_tokens: i64,
+    #[serde(default, deserialize_with = "count")]
+    output_tokens: i64,
+    #[serde(default)]
+    total_tokens: Option<Loose<i64>>,
+}
+
+impl Tokens {
+    fn minus(&self, other: &Tokens) -> Tokens {
+        Tokens {
+            input_tokens: self.input_tokens - other.input_tokens,
+            cached_input_tokens: self.cached_input_tokens - other.cached_input_tokens,
+            cache_write_input_tokens: self.cache_write_input_tokens
+                - other.cache_write_input_tokens,
+            output_tokens: self.output_tokens - other.output_tokens,
+            total_tokens: None,
+        }
     }
 }
 
-// (a TokenUsageBreakdown's: its inputTokens has its cached and cache-written ones in it, its outputTokens its
-// reasoning)
-const USED: [&str; 4] = [
-    "inputTokens",
-    "cachedInputTokens",
-    "cacheWriteInputTokens",
-    "outputTokens",
-];
-
-fn tokens(v: &Value) -> i64 {
-    v.as_i64()
-        .or_else(|| v.as_f64().map(|f| f as i64))
-        .unwrap_or(0)
+/// A turn's tokens, the thread's totals before it (before) and after (now): input not read from a cache or written
+/// to it apart from those that were.
+fn turn_usage(before: Option<Tokens>, now: Option<Tokens>) -> Usage {
+    let Some(now) = now else {
+        let none = Some(0);
+        return Usage {
+            input_tokens: none,
+            cache_read_input_tokens: none,
+            cache_creation_input_tokens: none,
+            output_tokens: none,
+        };
+    };
+    let d = now.minus(&before.unwrap_or_default());
+    let (input, cached, written) = (
+        d.input_tokens.max(0),
+        d.cached_input_tokens.max(0),
+        d.cache_write_input_tokens.max(0),
+    );
+    Usage {
+        input_tokens: Some((input - cached - written).max(0)),
+        cache_read_input_tokens: Some(cached),
+        cache_creation_input_tokens: Some(written),
+        output_tokens: Some(d.output_tokens.max(0)),
+    }
 }
 
-/// A turn's tokens, the thread's totals before it (before) and after (now), in a Claude Code result's usage's
-/// shape: input not read from a cache or written to it apart from those that were.
-pub(crate) fn turn_usage(
-    before: Option<&Map<String, Value>>,
-    now: Option<&Map<String, Value>>,
-) -> Value {
-    let d = |k: &str| match now {
-        Some(now) if !now.is_empty() => {
-            (now.get(k).map_or(0, tokens) - before.and_then(|b| b.get(k)).map_or(0, tokens)).max(0)
-        }
-        _ => 0,
-    };
-    json!({"input_tokens": (d("inputTokens") - d("cachedInputTokens") - d("cacheWriteInputTokens")).max(0),
-           "cache_read_input_tokens": d("cachedInputTokens"),
-           "cache_creation_input_tokens": d("cacheWriteInputTokens"), "output_tokens": d("outputTokens")})
+// ---- what a head sends the chat (Claude Code's stream-json in)
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum HeadIn {
+    User(UserIn),
+    ControlResponse {
+        #[serde(default)]
+        response: HeadAnswer,
+    },
+    ControlRequest {
+        #[serde(default)]
+        request_id: Option<RpcId>,
+        #[serde(default)]
+        request: HeadRequest,
+    },
+    #[serde(rename = "_codex_catalog")]
+    Catalog {
+        #[serde(default)]
+        catalog: Vec<Choice>,
+    },
+    #[serde(other)]
+    Other,
+}
+
+/// A message of the user's.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct UserIn {
+    #[serde(default)]
+    uuid: Option<Said>,
+    #[serde(default)]
+    message: Option<UserMessage>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct UserMessage {
+    #[serde(default)]
+    content: Option<UserContent>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum UserContent {
+    Text(String),
+    Blocks(Vec<Loose<UserBlock>>),
+    Other(IgnoredAny),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct UserBlock {
+    #[serde(rename = "type", default)]
+    kind: Option<Said>,
+    #[serde(default)]
+    text: Option<Loose<String>>,
+    #[serde(default)]
+    source: Option<Loose<ImageSource>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ImageSource {
+    #[serde(rename = "type", default)]
+    kind: Option<Loose<String>>,
+    #[serde(default)]
+    media_type: Option<Loose<String>>,
+    #[serde(default)]
+    data: Option<Loose<String>>,
+}
+
+impl UserIn {
+    /// Its message's content as a turn's input, or why it can't be one.
+    fn input(&self) -> Result<Vec<UserInput>, String> {
+        let message = self.message.as_ref().ok_or("'message'")?;
+        user_input(message.content.as_ref().ok_or("'content'")?)
+    }
+
+    /// Its own id, if it has one.
+    fn uuid(&self) -> Option<String> {
+        self.uuid
+            .as_ref()
+            .map(|u| u.0.clone())
+            .filter(|u| !u.is_empty() && u != "null")
+    }
 }
 
 /// A user message's content as a turn's input (Codex's UserInput items), or why it can't be one.
-pub(crate) fn user_input(content: &Value) -> Result<Vec<Value>, String> {
+fn user_input(content: &UserContent) -> Result<Vec<UserInput>, String> {
     let blocks = match content {
-        Value::String(s) => vec![json!({"type": "text", "text": s})],
-        Value::Array(a) => a.clone(),
-        _ => return Err("Codex input must be text or a list of content blocks".into()),
+        UserContent::Text(s) => {
+            return Ok(vec![UserInput::Text {
+                text: s.clone(),
+                text_elements: [],
+            }]);
+        }
+        UserContent::Blocks(blocks) => blocks,
+        UserContent::Other(_) => {
+            return Err("Codex input must be text or a list of content blocks".into());
+        }
     };
     let mut items = vec![];
-    for block in &blocks {
-        if !block.is_object() {
-            return Err("Invalid Codex content block".into());
-        }
-        let kind = &block["type"];
-        if kind == "text" && block["text"].is_string() {
-            items.push(json!({"type": "text", "text": block["text"], "text_elements": []}));
-        } else if kind == "image" {
-            let source = &block["source"];
-            if !source.is_object()
-                || source["type"] != "base64"
-                || !source["media_type"].is_string()
-                || !source["data"].is_string()
-            {
+    for block in blocks {
+        let block = block.get().ok_or("Invalid Codex content block")?;
+        let kind = block.kind.as_ref().map(|k| k.0.as_str());
+        let text = block.text.as_ref().and_then(Loose::get);
+        if kind == Some("text")
+            && let Some(text) = text
+        {
+            items.push(UserInput::Text {
+                text: text.clone(),
+                text_elements: [],
+            });
+        } else if kind == Some("image") {
+            let source = block.source.as_ref().and_then(Loose::get);
+            let parts = source.and_then(|s| {
+                let kind = s.kind.as_ref().and_then(Loose::get)?;
+                Some((
+                    kind,
+                    s.media_type.as_ref().and_then(Loose::get)?,
+                    s.data.as_ref().and_then(Loose::get)?,
+                ))
+            });
+            let Some((_, media_type, data)) = parts.filter(|(kind, ..)| *kind == "base64") else {
                 return Err("Codex images must have a base64 source".into());
-            }
-            items.push(json!({"type": "image", "url": format!("data:{};base64,{}", said(&source["media_type"]), said(&source["data"]))}));
+            };
+            items.push(UserInput::Image {
+                url: format!("data:{media_type};base64,{data}"),
+            });
         } else {
-            let kind = block.get("type").map_or("None".to_owned(), python_str);
+            // (its type as Python's f-string says it: a string's text, anything else its JSON)
+            let kind = kind.unwrap_or("None");
             return Err(format!(
                 "Codex does not support {kind} attachments in Baude"
             ));
         }
     }
     Ok(items)
+}
+
+#[derive(Default, Deserialize)]
+struct HeadAnswer {
+    #[serde(default)]
+    request_id: Option<RpcId>,
+    #[serde(default)]
+    response: Behavior,
+}
+
+#[derive(Default, Deserialize)]
+struct Behavior {
+    #[serde(default)]
+    behavior: Option<Loose<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct HeadRequest {
+    #[serde(default)]
+    subtype: Option<Said>,
+    #[serde(default)]
+    model: Option<Said>,
+    #[serde(default)]
+    mode: Option<Loose<String>>,
+    #[serde(default)]
+    settings: Option<Loose<FlagSettings>>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlagSettings {
+    #[serde(default)]
+    effort_level: Option<Loose<String>>,
+}
+
+// ---- Codex's items and requests
+
+/// What a command run (a commandExecution item, or an approval asked for one) says it is.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandInfo {
+    #[serde(default)]
+    reason: Option<Loose<String>>,
+    #[serde(default)]
+    command_actions: Option<Loose<Vec<Loose<CommandAction>>>>,
+    #[serde(default)]
+    command: Option<Loose<String>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct CommandAction {
+    #[serde(rename = "type", default)]
+    kind: Option<Loose<String>>,
+    #[serde(default)]
+    path: Option<Loose<String>>,
+    #[serde(default)]
+    name: Option<Loose<String>>,
+    #[serde(default)]
+    query: Option<Loose<String>>,
+    #[serde(default)]
+    command: Option<Loose<String>>,
+}
+
+impl CommandInfo {
+    fn command_text(&self) -> &str {
+        text_of(&self.command)
+    }
+}
+
+/// One of a thread's items (item/started's, item/completed's): the fields of those it says.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    #[serde(rename = "type", default)]
+    kind: Option<Said>,
+    #[serde(default)]
+    id: Option<Said>,
+    #[serde(default, deserialize_with = "present")]
+    text: Option<Option<Loose<String>>>,
+    #[serde(default)]
+    summary: Option<Loose<Vec<Said>>>,
+    #[serde(flatten)]
+    command: CommandInfo,
+    #[serde(default)]
+    cwd: Option<Loose<String>>,
+    #[serde(default)]
+    aggregated_output: Option<Loose<String>>,
+    #[serde(default)]
+    exit_code: Option<Truthy>,
+    #[serde(default)]
+    status: Option<Loose<String>>,
+    #[serde(default)]
+    changes: Option<Loose<Vec<FileChange>>>,
+    #[serde(default)]
+    server: Option<Said>,
+    #[serde(default)]
+    tool: Option<Said>,
+    // (an MCP tool's arguments: free form, its own input schema's)
+    #[serde(default)]
+    arguments: Option<Value>,
+    #[serde(default)]
+    result: Option<Loose<McpResult>>,
+    #[serde(default)]
+    error: Option<McpError>,
+    #[serde(default)]
+    query: Option<Loose<String>>,
+    #[serde(default)]
+    action: Option<Loose<SearchAction>>,
+    #[serde(default)]
+    results: Option<Loose<Vec<Loose<SearchResult>>>>,
+    #[serde(default)]
+    path: Option<Loose<String>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct SearchAction {
+    #[serde(default)]
+    query: Option<Loose<String>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct SearchResult {
+    #[serde(default)]
+    url: Option<Loose<String>>,
+    #[serde(default)]
+    title: Option<Loose<String>>,
+}
+
+/// One of a file change's files, as Codex says it (and a Codex file changes call's input shows it).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct FileChange {
+    #[serde(default)]
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<ChangeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diff: Option<String>,
+}
+
+/// What a change does to its file: its name (add, delete, update), or that and where it's moved to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ChangeKind {
+    Named(String),
+    Tagged(PatchKind),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PatchKind {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    move_path: Option<String>,
+}
+
+/// An MCP tool call's result.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpResult {
+    #[serde(default)]
+    content: Option<Loose<Vec<McpContent>>>,
+    // (the tool's structured result: free form, its own output schema's; shown as its JSON)
+    #[serde(default, deserialize_with = "present")]
+    structured_content: Option<Value>,
+}
+
+/// An MCP tool call's error: its text, or an object with its message.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum McpError {
+    Text(String),
+    Said {
+        #[serde(default)]
+        message: Option<Loose<String>>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum McpContent {
+    Known(McpBlock),
+    // (any other content block, of the tool's: passed on unread, shown as its JSON)
+    Other(Value),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum McpBlock {
+    Text {
+        #[serde(default)]
+        text: Option<Said>,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType", default)]
+        mime_type: Option<Loose<String>>,
+    },
+}
+
+/// An approval Codex asks for (a command's, a file change's, an MCP tool's elicitation).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Approval {
+    #[serde(flatten)]
+    command: CommandInfo,
+    // (the network access asked for, as Codex says it: passed on unread, the ask's input)
+    #[serde(default)]
+    network_approval_context: Option<Value>,
+    #[serde(default)]
+    additional_permissions: Option<Truthy>,
+    #[serde(default)]
+    cwd: Option<Loose<String>>,
+    #[serde(default)]
+    item_id: Option<Loose<String>>,
+    #[serde(default)]
+    grant_root: Option<Truthy>,
+    #[serde(rename = "_meta", default, deserialize_with = "present")]
+    meta: Option<Option<Loose<ElicitMeta>>>,
+    #[serde(default)]
+    server_name: Option<Said>,
+    #[serde(default)]
+    available_decisions: Option<Loose<Vec<Loose<String>>>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ElicitMeta {
+    #[serde(default)]
+    codex_approval_kind: Option<Loose<String>>,
+    #[serde(default)]
+    tool_name: Option<Loose<String>>,
+    // (the MCP tool's arguments: any JSON)
+    #[serde(default)]
+    tool_params: Option<Value>,
+}
+
+/// A field that's there (even as null): Some.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// The params of a request or notification: the thread it's for, if it says one.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadOf {
+    #[serde(default)]
+    thread_id: Option<Loose<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct TurnEvent {
+    #[serde(default)]
+    turn: Option<Turn>,
+}
+
+/// A turn, as turn/started and turn/completed say it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Turn {
+    #[serde(default)]
+    id: Option<Said>,
+    #[serde(default)]
+    status: Option<Said>,
+    #[serde(default)]
+    error: Option<Loose<TurnError>>,
+    #[serde(default)]
+    duration_ms: Option<Loose<Number>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnError {
+    #[serde(default)]
+    message: Option<Said>,
+    #[serde(default)]
+    codex_error_info: Option<ErrorInfo>,
+}
+
+/// Codex's kind of error: its name, or an object named by it (and what it says of it).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum ErrorInfo {
+    Name(String),
+    Detail(BTreeMap<String, IgnoredAny>),
+    Other(IgnoredAny),
+}
+
+impl ErrorInfo {
+    /// Whether it says a usage limit stopped the turn.
+    fn usage_limit(&self) -> bool {
+        match self {
+            ErrorInfo::Name(n) => n.contains("usageLimitExceeded"),
+            ErrorInfo::Detail(d) => d.keys().any(|k| k.contains("usageLimitExceeded")),
+            ErrorInfo::Other(_) => false,
+        }
+    }
+}
+
+impl Turn {
+    /// How long it took (0 if it doesn't say).
+    fn duration(&self) -> Number {
+        self.duration_ms
+            .as_ref()
+            .and_then(Loose::get)
+            .filter(|n| n.as_f64().is_some_and(|f| f != 0.0))
+            .cloned()
+            .unwrap_or_else(|| 0.into())
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeltaEvent {
+    #[serde(default)]
+    item_id: Option<Said>,
+    #[serde(default)]
+    delta: Option<Loose<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct ItemEvent {
+    #[serde(default)]
+    item: Option<Item>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LimitsEvent {
+    #[serde(default)]
+    rate_limits: Option<Loose<RateLimits>>,
+}
+
+/// A rate-limits snapshot, as the App Server has it (accounts and hostresume read it as JSON).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RateLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    primary: Option<RateWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secondary: Option<RateWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate_limit_reached_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spend_control_reached: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credits: Option<Credits>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateWindow {
+    #[serde(default)]
+    used_percent: Option<Number>,
+    #[serde(default)]
+    window_duration_mins: Option<i64>,
+    #[serde(default)]
+    resets_at: Option<ResetAt>,
+}
+
+/// When a window resets: a time in seconds (or milliseconds), or an ISO time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ResetAt {
+    Number(Number),
+    Text(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Credits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spend_control_reached: Option<bool>,
+}
+
+impl RateLimits {
+    /// Whether it's Codex's own (not another limit's).
+    fn codex(&self) -> bool {
+        self.limit_id.as_deref().is_none_or(|id| id == "codex")
+    }
+
+    fn reached(&self) -> bool {
+        self.rate_limit_reached_type
+            .as_deref()
+            .is_some_and(|r| !r.is_empty())
+    }
+
+    /// Whether its subscription's used up (accounts.codex_exhausted's, which reads it as JSON).
+    fn exhausted(&self) -> bool {
+        baude_accounts::codex_exhausted(&json!(self))
+    }
+
+    /// When its used-up windows reset (hostresume.codex_reset's, which reads it as JSON).
+    fn reset(&self) -> Option<f64> {
+        crate::hostresume::codex_reset(&json!(self))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenUsageEvent {
+    #[serde(default)]
+    token_usage: Option<Loose<TokenUsage>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenUsage {
+    #[serde(default)]
+    total: Option<Loose<Tokens>>,
+    #[serde(default)]
+    last: Option<Loose<Tokens>>,
+    #[serde(default)]
+    model_context_window: Option<Loose<Number>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Resolved {
+    #[serde(default)]
+    request_id: Option<RpcId>,
+}
+
+/// thread/start's or thread/resume's answer.
+#[derive(Default, Deserialize)]
+struct ThreadOpened {
+    #[serde(default)]
+    thread: Option<Loose<IdOf>>,
+    #[serde(default)]
+    model: Option<Loose<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct IdOf {
+    #[serde(default)]
+    id: Option<Said>,
+}
+
+/// A field that must be there, said as a Python dict's KeyError says it if it isn't.
+fn need<T>(v: Option<T>, key: &str) -> Result<T, String> {
+    v.ok_or_else(|| format!("missing field {key:?}"))
 }
 
 /// Strip a leading shell wrapper (e.g. '/bin/zsh -lc ...') and return the first non-comment command line.
@@ -388,44 +1278,39 @@ fn unwrap_shell(command: &str) -> String {
     lines.first().map_or(String::new(), |l| strip(l).to_owned())
 }
 
-fn text_of<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
 /// One-line summary for a Codex commandExecution item or approval request.
-pub(crate) fn command_summary(item: &Value) -> String {
-    let reason = strip(text_of(item, "reason"));
+fn command_summary(item: &CommandInfo) -> String {
+    let reason = strip(text_of(&item.reason));
     if !reason.is_empty() {
         return strip(crate::text::splitlines(reason)[0]).to_owned();
     }
     let mut parts: Vec<String> = vec![];
-    for act in item["commandActions"].as_array().into_iter().flatten() {
-        if !act.is_object() {
-            continue;
-        }
-        let line = match act["type"].as_str() {
-            Some("read") => {
-                let target = strip(if truthy(&act["path"]) {
-                    text_of(act, "path")
+    let actions = item.command_actions.as_ref().and_then(Loose::get);
+    for act in actions.into_iter().flatten().filter_map(Loose::get) {
+        let line = match text_of(&act.kind) {
+            "read" => {
+                let path = strip(text_of(&act.path));
+                let target = if path.is_empty() {
+                    strip(text_of(&act.name))
                 } else {
-                    text_of(act, "name")
-                });
+                    path
+                };
                 if target.is_empty() {
                     "Read file".to_owned()
                 } else {
                     format!("Read {target}")
                 }
             }
-            Some("listFiles") => {
-                let target = strip(text_of(act, "path"));
+            "listFiles" => {
+                let target = strip(text_of(&act.path));
                 if target.is_empty() {
                     "List files".to_owned()
                 } else {
                     format!("List {target}")
                 }
             }
-            Some("search") => {
-                let (q, p) = (strip(text_of(act, "query")), strip(text_of(act, "path")));
+            "search" => {
+                let (q, p) = (strip(text_of(&act.query)), strip(text_of(&act.path)));
                 match (q.is_empty(), p.is_empty()) {
                     (false, false) => format!("Search {q} in {p}"),
                     (false, true) => format!("Search {q}"),
@@ -433,7 +1318,7 @@ pub(crate) fn command_summary(item: &Value) -> String {
                     (true, true) => "Search".to_owned(),
                 }
             }
-            _ => unwrap_shell(text_of(act, "command")),
+            _ => unwrap_shell(text_of(&act.command)),
         };
         if !line.is_empty() && !parts.contains(&line) {
             parts.push(line);
@@ -442,46 +1327,46 @@ pub(crate) fn command_summary(item: &Value) -> String {
     if !parts.is_empty() {
         return parts.join("; ");
     }
-    unwrap_shell(text_of(item, "command"))
+    unwrap_shell(item.command_text())
 }
 
 /// An item that's a tool call: (its Claude Code name, its input, its result's content).
-fn tool(item: &Value) -> Option<(String, Value, Value)> {
-    match item["type"].as_str()? {
+fn tool(item: &Item) -> Option<(String, ToolInput, ToolContent)> {
+    match item.kind.as_ref()?.0.as_str() {
         "commandExecution" => {
-            let mut inp = json!({"command": item.get("command").cloned().unwrap_or(json!("")), "cwd": item.get("cwd").cloned().unwrap_or(Value::Null)});
-            let desc = command_summary(item);
-            if !desc.is_empty() {
-                inp["description"] = json!(desc);
-            }
-            let out = if truthy(&item["aggregatedOutput"]) {
-                item["aggregatedOutput"].clone()
-            } else {
-                json!("")
-            };
-            Some(("Bash".into(), inp, out))
-        }
-        "fileChange" => {
-            let out = if truthy(&item["status"]) {
-                item["status"].clone()
-            } else {
-                json!("")
+            let desc = command_summary(&item.command);
+            let input = ToolInput::Bash {
+                command: Some(text_of(&item.command.command).to_owned()),
+                cwd: item.cwd.as_ref().and_then(Loose::get).cloned(),
+                description: (!desc.is_empty()).then_some(desc),
             };
             Some((
-                "Codex file changes".into(),
-                json!({"changes": item.get("changes").cloned().unwrap_or(json!([]))}),
-                out,
+                "Bash".into(),
+                input,
+                ToolContent::Text(text_of(&item.aggregated_output).to_owned()),
             ))
         }
+        "fileChange" => Some((
+            "Codex file changes".into(),
+            ToolInput::FileChanges {
+                changes: item.changes(),
+                reason: None,
+            },
+            ToolContent::Text(text_of(&item.status).to_owned()),
+        )),
         "mcpToolCall" => {
-            let args = if truthy(&item["arguments"]) {
-                item["arguments"].clone()
-            } else {
-                json!({})
+            let args = item
+                .arguments
+                .clone()
+                .filter(crate::state::truthy)
+                .unwrap_or(json!({}));
+            let name = |s: &Option<Said>| {
+                s.as_ref()
+                    .map_or_else(|| "null".to_owned(), |s| s.0.clone())
             };
             Some((
-                format!("mcp__{}__{}", said(&item["server"]), said(&item["tool"])),
-                args,
+                format!("mcp__{}__{}", name(&item.server), name(&item.tool)),
+                ToolInput::Free(args),
                 mcp_output(item),
             ))
         }
@@ -489,89 +1374,214 @@ fn tool(item: &Value) -> Option<(String, Value, Value)> {
     }
 }
 
-fn dumps(v: &Value) -> String {
+impl Item {
+    /// Its file changes (none if it says none).
+    fn changes(&self) -> Vec<FileChange> {
+        self.changes
+            .as_ref()
+            .and_then(Loose::get)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn dumps(v: &impl Serialize) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
 /// An MCP tool call's result as its tool_result's content, as Claude Code's is: its text and pictures as blocks of
 /// their own (a screenshot a picture, not its base64 in a JSON string); an error, its message.
-fn mcp_output(item: &Value) -> Value {
-    let error = &item["error"];
-    if truthy(error) {
-        if error.is_object() {
-            return if truthy(&error["message"]) {
-                error["message"].clone()
-            } else {
-                json!(dumps(error))
-            };
+fn mcp_output(item: &Item) -> ToolContent {
+    match &item.error {
+        Some(McpError::Text(t)) if !t.is_empty() => return ToolContent::Text(t.clone()),
+        Some(McpError::Said { message: Some(m) }) => {
+            return ToolContent::Text(match m.get().filter(|m| !m.is_empty()) {
+                Some(m) => m.clone(),
+                None => "{}".to_owned(),
+            });
         }
-        return json!(said(error));
+        _ => {}
     }
-    let empty = json!({});
-    let result = if item["result"].is_object() {
-        &item["result"]
-    } else {
-        &empty
-    };
+    let result = item
+        .result
+        .as_ref()
+        .and_then(Loose::get)
+        .cloned()
+        .unwrap_or_default();
     let mut blocks = vec![];
-    for c in result["content"].as_array().into_iter().flatten() {
-        if !c.is_object() {
-            continue;
-        }
-        if c["type"] == "text" {
-            blocks.push(json!({"type": "text", "text": if truthy(&c["text"]) { said(&c["text"]) } else { String::new() }}));
-        } else if c["type"] == "image" && c["data"].is_string() {
-            let kind = if truthy(&c["mimeType"]) {
-                c["mimeType"].clone()
-            } else {
-                json!("image/png")
-            };
-            blocks.push(json!({"type": "image", "source": {"type": "base64", "media_type": kind, "data": c["data"]}}));
-        } else {
-            blocks.push(json!({"type": "text", "text": dumps(c)}));
+    for c in result
+        .content
+        .as_ref()
+        .and_then(Loose::get)
+        .into_iter()
+        .flatten()
+    {
+        match c {
+            McpContent::Known(McpBlock::Text { text }) => {
+                let text = text
+                    .as_ref()
+                    .map(|t| t.0.as_str())
+                    .filter(|t| !t.is_empty() && *t != "null");
+                blocks.push(ResultBlock::Text {
+                    text: text.unwrap_or("").to_owned(),
+                });
+            }
+            McpContent::Known(McpBlock::Image { data, mime_type }) => {
+                let kind = mime_type
+                    .as_ref()
+                    .and_then(Loose::get)
+                    .filter(|m| !m.is_empty());
+                blocks.push(ResultBlock::Image {
+                    source: ImageData {
+                        kind: "base64",
+                        media_type: kind.map_or("image/png", String::as_str).to_owned(),
+                        data: data.clone(),
+                    },
+                });
+            }
+            McpContent::Other(c) if c.is_object() => {
+                blocks.push(ResultBlock::Text { text: dumps(c) })
+            }
+            McpContent::Other(_) => {}
         }
     }
     if !blocks.is_empty() {
-        return Value::Array(blocks);
+        return ToolContent::Blocks(blocks);
     }
-    json!(dumps(result.get("structuredContent").unwrap_or(result)))
+    ToolContent::Text(match &result.structured_content {
+        Some(structured) => dumps(structured),
+        None => "{}".to_owned(),
+    })
 }
 
 // ---- the model catalog (models.py's codex_choices and codex_effort; server.py's codex_models)
 
-pub(crate) fn default_choice() -> Value {
-    json!({"value": "codex/default", "displayName": "Codex (default model)"})
+/// One of the models model/list gives.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelEntry {
+    #[serde(default)]
+    model: Option<Loose<String>>,
+    #[serde(default)]
+    id: Option<Loose<String>>,
+    #[serde(default)]
+    hidden: Option<Truthy>,
+    #[serde(default)]
+    supported_reasoning_efforts: Option<Loose<Vec<Loose<EffortOption>>>>,
+    #[serde(default)]
+    display_name: Option<Said>,
+    #[serde(default)]
+    description: Option<Said>,
+    #[serde(default)]
+    default_reasoning_effort: Option<Loose<String>>,
+    #[serde(default)]
+    is_default: Option<Truthy>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EffortOption {
+    #[serde(default)]
+    reasoning_effort: Option<Loose<String>>,
+}
+
+/// A model of Codex's as Baude's model picker (and hello) has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Choice {
+    value: String,
+    #[serde(
+        rename = "resolvedModel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    resolved_model: Option<String>,
+    #[serde(rename = "displayName")]
+    display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(
+        rename = "supportsEffort",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    supports_effort: Option<bool>,
+    #[serde(
+        rename = "supportedEffortLevels",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    supported_effort_levels: Option<Vec<String>>,
+    #[serde(
+        rename = "defaultEffort",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    default_effort: Option<Option<String>>,
+    #[serde(rename = "isDefault", default, skip_serializing_if = "Option::is_none")]
+    is_default: Option<bool>,
+}
+
+fn default_choice() -> Choice {
+    Choice {
+        value: "codex/default".into(),
+        resolved_model: None,
+        display_name: "Codex (default model)".into(),
+        description: None,
+        supports_effort: None,
+        supported_effort_levels: None,
+        default_effort: None,
+        is_default: None,
+    }
+}
+
+/// The catalog as effort()'s callers hand it (JSON: sessions.rs, another session's file), as its choices.
+fn catalog_of(catalog: &[Value]) -> Vec<Choice> {
+    catalog
+        .iter()
+        .filter_map(|c| serde_json::from_value(c.clone()).ok())
+        .collect()
 }
 
 /// The visible Codex catalog as Baude's model picker has it.
-pub(crate) fn choices(entries: &[Value]) -> Vec<Value> {
-    let mut choices = vec![];
+fn choices(entries: &[ModelEntry]) -> Vec<Choice> {
+    let mut choices: Vec<Choice> = vec![];
     let mut seen = HashSet::new();
     for entry in entries {
-        let id = if truthy(&entry["model"]) {
-            &entry["model"]
-        } else {
-            &entry["id"]
-        };
-        let Some(id) = id.as_str().filter(|id| !id.is_empty() && *id != "default") else {
+        let model = entry
+            .model
+            .as_ref()
+            .and_then(Loose::get)
+            .filter(|m| !m.is_empty());
+        let id = model.or_else(|| entry.id.as_ref().and_then(Loose::get));
+        let Some(id) = id.filter(|id| !id.is_empty() && *id != "default") else {
             continue;
         };
-        if seen.contains(id) || truthy(&entry["hidden"]) {
+        if seen.contains(id) || entry.hidden.is_some_and(|h| h.0) {
             continue;
         }
-        seen.insert(id.to_owned());
-        let levels: Vec<Value> = entry["supportedReasoningEfforts"]
-            .as_array()
+        seen.insert(id.clone());
+        let levels: Vec<String> = entry
+            .supported_reasoning_efforts
+            .as_ref()
+            .and_then(Loose::get)
             .into_iter()
             .flatten()
-            .filter(|o| truthy(&o["reasoningEffort"]))
-            .map(|o| o["reasoningEffort"].clone())
+            .filter_map(|o| {
+                o.get()?
+                    .reasoning_effort
+                    .as_ref()?
+                    .get()
+                    .filter(|e| !e.is_empty())
+                    .cloned()
+            })
             .collect();
-        let mut name = if truthy(&entry["displayName"]) {
-            said(&entry["displayName"])
-        } else {
-            id.to_owned()
-        };
+        let shown = entry
+            .display_name
+            .as_ref()
+            .map(|d| d.0.clone())
+            .filter(|d| !d.is_empty() && d != "null");
+        let mut name = shown.unwrap_or_else(|| id.clone());
         if name.to_uppercase().starts_with("GPT-") {
             name = format!(
                 "GPT {}",
@@ -583,21 +1593,34 @@ pub(crate) fn choices(entries: &[Value]) -> Vec<Value> {
                 name = format!("{prefix} {}", title(variant));
             }
         }
-        choices.push(json!({
-            "value": format!("codex/{id}"), "resolvedModel": id, "displayName": name,
-            "description": if truthy(&entry["description"]) { entry["description"].clone() } else { json!("") },
-            "supportsEffort": !levels.is_empty(), "supportedEffortLevels": levels,
-            "defaultEffort": entry.get("defaultReasoningEffort").cloned().unwrap_or(Value::Null),
-            "isDefault": truthy(&entry["isDefault"]),
-        }));
+        let description = entry
+            .description
+            .as_ref()
+            .map(|d| d.0.clone())
+            .filter(|d| !d.is_empty() && d != "null");
+        choices.push(Choice {
+            value: format!("codex/{id}"),
+            resolved_model: Some(id.clone()),
+            display_name: name,
+            description: Some(description.unwrap_or_default()),
+            supports_effort: Some(!levels.is_empty()),
+            supported_effort_levels: Some(levels),
+            default_effort: Some(
+                entry
+                    .default_reasoning_effort
+                    .as_ref()
+                    .and_then(Loose::get)
+                    .cloned(),
+            ),
+            is_default: Some(entry.is_default.is_some_and(|d| d.0)),
+        });
     }
-    let alias = match choices.iter().find(|c| c["isDefault"] == true) {
-        Some(default) => {
-            let mut alias = default.clone();
-            alias["value"] = json!("codex/default");
-            alias["displayName"] = json!("Codex (default model)");
-            alias
-        }
+    let alias = match choices.iter().find(|c| c.is_default == Some(true)) {
+        Some(default) => Choice {
+            value: "codex/default".into(),
+            display_name: "Codex (default model)".into(),
+            ..default.clone()
+        },
         None => default_choice(),
     };
     let mut out = vec![alias];
@@ -619,29 +1642,32 @@ fn title(word: &str) -> String {
     out
 }
 
-/// The selected model's own effort default where a prior setting doesn't apply.
+/// The selected model's own effort default where a prior setting doesn't apply (catalog: as models() hands it out).
 pub(crate) fn effort(catalog: &[Value], value: &str, effort: Option<String>) -> Option<String> {
+    // (the catalog as sessions.rs has it, JSON: another session's file, typed when it is)
+    effort_of(&catalog_of(catalog), value, effort)
+}
+
+/// The selected model's own effort default where a prior setting doesn't apply.
+pub(crate) fn effort_of(catalog: &[Choice], value: &str, effort: Option<String>) -> Option<String> {
     let Some(choice) = catalog
         .iter()
-        .find(|m| m["value"] == value)
-        .filter(|c| truthy(&c["resolvedModel"]))
+        .find(|m| m.value == value)
+        .filter(|c| c.resolved_model.as_ref().is_some_and(|r| !r.is_empty()))
     else {
         return effort;
     };
-    let levels = choice["supportedEffortLevels"]
-        .as_array()
-        .cloned()
+    let levels = choice
+        .supported_effort_levels
+        .as_deref()
         .unwrap_or_default();
-    if effort
-        .as_ref()
-        .is_some_and(|e| levels.iter().any(|l| l == e.as_str()))
-    {
+    if effort.as_ref().is_some_and(|e| levels.contains(e)) {
         return effort;
     }
     if levels.is_empty() {
         None
     } else {
-        choice["defaultEffort"].as_str().map(str::to_owned)
+        choice.default_effort.clone().flatten()
     }
 }
 
@@ -662,7 +1688,7 @@ pub(crate) fn exe() -> Option<PathBuf> {
 }
 
 struct Catalogs {
-    by_profile: HashMap<String, Vec<Value>>,
+    by_profile: HashMap<String, Vec<Choice>>,
     refresh_at: HashMap<String, Instant>,
     refreshing: HashSet<String>,
 }
@@ -684,6 +1710,12 @@ pub(crate) fn start(host: &crate::server::Host) {
 /// Codex's models for an account (None: the one selected), as last listed; looked for again on a thread of its own
 /// once that's due (a minute after a failure, five after a listing). None without codex.
 pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
+    // (as server.rs's hello and sessions.rs's checks take it, JSON: another session's files, typed when they are)
+    catalog(profile).iter().map(|c| json!(c)).collect()
+}
+
+/// Codex's models for an account (None: the one selected), as last listed (models()'s, typed).
+pub(crate) fn catalog(profile: Option<&str>) -> Vec<Choice> {
     let Some(exe) = exe() else { return vec![] };
     let profile = profile.map_or_else(|| baude_accounts::selected("codex"), str::to_owned);
     let mut c = CATALOGS.lock().unwrap();
@@ -775,11 +1807,24 @@ pub(crate) fn environment(
         .map_err(|e| crate::accounts::said(&e))
 }
 
+/// A line of Codex's, if it's one of its JSON-RPC messages (an object).
+fn incoming(line: &str) -> Option<Incoming> {
+    // (a struct would take a JSON array as its fields in turn: only an object's a message)
+    if !line.trim_start().starts_with('{') {
+        return None;
+    }
+    let head = serde_json::from_str(line).ok()?;
+    Some(Incoming {
+        head,
+        line: line.to_owned(),
+    })
+}
+
 /// A short-lived App Server: initialized, one exchange run through `talk`, then killed.
 struct OneOff {
     child: std::process::Child,
     stdin: Option<std::process::ChildStdin>,
-    lines: std::sync::mpsc::Receiver<Option<Value>>,
+    lines: std::sync::mpsc::Receiver<Option<Incoming>>,
     ids: u64,
 }
 
@@ -804,9 +1849,8 @@ impl OneOff {
             for line in
                 std::io::BufRead::lines(std::io::BufReader::new(stdout)).map_while(Result::ok)
             {
-                if let Ok(v) = serde_json::from_str::<Value>(&line)
-                    && v.is_object()
-                    && tx.send(Some(v)).is_err()
+                if let Some(msg) = incoming(&line)
+                    && tx.send(Some(msg)).is_err()
                 {
                     return;
                 }
@@ -821,9 +1865,9 @@ impl OneOff {
         })
     }
 
-    fn write(&mut self, v: &Value) {
+    fn write(&mut self, msg: impl Serialize) {
         if let Some(stdin) = self.stdin.as_mut() {
-            let mut line = serde_json::to_vec(v).unwrap();
+            let mut line = serde_json::to_vec(&msg).unwrap();
             line.push(b'\n');
             if std::io::Write::write_all(stdin, &line).is_err() {
                 self.stdin = None;
@@ -831,38 +1875,41 @@ impl OneOff {
         }
     }
 
-    /// method asked, and its answer waited for till deadline: Ok(result), Err((its error's code, message)), or the
-    /// App Server gone (its exit code) / the wait over (None).
-    fn rpc(&mut self, method: &str, params: Value, deadline: Instant) -> Result<Value, Fail> {
+    /// method asked, and its answer waited for till deadline: Ok(its message), Err((its error's code, message)), or
+    /// the App Server gone (its exit code) / the wait over (None).
+    fn rpc(
+        &mut self,
+        method: &'static str,
+        params: impl Serialize,
+        deadline: Instant,
+    ) -> Result<Incoming, Fail> {
         self.ids += 1;
         let id = self.ids;
-        self.write(&json!({"id": id, "method": method, "params": params}));
+        self.write(Request { id, method, params });
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.lines.recv_timeout(left) {
                 Ok(Some(msg)) => {
-                    if msg.get("method").is_some_and(truthy) {
-                        if let Some(rid) = msg.get("id").filter(|r| !r.is_null()) {
-                            self.write(&json!({"id": rid, "error": {"code": -32601, "message": format!("Unsupported Codex request: {}", said(&msg["method"]))}}));
+                    if let Some(method) = msg.method() {
+                        if let Some(rid) = msg.id() {
+                            let message = format!("Unsupported Codex request: {method}");
+                            self.write(Refusal {
+                                id: rid,
+                                error: RpcErrorOut {
+                                    code: -32601,
+                                    message,
+                                },
+                            });
                         }
                         continue;
                     }
-                    if msg["id"] != id {
+                    if msg.id() != Some(RpcId::Num(id as i64)) {
                         continue;
                     }
-                    if let Some(error) = msg.get("error") {
-                        let e = error.as_object().cloned().unwrap_or_default();
-                        let message = e
-                            .get("message")
-                            .filter(|m| truthy(m))
-                            .map_or("Codex request failed".to_owned(), said);
-                        return Err(Fail::Said(e.get("code").and_then(Value::as_i64), message));
+                    if let Some((code, message)) = msg.error() {
+                        return Err(Fail::Said(code, message));
                     }
-                    return Ok(msg
-                        .get("result")
-                        .filter(|r| truthy(r))
-                        .cloned()
-                        .unwrap_or(json!({})));
+                    return Ok(msg);
                 }
                 Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     let code = self.child.wait().ok().and_then(crate::platform::exit_code);
@@ -874,12 +1921,16 @@ impl OneOff {
     }
 
     fn initialize(&mut self, deadline: Instant) -> Result<(), Fail> {
-        self.rpc(
-            "initialize",
-            json!({"clientInfo": {"name": "baude", "version": "0.1"}}),
-            deadline,
-        )?;
-        self.write(&json!({"method": "initialized"}));
+        let params = InitializeParams {
+            client_info: ClientInfo {
+                name: "baude",
+                version: "0.1",
+            },
+        };
+        self.rpc("initialize", params, deadline)?;
+        self.write(Notification {
+            method: "initialized",
+        });
         Ok(())
     }
 }
@@ -915,12 +1966,18 @@ fn exited(code: Option<i32>) -> String {
     )
 }
 
+/// model/list's answer: a page of the catalog.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelPage {
+    #[serde(default)]
+    data: Option<Loose<Vec<Loose<ModelEntry>>>>,
+    #[serde(default)]
+    next_cursor: Option<Loose<String>>,
+}
+
 /// The visible model catalog, without starting a Codex thread.
-pub(crate) fn list_models(
-    exe: &Path,
-    profile: &str,
-    timeout: Duration,
-) -> Result<Vec<Value>, String> {
+fn list_models(exe: &Path, profile: &str, timeout: Duration) -> Result<Vec<ModelEntry>, String> {
     let deadline = Instant::now() + timeout;
     let mut app = OneOff::start(exe, profile)?;
     let fail = |f: Fail| match f {
@@ -930,19 +1987,42 @@ pub(crate) fn list_models(
     };
     app.initialize(deadline).map_err(fail)?;
     let (mut entries, mut cursors) = (vec![], HashSet::new());
-    let mut params = json!({});
+    let mut params = ModelListParams::default();
     loop {
-        let result = app.rpc("model/list", params, deadline).map_err(fail)?;
-        entries.extend(result["data"].as_array().cloned().unwrap_or_default());
-        let cursor = &result["nextCursor"];
-        if !truthy(cursor) {
+        let page: ModelPage = app
+            .rpc("model/list", params, deadline)
+            .map_err(fail)?
+            .result();
+        let data = page.data.and_then(|d| match d {
+            Loose::Is(d) => Some(d),
+            Loose::Not(_) => None,
+        });
+        entries.extend(data.into_iter().flatten().filter_map(|e| match e {
+            Loose::Is(e) => Some(e),
+            Loose::Not(_) => None,
+        }));
+        let Some(cursor) = page
+            .next_cursor
+            .as_ref()
+            .and_then(Loose::get)
+            .filter(|c| !c.is_empty())
+        else {
             return Ok(entries);
-        }
-        if !cursors.insert(cursor.to_string()) {
+        };
+        if !cursors.insert(cursor.clone()) {
             return Err("Codex model list returned a repeated cursor".into());
         }
-        params = json!({"cursor": cursor});
+        params = ModelListParams {
+            cursor: Some(cursor.clone()),
+        };
     }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RateLimitsRead {
+    #[serde(default)]
+    rate_limits: Option<Loose<RateLimits>>,
 }
 
 /// Codex's App Server asked for a plan's limits: it refreshes an expired login first. None for a sign-in with no
@@ -951,7 +2031,7 @@ fn rate_limits_app_server(
     exe: &Path,
     profile: &str,
     timeout: Duration,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<RateLimits>, String> {
     let deadline = Instant::now() + timeout;
     let mut app = OneOff::start(exe, profile)?;
     let timed_out = || "Codex rate limits timed out".to_owned();
@@ -961,12 +2041,17 @@ fn rate_limits_app_server(
         Err(Fail::Timeout) => return Err(timed_out()),
         Ok(()) => {}
     }
-    match app.rpc(
-        "account/rateLimits/read",
-        json!({"excludeResetCreditDetails": true}),
-        deadline,
-    ) {
-        Ok(result) => Ok(result.get("rateLimits").filter(|s| s.is_object()).cloned()),
+    let params = RateLimitsParams {
+        exclude_reset_credit_details: true,
+    };
+    match app.rpc("account/rateLimits/read", params, deadline) {
+        Ok(msg) => Ok(msg
+            .result::<RateLimitsRead>()
+            .rate_limits
+            .and_then(|r| match r {
+                Loose::Is(r) => Some(r),
+                Loose::Not(_) => None,
+            })),
         Err(Fail::Said(code, m)) => {
             let lower = m.to_lowercase();
             if code == Some(-32600) && SIGN_IN_ERRORS.iter().any(|t| lower.contains(t)) {
@@ -985,6 +2070,33 @@ pub(crate) enum LimitsError {
     Failed(String),
 }
 
+/// auth.json: how Codex is signed in.
+#[derive(Default, Deserialize)]
+struct AuthFile {
+    #[serde(default)]
+    auth_mode: Option<Loose<String>>,
+    #[serde(rename = "OPENAI_API_KEY", default)]
+    api_key: Option<Truthy>,
+    #[serde(default)]
+    tokens: Option<Loose<AuthTokens>>,
+}
+
+#[derive(Default, Deserialize)]
+struct AuthTokens {
+    #[serde(default)]
+    access_token: Option<Loose<String>>,
+    #[serde(default)]
+    account_id: Option<Said>,
+}
+
+/// A ChatGPT plan's sign-in: what the usage endpoint's asked with.
+#[derive(Debug, PartialEq, Serialize)]
+struct Bearer {
+    access_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
+}
+
 /// A ChatGPT plan's Codex quota, read directly, without starting an agent or waiting for a turn. Codex owns its
 /// rotating OAuth credentials: on an expired access token its App Server refreshes them and gives that reading.
 /// API-key accounts have no ChatGPT subscription quota (None).
@@ -993,6 +2105,16 @@ pub(crate) fn rate_limits(
     profile: &str,
     timeout: Duration,
 ) -> Result<Option<Value>, LimitsError> {
+    // (as providers.rs takes it, to accounts' codex_limits, JSON: another session's file, typed when it is)
+    read_limits(exe, profile, timeout).map(|r| r.map(|r| json!(r)))
+}
+
+/// A ChatGPT plan's Codex quota (rate_limits's, typed).
+fn read_limits(
+    exe: Option<&Path>,
+    profile: &str,
+    timeout: Duration,
+) -> Result<Option<RateLimits>, LimitsError> {
     let home = if profile.is_empty() {
         std::env::var("CODEX_HOME")
             .ok()
@@ -1008,25 +2130,11 @@ pub(crate) fn rate_limits(
             .map_err(|e| LimitsError::Failed(crate::accounts::said(&e)))?
     };
     let path = Path::new(&home).join("auth.json");
-    let auth = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let auth = std::fs::read(&path).ok();
     if auth.is_none() && !profile.is_empty() {
         return Err(LimitsError::SignedOut);
     }
-    let tokens = auth.as_ref().filter(|a| a.is_object()).and_then(|auth| {
-        if auth["auth_mode"] == "apikey"
-            || (truthy(&auth["OPENAI_API_KEY"]) && !truthy(&auth["tokens"]))
-        {
-            return None;
-        }
-        let tokens = if truthy(&auth["tokens"]) {
-            auth["tokens"].clone()
-        } else {
-            json!({})
-        };
-        truthy(&tokens["access_token"]).then_some(tokens)
-    });
+    let tokens = auth.as_deref().and_then(auth_tokens);
     let app =
         |exe: &Path| rate_limits_app_server(exe, profile, timeout).map_err(LimitsError::Failed);
     let Some(tokens) = tokens else {
@@ -1037,26 +2145,57 @@ pub(crate) fn rate_limits(
     };
     match fetch_usage(&tokens, timeout) {
         Ok(snapshot) => Ok(snapshot),
-        Err(Usage::Status(401)) if exe.is_some() => app(exe.unwrap()),
-        Err(Usage::Status(code)) => Err(LimitsError::Failed(format!(
+        Err(UsageError::Status(401)) if exe.is_some() => app(exe.unwrap()),
+        Err(UsageError::Status(code)) => Err(LimitsError::Failed(format!(
             "Codex usage request failed ({code})"
         ))),
-        Err(Usage::Other(e)) => Err(LimitsError::Failed(format!(
+        Err(UsageError::Other(e)) => Err(LimitsError::Failed(format!(
             "Codex usage request failed: {e}"
         ))),
-        Err(Usage::Invalid) => Err(LimitsError::Failed(
+        Err(UsageError::Invalid) => Err(LimitsError::Failed(
             "Codex returned invalid usage data".into(),
         )),
     }
 }
 
-enum Usage {
+/// auth.json's ChatGPT sign-in, if it's signed in with a plan (not an API key) and has an access token.
+fn auth_tokens(auth: &[u8]) -> Option<Bearer> {
+    // (a struct would take a JSON array as its fields in turn: only an object's a sign-in)
+    if !String::from_utf8_lossy(auth).trim_start().starts_with('{') {
+        return None;
+    }
+    let auth: AuthFile = serde_json::from_slice(auth).ok()?;
+    if text_of(&auth.auth_mode) == "apikey" {
+        return None;
+    }
+    let tokens = auth.tokens.and_then(|t| match t {
+        Loose::Is(t) => Some(t),
+        Loose::Not(_) => None,
+    });
+    let signed = tokens
+        .as_ref()
+        .is_some_and(|t| t.access_token.is_some() || t.account_id.is_some());
+    if auth.api_key.is_some_and(|k| k.0) && !signed {
+        return None;
+    }
+    let tokens = tokens?;
+    let access_token = text_of(&tokens.access_token);
+    (!access_token.is_empty()).then(|| Bearer {
+        access_token: access_token.to_owned(),
+        account_id: tokens
+            .account_id
+            .map(|a| a.0)
+            .filter(|a| !a.is_empty() && a != "null"),
+    })
+}
+
+enum UsageError {
     Status(u16),
     Other(String),
     Invalid,
 }
 
-fn fetch_usage(tokens: &Value, timeout: Duration) -> Result<Option<Value>, Usage> {
+fn fetch_usage(tokens: &Bearer, timeout: Duration) -> Result<Option<RateLimits>, UsageError> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
@@ -1064,97 +2203,199 @@ fn fetch_usage(tokens: &Value, timeout: Duration) -> Result<Option<Value>, Usage
         .new_agent();
     let mut req = ureq::http::Request::builder()
         .uri("https://chatgpt.com/backend-api/wham/usage")
-        .header(
-            "Authorization",
-            format!("Bearer {}", said(&tokens["access_token"])),
-        )
+        .header("Authorization", format!("Bearer {}", tokens.access_token))
         .header("Accept", "application/json")
         .header("User-Agent", "codex-cli")
         .header("Origin", "https://chatgpt.com")
         .header("Referer", "https://chatgpt.com/");
-    if truthy(&tokens["account_id"]) {
-        req = req.header("ChatGPT-Account-Id", said(&tokens["account_id"]));
+    if let Some(account) = &tokens.account_id {
+        req = req.header("ChatGPT-Account-Id", account);
     }
-    let req = req.body(()).map_err(|e| Usage::Other(e.to_string()))?;
-    let mut resp = agent
-        .run(req)
-        .map_err(|e| Usage::Other(format!("<urlopen error {}>", crate::providers::reason(&e))))?;
+    let req = req.body(()).map_err(|e| UsageError::Other(e.to_string()))?;
+    let mut resp = agent.run(req).map_err(|e| {
+        UsageError::Other(format!("<urlopen error {}>", crate::providers::reason(&e)))
+    })?;
     if resp.status().as_u16() >= 400 {
-        return Err(Usage::Status(resp.status().as_u16()));
+        return Err(UsageError::Status(resp.status().as_u16()));
     }
     let body = resp
         .body_mut()
         .with_config()
         .limit(16 << 20)
         .read_to_vec()
-        .map_err(|e| Usage::Other(e.to_string()))?;
-    let body: Value = serde_json::from_slice(&body).map_err(|e| Usage::Other(e.to_string()))?;
-    if !body.is_object() {
-        return Err(Usage::Invalid);
+        .map_err(|e| UsageError::Other(e.to_string()))?;
+    usage_snapshot(&body)
+}
+
+/// The usage endpoint's answer.
+#[derive(Default, Deserialize)]
+struct UsageBody {
+    // (two names for the one thing: whichever says something)
+    #[serde(default)]
+    rate_limit: Option<Loose<UsageLimit>>,
+    #[serde(default)]
+    rate_limits: Option<Loose<UsageLimit>>,
+}
+
+#[derive(Default, Deserialize)]
+struct UsageLimit {
+    #[serde(default)]
+    primary_window: Option<Loose<UsageWindow>>,
+    #[serde(default)]
+    secondary_window: Option<Loose<UsageWindow>>,
+    #[serde(default)]
+    limit_reached: Option<Truthy>,
+}
+
+#[derive(Default, Deserialize)]
+struct UsageWindow {
+    #[serde(default)]
+    used_percent: Option<Loose<Number>>,
+    #[serde(default)]
+    limit_window_seconds: Option<Loose<i64>>,
+    #[serde(default)]
+    reset_at: Option<Loose<Number>>,
+}
+
+/// The usage endpoint's answer as a rate-limits snapshot (the App Server's shape), or None for none.
+fn usage_snapshot(body: &[u8]) -> Result<Option<RateLimits>, UsageError> {
+    if !String::from_utf8_lossy(body).trim_start().starts_with('{') {
+        return match serde_json::from_slice::<IgnoredAny>(body) {
+            Ok(_) => Err(UsageError::Invalid),
+            Err(e) => Err(UsageError::Other(e.to_string())),
+        };
     }
-    let limit = [&body["rate_limit"], &body["rate_limits"]]
-        .into_iter()
-        .find(|l| truthy(l))
-        .cloned()
-        .unwrap_or(json!({}));
-    if !limit.is_object() {
-        return Err(Usage::Invalid);
-    }
-    let mut snapshot = Map::new();
-    for (source, target) in [
-        ("primary_window", "primary"),
-        ("secondary_window", "secondary"),
-    ] {
-        let window = &limit[source];
-        if window.is_object() {
-            let seconds = window["limit_window_seconds"].as_i64();
-            snapshot.insert(target.into(), json!({"usedPercent": window.get("used_percent").cloned().unwrap_or(Value::Null),
-                "windowDurationMins": seconds.map(|s| s.div_euclid(60)), "resetsAt": window.get("reset_at").cloned().unwrap_or(Value::Null)}));
+    let body: UsageBody =
+        serde_json::from_slice(body).map_err(|e| UsageError::Other(e.to_string()))?;
+    let says = |l: &UsageLimit| {
+        l.primary_window.is_some() || l.secondary_window.is_some() || l.limit_reached.is_some()
+    };
+    let mut limit = UsageLimit::default();
+    for l in [body.rate_limit, body.rate_limits].into_iter().flatten() {
+        match l {
+            Loose::Is(l) if says(&l) => {
+                limit = l;
+                break;
+            }
+            Loose::Is(_) => {}
+            // (one that's there but not an object)
+            Loose::Not(_) => return Err(UsageError::Invalid),
         }
     }
-    if truthy(&limit["limit_reached"]) {
-        snapshot.insert("rateLimitReachedType".into(), json!("quota"));
-    }
-    Ok((!snapshot.is_empty()).then_some(Value::Object(snapshot)))
+    let window = |w: &Option<Loose<UsageWindow>>| {
+        w.as_ref().and_then(Loose::get).map(|w| RateWindow {
+            used_percent: w.used_percent.as_ref().and_then(Loose::get).cloned(),
+            window_duration_mins: w
+                .limit_window_seconds
+                .as_ref()
+                .and_then(Loose::get)
+                .map(|s| s.div_euclid(60)),
+            resets_at: w
+                .reset_at
+                .as_ref()
+                .and_then(Loose::get)
+                .cloned()
+                .map(ResetAt::Number),
+        })
+    };
+    let snapshot = RateLimits {
+        primary: window(&limit.primary_window),
+        secondary: window(&limit.secondary_window),
+        rate_limit_reached_type: limit
+            .limit_reached
+            .is_some_and(|r| r.0)
+            .then(|| "quota".to_owned()),
+        ..Default::default()
+    };
+    Ok((snapshot != RateLimits::default()).then_some(snapshot))
 }
 
 // ---- a chat's Codex thread (CodexProc)
 
+/// One of a thread's MCP servers, as its config has it: agent_tools's entry, each tool run without asking (or, for
+/// the mesh's that run code here, asked about), its longest wait.
+#[derive(Clone, Debug, Serialize)]
+struct ServerConfig {
+    #[serde(flatten)]
+    entry: McpServerSpec,
+    default_tools_approval_mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_timeout_sec: Option<Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<BTreeMap<String, ToolApproval>>,
+}
+
+/// One of agent_tools's MCP servers: how it's run (a command, its args and env) or reached (a URL).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct McpServerSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// agent_tools's servers ({name: spec}), as its config (JSON, as sessions.rs and proxied.rs take it) has them.
+pub(crate) fn server_specs(servers: &Value) -> BTreeMap<String, McpServerSpec> {
+    // (agent_tools's config: JSON as yet, its other readers another session's files)
+    serde_json::from_value(servers.clone()).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ToolApproval {
+    approval_mode: &'static str,
+}
+
+/// A thread's MCP servers, by name.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct McpServers(BTreeMap<String, ServerConfig>);
+
 /// agent_tools's servers as a Codex thread's mcp_servers config (serversessions.codex_servers): each tool run without
 /// asking, as claude's --allowedTools has them, but for the mesh's that run code here (ASKED), asked about as a command
 /// is but in full access; chat's and the mesh's given as long as their longest wait. None for none.
-pub(crate) fn servers(servers: &Value, mode: &str, asked: &[&str]) -> Option<Value> {
-    let servers = servers.as_object().filter(|s| !s.is_empty())?;
-    let mut out = Map::new();
+pub(crate) fn servers(
+    servers: &BTreeMap<String, McpServerSpec>,
+    mode: &str,
+    asked: &[&str],
+) -> Option<McpServers> {
+    if servers.is_empty() {
+        return None;
+    }
+    let mut out = BTreeMap::new();
     for (name, entry) in servers {
-        let mut e = entry.as_object().cloned().unwrap_or_default();
-        e.insert("default_tools_approval_mode".into(), json!("approve"));
+        let mut config = ServerConfig {
+            entry: entry.clone(),
+            default_tools_approval_mode: "approve",
+            tool_timeout_sec: None,
+            tools: None,
+        };
         if name == "chat" {
-            e.insert(
-                "tool_timeout_sec".into(),
-                json!(crate::tools::chat::WAIT_MAX_S + 60),
-            );
+            config.tool_timeout_sec = Some((crate::tools::chat::WAIT_MAX_S + 60).into());
         }
         if name == "mesh" {
-            e.insert(
-                "tool_timeout_sec".into(),
-                json!(crate::tools::mesh::WAIT_MAX_S as i64 + 60),
-            );
+            config.tool_timeout_sec = Some((crate::tools::mesh::WAIT_MAX_S as i64 + 60).into());
             if self::mode(Some(mode)) != "bypassPermissions" {
-                e.insert(
-                    "tools".into(),
-                    Value::Object(
-                        asked
-                            .iter()
-                            .map(|t| (t.to_string(), json!({"approval_mode": "prompt"})))
-                            .collect(),
-                    ),
+                config.tools = Some(
+                    asked
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.to_string(),
+                                ToolApproval {
+                                    approval_mode: "prompt",
+                                },
+                            )
+                        })
+                        .collect(),
                 );
             }
         }
-        out.insert(name.clone(), Value::Object(e));
+        out.insert(name.clone(), config);
     }
-    Some(Value::Object(out))
+    Some(McpServers(out))
 }
 
 /// What a chat's Codex thread starts with (serversessions.py's CodexProc call).
@@ -1164,11 +2405,12 @@ pub(crate) struct Start {
     pub resume: Option<String>,
     pub effort: Option<String>,
     pub ephemeral: bool,
-    pub catalog: Vec<Value>,
+    /// Its account's catalog (catalog()'s).
+    pub catalog: Vec<Choice>,
     pub mode: String,
     pub recover_empty: bool,
     pub profile: String,
-    pub servers: Option<Value>,
+    pub servers: Option<McpServers>,
     pub instructions: Option<String>,
     pub writable: Vec<String>,
 }
@@ -1177,7 +2419,7 @@ enum Pending {
     Initialize,
     Open { resume: bool },
     TurnStart,
-    Steer(Value),
+    Steer(UserIn),
     Interrupt,
 }
 
@@ -1186,38 +2428,38 @@ const INIT_RID: &str = "baude_1"; // (the core's initialize: what its answer's f
 pub(crate) struct CodexWire {
     profile: String,
     model: String,
-    catalog: Vec<Value>,
+    catalog: Vec<Choice>,
     read_only: bool,
     mode: String,
     writable: Vec<String>,
     effort: Option<String>,
     recover_empty: bool,
-    params: Map<String, Value>,
+    params: ThreadParams,
     ids: u64,
     pending: HashMap<u64, Pending>,
-    asks: HashMap<String, (Value, Value)>, // (its request's id, as text → (that id, its params))
-    inputs: VecDeque<Value>,
-    context_usage: Value,
+    asks: HashMap<String, (RpcId, Approval)>, // (its request's id, as text → (that id, what it asked))
+    inputs: VecDeque<UserIn>,
+    context_usage: Option<ContextUsage>,
     last_text: String,
     streams: HashMap<String, u64>,
-    patches: HashMap<String, Value>,
+    patches: HashMap<String, Vec<FileChange>>,
     held: HashMap<String, String>,
     tools: HashSet<String>,
-    steers: Vec<Value>,
+    steers: Vec<UserIn>,
     indices: u64,
     thread: Option<String>,
     turn: Option<String>,
     starting: bool,
     interrupting: bool,
-    limits: Option<Value>,
+    limits: Option<RateLimits>,
     limits_at: f64,
     turn_at: f64,
-    used_from: Option<Map<String, Value>>,
-    used: Option<Map<String, Value>>,
+    used_from: Option<Tokens>,
+    used: Option<Tokens>,
     said: HashMap<String, &'static str>,
     continuing: bool,
     broken: bool,
-    completing: Option<Value>, // (a turn's end waiting on its limits being read: stopped_by_limit)
+    completing: Option<Turn>, // (a turn's end waiting on its limits being read: stopped_by_limit)
     reset: Option<f64>, // (when the usage limit that stopped its turn resets, for the host: hostresume.rs)
 }
 
@@ -1239,43 +2481,39 @@ pub(crate) fn spawn(
             command.envs(extra_env);
         }
     }
+    Ok((command, wire(start)))
+}
+
+/// A chat's Codex thread's Wire, as it starts.
+fn wire(start: Start) -> CodexWire {
     let read_only = start.ephemeral;
     let mode = if read_only {
         "default".to_owned()
     } else {
         mode(Some(&start.mode)).to_owned()
     };
-    let effort = effort(&start.catalog, &start.model, start.effort.clone());
-    let mut params = Map::new();
-    params.insert("cwd".into(), json!(start.cwd));
-    params.extend(permission_params(&mode, false, read_only, &[]));
-    if start.model != "codex/default" {
-        params.insert(
-            "model".into(),
-            json!(start.model.trim_start_matches("codex/")),
-        );
-    }
-    if let Some(resume) = &start.resume {
-        params.insert("threadId".into(), json!(resume));
-        params.insert("excludeTurns".into(), json!(true));
-    } else if start.ephemeral {
-        params.insert("ephemeral".into(), json!(true));
-    }
-    let mut config = Map::new();
-    if let Some(servers) = start.servers.as_ref().filter(|s| truthy(s)) {
-        config.insert("mcp_servers".into(), servers.clone());
-    }
-    config.extend(writable_config(&mode, &start.writable, read_only));
-    if !config.is_empty() {
-        params.insert("config".into(), Value::Object(config));
-    }
-    if let Some(told) = start.instructions.as_ref().filter(|t| !t.is_empty()) {
-        params.insert("developerInstructions".into(), json!(told));
-    }
-    let wire = CodexWire {
+    let catalog = start.catalog;
+    let effort = effort_of(&catalog, &start.model, start.effort.clone());
+    let config = ThreadConfig {
+        mcp_servers: start.servers.clone().filter(|s| !s.0.is_empty()),
+        sandbox_workspace_write: writable_config(&mode, &start.writable, read_only),
+    };
+    let params = ThreadParams {
+        cwd: start.cwd.clone(),
+        permissions: permission_params(&mode, false, read_only, &[]),
+        model: (start.model != "codex/default")
+            .then(|| start.model.trim_start_matches("codex/").to_owned()),
+        thread_id: start.resume.clone(),
+        exclude_turns: start.resume.is_some().then_some(true),
+        ephemeral: (start.resume.is_none() && start.ephemeral).then_some(true),
+        config: (config.mcp_servers.is_some() || config.sandbox_workspace_write.is_some())
+            .then_some(config),
+        developer_instructions: start.instructions.clone().filter(|t| !t.is_empty()),
+    };
+    CodexWire {
         profile: start.profile,
         model: start.model,
-        catalog: start.catalog,
+        catalog,
         read_only,
         mode,
         writable: start.writable,
@@ -1286,7 +2524,7 @@ pub(crate) fn spawn(
         pending: HashMap::new(),
         asks: HashMap::new(),
         inputs: VecDeque::new(),
-        context_usage: json!({}),
+        context_usage: None,
         last_text: String::new(),
         streams: HashMap::new(),
         patches: HashMap::new(),
@@ -1308,50 +2546,47 @@ pub(crate) fn spawn(
         broken: false,
         completing: None,
         reset: None,
-    };
-    Ok((command, wire))
-}
-
-fn emit(io: &mut Io, kind: &str, fields: Value) {
-    let mut v = json!({"type": kind});
-    if let Value::Object(fields) = fields {
-        v.as_object_mut().unwrap().extend(fields);
     }
-    io.emit.push(v);
-}
-
-/// A key a Python dict would raise KeyError for, said as it says it.
-fn need<'a>(v: &'a Value, key: &str) -> Result<&'a Value, String> {
-    v.get(key).ok_or_else(|| format!("missing field {key:?}"))
 }
 
 impl CodexWire {
-    fn rpc(&mut self, io: &mut Io, method: &str, params: Value, then: Pending) {
+    fn rpc(&mut self, io: &mut Io, method: &'static str, params: impl Serialize, then: Pending) {
         self.ids += 1;
         self.pending.insert(self.ids, then);
-        io.write
-            .push(json!({"id": self.ids, "method": method, "params": params}));
+        write(
+            io,
+            Request {
+                id: self.ids,
+                method,
+                params,
+            },
+        );
     }
 
-    fn reply(&self, io: &mut Io, rid: &Value, result: Option<Value>, error: Option<&str>) {
-        let response = match error {
-            Some(error) => json!({"request_id": rid, "subtype": "error", "error": error}),
-            None => {
-                json!({"request_id": rid, "subtype": "success", "response": result.unwrap_or(json!({}))})
-            }
+    fn reply(&self, io: &mut Io, rid: Option<RpcId>, answer: Result<Answer, &str>) {
+        let response = match answer {
+            Ok(response) => ControlResponse::Success {
+                request_id: rid,
+                response,
+            },
+            Err(error) => ControlResponse::Error {
+                request_id: rid,
+                error: error.to_owned(),
+            },
         };
-        emit(io, "control_response", json!({"response": response}));
+        agentout::emit(io, Out::ControlResponse { response });
     }
 
-    fn reject(&self, io: &mut Io, rid: &Value, message: &str) {
-        io.write
-            .push(json!({"id": rid, "error": {"code": -32601, "message": message}}));
+    fn reject(&self, io: &mut Io, rid: RpcId, message: &str) {
+        let error = RpcErrorOut {
+            code: -32601,
+            message: message.to_owned(),
+        };
+        write(io, Refusal { id: rid, error });
     }
 
-    fn result(&mut self, io: &mut Io, error: Option<&str>, interrupted: bool, duration: Value) {
-        let used = turn_usage(self.used_from.as_ref(), self.used.as_ref());
-        self.used_from = None;
-        self.used = None;
+    fn result(&mut self, io: &mut Io, error: Option<&str>, interrupted: bool, duration: Number) {
+        let usage = turn_usage(self.used_from.take(), self.used.take());
         let subtype = if interrupted {
             "error_during_execution"
         } else if error.is_some() {
@@ -1359,49 +2594,50 @@ impl CodexWire {
         } else {
             "success"
         };
-        let duration = if truthy(&duration) {
-            duration
-        } else {
-            json!(0)
-        };
-        emit(
+        agentout::emit(
             io,
-            "result",
-            json!({"subtype": subtype, "result": error.map_or(self.last_text.clone(), str::to_owned),
-            "is_error": error.is_some(), "duration_ms": duration, "num_turns": 1, "usage": used}),
+            Out::Result(TurnResult {
+                subtype,
+                result: error.map_or(self.last_text.clone(), str::to_owned),
+                is_error: error.is_some(),
+                duration_ms: duration,
+                num_turns: 1,
+                usage,
+            }),
         );
     }
 
     /// It can't go on: its start refused, the turn ended with why, and it's stopped.
     fn fail(&mut self, io: &mut Io, error: &str) {
-        emit(io, "_stopping", json!({}));
-        self.reply(io, &json!(INIT_RID), None, Some(error));
-        self.result(io, Some(error), false, Value::Null);
+        agentout::emit(io, Out::Stopping {});
+        self.reply(io, Some(RpcId::Text(INIT_RID.into())), Err(error));
+        self.result(io, Some(error), false, 0.into());
         io.kill = true;
+    }
+
+    /// The chat's model's choice in the catalog.
+    fn choice(&self, value: &str) -> Option<&Choice> {
+        self.catalog.iter().find(|m| m.value == value)
+    }
+
+    /// The model codex/default stands for, if the catalog says.
+    fn resolved_default(&self) -> Option<String> {
+        self.choice(&self.model)
+            .and_then(|m| m.resolved_model.clone())
+            .filter(|r| !r.is_empty())
     }
 
     fn current_model(&self) -> Option<(String, String)> {
         let mut model = self.model.clone();
         if model == "codex/default" {
-            let resolved = self
-                .catalog
-                .iter()
-                .find(|m| m["value"] == model)
-                .map(|m| m["resolvedModel"].clone())
-                .unwrap_or(Value::Null);
-            if !truthy(&resolved) {
-                return None;
-            }
-            model = format!("codex/{}", said(&resolved));
+            model = format!("codex/{}", self.resolved_default()?);
         }
         let id = model.trim_start_matches("codex/").to_owned();
         let name = self
-            .catalog
-            .iter()
-            .find(|m| m["value"] == model.as_str())
-            .map(|m| m["displayName"].clone())
-            .unwrap_or(Value::Null);
-        Some((id.clone(), if truthy(&name) { said(&name) } else { id }))
+            .choice(&model)
+            .map(|m| m.display_name.clone())
+            .filter(|n| !n.is_empty());
+        Some((id.clone(), name.unwrap_or(id)))
     }
 
     fn notice(&mut self, line: &str, io: &mut Io) {
@@ -1422,7 +2658,7 @@ impl CodexWire {
             return; // (each once: Codex repeats its warnings for every request)
         }
         self.said.insert(text.clone(), kind);
-        emit(io, "_stderr", json!({"text": text}));
+        agentout::emit(io, Out::Stderr { text });
     }
 
     fn forget(&mut self, kinds: &[&str]) {
@@ -1430,67 +2666,68 @@ impl CodexWire {
     }
 
     fn open(&mut self, io: &mut Io) {
-        let resume = self.params.contains_key("threadId");
+        let resume = self.params.thread_id.is_some();
         let method = if resume {
             "thread/resume"
         } else {
             "thread/start"
         };
-        self.rpc(
-            io,
-            method,
-            Value::Object(self.params.clone()),
-            Pending::Open { resume },
-        );
+        let params = self.params.clone();
+        self.rpc(io, method, params, Pending::Open { resume });
     }
 
-    fn opened(&mut self, io: &mut Io, result: &Value) -> Result<(), String> {
-        let thread = need(need(result, "thread")?, "id")?;
-        self.thread = Some(said(thread));
-        let model = if truthy(&result["model"]) {
-            result["model"].clone()
+    fn opened(&mut self, io: &mut Io, result: ThreadOpened) -> Result<(), String> {
+        let thread = need(result.thread, "thread")?;
+        let thread = need(thread.get().and_then(|t| t.id.clone()), "id")?.0;
+        self.thread = Some(thread.clone());
+        let model = text_of(&result.model);
+        let model = if model.is_empty() {
+            self.model.clone()
         } else {
-            json!(self.model)
+            model.to_owned()
         };
-        emit(
+        agentout::emit(
             io,
-            "system",
-            json!({"subtype": "init", "session_id": thread, "model": model}),
+            Out::System(System::Init {
+                session_id: Some(thread),
+                model,
+            }),
         );
-        self.reply(
-            io,
-            &json!(INIT_RID),
-            Some(json!({"current_permission_mode": self.mode, "commands": [],
-            "applied": {"model": self.model, "effort": self.effort}})),
-            None,
-        );
+        let applied = Applied {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        };
+        let answer = Answer::Initialize {
+            current_permission_mode: self.mode.clone(),
+            commands: [],
+            applied,
+        };
+        self.reply(io, Some(RpcId::Text(INIT_RID.into())), Ok(answer));
         self.advance(io);
         Ok(())
     }
 
-    fn event(
-        &mut self,
-        io: &mut Io,
-        method: &str,
-        rid: Option<Value>,
-        params: &Value,
-    ) -> Result<(), String> {
-        let thread = params.get("threadId").unwrap_or(&Value::Null);
-        if !thread.is_null()
-            && (thread.as_str().is_none() || thread.as_str() != self.thread.as_deref())
+    fn event(&mut self, io: &mut Io, method: &str, msg: &Incoming) -> Result<(), String> {
+        let of: ThreadOf = msg.params();
+        let rid = msg.id();
+        if let Some(thread) = &of.thread_id
+            && !thread
+                .get()
+                .is_some_and(|t| Some(t.as_str()) == self.thread.as_deref())
         {
             if let Some(rid) = rid {
-                self.reject(io, &rid, "Request is for a different Codex thread");
+                self.reject(io, rid, "Request is for a different Codex thread");
             }
             return Ok(());
         }
         if let Some(rid) = rid {
-            self.approval(io, method, rid, params);
+            self.approval(io, method, rid, msg.params());
             return Ok(());
         }
         match method {
             "turn/started" => {
-                self.turn = Some(said(need(need(params, "turn")?, "id")?));
+                let turn = need(msg.params::<TurnEvent>().turn, "turn")?;
+                self.turn = Some(need(turn.id, "id")?.0);
                 self.turn_at = now();
                 self.starting = false;
                 if self.interrupting {
@@ -1501,14 +2738,11 @@ impl CodexWire {
                     }
                 }
                 self.steers.clear();
-                emit(
-                    io,
-                    "system",
-                    json!({"subtype": "codex_turn_started", "session_id": self.thread}),
-                );
+                let session_id = self.thread.clone();
+                agentout::emit(io, Out::System(System::CodexTurnStarted { session_id }));
             }
             "turn/completed" => {
-                let turn = need(params, "turn")?.clone();
+                let turn = need(msg.params::<TurnEvent>().turn, "turn")?;
                 let (error, status) = completed_error(&turn);
                 if error.is_some() && status != "interrupted" {
                     if let Some(job) = self.stopped_by_limit(&turn) {
@@ -1520,82 +2754,68 @@ impl CodexWire {
                 self.finish(
                     io,
                     error.as_deref(),
-                    turn.get("durationMs").cloned().unwrap_or(Value::Null),
+                    turn.duration(),
                     status == "interrupted",
                 );
             }
             "account/rateLimits/updated" => {
-                let snapshot = params.get("rateLimits").cloned().unwrap_or(Value::Null);
-                if snapshot.is_object()
-                    && (snapshot["limitId"].is_null() || snapshot["limitId"] == "codex")
-                {
-                    self.limits = Some(snapshot.clone());
-                    self.limits_at = now();
-                }
-                if snapshot.is_object() && baude_accounts::codex_exhausted(&snapshot) {
-                    // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
-                    emit(
-                        io,
-                        "_codex_exhausted",
-                        json!({"reset": crate::hostresume::codex_reset(&snapshot), "profile": self.profile}),
-                    );
+                if let Some(Loose::Is(snapshot)) = msg.params::<LimitsEvent>().rate_limits {
+                    if snapshot.codex() {
+                        self.limits = Some(snapshot.clone());
+                        self.limits_at = now();
+                    }
+                    if snapshot.exhausted() {
+                        // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
+                        let (reset, profile) = (snapshot.reset(), self.profile.clone());
+                        agentout::emit(io, Out::CodexExhausted { reset, profile });
+                    }
                 }
             }
             "thread/tokenUsage/updated" => {
-                let usage = if truthy(&params["tokenUsage"]) {
-                    params["tokenUsage"].clone()
-                } else {
-                    json!({})
-                };
-                if let (Some(total), Some(last)) =
-                    (usage["total"].as_object(), usage["last"].as_object())
-                {
+                let usage = msg.params::<TokenUsageEvent>().token_usage;
+                let usage = usage.as_ref().and_then(Loose::get);
+                let total = usage
+                    .and_then(|u| u.total.as_ref())
+                    .and_then(Loose::get)
+                    .cloned();
+                let last = usage.and_then(|u| u.last.as_ref()).and_then(Loose::get);
+                if let (Some(total), Some(last)) = (total, last) {
                     if self.used_from.is_none() {
-                        self.used_from = Some(
-                            USED.iter()
-                                .map(|k| {
-                                    (
-                                        (*k).to_owned(),
-                                        json!(
-                                            total.get(*k).map_or(0, tokens)
-                                                - last.get(*k).map_or(0, tokens)
-                                        ),
-                                    )
-                                })
-                                .collect(),
-                        );
+                        self.used_from = Some(total.minus(last));
                     }
-                    self.used = Some(
-                        USED.iter()
-                            .map(|k| ((*k).to_owned(), json!(total.get(*k).map_or(0, tokens))))
-                            .collect(),
-                    );
+                    self.used = Some(total);
                 }
-                let used = &usage["last"]["totalTokens"];
-                if used.is_i64() || used.is_u64() {
-                    self.context_usage = json!({"totalTokens": used, "maxTokens": usage.get("modelContextWindow").cloned().unwrap_or(Value::Null), "showWithoutLimit": true});
-                    emit(
-                        io,
-                        "system",
-                        json!({"subtype": "codex_context", "usage": self.context_usage}),
-                    );
+                if let Some(used) = last
+                    .and_then(|l| l.total_tokens.as_ref())
+                    .and_then(Loose::get)
+                {
+                    let max = usage
+                        .and_then(|u| u.model_context_window.as_ref())
+                        .and_then(Loose::get)
+                        .cloned();
+                    let usage = ContextUsage {
+                        total_tokens: Some(Some(*used)),
+                        max_tokens: Some(max),
+                        show_without_limit: true,
+                    };
+                    self.context_usage = Some(usage.clone());
+                    agentout::emit(io, Out::System(System::CodexContext { usage }));
                 }
             }
             "item/agentMessage/delta" => {
-                let item = said(need(params, "itemId")?);
-                let delta = need(params, "delta")?
-                    .as_str()
-                    .ok_or("can only concatenate str")?
-                    .to_owned();
-                self.delta(io, &item, &delta, false);
+                let delta: DeltaEvent = msg.params();
+                let item = need(delta.item_id, "itemId")?.0;
+                let delta = need(delta.delta, "delta")?;
+                let delta = delta.get().ok_or("can only concatenate str")?;
+                self.delta(io, &item, delta, false);
             }
             "item/started" | "item/completed" => {
-                let item = need(params, "item")?.clone();
+                let item = need(msg.params::<ItemEvent>().item, "item")?;
                 self.item(io, &item, method == "item/completed")?;
             }
             "serverRequest/resolved" => {
-                if let Some(key) = params.get("requestId").and_then(crate::sessions::ask_key) {
-                    self.asks.remove(&key);
+                if let Some(rid) = msg.params::<Resolved>().request_id {
+                    self.asks.remove(&rid.key());
                 }
             }
             _ => {}
@@ -1605,10 +2825,14 @@ impl CodexWire {
 
     /// A job reading the plan's limits, where a failed turn's error says a usage limit stopped it and none's been read
     /// since it began (stopped_by_limit's fetch); else the reset's worked out now and None.
-    fn stopped_by_limit(&mut self, turn: &Value) -> Option<Box<dyn FnOnce() -> Value + Send>> {
-        let said_limit = serde_json::to_string(&turn["error"]["codexErrorInfo"])
-            .unwrap_or_default()
-            .contains("usageLimitExceeded");
+    // (a job answers as JSON: agent.rs's Io)
+    fn stopped_by_limit(&mut self, turn: &Turn) -> Option<Box<dyn FnOnce() -> Value + Send>> {
+        let info = turn
+            .error
+            .as_ref()
+            .and_then(Loose::get)
+            .and_then(|e| e.codex_error_info.as_ref());
+        let said_limit = info.is_some_and(ErrorInfo::usage_limit);
         let fresh = self
             .limits
             .clone()
@@ -1618,21 +2842,22 @@ impl CodexWire {
             && let Some(exe) = exe()
         {
             let profile = self.profile.clone();
+            // (a job's answer: JSON, as agent.rs's Io hands it back to back())
             return Some(Box::new(move || {
-                let fresh = rate_limits(Some(&exe), &profile, Duration::from_secs(10))
+                let fresh = read_limits(Some(&exe), &profile, Duration::from_secs(10))
                     .ok()
                     .flatten();
-                json!({"fresh": fresh})
+                json!(Back { fresh })
             }));
         }
         self.reset = reset_of(said_limit, fresh.as_ref());
         None
     }
 
-    fn finish(&mut self, io: &mut Io, error: Option<&str>, duration: Value, interrupted: bool) {
+    fn finish(&mut self, io: &mut Io, error: Option<&str>, duration: Number, interrupted: bool) {
         if let Some(reset) = self.reset.take() {
             // (when the usage limit that stopped it resets: the host's, hostresume.rs)
-            emit(io, "_limit_reset", json!({"reset": reset}));
+            agentout::emit(io, Out::LimitReset { reset });
         }
         self.turn = None;
         self.interrupting = false;
@@ -1659,42 +2884,27 @@ impl CodexWire {
                 return;
             }
             let msg = self.inputs.pop_front().unwrap();
-            let input = msg
-                .get("message")
-                .ok_or_else(|| "'message'".to_owned())
-                .and_then(|m| m.get("content").ok_or_else(|| "'content'".to_owned()))
-                .and_then(user_input);
-            let input = match input {
+            let input = match msg.input() {
                 Ok(input) => input,
                 Err(error) => {
-                    self.result(io, Some(&error), false, Value::Null);
+                    self.result(io, Some(&error), false, 0.into());
                     continue;
                 }
             };
-            let mut params = json!({"threadId": self.thread, "input": input});
-            if truthy(&msg["uuid"]) {
-                params["clientUserMessageId"] = msg["uuid"].clone();
-            }
-            if self.model != "codex/default" {
-                params["model"] = json!(self.model.trim_start_matches("codex/"));
-            } else if let Some(resolved) = self
-                .catalog
-                .iter()
-                .find(|m| m["value"] == self.model.as_str())
-                .map(|m| &m["resolvedModel"])
-                .filter(|r| truthy(r))
-            {
-                params["model"] = resolved.clone();
-            }
-            if let Some(effort) = self.effort.as_ref().filter(|e| !e.is_empty()) {
-                params["effort"] = json!(effort);
-            }
-            params.as_object_mut().unwrap().extend(permission_params(
-                &self.mode,
-                true,
-                self.read_only,
-                &self.writable,
-            ));
+            let model = if self.model != "codex/default" {
+                Some(self.model.trim_start_matches("codex/").to_owned())
+            } else {
+                self.resolved_default()
+            };
+            let thread = self.thread.clone();
+            let params = TurnParams {
+                thread_id: thread.as_deref(),
+                input,
+                client_user_message_id: msg.uuid(),
+                model,
+                effort: self.effort.clone().filter(|e| !e.is_empty()),
+                permissions: permission_params(&self.mode, true, self.read_only, &self.writable),
+            };
             self.starting = true;
             self.forget(&["error", "raw"]); // (a turn's own: one that comes back on a later turn is said again)
             self.rpc(io, "turn/start", params, Pending::TurnStart);
@@ -1705,24 +2915,21 @@ impl CodexWire {
     /// A message sent at the turn going on given to it (turn/steer): Codex takes it in as the turn goes on, with no
     /// turn of its own; one the turn's over before it's taken (or that Codex won't take into it) runs as the next
     /// turn.
-    fn steer(&mut self, io: &mut Io, msg: Value) {
-        let input = msg
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .ok_or(())
-            .and_then(|c| user_input(c).map_err(|_| ()));
-        let Ok(input) = input else {
+    fn steer(&mut self, io: &mut Io, msg: UserIn) {
+        let Ok(input) = msg.input() else {
             return self.refused(io, msg); // (said as the turn it runs as fails, advance)
         };
-        let mut params =
-            json!({"threadId": self.thread, "expectedTurnId": self.turn, "input": input});
-        if truthy(&msg["uuid"]) {
-            params["clientUserMessageId"] = msg["uuid"].clone();
-        }
+        let (thread, turn) = (self.thread.clone(), self.turn.clone());
+        let params = SteerParams {
+            thread_id: thread.as_deref(),
+            expected_turn_id: turn.as_deref(),
+            input,
+            client_user_message_id: msg.uuid(),
+        };
         self.rpc(io, "turn/steer", params, Pending::Steer(msg));
     }
 
-    fn refused(&mut self, io: &mut Io, msg: Value) {
+    fn refused(&mut self, io: &mut Io, msg: UserIn) {
         self.inputs.push_back(msg);
         self.advance(io);
     }
@@ -1730,12 +2937,12 @@ impl CodexWire {
     fn interrupt(&mut self, io: &mut Io) {
         self.interrupting = self.turn.is_none() && (self.starting || !self.inputs.is_empty());
         if let Some(turn) = self.turn.clone() {
-            self.rpc(
-                io,
-                "turn/interrupt",
-                json!({"threadId": self.thread, "turnId": turn}),
-                Pending::Interrupt,
-            );
+            let thread = self.thread.clone();
+            let params = InterruptParams {
+                thread_id: thread.as_deref(),
+                turn_id: &turn,
+            };
+            self.rpc(io, "turn/interrupt", params, Pending::Interrupt);
         }
     }
 
@@ -1762,143 +2969,181 @@ impl CodexWire {
             let index = self.indices;
             self.indices += 1;
             self.streams.insert(item_id.to_owned(), index);
-            emit(
+            let message = MessageId {
+                id: item_id.to_owned(),
+            };
+            agentout::emit(
                 io,
-                "stream_event",
-                json!({"event": {"type": "message_start", "message": {"id": item_id}}}),
+                Out::StreamEvent {
+                    event: StreamEvent::MessageStart { message },
+                },
             );
-            emit(
-                io,
-                "stream_event",
-                json!({"event": {"type": "content_block_start", "index": index, "content_block": {"type": "text"}}}),
-            );
+            let event = StreamEvent::ContentBlockStart {
+                index,
+                content_block: TextStart::Text,
+            };
+            agentout::emit(io, Out::StreamEvent { event });
         }
-        emit(
+        let event = StreamEvent::ContentBlockDelta {
+            index: self.streams[item_id],
+            delta: TextDelta::TextDelta { text },
+        };
+        agentout::emit(io, Out::StreamEvent { event });
+    }
+
+    fn assistant(&self, io: &mut Io, item_id: &str, block: Block) {
+        let message = AssistantMessage::of(item_id, None, vec![block]);
+        agentout::emit(
             io,
-            "stream_event",
-            json!({"event": {"type": "content_block_delta", "index": self.streams[item_id],
-            "delta": {"type": "text_delta", "text": text}}}),
+            Out::Assistant {
+                parent_tool_use_id: None,
+                message,
+            },
         );
     }
 
-    fn assistant(&self, io: &mut Io, item_id: &str, block: Value) {
-        emit(
+    fn tool_use(&self, io: &mut Io, item_id: &str, name: &str, input: ToolInput) {
+        self.assistant(
             io,
-            "assistant",
-            json!({"message": {"id": item_id, "role": "assistant", "content": [block]}}),
+            item_id,
+            Block::ToolUse {
+                id: item_id.to_owned(),
+                name: name.to_owned(),
+                input,
+            },
         );
     }
 
-    fn tool_result(&self, io: &mut Io, item_id: &str, content: Value, is_error: bool) {
-        emit(
+    fn tool_result(&self, io: &mut Io, item_id: &str, content: ToolContent, is_error: bool) {
+        let message = ToolResults::one(item_id, content, is_error);
+        agentout::emit(
             io,
-            "user",
-            json!({"message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": item_id,
-            "content": content, "is_error": is_error}]}}),
+            Out::User {
+                parent_tool_use_id: None,
+                message,
+            },
         );
     }
 
-    fn item(&mut self, io: &mut Io, item: &Value, completed: bool) -> Result<(), String> {
-        let kind = said(need(item, "type")?);
-        let item_id = said(need(item, "id")?);
+    fn item(&mut self, io: &mut Io, item: &Item, completed: bool) -> Result<(), String> {
+        let kind = need(item.kind.clone(), "type")?.0;
+        let item_id = need(item.id.clone(), "id")?.0;
+        let summary = item
+            .summary
+            .as_ref()
+            .and_then(Loose::get)
+            .filter(|s| !s.is_empty());
         match kind.as_str() {
             "agentMessage" | "plan" if completed => {
                 if self.held.contains_key(&item_id) {
                     self.delta(io, &item_id, "", true);
                 }
-                let text = directives(need(item, "text")?.as_str().unwrap_or(""));
+                let text = need(item.text.as_ref(), "text")?;
+                let text = directives(
+                    text.as_ref()
+                        .and_then(Loose::get)
+                        .map_or("", String::as_str),
+                );
                 if kind == "agentMessage" {
                     self.last_text = text.clone();
                 }
-                self.assistant(io, &item_id, json!({"type": "text", "text": text}));
+                self.assistant(io, &item_id, Block::Text { text });
             }
-            "reasoning" if completed && truthy(&item["summary"]) => {
-                let summary: Vec<String> = item["summary"]
-                    .as_array()
+            "reasoning" if completed && summary.is_some() => {
+                let summary: Vec<&str> = summary
                     .into_iter()
                     .flatten()
-                    .map(said)
+                    .map(|s| s.0.as_str())
                     .collect();
                 self.assistant(
                     io,
                     &item_id,
-                    json!({"type": "thinking", "thinking": summary.join("\n")}),
+                    Block::Thinking {
+                        thinking: summary.join("\n"),
+                    },
                 );
             }
             "contextCompaction" => {
                 // (its conversation compacted: marked in the chat as Claude Code's is, #324)
                 if !completed {
-                    emit(
-                        io,
-                        "system",
-                        json!({"subtype": "status", "status": "compacting"}),
-                    );
+                    let status = System::Status {
+                        status: Some("compacting"),
+                        compact_result: None,
+                    };
+                    agentout::emit(io, Out::System(status));
                 } else {
-                    emit(
+                    let status = System::Status {
+                        status: None,
+                        compact_result: Some("success"),
+                    };
+                    agentout::emit(io, Out::System(status));
+                    let compact_metadata = CompactMetadata { trigger: "auto" };
+                    agentout::emit(
                         io,
-                        "system",
-                        json!({"subtype": "status", "status": null, "compact_result": "success"}),
-                    );
-                    emit(
-                        io,
-                        "system",
-                        json!({"subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}),
+                        Out::System(System::CompactBoundary { compact_metadata }),
                     );
                 }
             }
-            "imageView" if completed => self.view_image(io, &item_id, &item["path"]),
-            "webSearch" if completed => {
-                let action_query = if item["action"].is_object() {
-                    item["action"]["query"].clone()
-                } else {
-                    json!("")
-                };
-                let query = [&item["query"], &action_query]
-                    .into_iter()
-                    .find(|q| truthy(q))
-                    .cloned()
-                    .unwrap_or(json!(""));
-                if self.tools.insert(item_id.clone()) {
-                    self.assistant(io, &item_id, json!({"type": "tool_use", "id": item_id, "name": "WebSearch", "input": {"query": query}}));
+            "imageView" if completed => {
+                if let Some(path) = item.path.as_ref().and_then(Loose::get) {
+                    self.view_image(io, &item_id, path);
                 }
-                let found: Vec<String> = item["results"]
-                    .as_array()
+            }
+            "webSearch" if completed => {
+                let action = item.action.as_ref().and_then(Loose::get);
+                let query = [
+                    text_of(&item.query),
+                    action.map_or("", |a| text_of(&a.query)),
+                ]
+                .into_iter()
+                .find(|q| !q.is_empty())
+                .unwrap_or("");
+                if self.tools.insert(item_id.clone()) {
+                    self.tool_use(
+                        io,
+                        &item_id,
+                        "WebSearch",
+                        ToolInput::WebSearch {
+                            query: query.to_owned(),
+                        },
+                    );
+                }
+                let results = item.results.as_ref().and_then(Loose::get);
+                let found: Vec<String> = results
                     .into_iter()
                     .flatten()
-                    .filter(|r| r.is_object() && truthy(&r["url"]))
+                    .filter_map(Loose::get)
+                    .filter(|r| !text_of(&r.url).is_empty())
                     .map(|r| {
+                        let title = text_of(&r.title);
                         format!(
                             "- [{}]({})",
-                            said(if truthy(&r["title"]) {
-                                &r["title"]
+                            if title.is_empty() {
+                                text_of(&r.url)
                             } else {
-                                &r["url"]
-                            }),
-                            said(&r["url"])
+                                title
+                            },
+                            text_of(&r.url)
                         )
                     })
                     .collect();
-                self.tool_result(io, &item_id, json!(found.join("\n")), false);
+                self.tool_result(io, &item_id, ToolContent::Text(found.join("\n")), false);
             }
             _ => {
                 if let Some((name, inp, output)) = tool(item) {
                     if kind == "fileChange" && !completed {
-                        self.patches
-                            .insert(item_id.clone(), need(item, "changes")?.clone());
+                        need(item.changes.as_ref(), "changes")?;
+                        self.patches.insert(item_id.clone(), item.changes());
                     }
                     if completed {
                         self.patches.remove(&item_id);
                     }
                     if self.tools.insert(item_id.clone()) {
-                        self.assistant(
-                            io,
-                            &item_id,
-                            json!({"type": "tool_use", "id": item_id, "name": name, "input": inp}),
-                        );
+                        self.tool_use(io, &item_id, &name, inp);
                     }
                     if completed {
-                        let failed = matches!(item["status"].as_str(), Some("failed" | "declined"))
-                            || truthy(&item["exitCode"]);
+                        let failed = matches!(text_of(&item.status), "failed" | "declined")
+                            || item.exit_code.is_some_and(|c| c.0);
                         self.tool_result(io, &item_id, output, failed);
                     }
                 }
@@ -1909,12 +3154,18 @@ impl CodexWire {
 
     /// Codex looked at a picture (its imageView): a Read of it, the picture its result, as Claude Code's Read of an
     /// image is; one that can't be read, said so.
-    fn view_image(&mut self, io: &mut Io, item_id: &str, path: &Value) {
-        let Some(path) = path.as_str() else { return };
+    fn view_image(&mut self, io: &mut Io, item_id: &str, path: &str) {
         if !self.tools.insert(item_id.to_owned()) {
             return;
         }
-        self.assistant(io, item_id, json!({"type": "tool_use", "id": item_id, "name": "Read", "input": {"file_path": path}}));
+        self.tool_use(
+            io,
+            item_id,
+            "Read",
+            ToolInput::Read {
+                file_path: path.to_owned(),
+            },
+        );
         let read = || -> std::io::Result<Vec<u8>> {
             let mut data = vec![];
             std::io::Read::read_to_end(
@@ -1934,86 +3185,98 @@ impl CodexWire {
         let (content, error) = match read() {
             Ok(data) => {
                 use base64::Engine;
+                let source = ImageData {
+                    kind: "base64",
+                    media_type: image_type(path).to_owned(),
+                    data: base64::engine::general_purpose::STANDARD.encode(data),
+                };
                 (
-                    json!([{"type": "image", "source": {"type": "base64", "media_type": image_type(path),
-                    "data": base64::engine::general_purpose::STANDARD.encode(data)}}]),
+                    ToolContent::Blocks(vec![ResultBlock::Image { source }]),
                     false,
                 )
             }
             Err(e) => (
-                json!(crate::state::os_text(&e, Some(Path::new(path)))),
+                ToolContent::Text(crate::state::os_text(&e, Some(Path::new(path)))),
                 true,
             ),
         };
         self.tool_result(io, item_id, content, error);
     }
 
-    fn approval(&mut self, io: &mut Io, method: &str, rid: Value, params: &Value) {
-        let meta = &params["_meta"];
+    fn approval(&mut self, io: &mut Io, method: &str, rid: RpcId, params: Approval) {
+        let elicited = params.meta.clone().flatten().and_then(|m| match m {
+            Loose::Is(m) => Some(m),
+            Loose::Not(_) => None,
+        });
+        let item_id = params.item_id.as_ref().and_then(Loose::get).cloned();
+        let command = text_of(&params.command.command);
         let (name, inp) = if method == "item/commandExecution/requestApproval"
-            && truthy(&params["networkApprovalContext"])
+            && let Some(network) = params
+                .network_approval_context
+                .clone()
+                .filter(crate::state::truthy)
         {
-            (
-                "Codex network access".to_owned(),
-                params["networkApprovalContext"].clone(),
-            )
+            ("Codex network access".to_owned(), ToolInput::Free(network))
         } else if method == "item/commandExecution/requestApproval"
-            && truthy(&params["command"])
-            && !truthy(&params["additionalPermissions"])
+            && !command.is_empty()
+            && !params.additional_permissions.is_some_and(|p| p.0)
         {
-            (
-                "Bash".to_owned(),
-                json!({"command": params["command"], "cwd": params.get("cwd").cloned().unwrap_or(Value::Null),
-                "description": command_summary(params)}),
-            )
+            let input = ToolInput::Bash {
+                command: Some(command.to_owned()),
+                cwd: params.cwd.as_ref().and_then(Loose::get).cloned(),
+                description: Some(command_summary(&params.command)),
+            };
+            ("Bash".to_owned(), input)
         } else if method == "item/fileChange/requestApproval"
-            && !truthy(&params["grantRoot"])
-            && let Some(changes) = params["itemId"].as_str().and_then(|i| self.patches.get(i))
+            && !params.grant_root.is_some_and(|g| g.0)
+            && let Some(changes) = item_id.as_ref().and_then(|i| self.patches.get(i))
         {
+            let reason = Some(text_of(&params.command.reason).to_owned());
             (
                 "Codex file changes".to_owned(),
-                json!({"changes": changes, "reason": if truthy(&params["reason"]) { params["reason"].clone() } else { json!("") }}),
+                ToolInput::FileChanges {
+                    changes: changes.clone(),
+                    reason,
+                },
             )
         } else if method == "mcpServer/elicitation/request"
-            && meta.is_object()
-            && meta["codex_approval_kind"] == "mcp_tool_call"
-            && meta["tool_name"].is_string()
+            && let Some(meta) = elicited.as_ref()
+            && text_of(&meta.codex_approval_kind) == "mcp_tool_call"
+            && let Some(tool) = meta.tool_name.as_ref().and_then(Loose::get)
         {
             // (an MCP tool asked about: Claude Code's name for it, as its own ask's)
-            let inp = if meta["tool_params"].is_object() {
-                meta["tool_params"].clone()
-            } else {
-                json!({})
-            };
-            (
-                format!(
-                    "mcp__{}__{}",
-                    said(params.get("serverName").unwrap_or(&Value::Null)),
-                    said(&meta["tool_name"])
-                ),
-                inp,
-            )
+            let inp = meta
+                .tool_params
+                .clone()
+                .filter(Value::is_object)
+                .unwrap_or(json!({}));
+            let server = params
+                .server_name
+                .as_ref()
+                .map_or_else(|| "null".to_owned(), |s| s.0.clone());
+            (format!("mcp__{server}__{tool}"), ToolInput::Free(inp))
         } else {
-            return self.reject(io, &rid, &format!("Unsupported Codex request: {method}"));
+            return self.reject(io, rid, &format!("Unsupported Codex request: {method}"));
         };
-        if let Some(key) = crate::sessions::ask_key(&rid) {
-            self.asks.insert(key, (rid.clone(), params.clone()));
-        }
-        let tool_use_id = if name == "Bash" {
-            params.get("itemId").cloned().unwrap_or(Value::Null)
-        } else {
-            Value::Null
+        let tool_use_id = if name == "Bash" { item_id } else { None };
+        self.asks.insert(rid.key(), (rid.clone(), params));
+        let request = CanUseTool {
+            subtype: "can_use_tool",
+            tool_name: name,
+            input: inp,
+            tool_use_id,
         };
-        emit(
+        agentout::emit(
             io,
-            "control_request",
-            json!({"request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name,
-            "input": inp, "tool_use_id": tool_use_id}}),
+            Out::ControlRequest {
+                request_id: Some(rid),
+                request,
+            },
         );
     }
 
     /// At a turn: given it (steer); starting one, kept for it; else a turn of its own (false).
-    fn steered(&mut self, io: &mut Io, msg: &Value) -> bool {
+    fn steered(&mut self, io: &mut Io, msg: &UserIn) -> bool {
         if self.turn.is_some() && !self.interrupting {
             self.steer(io, msg.clone());
         } else if self.starting
@@ -2028,151 +3291,170 @@ impl CodexWire {
         true
     }
 
-    fn decide(&mut self, io: &mut Io, rid: &Value, allow: bool) {
-        let Some((rid, params)) = crate::sessions::ask_key(rid).and_then(|k| self.asks.remove(&k))
-        else {
+    fn decide(&mut self, io: &mut Io, rid: Option<&RpcId>, allow: bool) {
+        let Some((rid, params)) = rid.and_then(|r| self.asks.remove(&r.key())) else {
             return;
         };
         let mut decision = if allow { "accept" } else { "decline" };
-        if params.get("_meta").is_some() {
+        if params.meta.is_some() {
             // (an MCP tool's: an elicitation's answer)
-            return io
-                .write
-                .push(json!({"id": rid, "result": {"action": decision, "content": null}}));
+            return write(
+                io,
+                Answered {
+                    id: rid,
+                    result: Elicited {
+                        action: decision,
+                        content: None,
+                    },
+                },
+            );
         }
-        if let Some(available) = params["availableDecisions"]
-            .as_array()
+        if let Some(available) = params
+            .available_decisions
+            .as_ref()
+            .and_then(Loose::get)
             .filter(|a| !a.is_empty())
-            && !available.iter().any(|d| d == decision)
+            && !available
+                .iter()
+                .any(|d| d.get().is_some_and(|d| d == decision))
         {
             decision = "cancel";
         }
-        io.write
-            .push(json!({"id": rid, "result": {"decision": decision}}));
+        write(
+            io,
+            Answered {
+                id: rid,
+                result: Decision { decision },
+            },
+        );
     }
 
-    fn request(&mut self, io: &mut Io, rid: &Value, request: &Value) {
-        let subtype = request.get("subtype").unwrap_or(&Value::Null);
-        match subtype.as_str() {
+    fn request(&mut self, io: &mut Io, rid: Option<RpcId>, request: HeadRequest) {
+        let subtype = request.subtype.as_ref().map(|s| s.0.as_str());
+        let applied = || Applied {
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        };
+        match subtype {
             Some("get_context_usage") => {
                 // (as the host answers it for a Codex chat: what it last said, else that it has no limit to show)
-                let usage = if truthy(&self.context_usage) {
-                    self.context_usage.clone()
-                } else {
-                    json!({"showWithoutLimit": true})
-                };
-                self.reply(io, rid, Some(usage), None)
+                let usage = self.context_usage.clone().unwrap_or(ContextUsage {
+                    total_tokens: None,
+                    max_tokens: None,
+                    show_without_limit: true,
+                });
+                self.reply(io, rid, Ok(Answer::Usage(usage)))
             }
-            Some("get_settings") => self.reply(
-                io,
-                rid,
-                Some(json!({"applied": {"model": self.model, "effort": self.effort}})),
-                None,
-            ),
+            Some("get_settings") => {
+                self.reply(io, rid, Ok(Answer::Settings { applied: applied() }))
+            }
             Some("interrupt") => {
                 self.interrupt(io);
-                self.reply(io, rid, None, None);
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
             Some("set_model")
-                if said(request.get("model").unwrap_or(&Value::Null)).starts_with("codex/") =>
+                if request
+                    .model
+                    .as_ref()
+                    .map_or("null", |m| m.0.as_str())
+                    .starts_with("codex/") =>
             {
-                self.model = said(&request["model"]);
+                self.model = request.model.map(|m| m.0).unwrap_or_default();
                 self.forget(&["model"]); // (back to a model it can't use: said again)
-                self.effort = effort(&self.catalog, &self.model, self.effort.clone());
-                self.reply(io, rid, None, None);
+                self.effort = effort_of(&self.catalog, &self.model, self.effort.clone());
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
             Some("set_permission_mode")
-                if request["mode"].as_str().is_some_and(|m| MODES.contains(&m)) =>
+                if request
+                    .mode
+                    .as_ref()
+                    .and_then(Loose::get)
+                    .is_some_and(|m| MODES.contains(&m.as_str())) =>
             {
-                self.mode = said(&request["mode"]);
-                self.reply(io, rid, None, None);
+                self.mode = text_of(&request.mode).to_owned();
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
             Some("apply_flag_settings") => {
-                let level = request["settings"]["effortLevel"]
-                    .as_str()
-                    .map(str::to_owned);
-                self.effort = effort(&self.catalog, &self.model, level);
-                self.reply(io, rid, None, None);
+                let settings = request.settings.as_ref().and_then(Loose::get);
+                let level = settings
+                    .and_then(|s| s.effort_level.as_ref())
+                    .and_then(Loose::get)
+                    .cloned();
+                self.effort = effort_of(&self.catalog, &self.model, level);
+                self.reply(io, rid, Ok(Answer::Empty {}));
             }
-            _ => self.reply(
-                io,
-                rid,
-                None,
-                Some(&format!("Codex backend does not support {}", said(subtype))),
-            ),
+            _ => {
+                let error = format!(
+                    "Codex backend does not support {}",
+                    subtype.unwrap_or("null")
+                );
+                self.reply(io, rid, Err(&error))
+            }
         }
     }
 
-    fn answered(&mut self, io: &mut Io, rid: &Value, msg: &Value) -> Result<(), String> {
-        let Some(then) = rid.as_u64().and_then(|r| self.pending.remove(&r)) else {
+    fn answered(&mut self, io: &mut Io, msg: &Incoming) -> Result<(), String> {
+        let rid = match msg.id() {
+            Some(RpcId::Num(n)) => u64::try_from(n).ok(),
+            _ => None,
+        };
+        let Some(then) = rid.and_then(|r| self.pending.remove(&r)) else {
             return Ok(());
         };
-        if let Some(error) = msg.get("error") {
-            let e = error.as_object().cloned().unwrap_or_default();
-            let message = e
-                .get("message")
-                .filter(|m| truthy(m))
-                .map_or("Codex request failed".to_owned(), said);
+        if let Some((_, message)) = msg.error() {
             match then {
-                Pending::Initialize | Pending::TurnStart => {
-                    if matches!(then, Pending::TurnStart) {
-                        self.finish(io, Some(&message), Value::Null, false);
-                    } else {
-                        self.fail(io, &message);
-                    }
-                }
+                Pending::Initialize => self.fail(io, &message),
+                Pending::TurnStart => self.finish(io, Some(&message), 0.into(), false),
                 Pending::Open { resume } => {
                     if resume
                         && self.recover_empty
                         && message.to_lowercase().contains("no rollout found")
                     {
-                        self.params.remove("threadId");
-                        self.params.remove("excludeTurns");
-                        emit(
-                            io,
-                            "system",
-                            json!({"subtype": "codex_discard_empty_thread"}),
-                        );
-                        self.rpc(
-                            io,
-                            "thread/start",
-                            Value::Object(self.params.clone()),
-                            Pending::Open { resume: false },
-                        );
+                        self.params.thread_id = None;
+                        self.params.exclude_turns = None;
+                        agentout::emit(io, Out::System(System::CodexDiscardEmptyThread {}));
+                        let params = self.params.clone();
+                        self.rpc(io, "thread/start", params, Pending::Open { resume: false });
                     } else {
                         self.fail(io, &message);
                     }
                 }
                 Pending::Steer(msg) => self.refused(io, msg),
-                Pending::Interrupt => emit(io, "_stderr", json!({"text": message})),
+                Pending::Interrupt => agentout::emit(io, Out::Stderr { text: message }),
             }
             return Ok(());
         }
-        let result = msg
-            .get("result")
-            .filter(|r| truthy(r))
-            .cloned()
-            .unwrap_or(json!({}));
         match then {
             Pending::Initialize => {
-                io.write.push(json!({"method": "initialized"}));
+                write(
+                    io,
+                    Notification {
+                        method: "initialized",
+                    },
+                );
                 self.open(io);
             }
-            Pending::Open { .. } => self.opened(io, &result)?,
+            Pending::Open { .. } => self.opened(io, msg.result())?,
             _ => {}
         }
         Ok(())
     }
 }
 
+/// A limits job's answer (stopped_by_limit's): the snapshot it read, if it read one.
+#[derive(Default, Serialize, Deserialize)]
+struct Back {
+    #[serde(default)]
+    fresh: Option<RateLimits>,
+}
+
 /// When the usage limit that stopped a failed turn resets, where one did: its error says so (said_limit), or the
 /// snapshot of its rate limits read since the turn began (fresh) says one's reached.
-fn reset_of(said_limit: bool, fresh: Option<&Value>) -> Option<f64> {
-    let reached = fresh.is_some_and(|f| f.is_object() && truthy(&f["rateLimitReachedType"]));
-    if !said_limit && !reached {
+fn reset_of(said_limit: bool, fresh: Option<&RateLimits>) -> Option<f64> {
+    if !said_limit && !fresh.is_some_and(RateLimits::reached) {
         return None;
     }
-    fresh.and_then(crate::hostresume::codex_reset)
+    fresh.and_then(RateLimits::reset)
 }
 
 /// A picture's type by its name, as Python's mimetypes guesses it; else PNG.
@@ -2196,38 +3478,35 @@ fn image_type(path: &str) -> &'static str {
     }
 }
 
+// (Wire's input and back are agent.rs's: they hand a head's message, and a job's answer, as JSON)
 impl Wire for CodexWire {
     fn start(&mut self, io: &mut Io) {
-        self.rpc(
-            io,
-            "initialize",
-            json!({"clientInfo": {"name": "baude", "version": "0.1"}}),
-            Pending::Initialize,
-        );
+        let params = InitializeParams {
+            client_info: ClientInfo {
+                name: "baude",
+                version: "0.1",
+            },
+        };
+        self.rpc(io, "initialize", params, Pending::Initialize);
     }
 
     fn out(&mut self, line: &str, io: &mut Io) {
         if self.broken {
             return;
         }
-        let Ok(msg) = serde_json::from_str::<Value>(line) else {
-            return self.notice(line, io);
-        };
-        if !msg.is_object() {
-            return;
-        }
-        let method = msg.get("method").filter(|m| truthy(m));
-        let rid = msg.get("id").filter(|r| !r.is_null()).cloned();
-        let done = match method {
-            Some(method) => {
-                let params = msg
-                    .get("params")
-                    .filter(|p| truthy(p))
-                    .cloned()
-                    .unwrap_or(json!({}));
-                self.event(io, &said(method), rid, &params)
+        let Some(msg) = incoming(line) else {
+            // (JSON that isn't a message is passed over; anything else is its log, on stdout)
+            if serde_json::from_str::<IgnoredAny>(line).is_err() {
+                self.notice(line, io);
             }
-            None => self.answered(io, rid.as_ref().unwrap_or(&Value::Null), &msg),
+            return;
+        };
+        let done = match msg.method() {
+            Some(method) => {
+                let method = method.to_owned();
+                self.event(io, &method, &msg)
+            }
+            None => self.answered(io, &msg),
         };
         if let Err(e) = done {
             self.fail(io, &format!("Invalid Codex response: {e}"));
@@ -2241,29 +3520,32 @@ impl Wire for CodexWire {
     }
 
     fn input(&mut self, msg: Value, io: &mut Io) {
-        match msg["type"].as_str() {
-            Some("user") => {
+        // (a head's message: what's not one of these is passed over)
+        match serde_json::from_value::<HeadIn>(msg).unwrap_or(HeadIn::Other) {
+            HeadIn::User(msg) => {
                 if !self.steered(io, &msg) {
                     self.inputs.push_back(msg);
                     self.advance(io);
                 }
             }
-            Some("control_response") => {
-                let answer = &msg["response"];
-                self.decide(
-                    io,
-                    &answer["request_id"].clone(),
-                    answer["response"]["behavior"] == "allow",
-                );
+            HeadIn::ControlResponse { response } => {
+                let allow = response
+                    .response
+                    .behavior
+                    .as_ref()
+                    .and_then(Loose::get)
+                    .is_some_and(|b| b == "allow");
+                self.decide(io, response.request_id.as_ref(), allow);
             }
-            Some("control_request") => {
-                self.request(io, &msg["request_id"].clone(), &msg["request"].clone())
+            HeadIn::ControlRequest {
+                request_id,
+                request,
+            } => self.request(io, request_id, request),
+            HeadIn::Catalog { catalog } => {
+                self.catalog = catalog;
+                self.effort = effort_of(&self.catalog, &self.model, self.effort.clone());
             }
-            Some("_codex_catalog") => {
-                self.catalog = msg["catalog"].as_array().cloned().unwrap_or_default();
-                self.effort = effort(&self.catalog, &self.model, self.effort.clone());
-            }
-            _ => {}
+            HeadIn::Other => {}
         }
     }
 
@@ -2271,28 +3553,34 @@ impl Wire for CodexWire {
         let Some(turn) = self.completing.take() else {
             return;
         };
-        let fresh = back.get("fresh").filter(|f| !f.is_null());
-        self.reset = reset_of(true, fresh);
+        let back: Back = serde_json::from_value(back).unwrap_or_default();
+        self.reset = reset_of(true, back.fresh.as_ref());
         let (error, status) = completed_error(&turn);
         self.finish(
             io,
             error.as_deref(),
-            turn.get("durationMs").cloned().unwrap_or(Value::Null),
+            turn.duration(),
             status == "interrupted",
         );
     }
 }
 
 /// (its error, its status) of a turn's turn/completed.
-fn completed_error(turn: &Value) -> (Option<String>, String) {
+fn completed_error(turn: &Turn) -> (Option<String>, String) {
     let status = turn
-        .get("status")
-        .filter(|s| !s.is_null())
-        .map(said)
+        .status
+        .as_ref()
+        .map(|s| s.0.clone())
         .unwrap_or_default();
-    let message = &turn["error"]["message"];
-    let error = if truthy(message) {
-        Some(said(message))
+    let message = turn
+        .error
+        .as_ref()
+        .and_then(Loose::get)
+        .and_then(|e| e.message.as_ref())
+        .map(|m| m.0.clone())
+        .filter(|m| !m.is_empty());
+    let error = if let Some(message) = message {
+        Some(message)
     } else if !status.is_empty() && status != "completed" {
         Some(status.clone())
     } else {
@@ -2304,6 +3592,15 @@ fn completed_error(turn: &Value) -> (Option<String>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// model/list's entries as the catalog has them, as models() hands it out.
+    fn listed(entries: &[Value]) -> Vec<Value> {
+        let entries: Vec<ModelEntry> = entries
+            .iter()
+            .map(|e| serde_json::from_value(e.clone()).unwrap())
+            .collect();
+        choices(&entries).iter().map(|c| json!(c)).collect()
+    }
 
     // (each expected value is codex.py's own answer for the same input)
     #[test]
@@ -2333,7 +3630,7 @@ mod tests {
             json!({"command": "# only\n"}),
         ];
         assert_eq!(
-            summaries.map(|i| command_summary(&i)),
+            summaries.map(|i| command_summary(&serde_json::from_value(i).unwrap())),
             [
                 "why",
                 "echo hi",
@@ -2371,15 +3668,16 @@ mod tests {
             Some(("error", "Codex: an error in Codex".into()))
         );
         assert_eq!(
-            json!(choices(&[
+            json!(listed(&[
                 json!({"id":"gpt-5.5","displayName":"GPT-5.5-terra","supportedReasoningEfforts":[{"reasoningEffort":"low"}],"isDefault":false}),
                 json!({"model":"o3","displayName":"o3"})
             ])),
             json!([{"value": "codex/default", "displayName": "Codex (default model)"}, {"value": "codex/gpt-5.5", "resolvedModel": "gpt-5.5", "displayName": "GPT 5.5 Terra", "description": "", "supportsEffort": true, "supportedEffortLevels": ["low"], "defaultEffort": null, "isDefault": false}, {"value": "codex/o3", "resolvedModel": "o3", "displayName": "o3", "description": "", "supportsEffort": false, "supportedEffortLevels": [], "defaultEffort": null, "isDefault": false}])
         );
+        let content = |v: Value| serde_json::from_value::<UserContent>(v).unwrap();
         assert_eq!(
-            user_input(&json!("hi")).unwrap(),
-            vec![json!({"type": "text", "text": "hi", "text_elements": []})]
+            json!(user_input(&content(json!("hi"))).unwrap()),
+            json!([{"type": "text", "text": "hi", "text_elements": []}])
         );
         assert_eq!(
             [
@@ -2388,7 +3686,7 @@ mod tests {
                 json!([{"type":"document"}]),
                 json!([{"type":"image","source":{}}])
             ]
-            .map(|b| user_input(&b).unwrap_err()),
+            .map(|b| user_input(&content(b)).unwrap_err()),
             [
                 "Codex input must be text or a list of content blocks",
                 "Invalid Codex content block",
@@ -2396,5 +3694,505 @@ mod tests {
                 "Codex images must have a base64 source"
             ]
         );
+    }
+
+    /// A Codex App Server conversation, as recorded lines of its protocol: what the wire writes and emits at each
+    /// step, kept in codex_golden.json (written by the code before its typing, BaudeInternal#618) to be the same.
+    fn conversation(start: Start, steps: &[(&str, Value)]) -> Value {
+        let mut w = wire(start);
+        let mut io = Io::default();
+        let mut out = vec![];
+        let mut record = |what: &str, given: &Value, io: &mut Io| {
+            out.push(json!({"step": what, "given": given, "write": std::mem::take(&mut io.write),
+                "emit": std::mem::take(&mut io.emit), "jobs": io.jobs.len(), "kill": io.kill, "close": io.close}));
+            io.jobs.clear();
+        };
+        w.start(&mut io);
+        record("start", &Value::Null, &mut io);
+        for (kind, v) in steps {
+            match *kind {
+                "out" => w.out(&v.to_string(), &mut io),
+                "raw" => w.out(v.as_str().unwrap(), &mut io),
+                "err" => w.err(v.as_str().unwrap(), &mut io),
+                "in" => w.input(v.clone(), &mut io),
+                "back" => w.back(v.clone(), &mut io),
+                _ => unreachable!(),
+            }
+            record(kind, v, &mut io);
+        }
+        json!(out)
+    }
+
+    fn start(model: &str, resume: Option<&str>) -> Start {
+        Start {
+            cwd: "/w".into(),
+            model: model.into(),
+            resume: resume.map(str::to_owned),
+            effort: Some("high".into()),
+            ephemeral: false,
+            catalog: catalog_of(&listed(&[
+                json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}),
+                json!({"model": "o3", "displayName": "o3", "description": "old"}),
+            ])),
+            mode: "default".into(),
+            recover_empty: true,
+            profile: "p".into(),
+            servers: servers(
+                &server_specs(&json!({"mesh": {"command": "m", "args": []}, "chat": {"url": "u"}})),
+                "default",
+                &["run"],
+            ),
+            instructions: Some("be brief".into()),
+            writable: vec!["/mem".into()],
+        }
+    }
+
+    fn golden() -> Value {
+        let t = |m: &str, p: Value| json!({"method": m, "params": p});
+        let th = |mut p: Value| {
+            p["threadId"] = json!("th1");
+            p
+        };
+        let a = conversation(
+            start("codex/default", None),
+            &[
+                ("out", json!({"id": 1, "result": {"userAgent": "codex"}})),
+                (
+                    "out",
+                    json!({"id": 2, "result": {"thread": {"id": "th1"}, "model": "gpt-5.5"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "user", "uuid": "u1", "message": {"role": "user", "content": [{"type": "text", "text": "hi"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}]}}),
+                ),
+                ("out", t("turn/started", th(json!({"turn": {"id": "tu1"}})))),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "and this"}}),
+                ),
+                ("out", json!({"id": 4, "result": {"turnId": "tu1"}})),
+                (
+                    "out",
+                    t(
+                        "item/agentMessage/delta",
+                        th(json!({"itemId": "m1", "delta": "Hello\n::git-st"})),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/agentMessage/delta",
+                        th(json!({"itemId": "m1", "delta": "age{title=\"Staged\"}\nmore"})),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "agentMessage", "id": "m1", "text": "Hello\n::git-stage{title=\"Staged\"}\nmore"}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "reasoning", "id": "r1", "summary": ["think", "more"]}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/started",
+                        th(
+                            json!({"item": {"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'ls -la'", "cwd": "/w",
+                    "commandActions": [{"type": "listFiles", "path": "."}]}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    json!({"id": 50, "method": "item/commandExecution/requestApproval", "params": th(json!({"itemId": "c1",
+                    "command": "ls -la", "cwd": "/w", "availableDecisions": ["accept", "decline"]}))}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_response", "response": {"request_id": 50, "response": {"behavior": "allow"}}}),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "commandExecution", "id": "c1", "command": "ls", "aggregatedOutput": "a\nb", "exitCode": 0, "status": "completed"}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/started",
+                        th(
+                            json!({"item": {"type": "fileChange", "id": "f1", "changes": [{"path": "a.py", "kind": "update", "diff": "@@"}]}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    json!({"id": "51", "method": "item/fileChange/requestApproval", "params": th(json!({"itemId": "f1", "reason": "edit"}))}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_response", "response": {"request_id": "51", "response": {"behavior": "deny"}}}),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "fileChange", "id": "f1", "changes": [], "status": "declined"}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "mcpToolCall", "id": "x1", "server": "mesh", "tool": "hosts", "arguments": {"a": 1},
+                    "result": {"content": [{"type": "text", "text": "ok"}, {"type": "image", "data": "AA==", "mimeType": "image/jpeg"}, {"type": "audio"}]}}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "mcpToolCall", "id": "x2", "server": "s", "tool": "t", "error": {"message": "nope"}}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "mcpToolCall", "id": "x3", "server": "s", "tool": "t", "result": {"structuredContent": {"k": 2}}}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    json!({"id": 52, "method": "mcpServer/elicitation/request", "params": th(json!({"serverName": "mesh",
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "run", "tool_params": {"cmd": "x"}}}))}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_response", "response": {"request_id": 52, "response": {"behavior": "deny"}}}),
+                ),
+                (
+                    "out",
+                    json!({"id": 53, "method": "item/commandExecution/requestApproval", "params": th(json!({"itemId": "c2",
+                    "networkApprovalContext": {"host": "x.com"}}))}),
+                ),
+                (
+                    "out",
+                    t("serverRequest/resolved", th(json!({"requestId": 53}))),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_response", "response": {"request_id": 53, "response": {"behavior": "allow"}}}),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "webSearch", "id": "w1", "query": "", "action": {"query": "rust"},
+                    "results": [{"url": "https://a", "title": "A"}, {"url": "https://b"}, {"title": "no url"}]}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(
+                            json!({"item": {"type": "imageView", "id": "i1", "path": "/nonexistent/pic.png"}}),
+                        ),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/started",
+                        th(json!({"item": {"type": "contextCompaction", "id": "cc"}})),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/completed",
+                        th(json!({"item": {"type": "contextCompaction", "id": "cc"}})),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "thread/tokenUsage/updated",
+                        th(json!({"tokenUsage": {"modelContextWindow": 1000,
+                    "total": {"inputTokens": 500, "cachedInputTokens": 100, "outputTokens": 50, "totalTokens": 550},
+                    "last": {"inputTokens": 200, "cachedInputTokens": 50, "outputTokens": 20, "totalTokens": 220}}})),
+                    ),
+                ),
+                (
+                    "out",
+                    t(
+                        "account/rateLimits/updated",
+                        json!({"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 1900000000}}}),
+                    ),
+                ),
+                (
+                    "out",
+                    json!({"id": 54, "method": "item/commandExecution/requestApproval", "params": {"threadId": "other", "itemId": "c3"}}),
+                ),
+                (
+                    "out",
+                    json!({"id": 55, "method": "workspace/doThing", "params": th(json!({}))}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "get_context_usage"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r2", "request": {"subtype": "get_settings"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r3", "request": {"subtype": "set_model", "model": "codex/o3"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r4", "request": {"subtype": "set_permission_mode", "mode": "auto"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r5", "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r6", "request": {"subtype": "rewind_files"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r7", "request": {"subtype": "set_model", "model": "codex/gpt-5.5"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r8", "request": {"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "_codex_catalog", "catalog": listed(&[json!({"id": "gpt-5.5", "supportedReasoningEfforts": [{"reasoningEffort": "xhigh"}], "defaultReasoningEffort": "xhigh"})])}),
+                ),
+                (
+                    "err",
+                    json!(
+                        "2026-11-28T13:37:40Z ERROR codex_core::x: error=unexpected status 400: {\"error\": {\"message\": \"bad\"}}"
+                    ),
+                ),
+                (
+                    "err",
+                    json!(
+                        "2026-11-28T13:37:40Z ERROR codex_core::x: error=unexpected status 400: {\"error\": {\"message\": \"bad\"}}"
+                    ),
+                ),
+                (
+                    "err",
+                    json!(
+                        "{\"level\":\"WARN\",\"fields\":{\"message\":\"The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account\"}}"
+                    ),
+                ),
+                ("raw", json!("not json at all")),
+                (
+                    "in",
+                    json!({"type": "control_request", "request_id": "r9", "request": {"subtype": "interrupt"}}),
+                ),
+                (
+                    "out",
+                    json!({"id": 5, "error": {"message": "no turn to interrupt"}}),
+                ),
+                (
+                    "out",
+                    t(
+                        "turn/completed",
+                        th(
+                            json!({"turn": {"id": "tu1", "status": "interrupted", "durationMs": 1234}}),
+                        ),
+                    ),
+                ),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": [{"type": "document"}]}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "next"}}),
+                ),
+                (
+                    "out",
+                    json!({"id": 6, "error": {"code": -32000, "message": "model overloaded"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "again"}}),
+                ),
+                ("out", t("turn/started", th(json!({"turn": {"id": "tu2"}})))),
+                (
+                    "out",
+                    t(
+                        "turn/completed",
+                        th(json!({"turn": {"id": "tu2", "status": "failed",
+                    "error": {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}})),
+                    ),
+                ),
+                (
+                    "back",
+                    json!({"fresh": {"limitId": "codex", "rateLimitReachedType": "quota", "primary": {"usedPercent": 100, "resetsAt": 1900000500}}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "more"}}),
+                ),
+                ("out", t("turn/started", th(json!({"turn": {"id": "tu3"}})))),
+                ("out", t("item/started", th(json!({"item": {"id": "z"}})))),
+                (
+                    "out",
+                    t(
+                        "turn/completed",
+                        th(json!({"turn": {"id": "tu3", "status": "completed"}})),
+                    ),
+                ),
+            ],
+        );
+        let b = conversation(
+            start("codex/o3", Some("old")),
+            &[
+                ("out", json!({"id": 1, "result": {}})),
+                (
+                    "out",
+                    json!({"id": 2, "error": {"code": -32600, "message": "No rollout found for thread id old"}}),
+                ),
+                ("out", json!({"id": 3, "result": {"thread": {"id": "th2"}}})),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "hi"}}),
+                ),
+                ("out", json!({"id": 4, "error": {"message": ""}})),
+            ],
+        );
+        let mut ro = start("codex/gpt-5.5", None);
+        ro.ephemeral = true;
+        ro.mode = "bypassPermissions".into();
+        let c = conversation(
+            ro,
+            &[
+                ("out", json!({"id": 1, "result": {}})),
+                ("out", json!({"id": 2, "result": {"thread": {}}})),
+            ],
+        );
+        let mut full = start("codex/gpt-5.5", None);
+        full.mode = "bypassPermissions".into();
+        let d = conversation(
+            full,
+            &[(
+                "out",
+                json!({"id": 1, "error": {"message": "not logged in"}}),
+            )],
+        );
+        let mut full = start("codex/gpt-5.5", None);
+        full.mode = "bypassPermissions".into();
+        let e = conversation(
+            full,
+            &[
+                ("out", json!({"id": 1, "result": {}})),
+                ("out", json!({"id": 2, "result": {"thread": {"id": "th3"}}})),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "go"}}),
+                ),
+                (
+                    "in",
+                    json!({"type": "user", "message": {"role": "user", "content": "steer early"}}),
+                ),
+                (
+                    "out",
+                    t(
+                        "turn/started",
+                        json!({"threadId": "th3", "turn": {"id": "t9"}}),
+                    ),
+                ),
+                (
+                    "out",
+                    json!({"id": 4, "error": {"message": "no active turn"}}),
+                ),
+                (
+                    "out",
+                    t(
+                        "item/agentMessage/delta",
+                        json!({"threadId": "th3", "itemId": "m", "delta": 5}),
+                    ),
+                ),
+            ],
+        );
+        let usage = [
+            json!({"rate_limit": {"primary_window": {"used_percent": 12.5, "limit_window_seconds": 18000, "reset_at": 1900000000},
+                "secondary_window": {"used_percent": 3, "limit_window_seconds": 604800}, "limit_reached": true}}),
+            json!({"rate_limits": {"primary_window": {"used_percent": 1}}}),
+            json!({"rate_limit": {}}),
+            json!({"rate_limit": 5}),
+            json!([1]),
+        ]
+        .map(|b| match usage_snapshot(&serde_json::to_vec(&b).unwrap()) {
+            Ok(s) => json!({"ok": s}),
+            Err(UsageError::Invalid) => json!("invalid"),
+            Err(_) => json!("other"),
+        });
+        let auth = [
+            json!({"tokens": {"access_token": "at", "account_id": "acc"}}),
+            json!({"auth_mode": "apikey", "tokens": {"access_token": "at"}}),
+            json!({"OPENAI_API_KEY": "sk"}),
+            json!({"OPENAI_API_KEY": "sk", "tokens": {"access_token": "at"}}),
+            json!({"tokens": {"refresh_token": "r"}}),
+            json!(3),
+        ]
+        .map(|a| json!(auth_tokens(&serde_json::to_vec(&a).unwrap())));
+        let f = json!({"usage": usage, "auth": auth});
+        json!({"a": a, "b": b, "c": c, "d": d, "e": e, "f": f})
+    }
+
+    #[test]
+    fn its_conversations_are_as_they_were() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/codex_golden.json");
+        let got = golden();
+        if std::env::var_os("CODEX_GOLDEN_WRITE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(got["f"], want["f"]);
+        for k in ["a", "b", "c", "d", "e"] {
+            let (got, want) = (got[k].as_array().unwrap(), want[k].as_array().unwrap());
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                assert_eq!(g, w, "conversation {k}, step {i}");
+            }
+            assert_eq!(got.len(), want.len(), "conversation {k}");
+        }
     }
 }

@@ -548,8 +548,13 @@ fn containers(args: &[String], everything: bool, t: f64) -> Listed {
     if everything {
         more.push("--all");
     }
+    containers_of(&run(&with(args, &more), TIMEOUT_S)?, args, cols, t)
+}
+
+/// docker ps's output as the page's rows.
+fn containers_of(out: &str, args: &[String], cols: Vec<(&'static str, Option<&'static str>)>, t: f64) -> Listed {
     let mut rows = Vec::new();
-    for c in objects(&run(&with(args, &more), TIMEOUT_S)?)? {
+    for c in objects(out)? {
         let (cid, state, status) = (
             field(&c, "ID"),
             field(&c, "State").to_lowercase(),
@@ -632,11 +637,12 @@ fn images(args: &[String], t: f64) -> Listed {
         ("Size", None),
         ("Age", Some("age")),
     ];
+    images_of(&run(&with(args, &["image", "ls", "--format", "json"]), TIMEOUT_S)?, cols, t)
+}
+
+fn images_of(out: &str, cols: Vec<(&'static str, Option<&'static str>)>, t: f64) -> Listed {
     let mut rows = Vec::new();
-    for i in objects(&run(
-        &with(args, &["image", "ls", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
+    for i in objects(out)? {
         let or_none = |k: &str| {
             if truthy(&i[k]) {
                 crate::text::str_of(&i[k])
@@ -690,11 +696,12 @@ fn volumes(args: &[String]) -> Listed {
         ("Project", None),
         ("Mountpoint", None),
     ];
+    volumes_of(&run(&with(args, &["volume", "ls", "--format", "json"]), TIMEOUT_S)?, cols)
+}
+
+fn volumes_of(out: &str, cols: Vec<(&'static str, Option<&'static str>)>) -> Listed {
     let mut rows = Vec::new();
-    for v in objects(&run(
-        &with(args, &["volume", "ls", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
+    for v in objects(out)? {
         let name = field(&v, "Name");
         let project = labels(&v["Labels"])["com.docker.compose.project"]
             .as_str()
@@ -727,11 +734,12 @@ fn networks(args: &[String], t: f64) -> Listed {
         ("ID", None),
         ("Age", Some("age")),
     ];
+    networks_of(&run(&with(args, &["network", "ls", "--no-trunc", "--format", "json"]), TIMEOUT_S)?, cols, t)
+}
+
+fn networks_of(out: &str, cols: Vec<(&'static str, Option<&'static str>)>, t: f64) -> Listed {
     let mut rows = Vec::new();
-    for n in objects(&run(
-        &with(args, &["network", "ls", "--no-trunc", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
+    for n in objects(out)? {
         let (name, nid) = (field(&n, "Name"), field(&n, "ID"));
         let (age, key, tip) = age(when(&n["CreatedAt"]), t);
         let short: String = nid.chars().take(12).collect();
@@ -771,11 +779,12 @@ fn compose(args: &[String]) -> Listed {
         ("Status", Some("status")),
         ("Config Files", None),
     ];
+    compose_of(&run(&with(args, &["compose", "ls", "--all", "--format", "json"]), TIMEOUT_S)?, cols)
+}
+
+fn compose_of(out: &str, cols: Vec<(&'static str, Option<&'static str>)>) -> Listed {
     let mut rows = Vec::new();
-    for p in objects(&run(
-        &with(args, &["compose", "ls", "--all", "--format", "json"]),
-        TIMEOUT_S,
-    )?)? {
+    for p in objects(out)? {
         let (name, status) = (field(&p, "Name"), field(&p, "Status"));
         let running = status.contains("running");
         let tone = if running && status.contains('(') && !status.contains(',') {
@@ -817,13 +826,17 @@ fn compose(args: &[String]) -> Listed {
 
 fn list(args: &[String], page: &str) -> Result<Value, Fault> {
     let t = now();
-    let (cols, rows) = match page {
-        "running" | "containers" => containers(args, page == "containers", t)?,
-        "images" => images(args, t)?,
-        "volumes" => volumes(args)?,
-        "networks" => networks(args, t)?,
-        _ => compose(args)?,
+    let listed = match page {
+        "running" | "containers" => containers(args, page == "containers", t),
+        "images" => images(args, t),
+        "volumes" => volumes(args),
+        "networks" => networks(args, t),
+        _ => compose(args),
     };
+    listed_reply(listed?)
+}
+
+fn listed_reply((cols, rows): (Vec<(&'static str, Option<&'static str>)>, Vec<Value>)) -> Result<Value, Fault> {
     Ok(
         json!({"columns": cols.iter().map(|(t, k)| json!({"title": t, "kind": k})).collect::<Vec<_>>(), "rows": rows}),
     )
@@ -1245,4 +1258,89 @@ pub(crate) fn follow(_host: &Host, msg: &Value, tx: &Sender) {
         .and_then(crate::platform::exit_code)
         .unwrap_or(-1);
     send_end(i64::from(code), None);
+}
+
+#[cfg(test)]
+mod pinned {
+    use super::*;
+
+    /// What docker's own output (recorded) comes out as, kept in hostdocker_golden.json (written by the code before
+    /// its typing, BaudeInternal#618) to be the same.
+    fn golden() -> Value {
+        const T: f64 = 1_900_000_000.0;
+        let cols = || vec![("Name", Some("name")), ("Other", None)];
+        let listed = |l: Listed| match l {
+            Ok(l) => listed_reply(l).unwrap_or(Value::Null),
+            Err(f) => json!({"fault": f.text, "said": f.said}),
+        };
+        let containers = [
+            r#"{"ID":"aaaaaaaaaaaa1111","Names":"web,web-alias","Image":"nginx:1","State":"running","Status":"Up 2 hours (healthy)","Ports":"0.0.0.0:80->80/tcp, :::80->80/tcp","Labels":"com.docker.compose.project=site,a=b","CreatedAt":"2026-11-26 13:00:00 +0000 UTC"}"#,
+            r#"{"ID":"bbbb","Names":"","Image":"x","State":"exited","Status":"Exited (1) 3 minutes ago","Labels":"","CreatedAt":"2026-11-26T13:00:00.5+01:00"}"#,
+            r#"{"ID":"cccc","Names":"ok","State":"exited","Status":"Exited (0) 1 day ago","CreatedAt":"nonsense"}"#,
+            r#"{"ID":"dddd","Names":"new","State":"created","Status":"Created"}"#,
+            r#"{"ID":"eeee","Names":"loop","State":"restarting","Status":"Restarting (1) 5 seconds ago"}"#,
+            r#"{"ID":"ffff","Names":"sick","State":"running","Status":"Up 1 minute (unhealthy)","Labels":{"com.docker.compose.project":"p2"}}"#,
+            r#"{"ID":"gggg","Names":"warm","State":"running","Status":"Up 1 minute (health: starting)"}"#,
+            "not json",
+            r#"[1]"#,
+        ]
+        .join("\n");
+        let images = r#"[{"Repository":"nginx","Tag":"1","ID":"sha256:0123456789abcdef0123","Size":"187MB","CreatedAt":"2026-11-20 10:00:00 +0000 UTC"},
+            {"Repository":"<none>","Tag":"<none>","ID":"sha256:fedcba9876543210","Size":"1.2GB"},
+            {"Repository":"","Tag":"","ID":"abc","Size":"0B"},
+            {"Repository":"r","Tag":"t","ID":"id","Size":"weird"}, 5]"#;
+        let volumes = "{\"Name\":\"v1\",\"Driver\":\"local\",\"Labels\":\"com.docker.compose.project=site\",\"Mountpoint\":\"/var/lib/docker/volumes/v1\"}\n{\"Name\":\"v2\"}";
+        let networks = "{\"Name\":\"bridge\",\"ID\":\"0123456789abcdef0123\",\"Driver\":\"bridge\",\"Scope\":\"local\",\"CreatedAt\":\"2026-11-26 13:00:00.123 +0000 UTC\"}\n{\"Name\":\"mine\",\"ID\":\"\",\"Driver\":\"overlay\"}";
+        let compose = r#"[{"Name":"site","Status":"running(2)","ConfigFiles":"/a/compose.yml, /b/c.yml"},{"Name":"half","Status":"running(1), exited(1)"},{"Name":"off","Status":"exited(2)"}]"#;
+        let args = vec!["--context".to_owned(), "colima".to_owned()];
+        let lists = json!([
+            listed(containers_of(&containers, &args, cols(), T)),
+            listed(images_of(images, cols(), T)),
+            listed(volumes_of(volumes, cols())),
+            listed(networks_of(networks, cols(), T)),
+            listed(compose_of(compose, cols())),
+            listed(compose_of("[not json", cols())),
+        ]);
+        let faults: Vec<Value> = [
+            ("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", "default"),
+            ("error during connect: connection refused", "colima"),
+            ("dial unix /x/docker.sock: connect: no such file or directory", "colima-work"),
+            ("dial unix: connect: connection refused", "podman"),
+            ("Got permission denied while trying to connect", "default"),
+            ("something\nelse happened", "default"),
+            ("", "default"),
+        ]
+        .iter()
+        .map(|(said, context)| diagnose(said, context))
+        .collect();
+        let inspected = json!([{"Id": "x", "Config": {"Env": ["A=1", "B: 2"], "Labels": {}, "Cmd": null, "Tty": false,
+            "Port": 8080, "Empty": [], "Word": "yes", "Num": "1.5e3", "Nested": [{"a": [1, {"b": "c d"}]}, []]}}]);
+        let commands: Vec<Value> = [
+            (vec!["/bin/echo", "hi"], json!(5)),
+            (vec!["/bin/sh", "-c", "echo out; echo err >&2; exit 3"], json!(null)),
+            (vec!["/nonexistent/x"], json!(true)),
+        ]
+        .into_iter()
+        .map(|(argv, t)| run_command(&argv.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &t))
+        .collect();
+        let unsafe_fields: Vec<Value> = [json!({"context": "-x"}), json!({"page": "running", "id": "--rm"}), json!({"id": "ok"})]
+            .iter()
+            .map(|m| json!(unsafe_field(m)))
+            .collect();
+        json!({"lists": lists, "faults": faults, "yaml": yaml(&inspected, 0), "commands": commands,
+            "unsafe": unsafe_fields, "objects": objects("[{\"a\":1}, 2, {\"b\":2}]").unwrap_or_default()})
+    }
+
+    #[test]
+    fn what_docker_says_comes_out_as_it_did() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hostdocker_golden.json");
+        let got = golden();
+        if std::env::var_os("GOLDEN_WRITE").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+        }
+        let want: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for k in ["lists", "faults", "yaml", "commands", "unsafe", "objects"] {
+            assert_eq!(got[k], want[k], "{k}");
+        }
+    }
 }

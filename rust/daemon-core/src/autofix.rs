@@ -577,8 +577,8 @@ pub(crate) fn turn_over(session: &mut Session, at_now: f64) {
     af.turns.push((began, at_now));
 }
 
-fn sender(server: &Server) -> Value {
-    json!({"kind": "host", "name": say("autofix.title", &[]), "host": server.id(), "host_name": server.name()})
+fn sender(server: &Server) -> wire::Sender {
+    server.sender(wire::SenderKind::Host, say("autofix.title", &[]))
 }
 
 /// A note in the chat (a system message its apps show as one): to those viewing it now, else held for the next.
@@ -616,7 +616,7 @@ fn send(server: &mut Server, sid: &str) {
     let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
                          "message": {"role": "user", "content": told(&af, &af.waiting)}});
     let from = sender(server);
-    let sent = crate::sessions::take_input(server, sid, message, from);
+    let sent = crate::sessions::take_input(server, sid, message, Some(from));
     let Some(session) = server.sessions.get_mut(sid) else {
         return;
     };

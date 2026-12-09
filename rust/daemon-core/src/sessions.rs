@@ -185,12 +185,12 @@ pub(crate) fn take_input(
     server: &mut Server,
     sid: &str,
     value: Value,
-    sender: Value,
+    sender: Option<baude_wire::types::Sender>,
 ) -> Result<(), String> {
     let Some(mut session) = server.sessions.remove(sid) else {
         return Err(format!("no session {sid}"));
     };
-    let sender = crate::mesh::clean_sender(&sender);
+    let sender = sender.map(|s| crate::mesh::clean_sender(&crate::mesh::SenderGiven::from(&s)));
     let result = input(
         server,
         0,
@@ -375,7 +375,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         Some(c) => {
             let mut m = msg.clone();
             m["spawned_by"] = json!(c.sid);
-            if sent_by(server, conn, &m).is_null() {
+            if sent_by(server, conn, &m).is_none() {
                 m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c.name),
                     "host": server.id(), "host_name": server.name(), "session": c.sid, "task": c.task, "run": c.run});
             }
@@ -1526,7 +1526,7 @@ fn input(
             let sender = msg
                 .get("_sender")
                 .cloned()
-                .unwrap_or_else(|| sent_by(server, conn, msg));
+                .unwrap_or_else(|| serde_json::to_value(sent_by(server, conn, msg)).unwrap_or_default());
             if conn != 0 && sender.is_null() && session.meta.ended.is_some() {
                 session.meta.seen = session.meta.ended.clone();
             }
@@ -2252,26 +2252,25 @@ pub(crate) fn keep_context(server: &mut Server, session: &mut Session, usage: &V
     server.dirty |= listed;
 }
 
-fn sent_by(server: &Server, conn: u64, msg: &Value) -> Value {
-    let Some(connection) = server.connections.get(&conn) else {
-        return Value::Null;
-    };
+/// Who a message on conn is from: its tunnel's sender (a member's), or the chat or agent it says it's as.
+fn sent_by(server: &Server, conn: u64, msg: &Value) -> Option<baude_wire::types::Sender> {
+    let connection = server.connections.get(&conn)?;
     let Some(origin) = &connection.origin else {
-        return relay_sender(server, msg);
+        return relay_sender(server, msg["as"].as_str(), msg["as_meta"] == true, msg["as_agent"].as_str());
     };
-    let mut said = if origin.sender.is_object() {
-        origin.sender.clone()
+    let mut said = if let Some(s) = &origin.sender {
+        crate::mesh::SenderGiven::from(s)
     } else if let Some(sid) = id(&msg["as"]) {
-        json!({"kind":"chat","session":sid})
+        crate::mesh::SenderGiven { kind: Some("chat".into()), session: Some(sid.to_owned()), ..Default::default() }
     } else {
-        return Value::Null;
+        return None;
     };
-    said["host"] = json!(origin.member);
+    said.host = Some(origin.member.clone());
     let name = server.mesh.name(server.id(), server.name(), &origin.member);
     if name != shorten(&origin.member, 8) {
-        said["host_name"] = json!(name);
+        said.host_name = Some(name);
     }
-    clean_sender(&said)
+    Some(clean_sender(&said))
 }
 
 fn escape_markup(text: &str, attribute: bool) -> String {
@@ -2341,7 +2340,7 @@ fn queue_change(
     session: &mut Session,
 ) -> Result<Value, Failure> {
     let was = queue(session);
-    let sent = sent_by(server, conn, msg);
+    let sent = serde_json::to_value(sent_by(server, conn, msg)).unwrap_or_default();
     let mut ids: BTreeSet<_> = msg["drop"]
         .as_array()
         .into_iter()

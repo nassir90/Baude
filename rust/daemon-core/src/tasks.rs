@@ -3235,8 +3235,16 @@ async fn send(
 ) -> Option<(String, bool)> {
     {
         let mut server = host.lock().unwrap();
-        let sender = json!({"kind": "host", "name": sender_name(name), "host": server.id(), "host_name": server.name(),
-            "session": sid, "task": tid, "run": rid});
+        let sender = wire::Sender {
+            kind: wire::SenderKind::Host,
+            name: Some(sender_name(name)),
+            host: Some(server.id().to_owned()),
+            host_name: Some(server.name().to_owned()),
+            session: Some(sid.to_owned()),
+            task: Some(tid.to_owned()),
+            run: Some(rid.to_owned()),
+            ..Default::default()
+        };
         let said_id = server.tasks.waits[&key].said.clone();
         let Some(mut s) = server.sessions.remove(sid) else {
             return Some((copy("host_errors.no_task"), true));
@@ -3261,7 +3269,7 @@ async fn send(
         } else {
             let value = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": said}});
             server.sessions.insert(sid.to_owned(), s);
-            let sent = sessions::take_input(&mut server, sid, value, sender);
+            let sent = sessions::take_input(&mut server, sid, value, Some(sender));
             if let Err(e) = sent {
                 if let Some(list) = server.tasks.waiting.get_mut(sid) {
                     list.retain(|k| *k != key);
@@ -3619,12 +3627,24 @@ async fn tell(host: &Host, cid: &str) {
                 let mut gave = false;
                 if b.deleting.is_none() && !b.busy && !b.meta.archived {
                     let c = &server.sessions[cid];
-                    let sender = json!({"kind": "subagent", "name": c.title().unwrap_or_default(),
-                        "host": server.id(), "host_name": server.name(), "session": cid, "bot": bot,
-                        "task": came.run.task, "task_name": came.run.name.clone().unwrap_or_default(),
-                        "run": came.run.run, "over": if report.over.is_empty() { "finished" } else { report.over.as_str() }});
+                    let sender = wire::Sender {
+                        kind: wire::SenderKind::Subagent,
+                        name: Some(c.title().unwrap_or_default()),
+                        host: Some(server.id().to_owned()),
+                        host_name: Some(server.name().to_owned()),
+                        session: Some(cid.to_owned()),
+                        bot: Some(bot.clone()),
+                        task: Some(came.run.task.clone()),
+                        task_name: Some(came.run.name.clone().unwrap_or_default()),
+                        run: Some(came.run.run.clone()),
+                        over: Some(match report.over.as_str() {
+                            "stopped" => wire::SenderOver::Stopped,
+                            "failed" => wire::SenderOver::Failed,
+                            _ => wire::SenderOver::Finished,
+                        }),
+                    };
                     let value = json!({"type": "user", "uuid": report.id, "message": {"role": "user", "content": report.text}});
-                    let sent = sessions::take_input(&mut server, &bot, value, sender.clone());
+                    let sent = sessions::take_input(&mut server, &bot, value, Some(sender.clone()));
                     match sent {
                         Err(e) => {
                             eprintln!("baude-server: telling {bot} what {cid} said: {e}");
@@ -3634,7 +3654,7 @@ async fn tell(host: &Host, cid: &str) {
                                     "tasks.agent_not_told",
                                     &[
                                         ("bot", (bot_name(&server, &bot)).into()),
-                                        ("name", sender["name"].clone().into()),
+                                        ("name", sender.name.clone().into()),
                                         ("error", e.into()),
                                     ],
                                 );

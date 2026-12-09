@@ -426,7 +426,7 @@ fn send(server: &mut Server, id: &str) {
     }
     let message = crate::wording::say("limit_resume.message", &[]);
     let value = json!({"type": "user", "uuid": crate::state::new_id(), "message": {"role": "user", "content": message}});
-    match crate::sessions::take_input(server, id, value, Value::Null) {
+    match crate::sessions::take_input(server, id, value, None) {
         Ok(()) => {
             if let Some(s) = server.sessions.get_mut(id) {
                 let n = s.meta.resumed.as_ref().map_or(0, |r| r.n) + 1;

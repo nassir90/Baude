@@ -1741,18 +1741,24 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
     };
     let message = sent_text(server, &ask, note, false);
     let sender = if ask.is_chats() {
-        json!({"kind": if ask.bot.is_some() { "bot" } else { "chat" }, "name": ask.chat.as_deref().unwrap_or_default(),
-               "host": server.id(), "host_name": server.name(), "session": ask.session})
+        let kind = if ask.bot.is_some() { wire::SenderKind::Bot } else { wire::SenderKind::Chat };
+        wire::Sender {
+            session: Some(ask.session.clone()),
+            ..server.sender(kind, ask.chat.as_deref().unwrap_or_default())
+        }
     } else {
-        json!({"kind": "host", "name": say_with("tasks.sender", &[("name", ask.task_name.into())]),
-               "host": server.id(), "host_name": server.name(), "session": ask.session,
-               "task": ask.task, "run": ask.run})
+        wire::Sender {
+            session: Some(ask.session.clone()),
+            task: ask.task.clone(),
+            run: ask.run.clone(),
+            ..server.sender(wire::SenderKind::Host, say_with("tasks.sender", &[("name", (&ask.task_name).into())]))
+        }
     };
     crate::sessions::take_input(
         server,
         sid,
         json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(), "message": {"role": "user", "content": message}}),
-        sender,
+        Some(sender),
     )?;
     let a = mut_ask(server, aid);
     a.sent_to = Some(sid.to_owned());
@@ -1927,10 +1933,9 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool) -> Result<bool> {
         blocks.extend(sent.into_iter().filter_map(|k| block(&server.inbox.folder, k)));
         json!(blocks)
     };
-    let sender = json!({"kind": "host", "name": say("inbox.title", &[]), "host": server.id(),
-                        "host_name": server.name(), "session": sid});
+    let sender = wire::Sender { session: Some(sid.clone()), ..server.sender(wire::SenderKind::Host, say("inbox.title", &[])) };
     let given = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": content}});
-    if let Err(issue) = crate::sessions::take_input(server, &sid, given, sender) {
+    if let Err(issue) = crate::sessions::take_input(server, &sid, given, Some(sender)) {
         if force {
             return Err(issue);
         }

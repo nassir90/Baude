@@ -272,6 +272,12 @@ impl<'de> Deserialize<'de> for Scalar {
     }
 }
 
+impl Default for Scalar {
+    fn default() -> Self {
+        Scalar::Other(Kind::Null)
+    }
+}
+
 impl Scalar {
     /// As Python's int() takes it, or what it says to one it doesn't.
     pub fn py_int(&self) -> Result<i64, String> {

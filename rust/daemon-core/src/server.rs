@@ -175,7 +175,8 @@ impl Default for Options {
 pub(crate) struct Origin {
     pub member: String,
     pub verified: bool,
-    pub sender: Value,
+    /// Who it says its messages are from (a mesh member's tunnel's), as the wire has a sender.
+    pub sender: Option<wire::Sender>,
 }
 
 pub(crate) struct Connection {
@@ -300,15 +301,29 @@ impl Server {
             .collect()
     }
 
-    pub fn hello(&self) -> Value {
-        let mut info = json!({
-            "id": self.id(), "name": self.name(), "group": self.identity["group"],
-            "host": self.host, "version": constants::VERSION, "key": self.mesh.public_key(),
-        });
-        if let Some(name) = self.mesh.bonjour.as_ref() {
-            info["bonjour"] = json!(name);
+    /// This host as a message's sender: kind, by name, of this host.
+    pub fn sender(&self, kind: wire::SenderKind, name: impl Into<String>) -> wire::Sender {
+        wire::Sender {
+            kind,
+            name: Some(name.into()),
+            host: Some(self.id().to_owned()),
+            host_name: Some(self.name().to_owned()),
+            ..Default::default()
         }
-        info
+    }
+
+    /// This host as it says itself to another (its hello in the mesh).
+    pub fn hello(&self) -> wire::HostHello {
+        wire::HostHello {
+            id: self.id().to_owned(),
+            name: Some(self.name().to_owned()),
+            group: self.identity["group"].as_str().map(str::to_owned),
+            host: Some(self.host.clone()),
+            version: Some(constants::VERSION.into()),
+            bonjour: self.mesh.bonjour.clone(),
+            dial: None,
+            key: Some(self.mesh.public_key()),
+        }
     }
 
     /// The apps subscribed here (heads on this machine, not through the mesh): each client and commit once, with
@@ -857,8 +872,8 @@ pub(crate) fn deny(message: &Value, capability: &str) -> Value {
 
 enum Dispatch {
     Continue,
-    Join(Value),
-    Relay(Value),
+    Join(wire::Join),
+    Relay(wire::Relay),
     Stop,
     /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
     Restore(Value, String, Option<PathBuf>),
@@ -965,7 +980,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                         let origin = Origin {
                             member: started.id,
                             verified: started.verified,
-                            sender: Value::Null,
+                            sender: None,
                         };
                         server.connections.get_mut(&conn).unwrap().origin = Some(origin);
                     }
@@ -984,7 +999,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             let origin = Origin {
                 member: started.id.clone(),
                 verified: started.verified,
-                sender: Value::Null,
+                sender: None,
             };
             server.connections.get_mut(&conn).unwrap().origin = Some(origin);
         }
@@ -1016,15 +1031,17 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     }
     let req = Some(request.req().cloned());
     let result = match &request {
-        Request::Join(_) | Request::Relay(_) => {
-            let join = matches!(request, Request::Join(_));
-            let tunneled = server.connections[&conn].origin.is_some();
-            if tunneled && join {
-                Some(error(&msg, "no host given"))
-            } else {
-                server.remove_connection(conn, false);
-                return if join { Dispatch::Join(msg) } else { Dispatch::Relay(msg) };
-            }
+        Request::Join(j) if server.connections[&conn].origin.is_some() => {
+            let _ = j;
+            Some(error(&msg, "no host given"))
+        }
+        Request::Join(j) => {
+            server.remove_connection(conn, false);
+            return Dispatch::Join(j.clone());
+        }
+        Request::Relay(r) => {
+            server.remove_connection(conn, false);
+            return Dispatch::Relay(r.clone());
         }
         Request::Hello(hello) => {
             let head = hello.client.as_deref().filter(|c| matches!(*c, "baude" | "record" | "baude-android"));
@@ -1126,8 +1143,8 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::Link(_) | Request::Unlink(_) | Request::Activate(_) | Request::Deactivate(_) => {
             drop(server);
             return {
-                let result = Mesh::change(host, &msg);
-                host.lock().unwrap().send(conn, result);
+                let result = Mesh::change(host, &request);
+                host.lock().unwrap().send_out(conn, result);
                 Dispatch::Continue
             };
         }
@@ -1344,10 +1361,6 @@ async fn count_behind(mut asked: mpsc::UnboundedReceiver<(PathBuf, String, Strin
             }
         }
     }
-}
-
-pub(crate) fn mesh_commit(value: &Value) -> Option<&str> {
-    value.as_str().filter(|s| is_commit(s))
 }
 
 /// Whether s is a git commit's hash (7 to 64 lowercase hex digits).

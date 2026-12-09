@@ -602,15 +602,6 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::Deciders
     });
 }
 
-/// wire.said: an error reply as a person reads it.
-fn said(got: &Value) -> String {
-    [&got["error"], &got["detail"]]
-        .into_iter()
-        .filter(|x| truthy(x))
-        .map(crate::text::str_of)
-        .collect::<Vec<_>>()
-        .join(": ")
-}
 
 /// decide: asked of one of this host's deciders, or carried to the member that has it; decided either way
 /// (unavailable: why it couldn't be asked).
@@ -657,12 +648,10 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
             ..Default::default()
         };
         let wait = Duration::from_secs(baude_wire::constants::SILENT_S as u64);
-        return match crate::mesh::Mesh::ask_all(host, &member, &[encode(ask)], wait).await {
+        return match crate::mesh::Mesh::ask_all(host, &member, &[ask], wait).await {
             Err(e) => Ok(unavailable(&which, &member_name, if e.is_empty() { gone(&member_name) } else { e })),
             Ok(mut got) => match got.pop() {
-                Some(Ok(got)) if got["op"] == "decided" => serde_json::from_value::<wire::Decided>(got)
-                    .map_err(|e| format!("{member_name}'s decided isn't one: {e}")),
-                Some(Ok(got)) => Err(said(&got)),
+                Some(Ok(got)) => got.as_::<wire::Decided>().map_err(|e| format!("{member_name}'s decided isn't one: {e}")),
                 Some(Err(e)) => Ok(unavailable(&which, &member_name, e)),
                 None => Ok(unavailable(&which, &member_name, gone(&member_name))),
             },

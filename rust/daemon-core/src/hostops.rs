@@ -48,7 +48,6 @@ impl From<std::io::Error> for Failure {
     }
 }
 
-pub(crate) type Answer = Result<Value, Failure>;
 
 /// The rule an op's checked for (access.OPS: _kube, _docker and the plain ones).
 fn rule(msg: &Value) -> Option<&'static str> {

@@ -437,7 +437,10 @@ fn card(top: &str, sha: &str) -> Result<Said, Failure> {
         ct: Some(d.ct.into()),
         committer: Some(d.committer),
         message: Some(d.message),
-        files: Some(d.files.into_iter().take(FILES_LIMIT).collect()),
+        // (the wire's rows: [path, added, removed], any JSON in the schema)
+        files: Some(
+            d.files.into_iter().take(FILES_LIMIT).map(|(path, a, r)| vec![json!(path), json!(a), json!(r)]).collect(),
+        ),
         more_files: Some(more_files),
         login: Some(d.login),
         sha: Some(d.sha),

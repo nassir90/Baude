@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    server::{Host, Server, error},
+    server::{Host, Server},
     state::{encode, number, truthy},
     wording::{say, say_with},
 };
@@ -73,7 +73,7 @@ struct Answered {
     #[serde(default)]
     model: Option<String>,
     /// Each question's answer (read as the wire's Decision, those that aren't one left out).
-    answers: BTreeMap<String, Value>,
+    answers: BTreeMap<String, crate::given::Lenient<Option<wire::Decision>>>,
     #[serde(default)]
     latency_ms: Option<f64>,
 }
@@ -176,7 +176,11 @@ fn unreachable(url: &str, why: &str) -> String {
 }
 
 /// The server's JSON answer (body: POSTed as JSON). Err(Unavailable) if it doesn't answer; Err(Refused) for a 4xx.
-fn fetch(url: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, Failed> {
+fn fetch<T: serde::de::DeserializeOwned>(
+    url: &str,
+    body: Option<&impl serde::Serialize>,
+    timeout: Duration,
+) -> Result<T, Failed> {
     let base = url
         .strip_suffix("/health")
         .or_else(|| url.strip_suffix("/v1/systemone"))
@@ -196,7 +200,7 @@ fn fetch(url: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, Fa
         Some(body) => agent
             .post(url)
             .header("Content-Type", "application/json")
-            .send(crate::text::json_str(body).as_bytes()),
+            .send(serde_json::to_vec(body).unwrap_or_default()),
     };
     let mut answer = match answer {
         Ok(answer) => answer,
@@ -230,8 +234,8 @@ fn fetch(url: &str, body: Option<&Value>, timeout: Duration) -> Result<Value, Fa
             &format!("{code}: {text}"),
         )));
     }
-    serde_json::from_slice(&data)
-        .map_err(|_| Failed::Unavailable(say_with("deciders.not_decider", &[("url", base.into())])))
+    crate::given::parse(&data)
+        .ok_or_else(|| Failed::Unavailable(say_with("deciders.not_decider", &[("url", base.into())])))
 }
 
 /// Whether entry's server answers as a decider now.
@@ -241,13 +245,10 @@ fn look(entry: &Entry, timeout: Duration) -> Status {
         looked: true,
         ..Status::default()
     };
-    let health = match fetch(&format!("{}/health", entry.url), None, timeout) {
+    let health: Health = match fetch(&format!("{}/health", entry.url), None::<&()>, timeout) {
         Ok(health) => health,
         Err(Failed::Unavailable(e) | Failed::Refused(e)) => return Status { error: Some(e), looked: true, ..Status::default() },
         Err(Failed::Blind) => unreachable!(),
-    };
-    let Ok(health) = serde_json::from_value::<Health>(health) else {
-        return not_one();
     };
     if health.status.as_deref().is_some_and(|s| s != "ok") {
         return not_one();
@@ -257,8 +258,10 @@ fn look(entry: &Entry, timeout: Duration) -> Status {
 }
 
 /// A server's answers, by question, as the wire's Decisions (one that isn't one left out).
-fn clean_answers(answers: BTreeMap<String, Value>) -> BTreeMap<String, wire::Decision> {
-    answers.into_iter().filter_map(|(name, a)| Some((name, serde_json::from_value(a).ok()?))).collect()
+fn clean_answers(
+    answers: BTreeMap<String, crate::given::Lenient<Option<wire::Decision>>>,
+) -> BTreeMap<String, wire::Decision> {
+    answers.into_iter().filter_map(|(name, a)| Some((name, a.0?))).collect()
 }
 
 impl Deciders {
@@ -271,10 +274,12 @@ impl Deciders {
             url: String,
         }
         let path = dir.join(FILE);
-        let kept: Vec<Value> = std::fs::read(&path).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        let mut entries = Vec::new();
         // (each read alone: one that isn't a decider left out)
-        for e in kept.into_iter().filter_map(|e| serde_json::from_value::<Kept>(e).ok()) {
+        #[derive(Default, Deserialize)]
+        struct All(#[serde(deserialize_with = "crate::given::each")] Vec<Kept>);
+        let kept: All = std::fs::read(&path).ok().and_then(|t| crate::given::parse(&t)).unwrap_or_default();
+        let mut entries = Vec::new();
+        for e in kept.0 {
             if let (Some(url), true) = (clean_url(&e.url), id_ok(&e.id)) {
                 let name = e.name.filter(|n| !n.is_empty()).unwrap_or_else(|| e.id.clone());
                 entries.push(Entry { id: e.id, name: cut(&name, 64), url });
@@ -471,18 +476,14 @@ impl Deciders {
             questions: &ask.questions,
             images,
         };
-        let body = serde_json::to_value(body).expect("a decide's body encodes");
         let started = Instant::now();
-        let got = match fetch(&format!("{}/v1/systemone", entry.url), Some(&body), DECIDE) {
+        let got: Answered = match fetch(&format!("{}/v1/systemone", entry.url), Some(&body), DECIDE) {
             Ok(got) => got,
             Err(Failed::Unavailable(e)) => {
                 self.took(&entry.id, Status { error: Some(e.clone()), ..Status::default() });
                 return Err(Failed::Unavailable(e));
             }
             Err(other) => return Err(other),
-        };
-        let Ok(got) = serde_json::from_value::<Answered>(got) else {
-            return Err(Failed::Unavailable(say_with("deciders.not_decider", &[("url", (&entry.url).into())])));
         };
         let model = got.model.filter(|m| !m.is_empty());
         {
@@ -605,14 +606,14 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::Deciders
 
 /// decide: asked of one of this host's deciders, or carried to the member that has it; decided either way
 /// (unavailable: why it couldn't be asked).
-pub(crate) fn decide(host: &Host, conn: u64, asked: &wire::Decide, msg: &Value) {
-    let (host, asked, msg) = (host.clone(), asked.clone(), msg.clone());
+pub(crate) fn decide(host: &Host, conn: u64, asked: &wire::Decide) {
+    let (host, asked) = (host.clone(), asked.clone());
     tokio::spawn(async move {
-        let answer = match decide_run(&host, &asked).await {
-            Ok(decided) => encode(wire::Decided { req: asked.req.clone(), ..decided }),
-            Err(refusal) => error(&msg, refusal),
+        let answer: baude_wire::Outgoing = match decide_run(&host, &asked).await {
+            Ok(decided) => wire::Decided { req: asked.req.clone(), ..decided }.into(),
+            Err(refusal) => crate::server::failed(asked.req.clone(), refusal).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        host.lock().unwrap().send_out(conn, answer);
     });
 }
 

@@ -14,13 +14,12 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::{constants, types as wire};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
     clear_relay::{Clears, HOLD_DURATION},
-    server::{Host, Server},
-    state::{expand, home, text},
+    server::{Host, Req, Server},
+    state::{expand, home},
 };
 
 const KEEP: Duration = Duration::from_secs(constants::TERMINAL_KEEP_S as u64);
@@ -36,7 +35,7 @@ struct Terminal {
     rows: i64,
     kept: Vec<u8>,
     /// Each connection attached: the req of its terminal request, its answers carry.
-    viewers: BTreeMap<u64, Value>,
+    viewers: BTreeMap<u64, Req>,
     status: Option<i32>,
     left: Instant,
     pid: i32,
@@ -52,9 +51,17 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn info(&self) -> Value {
-        json!({"id": self.id, "title": self.title, "argv": self.argv, "cwd": self.cwd, "columns": self.columns,
-            "rows": self.rows, "viewers": self.viewers.len(), "running": self.status.is_none()})
+    fn info(&self) -> wire::TerminalInfo {
+        wire::TerminalInfo {
+            id: self.id.clone(),
+            title: Some(self.title.clone()),
+            argv: Some(self.argv.clone()),
+            cwd: Some(self.cwd.clone()),
+            columns: Some(self.columns.into()),
+            rows: Some(self.rows.into()),
+            viewers: Some((self.viewers.len() as i64).into()),
+            running: Some(self.status.is_none()),
+        }
     }
 
     fn resize(&mut self, columns: i64, rows: i64) {
@@ -219,69 +226,58 @@ fn which(name: &str) -> Option<PathBuf> {
 
 /// A terminal request on conn (terminal, terminal_in, terminal_resize, terminal_close, terminals): None, or the
 /// error said.
-pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String> {
-    let op = msg["op"].as_str().unwrap_or_default();
-    let req = msg["req"].clone();
-    if op == "terminals" {
-        let listed: Vec<Value> = server.terminals.terms.iter().map(Terminal::info).collect();
-        server.send(
-            conn,
-            json!({"op": "terminals", "req": req, "terminals": listed}),
-        );
-        return None;
-    }
-    let mine = server.terminals.by_conn.get(&conn).cloned();
-    if op == "terminal" {
-        if mine.is_some() {
-            return Some("one terminal a connection".to_owned());
-        }
-        if let Some(tid) = text(&msg["attach"]) {
-            let tid = tid.to_owned();
-            let Some(term) = server.terminals.get(&tid) else {
-                return Some(format!(
-                    "no terminal {tid} here (terminals: the ones there are)"
-                ));
-            };
-            if let (Some(c), Some(r)) = (
-                msg["columns"].as_i64().filter(|c| *c != 0),
-                msg["rows"].as_i64().filter(|r| *r != 0),
-            ) {
-                term.resize(c, r);
-            }
-            attach(server, conn, &tid, req);
+pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<String> {
+    use baude_wire::Request;
+    let nonzero = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(baude_wire::Integer::as_i64).filter(|n| *n != 0);
+    let asked = match request {
+        Request::Terminals(t) => {
+            let listed = server.terminals.terms.iter().map(Terminal::info).collect();
+            server.send_out(conn, wire::TerminalsReply { req: t.req.clone(), terminals: Some(listed), ..Default::default() });
             return None;
         }
-        let argv = match &msg["argv"] {
-            Value::Null => None,
-            Value::Array(a) if !a.is_empty() && a.iter().all(Value::is_string) => Some(
-                a.iter()
-                    .map(|s| s.as_str().unwrap().to_owned())
-                    .collect::<Vec<_>>(),
-            ),
-            _ => return Some("argv is a list of strings".to_owned()),
-        };
-        match open(
-            server,
-            argv,
-            &msg["cwd"],
-            &msg["title"],
-            &msg["columns"],
-            &msg["rows"],
-        ) {
-            Ok(tid) => attach(server, conn, &tid, req),
-            Err(e) => return Some(e),
+        Request::Terminal(t) => t,
+        Request::TerminalIn(_) | Request::TerminalResize(_) | Request::TerminalClose(_) => {
+            return on_mine(server, conn, request);
         }
+        _ => return None,
+    };
+    let req = asked.req.clone();
+    if server.terminals.by_conn.contains_key(&conn) {
+        return Some("one terminal a connection".to_owned());
+    }
+    if let Some(tid) = asked.attach.clone().filter(|t| !t.is_empty()) {
+        let Some(term) = server.terminals.get(&tid) else {
+            return Some(format!("no terminal {tid} here (terminals: the ones there are)"));
+        };
+        if let (Some(c), Some(r)) = (nonzero(&asked.columns), nonzero(&asked.rows)) {
+            term.resize(c, r);
+        }
+        attach(server, conn, &tid, req);
         return None;
     }
-    let Some(tid) = mine else {
+    let argv = match &asked.argv {
+        Some(a) if a.is_empty() => return Some("argv is a list of strings".to_owned()),
+        argv => argv.clone(),
+    };
+    let text = |t: &Option<String>| t.clone().filter(|t| !t.is_empty());
+    match open(server, argv, text(&asked.cwd), text(&asked.title), nonzero(&asked.columns), nonzero(&asked.rows)) {
+        Ok(tid) => attach(server, conn, &tid, req),
+        Err(e) => return Some(e),
+    }
+    None
+}
+
+/// terminal_in, terminal_resize, terminal_close: to the terminal conn has.
+fn on_mine(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<String> {
+    use baude_wire::Request;
+    let op = request.op();
+    let mine = server.terminals.by_conn.get(&conn).cloned();
+    let Some(term) = mine.and_then(|tid| server.terminals.get(&tid)) else {
         return Some(format!("{op}: this connection has no terminal"));
     };
-    let Some(term) = server.terminals.get(&tid) else {
-        return Some(format!("{op}: this connection has no terminal"));
-    };
-    match op {
-        "terminal_in" => {
-            let Ok(data) = crate::text::b64_decode(msg["data"].as_str().unwrap_or_default()) else {
+    match request {
+        Request::TerminalIn(typed) => {
+            let Ok(data) = crate::text::b64_decode(typed.data.as_deref().unwrap_or_default()) else {
                 return Some("terminal_in's data is base64".to_owned());
             };
             if term.status.is_none()
@@ -290,18 +286,13 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
                 let _ = input.send(data);
             }
         }
-        "terminal_resize" => {
-            let (Some(c), Some(r)) = (msg["columns"].as_i64(), msg["rows"].as_i64()) else {
-                let missing = if msg["columns"].is_null() {
-                    "columns"
-                } else {
-                    "rows"
-                };
-                return Some(format!("missing {missing}"));
+        Request::TerminalResize(r) => {
+            let (Some(c), Some(rows)) = (r.columns.as_i64(), r.rows.as_i64()) else {
+                return Some("columns and rows are whole numbers".to_owned());
             };
-            term.resize(c, r);
+            term.resize(c, rows);
         }
-        "terminal_close" => {
+        Request::TerminalClose(_) => {
             term.hang_up();
             detach(server, conn);
         }
@@ -314,10 +305,10 @@ pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<String
 fn open(
     server: &mut Server,
     argv: Option<Vec<String>>,
-    cwd: &Value,
-    title: &Value,
-    columns: &Value,
-    rows: &Value,
+    cwd: Option<String>,
+    title: Option<String>,
+    columns: Option<i64>,
+    rows: Option<i64>,
 ) -> Result<String, String> {
     let mut argv = argv.unwrap_or_else(|| {
         vec![
@@ -336,17 +327,16 @@ fn open(
             .unwrap_or_else(|| argv[0].clone());
         argv[0] = tool;
     }
-    let cwd = text(cwd)
+    let cwd = cwd
         .filter(|c| expand(c).is_dir())
-        .map(str::to_owned)
         .unwrap_or_else(|| home().display().to_string());
-    let title = text(title).map(str::to_owned).unwrap_or_else(|| {
+    let title = title.unwrap_or_else(|| {
         Path::new(&argv[0])
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     });
-    let columns = columns.as_i64().filter(|c| *c != 0).unwrap_or(80);
-    let rows = rows.as_i64().filter(|r| *r != 0).unwrap_or(24);
+    let columns = columns.unwrap_or(80);
+    let rows = rows.unwrap_or(24);
     let pair = native_pty_system()
         .openpty(size(columns, rows))
         .map_err(|e| e.to_string())?;
@@ -492,13 +482,10 @@ fn deliver(host: &Host, tid: &str, data: &[u8]) -> bool {
         let over = term.kept.len() - KEPT;
         term.kept.drain(..over);
     }
-    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
+    let viewers: Vec<(u64, Req)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     let said = STANDARD.encode(data);
     for (conn, req) in viewers {
-        server.send(
-            conn,
-            json!({"op": "terminal_out", "req": req, "data": said}),
-        );
+        server.send_out(conn, wire::TerminalOut { req, data: Some(said.clone()), ..Default::default() });
     }
     true
 }
@@ -619,40 +606,41 @@ async fn pump(
         return;
     };
     term.status = Some(code);
-    let viewers: Vec<(u64, Value)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
+    let viewers: Vec<(u64, Req)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     for (conn, req) in &viewers {
-        server.send(
-            *conn,
-            json!({"op": "terminal_end", "req": req, "status": code}),
-        );
+        server.send_out(*conn, ended(req.clone(), code));
     }
     if viewers.is_empty() {
         server.terminals.forget(&tid);
     }
 }
 
-fn attach(server: &mut Server, conn: u64, tid: &str, req: Value) {
+fn ended(req: Req, status: i32) -> wire::TerminalEnd {
+    wire::TerminalEnd { req, status: Some(Some(i64::from(status).into())), ..Default::default() }
+}
+
+fn attach(server: &mut Server, conn: u64, tid: &str, req: Req) {
     let Some(term) = server.terminals.get(tid) else {
         return;
     };
     term.viewers.insert(conn, req.clone());
-    let opened = json!({"op": "terminal_opened", "req": req, "id": term.id, "title": term.title, "argv": term.argv,
-        "cwd": term.cwd});
+    let opened = wire::TerminalOpened {
+        req: req.clone(),
+        id: Some(term.id.clone()),
+        title: Some(term.title.clone()),
+        argv: Some(term.argv.clone()),
+        cwd: Some(term.cwd.clone()),
+        ..Default::default()
+    };
     let kept = unasked(&term.kept);
     let status = term.status;
     server.terminals.by_conn.insert(conn, tid.to_owned());
-    server.send(conn, opened);
+    server.send_out(conn, opened);
     if !kept.is_empty() {
-        server.send(
-            conn,
-            json!({"op": "terminal_out", "req": req, "data": STANDARD.encode(&kept)}),
-        );
+        server.send_out(conn, wire::TerminalOut { req: req.clone(), data: Some(STANDARD.encode(&kept)), ..Default::default() });
     }
     if let Some(status) = status {
-        server.send(
-            conn,
-            json!({"op": "terminal_end", "req": req, "status": status}),
-        );
+        server.send_out(conn, ended(req, status));
     }
 }
 

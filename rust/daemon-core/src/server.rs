@@ -950,7 +950,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         return Dispatch::Continue;
     }
     let mut server = host.lock().unwrap();
-    let request = match Request::decode(&msg) {
+    let mut request = match Request::decode(&msg) {
         Ok(request) => request,
         Err(not) => {
             server.send(conn, not_a_request(&msg, &not));
@@ -1005,15 +1005,27 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         }
     }
     // A task's: its Bot's own browser and terminals, never another's.
-    let mut msg = msg;
-    if let Some(task) = server.connections[&conn].task.as_ref()
-        && matches!(op, "emission" | "multiplex" | "emission_watch")
-    {
-        if crate::state::truthy(&msg["default"]) {
-            server.send(conn, crate::emission::task_default(&msg));
+    if let Some(task) = server.connections[&conn].task.as_ref() {
+        let own = wire::BotRef { id: task.bot.id.clone(), name: Some(Some(task.bot.name.clone())) };
+        let default = match &mut request {
+            Request::Emission(e) => {
+                e.bot = Some(own);
+                e.default == Some(true)
+            }
+            Request::EmissionWatch(w) => {
+                w.bot = Some(own);
+                w.default == Some(true)
+            }
+            Request::Multiplex(m) => {
+                m.bot = Some(own);
+                false
+            }
+            _ => false,
+        };
+        if default {
+            server.send_out(conn, crate::emission::task_default(req_of(&msg)));
             return Dispatch::Continue;
         }
-        msg["bot"] = serde_json::to_value(&task.bot).unwrap_or_default();
     }
     let op = msg["op"].as_str().unwrap().to_owned();
     let op = op.as_str();
@@ -1192,19 +1204,19 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         | Request::TerminalIn(_)
         | Request::TerminalResize(_)
         | Request::TerminalClose(_)
-        | Request::Terminals(_) => crate::terminal::take(&mut server, conn, &msg).map(|bad| error(&msg, bad)),
+        | Request::Terminals(_) => crate::terminal::take(&mut server, conn, &request).map(|bad| error(&msg, bad)),
         Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
-            crate::emission::take(&mut server, conn, &msg)
+            crate::emission::take(&mut server, conn, &request).map(|o| o.to_json())
         }
-        Request::EmissionServe(_) => {
-            crate::phones::serve(&mut server, conn, &msg);
+        Request::EmissionServe(s) => {
+            crate::phones::serve(&mut server, conn, s);
             None
         }
-        Request::EmissionAnswer(_) => {
-            crate::phones::answer(&mut server, conn, &msg);
+        Request::EmissionAnswer(a) => {
+            crate::phones::answer(&mut server, conn, a);
             None
         }
-        Request::Multiplex(_) => multiplex(&mut server, conn, &msg),
+        Request::Multiplex(m) => multiplex(&mut server, conn, m).map(|o| o.to_json()),
         Request::TaskReport(_) | Request::TaskAsk(_) => {
             crate::tasks::script_op(&mut server, conn, &request).map(|o| o.to_json())
         }
@@ -1223,40 +1235,23 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
 }
 
 /// A Bot's terminal tools' request: Multiplex's terminals here, on a thread of its own.
-fn multiplex(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let bot = if msg["bot"].is_object() {
-        msg["bot"].clone()
-    } else {
-        json!({})
-    };
-    let Some(bid) = text(&bot["id"])
-        .map(str::to_owned)
-        .filter(|_| msg["call"].is_object())
-    else {
-        return Some(error(msg, "multiplex needs a Bot (its id) and a call"));
+fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<baude_wire::Outgoing> {
+    let req = asked.req.clone();
+    let (Some(bot), Some(call)) = (asked.bot.clone().filter(|b| !b.id.is_empty()), asked.call.clone()) else {
+        return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
     let host = crate::tasks::host_of(server)?;
     let (checkout, python) = (server.checkout.clone(), crate::tasks::python_of(server));
-    let msg = msg.clone();
     tokio::spawn(async move {
-        let call = msg["call"].clone();
-        let who = json!({"id": bid, "name": bot["name"]});
-        let got = tokio::task::spawn_blocking(move || {
-            crate::multiplex::call(&call, who, &checkout, &python)
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-        let answer = match got {
-            Ok(result) => encode(wire::MultiplexReply {
-                req: req_of(&msg),
-                result: result
-                    .as_object()
-                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
-                ..Default::default()
-            }),
-            Err(e) => error(&msg, e),
+        let got =
+            tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout, &python))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+        let answer: baude_wire::Outgoing = match got {
+            Ok(result) => wire::MultiplexReply { req, result: Some(result), ..Default::default() }.into(),
+            Err(e) => failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        host.lock().unwrap().send_out(conn, answer);
     });
     None
 }

@@ -14,7 +14,9 @@ use std::{
 };
 
 use ring::digest;
-use serde_json::{Map, Value, json};
+use baude_wire::{Outgoing, types as wire};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::mpsc,
@@ -22,8 +24,9 @@ use tokio::{
 
 use crate::{
     multiplex::{Failed, line_call},
-    server::{Host, Server, error, refused},
-    state::{own_dir, read_json, runtime_dir, text, truthy, uid, write_json_indented, xdg},
+    phones::Free,
+    server::{Host, Req, Server, failed, refusal},
+    state::{own_dir, read_json, runtime_dir, uid, write_json_indented, xdg},
     wording::say,
 };
 
@@ -81,9 +84,62 @@ const PANE_OPS: [&str; 15] = [
     "paste",
     "save_pdf",
 ];
-const FRAME_KEYS: [&str; 9] = [
-    "error", "frame", "h", "jpeg", "shm", "state", "stride", "view", "w",
-];
+
+/// A profile as profiles.json keeps it: its name, id and (a Bot's own) its Bot.
+#[derive(Clone, Debug, Serialize)]
+struct Profile {
+    name: String,
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Profiles<'a> {
+    profiles: &'a [Profile],
+}
+
+/// An op to Emission's socket with no more to it (info, show).
+#[derive(Serialize)]
+struct Op {
+    op: &'static str,
+}
+
+/// What Emission says of itself (info), as far as it's read here: whether it's a Bot's.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Info {
+    #[serde(deserialize_with = "crate::given::truthy")]
+    hosted: bool,
+    #[serde(deserialize_with = "crate::given::truthy")]
+    agent: bool,
+}
+
+/// Emission running here asked to make a Bot's browser (host).
+#[derive(Serialize)]
+struct HostAsk<'a> {
+    op: &'static str,
+    bot: &'a str,
+    name: Option<&'a str>,
+}
+
+/// What a Bot's Emission is to tell it of its browser (phone_note).
+#[derive(Serialize)]
+struct PhoneNote<'a> {
+    op: &'static str,
+    note: &'a str,
+}
+
+/// A pane's watch of an Emission, as it's asked for on its socket (watch).
+#[derive(Serialize)]
+struct WatchAsk {
+    op: &'static str,
+    from_pane: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_w: Option<baude_wire::Integer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_h: Option<baude_wire::Integer>,
+}
 
 fn data_home() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share")
@@ -101,34 +157,37 @@ fn os_said(e: &io::Error) -> String {
 
 // ------------------------------------------------------------------------------------------------------- profiles
 
-fn read_profiles() -> Vec<Value> {
+fn read_profiles() -> Vec<Profile> {
     let kept = read_json(&data_home().join("profiles.json")).unwrap_or(Value::Null);
     let mut out = Vec::new();
     for p in kept["profiles"].as_array().into_iter().flatten() {
-        let p = match p {
-            Value::String(name) => {
-                json!({"name": name, "id": uuid::Uuid::new_v5(&PROFILE_SPACE, name.as_bytes()).to_string()})
-            }
-            other => other.clone(),
+        // (an old one: only its name)
+        let (name, given, bot) = match p {
+            Value::String(name) => (
+                Some(name.as_str()),
+                uuid::Uuid::new_v5(&PROFILE_SPACE, name.as_bytes()).to_string(),
+                None,
+            ),
+            p => (
+                p["name"].as_str(),
+                match &p["id"] {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                },
+                p["bot"].as_str(),
+            ),
         };
-        let Some(name) = p["name"]
-            .as_str()
-            .filter(|n| !n.trim().is_empty() && *n != DEFAULT)
-        else {
+        let Some(name) = name.filter(|n| !n.trim().is_empty() && *n != DEFAULT) else {
             continue;
-        };
-        let given = match &p["id"] {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
         };
         let Ok(pid) = uuid::Uuid::parse_str(&given) else {
             continue;
         };
-        let mut entry = json!({"name": name.trim(), "id": pid.to_string()});
-        if let Some(bot) = p["bot"].as_str() {
-            entry["bot"] = json!(bot);
-        }
-        out.push(entry);
+        out.push(Profile {
+            name: name.trim().to_owned(),
+            id: pid.to_string(),
+            bot: bot.map(str::to_owned),
+        });
     }
     out
 }
@@ -154,8 +213,8 @@ fn profile_id(name: &str) -> Option<String> {
     }
     read_profiles()
         .into_iter()
-        .find(|p| p["name"] == name)
-        .and_then(|p| p["id"].as_str().map(str::to_owned))
+        .find(|p| p.name == name)
+        .map(|p| p.id)
 }
 
 /// A Bot's own profile's id on any host.
@@ -169,7 +228,7 @@ fn bot_profile(bot: &str, name: Option<&str>) -> io::Result<String> {
     let pid = bot_profile_id(bot);
     let _lock = Changing::take()?;
     let mut items = read_profiles();
-    let mine = items.iter().find(|p| p["id"] == pid.as_str()).cloned();
+    let mine = items.iter().find(|p| p.id == pid).cloned();
     if name.is_none() && mine.is_some() {
         return Ok(pid);
     }
@@ -188,12 +247,12 @@ fn bot_profile(bot: &str, name: Option<&str>) -> io::Result<String> {
     };
     let taken: Vec<String> = items
         .iter()
-        .filter(|p| p["id"] != pid.as_str())
-        .filter_map(|p| p["name"].as_str().map(str::to_owned))
+        .filter(|p| p.id != pid)
+        .map(|p| p.name.clone())
         .chain(std::iter::once(DEFAULT.to_owned()))
         .collect();
     if let Some(mine) = &mine {
-        let had = mine["name"].as_str().unwrap_or_default();
+        let had = mine.name.as_str();
         let numbered = taken.contains(&label)
             && had
                 .strip_prefix(&format!("{label} "))
@@ -208,17 +267,21 @@ fn bot_profile(bot: &str, name: Option<&str>) -> io::Result<String> {
         last = format!("{label} {n}");
         n += 1;
     }
-    items.retain(|p| p["id"] != pid.as_str());
-    items.push(json!({"name": last, "id": pid, "bot": bot}));
+    items.retain(|p| p.id != pid);
+    items.push(Profile {
+        name: last,
+        id: pid.clone(),
+        bot: Some(bot.to_owned()),
+    });
     write_json_indented(
         &data_home().join("profiles.json"),
-        &json!({"profiles": items}),
+        &Profiles { profiles: &items },
     )?;
     if mine.is_none() && leftovers().contains(&pid) {
         let left: Vec<String> = leftovers().into_iter().filter(|i| *i != pid).collect();
         let _ = fs::write(
             data_home().join("removed.json"),
-            crate::atomic::dumps(&json!(left), None),
+            crate::atomic::dumps(&left, None),
         );
     }
     Ok(pid)
@@ -316,7 +379,7 @@ pub(crate) fn profile_socket(pid: &str) -> Result<PathBuf, String> {
 }
 
 /// msg to the Emission that has pid's profile: its answer.
-fn call(pid: &str, msg: &Value, timeout: Duration) -> Result<Value, Failed> {
+fn call<A: DeserializeOwned>(pid: &str, msg: &impl Serialize, timeout: Duration) -> Result<A, Failed> {
     #[cfg(not(unix))]
     {
         let _ = (pid, msg, timeout);
@@ -393,7 +456,6 @@ static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// What Emission is started with: its binary (state::companion), in this checkout's folder.
 pub(crate) struct Launch {
-    pub python: String,
     pub checkout: PathBuf,
 }
 
@@ -435,7 +497,7 @@ impl Launch {
 
 /// Emission's window here on its Default profile (☰ → Browser): brought to the front, else one started. Its
 /// answer's fields: started, whether it was.
-fn open_window(launch: &Launch, show: bool) -> Result<Value, String> {
+fn open_window(launch: &Launch, show: bool) -> Result<bool, String> {
     #[cfg(not(unix))]
     {
         let _ = (launch, show);
@@ -444,31 +506,31 @@ fn open_window(launch: &Launch, show: bool) -> Result<Value, String> {
     #[cfg(unix)]
     {
         let pid = profile_id(DEFAULT).unwrap();
-        if let Ok(info) = call(&pid, &json!({"op": "info"}), Duration::from_secs(5)) {
-            if truthy(&info["hosted"]) || truthy(&info["agent"]) {
+        if let Ok(info) = call::<Info>(&pid, &Op { op: "info" }, Duration::from_secs(5)) {
+            if info.hosted || info.agent {
                 return Err(say("host_errors.browser_default_bots", &[]));
             }
             if show {
-                match call(&pid, &json!({"op": "show"}), Duration::from_secs(5)) {
+                match call::<serde::de::IgnoredAny>(&pid, &Op { op: "show" }, Duration::from_secs(5)) {
                     Err(Failed::Value(e)) => return Err(e),
                     Err(e) => return Err(e.said()),
                     Ok(_) => {}
                 }
             }
-            return Ok(json!({"started": false}));
+            return Ok(false);
         }
         if !usable_display() {
             return Err(say("host_errors.browser_no_display", &[]));
         }
         let mut started = STARTED.lock().unwrap();
         if started.is_some_and(|at| at.elapsed() < WINDOW_START) {
-            return Ok(json!({"started": true}));
+            return Ok(true);
         }
         *started = Some(Instant::now());
         launch
             .start(&[], &data_home().join("window.log"))
             .map_err(|e| os_said(&e))?;
-        Ok(json!({"started": true}))
+        Ok(true)
     }
 }
 
@@ -478,7 +540,7 @@ fn default_window(launch: &Launch, wait: Duration) -> Result<PathBuf, String> {
     open_window(launch, false)?;
     let end = Instant::now() + wait;
     let info = loop {
-        match call(&pid, &json!({"op": "info"}), Duration::from_secs(5)) {
+        match call::<Info>(&pid, &Op { op: "info" }, Duration::from_secs(5)) {
             Ok(info) => break info,
             Err(e) => {
                 if Instant::now() >= end {
@@ -493,7 +555,7 @@ fn default_window(launch: &Launch, wait: Duration) -> Result<PathBuf, String> {
             }
         }
     };
-    if truthy(&info["hosted"]) || truthy(&info["agent"]) {
+    if info.hosted || info.agent {
         return Err(say("host_errors.browser_default_bots", &[]));
     }
     profile_socket(&pid)
@@ -510,25 +572,20 @@ fn idle_browser(bot: &str) -> bool {
 }
 
 /// msg to the Emission that has bot's own profile here, started for it (out of sight) if none has it.
-fn call_bot(
+fn call_bot<A: DeserializeOwned>(
     launch: &Launch,
     bot: &str,
     name: Option<&str>,
-    msg: &Value,
+    msg: &impl Serialize,
     timeout: Duration,
-) -> Result<Value, String> {
+) -> Result<A, String> {
     let pid = bot_profile(bot, name).map_err(|e| os_said(&e))?;
     match call(&pid, msg, timeout) {
         Err(Failed::Gone(_)) => {}
         other => return other.map_err(Failed::said),
     }
     // (Baude running here: the browser made in it)
-    if call(
-        "home",
-        &json!({"op": "host", "bot": bot, "name": name}),
-        START,
-    )
-    .is_ok()
+    if call::<serde::de::IgnoredAny>("home", &HostAsk { op: "host", bot, name }, START).is_ok()
     {
         return call(&pid, msg, timeout).map_err(Failed::said);
     }
@@ -599,9 +656,9 @@ pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
             s
         }
     };
-    if call(
+    if call::<serde::de::IgnoredAny>(
         &pid,
-        &json!({"op": "phone_note", "note": said}),
+        &PhoneNote { op: "phone_note", note: &said },
         Duration::from_secs(5),
     )
     .is_ok()
@@ -612,17 +669,14 @@ pub(crate) fn noted(bot: &str, why: Option<&str>, urls: &[String], note: &str) {
 }
 
 /// Where a phone's PDF is written on this host (emissionlink.pdf_path): asked, a file or folder; else Downloads.
-pub(crate) fn pdf_path(asked: &Value, title: &Value, url: &Value) -> Result<PathBuf, String> {
-    let asked = crate::state::expand(asked.as_str().unwrap_or_default())
+pub(crate) fn pdf_path(asked: &str, title: &str, url: &str) -> Result<PathBuf, String> {
+    let asked = crate::state::expand(asked)
         .display()
         .to_string();
     let downloads = crate::state::home().join("Downloads");
     let mut path = downloads.join(&asked);
     if asked.is_empty() || asked.ends_with('/') || path.is_dir() {
-        path = path.join(pdf_name(
-            title.as_str().unwrap_or_default(),
-            url.as_str().unwrap_or_default(),
-        ));
+        path = path.join(pdf_name(title, url));
         let stem = path.with_extension("");
         let mut n = 2;
         while path.exists() {
@@ -689,172 +743,151 @@ pub(crate) struct Watches {
 
 fn launch(server: &mut Server) -> Launch {
     Launch {
-        python: crate::tasks::python_of(server),
         checkout: server.checkout.clone(),
     }
 }
 
-/// emission, browser_open, emission_watch, emission_watch_say: (a task's connection's bot put in first).
-pub(crate) fn take(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
-    let op = msg["op"].as_str().unwrap_or_default();
+/// emission, browser_open, emission_watch, emission_watch_say (a task's connection's own Bot put in by the server).
+pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<Outgoing> {
+    use baude_wire::Request;
     let host = crate::tasks::host_of(server)?;
-    match op {
-        "emission" => {
-            let bot = if msg["bot"].is_object() {
-                msg["bot"].clone()
-            } else {
-                json!({})
+    match request {
+        Request::Emission(asked) => {
+            let req = asked.req.clone();
+            let own = asked.default == Some(true);
+            let bot = asked.bot.clone().filter(|b| !b.id.is_empty());
+            let (Some(call_said), true) = (asked.call.clone(), own || bot.is_some()) else {
+                return Some(failed(req, "emission needs a Bot (its id) and a call").into());
             };
-            let own = msg["default"] == true;
-            if !own && text(&bot["id"]).is_none() || !msg["call"].is_object() {
-                return Some(error(msg, "emission needs a Bot (its id) and a call"));
-            }
-            let call_op = &msg["call"]["op"];
+            let call_op = call_said.get("op").unwrap_or(&Value::Null);
             let ops: &[&str] = if own { &PANE_OPS } else { &HOST_OPS };
             if !call_op.as_str().is_some_and(|o| ops.contains(&o)) {
-                return Some(error(
-                    msg,
-                    format!(
-                        "emission takes the tools' requests, not {}",
-                        crate::text::json_str(call_op)
-                    ),
-                ));
+                return Some(
+                    failed(
+                        req,
+                        format!(
+                            "emission takes the tools' requests, not {}",
+                            crate::text::json_str(call_op)
+                        ),
+                    )
+                    .into(),
+                );
             }
-            let bid = bot["id"].as_str().unwrap_or_default().to_owned();
-            if !own && server.phones.phone(&bid).is_some() {
-                let msg = msg.clone();
+            let answer = |req: Req, got: Result<Free, String>| -> Outgoing {
+                match got {
+                    Ok(result) => wire::EmissionReply {
+                        req,
+                        result: Some(result),
+                        ..Default::default()
+                    }
+                    .into(),
+                    Err(e) => failed(req, e).into(),
+                }
+            };
+            if let Some(bot) = bot.clone().filter(|b| !own && server.phones.phone(&b.id).is_some()) {
                 tokio::spawn(async move {
-                    let got = crate::phones::call(&host, &bot, &msg["call"]).await;
-                    let answer = match got {
-                        Ok(result) => crate::state::encode(baude_wire::types::EmissionReply {
-                            req: crate::server::req_of(&msg),
-                            result: result
-                                .as_object()
-                                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
-                            ..Default::default()
-                        }),
-                        Err(e) => error(&msg, e),
-                    };
-                    host.lock().unwrap().send(conn, answer);
+                    let got = crate::phones::call(&host, &bot, &call_said).await;
+                    host.lock().unwrap().send_out(conn, answer(req, got));
                 });
                 return None;
             }
             let launch = launch(server);
-            let msg = msg.clone();
             tokio::spawn(async move {
-                let m = msg.clone();
-                let got = tokio::task::spawn_blocking(move || {
-                    if own {
-                        let mut call_msg = m["call"].clone();
-                        call_msg["from_pane"] = json!(true);
-                        call(&profile_id(DEFAULT).unwrap(), &call_msg, HOST_WAIT)
-                            .map_err(Failed::said)
-                    } else {
-                        call_bot(&launch, &bid, bot["name"].as_str(), &m["call"], HOST_WAIT)
+                let got = tokio::task::spawn_blocking(move || match bot {
+                    Some(bot) if !own => call_bot(
+                        &launch,
+                        &bot.id,
+                        bot.name.flatten().as_deref(),
+                        &call_said,
+                        HOST_WAIT,
+                    ),
+                    _ => {
+                        let mut from_pane = call_said;
+                        from_pane.insert("from_pane".into(), Value::Bool(true));
+                        call(&profile_id(DEFAULT).unwrap(), &from_pane, HOST_WAIT).map_err(Failed::said)
                     }
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
-                let answer = match got {
-                    Ok(result) => crate::state::encode(baude_wire::types::EmissionReply {
-                        req: crate::server::req_of(&msg),
-                        result: result
-                            .as_object()
-                            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
-                        ..Default::default()
-                    }),
-                    Err(e) => error(&msg, e),
-                };
-                host.lock().unwrap().send(conn, answer);
+                host.lock().unwrap().send_out(conn, answer(req, got));
             });
             None
         }
-        "browser_open" => {
+        Request::BrowserOpen(asked) => {
             let launch = launch(server);
-            let msg = msg.clone();
+            let req = asked.req.clone();
             tokio::spawn(async move {
                 let got = tokio::task::spawn_blocking(move || open_window(&launch, true))
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
-                let answer = match got {
-                    Ok(fields) => crate::state::encode(baude_wire::types::BrowserOpened {
-                        req: crate::server::req_of(&msg),
-                        started: fields["started"].as_bool(),
+                let answer: Outgoing = match got {
+                    Ok(started) => wire::BrowserOpened {
+                        req,
+                        started: Some(started),
                         ..Default::default()
-                    }),
-                    Err(e) => error(&msg, e),
+                    }
+                    .into(),
+                    Err(e) => failed(req, e).into(),
                 };
-                host.lock().unwrap().send(conn, answer);
+                host.lock().unwrap().send_out(conn, answer);
             });
             None
         }
-        "emission_watch" => {
+        Request::EmissionWatch(asked) => {
+            let req = asked.req.clone();
             let one = "emission_watch needs a Bot (its id), one on a connection";
-            let bot = if msg["default"] == true {
+            let bot = if asked.default == Some(true) {
                 None
             } else {
-                let bot = if msg["bot"].is_object() {
-                    msg["bot"].clone()
-                } else {
-                    json!({})
-                };
-                if text(&bot["id"]).is_none() {
-                    return Some(error(msg, one));
+                match asked.bot.clone().filter(|b| !b.id.is_empty()) {
+                    None => return Some(failed(req, one).into()),
+                    bot => bot,
                 }
-                Some(bot)
             };
             if server.emission.lines.contains_key(&conn) {
-                return Some(error(msg, one));
+                return Some(failed(req, one).into());
             }
             if let Some(bot) = &bot
-                && server.phones.phone(bot["id"].as_str().unwrap()).is_some()
+                && server.phones.phone(&bot.id).is_some()
             {
-                return Some(error(msg, say("host_errors.browser_on_phone", &[])));
+                return Some(failed(req, say("host_errors.browser_on_phone", &[])).into());
             }
             let launch = launch(server);
-            tokio::spawn(watch(host, conn, msg.clone(), bot, launch));
+            tokio::spawn(watch(host, conn, asked.clone(), bot, launch));
             None
         }
-        _ => {
-            // emission_watch_say: what the pane says back (a frame taken, its new size), carried to Emission.
-            let line = if msg["line"].is_object() {
-                &msg["line"]
-            } else {
-                &Value::Null
-            };
-            let mut kept = Map::new();
-            for k in ["ack", "max_w", "max_h"] {
-                if line[k].is_i64() || line[k].is_u64() {
-                    kept.insert(k.to_owned(), line[k].clone());
-                }
-            }
-            if !kept.is_empty()
+        Request::EmissionWatchSay(said) => {
+            // What the pane says back (a frame taken, its new size), carried to Emission.
+            if let Some(line) = said.line.as_ref().filter(|l| l.ack.is_some() || l.max_w.is_some() || l.max_h.is_some())
                 && let Some(tx) = server.emission.lines.get(&conn)
             {
-                let mut bytes = crate::atomic::dumps(&Value::Object(kept), None);
+                let mut bytes = crate::atomic::dumps(line, None);
                 bytes.push(b'\n');
                 let _ = tx.send(bytes);
             }
             None
         }
+        _ => None,
     }
 }
 
 /// A Bot's Emission here (started if it isn't; bot None: Emission's own window) watched for conn: its frames and
 /// state, a message each (emission_frame), till either end goes (emission_watch_end).
-async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: Launch) {
-    let req = msg["req"].clone();
-    let send = |m: Value| host.lock().unwrap().send(conn, m);
-    let mut size = Map::new();
-    for k in ["max_w", "max_h"] {
-        if msg[k].is_i64() || msg[k].is_u64() {
-            size.insert(k.to_owned(), msg[k].clone());
+async fn watch(host: Host, conn: u64, asked: wire::EmissionWatch, bot: Option<wire::BotRef>, launch: Launch) {
+    let req = asked.req.clone();
+    let send = |m: Outgoing| host.lock().unwrap().send_out(conn, m);
+    let end = |idle: Option<bool>| -> Outgoing {
+        wire::EmissionWatchEnd {
+            req: req.clone(),
+            idle,
+            ..Default::default()
         }
-    }
-    let lazy_idle = if msg["lazy"] == true
+        .into()
+    };
+    let lazy_idle = if asked.lazy == Some(true)
         && let Some(bot) = &bot
     {
-        let id = bot["id"].as_str().unwrap_or_default().to_owned();
+        let id = bot.id.clone();
         tokio::task::spawn_blocking(move || idle_browser(&id))
             .await
             .unwrap_or(false)
@@ -862,33 +895,34 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
         false
     };
     if lazy_idle {
-        send(json!({"op": "emission_watch_end", "req": req, "idle": true}));
+        send(end(Some(true)));
         return;
     }
     let b = bot.clone();
     let path = tokio::task::spawn_blocking(move || match &b {
         None => default_window(&launch, HOST_WAIT),
         Some(bot) => {
-            let id = bot["id"].as_str().unwrap_or_default();
-            call_bot(
+            call_bot::<serde::de::IgnoredAny>(
                 &launch,
-                id,
-                bot["name"].as_str(),
-                &json!({"op": "info"}),
+                &bot.id,
+                bot.name.clone().flatten().as_deref(),
+                &Op { op: "info" },
                 HOST_WAIT,
             )?;
-            profile_socket(&bot_profile(id, None).map_err(|e| os_said(&e))?)
+            profile_socket(&bot_profile(&bot.id, None).map_err(|e| os_said(&e))?)
         }
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
-    let mut first = json!({"op": "watch", "from_pane": bot.is_none()});
-    for (k, v) in size {
-        first[k] = v;
-    }
+    let first = WatchAsk {
+        op: "watch",
+        from_pane: bot.is_none(),
+        max_w: asked.max_w,
+        max_h: asked.max_h,
+    };
     let stream = match path {
         Err(e) => {
-            send(json!({"op": "error", "req": req, "error": e}));
+            send(failed(req, e).into());
             return;
         }
         Ok(path) => {
@@ -896,16 +930,14 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
             match tokio::net::UnixStream::connect(&path).await {
                 Ok(s) => s,
                 Err(e) => {
-                    send(json!({"op": "error", "req": req, "error": os_said(&e)}));
+                    send(failed(req, os_said(&e)).into());
                     return;
                 }
             }
             #[cfg(not(unix))]
             {
-                let _ = path;
-                send(
-                    json!({"op": "error", "req": req, "error": "Emission browser control isn't on Windows yet"}),
-                );
+                let _ = (path, first);
+                send(failed(req, "Emission browser control isn't on Windows yet").into());
                 return;
             }
         }
@@ -916,7 +948,7 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
         let mut line = crate::atomic::dumps(&first, None);
         line.push(b'\n');
         if let Err(e) = write.write_all(&line).await {
-            send(json!({"op": "error", "req": req, "error": os_said(&e)}));
+            send(failed(req, os_said(&e)).into());
             return;
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -926,27 +958,36 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
                 return; // (its pane went while Emission was started)
             }
             server.emission.lines.insert(conn, tx);
-            server.send(conn, json!({"op": "emission_watching", "req": req}));
+            server.send_out(conn, wire::EmissionWatching { req: req.clone(), ..Default::default() });
         }
         let mut lines = BufReader::new(read);
         let mut buf = Vec::new();
         loop {
             tokio::select! {
-                    got = lines.read_until(b'\n', &mut buf) => {
+                got = lines.read_until(b'\n', &mut buf) => {
                     match got {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {}
                     }
-                    if let Ok(said) = serde_json::from_slice::<Value>(&buf) && let Some(said) = said.as_object() {
-                        let mut frame = json!({"op": "emission_frame", "req": req});
-                        for (k, v) in said.iter().filter(|(k, _)| FRAME_KEYS.contains(&k.as_str())) {
-                            frame[k] = v.clone();
-                        }
+                    if let Some(said) = crate::given::parse::<FrameSaid>(&buf) {
+                        let frame = wire::EmissionFrame {
+                            req: req.clone(),
+                            frame: said.frame,
+                            w: said.w,
+                            h: said.h,
+                            jpeg: said.jpeg,
+                            stride: said.stride,
+                            shm: said.shm,
+                            view: said.view,
+                            error: said.error,
+                            state: said.state,
+                            ..Default::default()
+                        };
                         let server = host.lock().unwrap();
                         if !server.connections.contains_key(&conn) {
                             break;
                         }
-                        server.send(conn, frame);
+                        server.send_out(conn, frame);
                     }
                     buf.clear();
                 }
@@ -961,8 +1002,25 @@ async fn watch(host: Host, conn: u64, msg: Value, bot: Option<Value>, launch: La
         let _ = write.shutdown().await;
         let mut server = host.lock().unwrap();
         server.emission.lines.remove(&conn);
-        server.send(conn, json!({"op": "emission_watch_end", "req": req}));
+        server.send_out(conn, end(None));
     }
+}
+
+/// A line Emission says to a pane watching it: a frame of the page in front, or its state as it changes (what of
+/// it emission_frame carries).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FrameSaid {
+    frame: Option<baude_wire::Integer>,
+    w: Option<baude_wire::Integer>,
+    h: Option<baude_wire::Integer>,
+    jpeg: Option<String>,
+    stride: Option<baude_wire::Integer>,
+    shm: Option<String>,
+    #[serde(deserialize_with = "crate::given::present")]
+    view: Option<Option<Vec<baude_wire::Integer>>>,
+    error: Option<String>,
+    state: Option<wire::WatchState>,
 }
 
 /// A connection gone: its pane's watch let go of (Emission told, as its socket closes).
@@ -971,11 +1029,30 @@ pub(crate) fn gone(server: &mut Server, conn: u64) {
 }
 
 /// Refused for a task's connection: a task drives its Bot's own browser, never Emission's own window.
-pub(crate) fn task_default(msg: &Value) -> Value {
-    refused(
-        msg,
+pub(crate) fn task_default(req: Req) -> wire::Error {
+    refusal(
+        req,
         baude_wire::types::ErrorCode::AccessDenied,
         "access denied",
         say("host_errors.task_default_browser", &[]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watch_line_is_read_as_emission_says_it() {
+        let state = br#"{"state":{"profile":"Default","agent":true,"view":[800,600],"selected":"t1","tabs":[{"tab":"t1","title":"A","url":"https://a.example/","loading":false,"selected":true}],"prompts":[],"downloads":[{"name":"f.pdf","path":null}],"now":{"title":"A","url":"https://a.example/","loading":false,"back":false,"forward":true,"progress":1.0},"pointer":[{"seq":3,"kind":"click","x":1.5,"y":2.0}]}}"#;
+        let said = crate::given::parse::<FrameSaid>(state).expect("a state line");
+        let state = said.state.expect("its state");
+        assert_eq!(state.tabs.unwrap()[0].tab.as_deref(), Some("t1"));
+        assert_eq!(state.pointer.unwrap().len(), 1);
+        let frame = br#"{"frame":7,"w":400,"h":300,"jpeg":"AAAA","view":null}"#;
+        let said = crate::given::parse::<FrameSaid>(frame).expect("a frame line");
+        assert_eq!(said.frame.and_then(|f| f.as_i64()), Some(7));
+        assert_eq!(said.view, Some(None));
+        assert!(said.state.is_none());
+    }
 }

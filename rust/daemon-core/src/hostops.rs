@@ -138,7 +138,11 @@ pub(crate) fn handle(
             return None;
         }
         "files" => {
-            crate::modelfiles::serve(server.name(), msg, tx);
+            match baude_wire::Request::decode(msg) {
+                Ok(baude_wire::Request::Files(asked)) => crate::modelfiles::serve(server.name(), asked, tx),
+                Ok(_) => return Some(error(msg, "files isn't a files request")),
+                Err(not) => return Some(error(msg, not.to_string())),
+            }
             return None;
         }
         _ => {}

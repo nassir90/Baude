@@ -10,13 +10,13 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     emission::HOST_WAIT,
-    server::{Host, Server, error, req_of},
-    state::{encode, truthy},
+    server::{Host, Server},
     wording::say,
 };
 
@@ -27,7 +27,7 @@ type Note = (String, Option<String>, Vec<String>, String);
 
 pub(crate) struct Phones {
     serving: BTreeMap<String, u64>,
-    waiting: BTreeMap<String, (u64, String, oneshot::Sender<Value>)>,
+    waiting: BTreeMap<String, (u64, String, oneshot::Sender<Result<Free, String>>)>,
     prefix: String,
     ids: u64,
     notes: Option<mpsc::UnboundedSender<Note>>,
@@ -86,30 +86,26 @@ fn note(server: &mut Server, n: Note) {
     let _ = server.phones.notes.as_ref().unwrap().send(n);
 }
 
+/// What Emission's ops are asked and answer: an object of any JSON (each op's own fields), as the schema has the
+/// emission request's call and its reply's result.
+pub(crate) type Free = BTreeMap<String, Value>;
+
 /// emission_serve {bot, on}: a phone showing that Bot's browser (on), or not now (urls, note).
-pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
-    let Some(bot) = msg["bot"]
-        .as_str()
-        .filter(|b| !b.is_empty())
-        .map(str::to_owned)
-    else {
-        server.send(conn, error(msg, "emission_serve needs a Bot's id"));
+pub(crate) fn serve(server: &mut Server, conn: u64, s: &wire::EmissionServe) {
+    let req = s.req.clone();
+    let Some(bot) = s.bot.clone().filter(|b| !b.is_empty()) else {
+        server.send_out(conn, crate::server::failed(req, "emission_serve needs a Bot's id"));
         return;
     };
-    if !truthy(&msg["on"]) {
+    if s.on != Some(true) {
         let had = server.phones.serving.get(&bot) == Some(&conn);
         if had {
             server.phones.serving.remove(&bot);
         }
         server.phones.fail(conn, Some(&bot));
         if had {
-            let urls = msg["urls"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|u| u.as_str().map(str::to_owned))
-                .collect();
-            let said = msg["note"].as_str().unwrap_or_default().to_owned();
+            let urls = s.urls.clone().unwrap_or_default();
+            let said = s.note.clone().unwrap_or_default();
             note(
                 server,
                 (
@@ -122,15 +118,7 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
             server.phones.listed();
             server.dirty = true;
         }
-        server.send(
-            conn,
-            encode(wire::EmissionServing {
-                req: req_of(msg),
-                bot: Some(bot),
-                on: Some(false),
-                ..Default::default()
-            }),
-        );
+        server.send_out(conn, wire::EmissionServing { req, bot: Some(bot), on: Some(false), ..Default::default() });
         return;
     }
     if !server
@@ -138,29 +126,17 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
         .get(&bot)
         .is_some_and(|s| s.meta.bot.is_some())
     {
-        server.send(conn, error(msg, say("host_errors.no_such_bot", &[])));
+        server.send_out(conn, crate::server::failed(req, say("host_errors.no_such_bot", &[])));
         return;
     }
-    server.send(
-        conn,
-        encode(wire::EmissionServing {
-            req: req_of(msg),
-            bot: Some(bot.clone()),
-            on: Some(true),
-            ..Default::default()
-        }),
-    );
+    server.send_out(conn, wire::EmissionServing { req, bot: Some(bot.clone()), on: Some(true), ..Default::default() });
     note(server, (bot.clone(), None, Vec::new(), String::new()));
     let was = server.phones.serving.insert(bot.clone(), conn);
     if let Some(was) = was.filter(|w| *w != conn) {
         server.phones.fail(was, Some(&bot));
-        server.send(
+        server.send_out(
             was,
-            encode(wire::EmissionUnserved {
-                bot: Some(bot),
-                why: Some(say("host_errors.another_phone", &[])),
-                ..Default::default()
-            }),
+            wire::EmissionUnserved { bot: Some(bot), why: Some(say("host_errors.another_phone", &[])), ..Default::default() },
         );
     }
     server.phones.listed();
@@ -168,67 +144,87 @@ pub(crate) fn serve(server: &mut Server, conn: u64, msg: &Value) {
 }
 
 /// call (a Bot's tools' request) carried to the phone showing bot's browser: its answer, or what went wrong.
-pub(crate) async fn call(host: &Host, bot: &Value, call: &Value) -> Result<Value, String> {
+pub(crate) async fn call(host: &Host, bot: &wire::BotRef, call: &Free) -> Result<Free, String> {
     let (rx, rid) = {
         let mut server = host.lock().unwrap();
-        let bid = bot["id"].as_str().unwrap_or_default().to_owned();
+        let bid = bot.id.clone();
         let Some(conn) = server.phones.phone(&bid) else {
             return Err(GONE.to_owned());
         };
         server.phones.ids += 1;
         let rid = format!("{}-{}", server.phones.prefix, server.phones.ids);
         let (tx, rx) = oneshot::channel();
-        server
-            .phones
-            .waiting
-            .insert(rid.clone(), (conn, bid.clone(), tx));
-        server.send(
+        server.phones.waiting.insert(rid.clone(), (conn, bid.clone(), tx));
+        server.send_out(
             conn,
-            json!({"op": "emission_call", "id": rid, "bot": {"id": bid, "name": bot["name"]}, "call": call}),
+            wire::EmissionCall {
+                id: Some(rid.clone()),
+                bot: Some(wire::BotRef { id: bid, name: bot.name.clone() }),
+                call: Some(call.clone()),
+                ..Default::default()
+            },
         );
         (rx, rid)
     };
     let got = tokio::time::timeout(HOST_WAIT, rx).await;
     host.lock().unwrap().phones.waiting.remove(&rid);
-    let got = match got {
+    let mut result = match got {
         Err(_) => return Err("the phone's browser didn't answer in time".to_owned()),
         Ok(Err(_)) => return Err(GONE.to_owned()),
-        Ok(Ok(got)) => got,
+        Ok(Ok(got)) => got?,
     };
-    if truthy(&got["error"]) {
-        return Err(crate::tasks::text_of(&got["error"]));
+    /// What a save_pdf call says, as far as it's read here: its path, whether it carries its PDF itself.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct PdfAsked {
+        #[serde(deserialize_with = "crate::given::string")]
+        op: Option<String>,
+        #[serde(deserialize_with = "crate::given::string")]
+        path: Option<String>,
+        #[serde(deserialize_with = "crate::given::truthy")]
+        data: bool,
     }
-    let mut result = if got["result"].is_object() {
-        got["result"].clone()
-    } else {
-        json!({})
-    };
-    if call["op"] == "save_pdf" && !truthy(&call["data"]) {
-        let given = result.as_object_mut().unwrap().shift_remove("data");
-        let data = given
-            .and_then(|d| d.as_str().map(str::to_owned))
-            .and_then(|d| STANDARD.decode(d.as_bytes()).ok())
-            .unwrap_or_default();
+    /// A save_pdf's answer, as far as it's read: the PDF, the page's title and address.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct PdfSaid {
+        #[serde(deserialize_with = "crate::given::string")]
+        data: Option<String>,
+        #[serde(deserialize_with = "crate::given::string")]
+        title: Option<String>,
+        #[serde(deserialize_with = "crate::given::string")]
+        url: Option<String>,
+    }
+    let as_json = |m: &Free| serde_json::to_value(m).unwrap_or_default();
+    let asked: PdfAsked = crate::given::read_as(&as_json(call)).unwrap_or_default();
+    if asked.op.as_deref() == Some("save_pdf") && !asked.data {
+        let said: PdfSaid = crate::given::read_as(&as_json(&result)).unwrap_or_default();
+        result.remove("data");
+        let data = said.data.and_then(|d| STANDARD.decode(d.as_bytes()).ok()).unwrap_or_default();
         if !data.starts_with(b"%PDF") {
             return Err("no PDF: the phone's answer had none".to_owned());
         }
-        let path = crate::emission::pdf_path(&call["path"], &result["title"], &result["url"])?;
+        let path = crate::emission::pdf_path(
+            asked.path.as_deref().unwrap_or_default(),
+            said.title.as_deref().unwrap_or_default(),
+            said.url.as_deref().unwrap_or_default(),
+        )?;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
             .and_then(|mut f| std::io::Write::write_all(&mut f, &data))
             .map_err(|e| crate::state::os_text(&e, Some(&path)))?;
-        result.as_object_mut().unwrap().shift_remove("name");
-        result["path"] = json!(path);
-        result["bytes"] = json!(data.len());
+        result.remove("name");
+        result.insert("path".into(), Value::String(path.to_string_lossy().into_owned()));
+        result.insert("bytes".into(), Value::from(data.len()));
     }
     Ok(result)
 }
 
 /// emission_answer {id, result | error}: a request's answer, from the phone it went to.
-pub(crate) fn answer(server: &mut Server, conn: u64, msg: &Value) {
-    let Some(rid) = msg["id"].as_str() else {
+pub(crate) fn answer(server: &mut Server, conn: u64, a: &wire::EmissionAnswer) {
+    let Some(rid) = a.id.as_deref() else {
         return;
     };
     if server
@@ -240,10 +236,9 @@ pub(crate) fn answer(server: &mut Server, conn: u64, msg: &Value) {
         return;
     }
     let (_, _, tx) = server.phones.waiting.remove(rid).unwrap();
-    let got = if msg.get("result").is_some() {
-        json!({"result": msg["result"]})
-    } else {
-        json!({"error": if truthy(&msg["error"]) { msg["error"].clone() } else { json!("no answer") }})
+    let got = match &a.result {
+        Some(result) => Ok(result.clone()),
+        None => Err(a.error.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| "no answer".into())),
     };
     let _ = tx.send(got);
 }

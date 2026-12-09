@@ -17,8 +17,10 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use baude_wire::{Outgoing, types as wire};
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::{
     atomic::dumps,
@@ -75,13 +77,45 @@ enum Body {
     File(PathBuf, u64, u64),
 }
 
-type Served = (u16, Map<String, Value>, Body);
+type Heads = std::collections::BTreeMap<String, String>;
 
-fn heads(pairs: &[(&str, String)]) -> Map<String, Value> {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), json!(v)))
-        .collect()
+type Served = (u16, Heads, Body);
+
+fn heads(pairs: &[(&str, String)]) -> Heads {
+    pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
+}
+
+/// Where an Ollama model's files are here (/where/ollama/...).
+#[derive(Serialize)]
+struct OllamaWhere {
+    name: String,
+    dir: PathBuf,
+    manifest: PathBuf,
+    blobs: Vec<Blob>,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct Blob {
+    digest: String,
+    path: PathBuf,
+    size: Option<u64>,
+}
+
+/// Where an MLX model's files are here (/where/mlx/...).
+#[derive(Serialize)]
+struct MlxWhere {
+    repo: String,
+    dir: PathBuf,
+    revision: String,
+    files: Vec<MlxFile>,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct MlxFile {
+    name: String,
+    size: u64,
 }
 
 /// Where Ollama may keep its models here: OLLAMA_MODELS, settings.json's ollama_models, then the usual places.
@@ -147,7 +181,7 @@ fn joined(dirs: &[PathBuf]) -> String {
         .join(", ")
 }
 
-fn ollama_where(name: &str) -> Result<Value, Fault> {
+fn ollama_where(name: &str) -> Result<OllamaWhere, Fault> {
     let parsed = parse_name(name);
     let Some(((ns, model, tag), (d, path))) =
         parsed.and_then(|p| manifest(&p.0, &p.1, &p.2).map(|found| (p, found)))
@@ -173,7 +207,11 @@ fn ollama_where(name: &str) -> Result<Value, Fault> {
             let p = d.join("blobs").join(format!("sha256-{}", &m[1]));
             let size = fs::metadata(&p).ok().map(|m| m.len());
             total += size.unwrap_or(0);
-            blobs.push(json!({"digest": format!("sha256:{}", &m[1]), "path": p, "size": size}));
+            blobs.push(Blob {
+                digest: format!("sha256:{}", &m[1]),
+                path: p,
+                size,
+            });
         }
     }
     let shown = if ns == "library" {
@@ -181,7 +219,13 @@ fn ollama_where(name: &str) -> Result<Value, Fault> {
     } else {
         format!("{ns}/{model}:{tag}")
     };
-    Ok(json!({"name": shown, "dir": d, "manifest": path, "blobs": blobs, "size": total}))
+    Ok(OllamaWhere {
+        name: shown,
+        dir: d,
+        manifest: path,
+        blobs,
+        size: total,
+    })
 }
 
 fn hf_hub() -> PathBuf {
@@ -217,7 +261,7 @@ fn hub_snapshot(path: &Path) -> Option<PathBuf> {
     snap.filter(|s| s.is_dir())
 }
 
-fn mlx_where(repo: &str) -> Result<Value, Fault> {
+fn mlx_where(repo: &str) -> Result<MlxWhere, Fault> {
     if !repo_re().is_match(repo) {
         return Err(Fault::Value(format!(
             "{repo:?} isn't a Hugging Face repo (org/name)"
@@ -232,20 +276,23 @@ fn mlx_where(repo: &str) -> Result<Value, Fault> {
     };
     let mut files = Vec::new();
     walk(&snap, &snap, &mut files);
-    let total: u64 = files
-        .iter()
-        .map(|f: &Value| f["size"].as_u64().unwrap_or(0))
-        .sum();
+    let total: u64 = files.iter().map(|f| f.size).sum();
     let revision = snap
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    Ok(json!({"repo": repo, "dir": snap, "revision": revision, "files": files, "size": total}))
+    Ok(MlxWhere {
+        repo: repo.to_owned(),
+        dir: snap,
+        revision,
+        files,
+        size: total,
+    })
 }
 
 /// os.walk's order: a folder's files (sorted), then its folders (sorted, not hidden, links not followed).
-fn walk(snap: &Path, dir: &Path, files: &mut Vec<Value>) {
+fn walk(snap: &Path, dir: &Path, files: &mut Vec<MlxFile>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -269,7 +316,10 @@ fn walk(snap: &Path, dir: &Path, files: &mut Vec<Value>) {
             .to_string_lossy()
             .into_owned();
         if !name.starts_with('.') && file_re().is_match(&rel) && path.is_file() {
-            files.push(json!({"name": rel, "size": fs::metadata(&path).map_or(0, |m| m.len())}));
+            files.push(MlxFile {
+                size: fs::metadata(&path).map_or(0, |m| m.len()),
+                name: rel,
+            });
         }
     }
     dirs.sort();
@@ -307,10 +357,7 @@ fn file(path: &Path, range: Option<&str>, kind: &str) -> Result<Served, Fault> {
         ("Accept-Ranges", "bytes".to_owned()),
     ]);
     if ranged.is_some() {
-        h.insert(
-            "Content-Range".into(),
-            json!(format!("bytes {start}-{end}/{size}")),
-        );
+        h.insert("Content-Range".into(), format!("bytes {start}-{end}/{size}"));
     }
     Ok((
         if ranged.is_some() { 206 } else { 200 },
@@ -319,7 +366,7 @@ fn file(path: &Path, range: Option<&str>, kind: &str) -> Result<Served, Fault> {
     ))
 }
 
-fn json_body(status: u16, value: &Value) -> Served {
+fn json_body(status: u16, value: &impl Serialize) -> Served {
     let body = dumps(value, None);
     let h = heads(&[
         ("Content-Type", "application/json".into()),
@@ -355,7 +402,7 @@ fn named(d: &Path, ns: &str, model: &str, digest: &str) -> bool {
     })
 }
 
-fn lookup(path: &str, headers: &Map<String, Value>) -> Result<Served, Fault> {
+fn lookup(path: &str, headers: &Heads) -> Result<Served, Fault> {
     let parts: Vec<&str> = path
         .split('?')
         .next()
@@ -363,7 +410,7 @@ fn lookup(path: &str, headers: &Map<String, Value>) -> Result<Served, Fault> {
         .split('/')
         .skip(1)
         .collect();
-    let range = headers.get("range").and_then(Value::as_str);
+    let range = headers.get("range").map(String::as_str);
     if parts.first() == Some(&"v2")
         && parts.len() == 5
         && part().is_match(parts[1])
@@ -413,17 +460,11 @@ fn lookup(path: &str, headers: &Map<String, Value>) -> Result<Served, Fault> {
     if parts.first() == Some(&"mlx") && parts.len() >= 4 {
         let found = mlx_where(&format!("{}/{}", parts[1], parts[2]))?;
         let rel = parts[3..].join("/");
-        let listed = found["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|f| f["name"] == rel.as_str());
+        let listed = found.files.iter().any(|f| f.name == rel);
         if file_re().is_match(&rel) && !rel.split('/').any(|p| p == "..") && listed {
-            let dir = PathBuf::from(found["dir"].as_str().unwrap_or_default());
-            return file(&dir.join(&rel), range, "application/octet-stream");
+            return file(&found.dir.join(&rel), range, "application/octet-stream");
         }
-        let repo = found["repo"].as_str().unwrap_or_default();
-        return Ok(error_body(404, &format!("no file {rel} of {repo} here")));
+        return Ok(error_body(404, &format!("no file {rel} of {} here", found.repo)));
     }
     Ok(error_body(
         404,
@@ -431,49 +472,45 @@ fn lookup(path: &str, headers: &Map<String, Value>) -> Result<Served, Fault> {
     ))
 }
 
-/// A wire message as Python's {"op", "req", **fields} orders it.
-fn message(op: &str, req: &Value, fields: Value) -> Value {
-    let mut out = Map::new();
-    out.insert("op".into(), json!(op));
-    out.insert("req".into(), req.clone());
-    if let Value::Object(fields) = fields {
-        out.extend(fields);
-    }
-    Value::Object(out)
-}
-
 /// files: one of this machine's models' files, or where they are, sent back as it comes (on a thread of its own).
-pub(crate) fn serve(name: &str, msg: &Value, tx: Sender) {
-    let (msg, name) = (msg.clone(), name.to_owned());
+pub(crate) fn serve(name: &str, asked: wire::Files, tx: Sender) {
+    let name = name.to_owned();
     tokio::task::spawn_blocking(move || {
-        let req = msg["req"].clone();
-        let send = |op: &str, fields: Value| tx.send(message(op, &req, fields)).is_ok();
-        let path = msg["path"].as_str().unwrap_or_default();
-        if !msg["path"].is_string()
-            || !path.starts_with('/')
-            || path.split('/').any(|p| p == "..")
-            || path.contains('\\')
-        {
-            send("error", json!({"error": "not a model's file"}));
+        let req = asked.req.clone();
+        let send = |m: Outgoing| tx.send(m.to_json()).is_ok();
+        let data = |bytes: &[u8]| -> Outgoing {
+            wire::InferData { req: req.clone(), data: Some(STANDARD.encode(bytes)), ..Default::default() }.into()
+        };
+        let path = asked.path.as_deref().unwrap_or_default();
+        if !path.starts_with('/') || path.split('/').any(|p| p == "..") || path.contains('\\') {
+            send(crate::server::failed(req, "not a model's file").into());
             return;
         }
-        let headers: Map<String, Value> = msg["headers"]
-            .as_object()
-            .into_iter()
+        let headers: Heads = asked
+            .headers
+            .iter()
             .flatten()
-            .map(|(k, v)| (k.to_lowercase(), json!(crate::wording::plain(v))))
+            .map(|(k, v)| (k.to_lowercase(), v.clone()))
             .collect();
         let (status, h, body) = match lookup(path, &headers) {
             Ok(served) => served,
             Err(Fault::Value(e)) => error_body(404, &e),
             Err(Fault::Os(e)) => error_body(500, &e),
         };
-        send("infer_head", json!({"status": status, "headers": h}));
-        if msg["method"] != "HEAD" {
+        send(
+            wire::InferHead {
+                req: req.clone(),
+                status: Some(i64::from(status).into()),
+                headers: Some(h.into_iter().map(|(k, v)| (k, Value::String(v))).collect()),
+                ..Default::default()
+            }
+            .into(),
+        );
+        if asked.method.as_deref() != Some("HEAD") {
             match body {
                 Body::Nothing => {}
                 Body::Bytes(bytes) => {
-                    if !send("infer_data", json!({"data": STANDARD.encode(bytes)})) {
+                    if !send(data(&bytes)) {
                         return;
                     }
                 }
@@ -489,7 +526,7 @@ pub(crate) fn serve(name: &str, msg: &Value, tx: Sender) {
                                 break;
                             }
                             left -= n as u64;
-                            if !send("infer_data", json!({"data": STANDARD.encode(&buf[..n])})) {
+                            if !send(data(&buf[..n])) {
                                 return Ok(false);
                             }
                         }
@@ -499,13 +536,13 @@ pub(crate) fn serve(name: &str, msg: &Value, tx: Sender) {
                         Ok(true) => {}
                         Ok(false) => return,
                         Err(e) => {
-                            send("error", json!({"error": format!("{name}: {e}")}));
+                            send(crate::server::failed(req, format!("{name}: {e}")).into());
                             return;
                         }
                     }
                 }
             }
         }
-        send("infer_end", json!({}));
+        send(wire::InferEnd { req, ..Default::default() }.into());
     });
 }

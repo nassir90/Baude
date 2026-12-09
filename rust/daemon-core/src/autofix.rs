@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     server::{Host, Server},
-    state::{Session, encode, now, text},
+    state::{Session, now},
     wording::{say, say_with},
 };
 
@@ -70,8 +70,20 @@ impl GhFailed {
     }
 }
 
-/// gh's JSON answer.
-fn gh(args: &[&str], timeout: u64) -> Result<Value, GhFailed> {
+/// A list gh answers with, each item that's a T (the rest left out).
+#[derive(Deserialize)]
+#[serde(bound = "T: serde::de::DeserializeOwned")]
+struct Each<T>(#[serde(deserialize_with = "crate::given::each")] Vec<T>);
+
+/// Who gh's signed in as (gh api user), as far as it's read.
+#[derive(Default, Deserialize)]
+struct SignedIn {
+    #[serde(default, deserialize_with = "crate::given::text")]
+    login: Option<String>,
+}
+
+/// gh's JSON answer, read as T.
+fn gh<T: serde::de::DeserializeOwned>(args: &[&str], timeout: u64) -> Result<T, GhFailed> {
     let Some(path) = crate::fixes::gh_path() else {
         return Err(GhFailed::Missing(
             crate::fixes::gh_dep(),
@@ -117,20 +129,17 @@ fn gh(args: &[&str], timeout: u64) -> Result<Value, GhFailed> {
             |l| (*l).to_owned(),
         )));
     }
-    serde_json::from_slice(&out.stdout)
-        .map_err(|_| GhFailed::Other("gh's answer isn't JSON".into()))
+    crate::given::parse(&out.stdout).ok_or_else(|| GhFailed::Other("gh's answer isn't JSON".into()))
 }
 
 fn login() -> Result<String, GhFailed> {
     if let Some(me) = LOGIN.lock().unwrap().clone() {
         return Ok(me);
     }
-    let got = gh(&["api", "user"], 30)?;
-    let me = text(&got["login"])
-        .filter(|l| !l.is_empty())
-        .ok_or_else(|| GhFailed::Other("gh didn't say who it's signed in as".into()))?;
-    *LOGIN.lock().unwrap() = Some(me.to_owned());
-    Ok(me.to_owned())
+    let got: crate::given::Lenient<SignedIn> = gh(&["api", "user"], 30)?;
+    let me = got.0.login.ok_or_else(|| GhFailed::Other("gh didn't say who it's signed in as".into()))?;
+    *LOGIN.lock().unwrap() = Some(me.clone());
+    Ok(me)
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -367,11 +376,10 @@ fn find(cwd: &Path) -> Result<Kept, GhFailed> {
     if branch.is_empty() {
         return Err(GhFailed::Other(say("autofix.no_branch", &[])));
     }
-    let got = gh(
+    let Each(prs): Each<GhPr> = gh(
         &["pr", "list", "--repo", &repo, "--head", &branch, "--state", "open", "--limit", "30", "--json", "number,title,url,headRepositoryOwner"],
         30,
     )?;
-    let prs: Vec<GhPr> = got.as_array().into_iter().flatten().filter_map(|p| serde_json::from_value(p.clone()).ok()).collect();
     let owner = repo.split('/').next().unwrap_or_default().to_lowercase();
     let Some(p) = prs.into_iter().find(|p| {
         p.head_repository_owner.as_ref().is_some_and(|o| !o.login.is_empty() && o.login.to_lowercase() == owner)
@@ -405,7 +413,7 @@ fn when(stamp: Option<&str>) -> Option<f64> {
     if s.len() != 20 || !s.ends_with('Z') {
         return None;
     }
-    crate::search::ref_epoch(&json!(s))
+    crate::search::ref_epoch_str(Some(s))
 }
 
 fn mine(at: Option<f64>, turns: &[(f64, f64)]) -> bool {
@@ -684,11 +692,10 @@ fn read(host: &Host, sid: &str, af: &Kept) {
     let repo = af.repo.clone();
     let got = (|| {
         let me = login()?;
-        let view = gh(&["pr", "view", &number, "--repo", &repo, "--json", VIEW], 30)?;
-        let lines = gh(&["api", &format!("repos/{repo}/pulls/{number}/comments?per_page=100&sort=created&direction=desc")], 30)?;
-        let view: GhView = serde_json::from_value(view).unwrap_or_default();
-        let lines: Vec<GhComment> =
-            lines.as_array().into_iter().flatten().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
+        let crate::given::Lenient(view): crate::given::Lenient<GhView> =
+            gh(&["pr", "view", &number, "--repo", &repo, "--json", VIEW], 30)?;
+        let Each(lines): Each<GhComment> =
+            gh(&["api", &format!("repos/{repo}/pulls/{number}/comments?per_page=100&sort=created&direction=desc")], 30)?;
         Ok::<_, GhFailed>((me, view, lines))
     })();
     let mut server = host.lock().unwrap();
@@ -784,20 +791,14 @@ pub(crate) fn start(host: &Host) {
 
 /// autofix {session, on?}: a chat's Auto-fix turned on or off, or as it is; on a thread of its own, as git and gh take
 /// a while.
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> Option<Value> {
+pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> Option<baude_wire::Outgoing> {
     let sid = a.session.clone();
     let on = a.on;
     let req = Some(a.req.clone().flatten());
     let fail = {
         let req = req.clone();
-        move |e: String, missing: Option<wire::Dep>| {
-            encode(wire::Error {
-                req: req.clone(),
-                error: e,
-                plain: Some(true),
-                missing,
-                ..Default::default()
-            })
+        move |e: String, missing: Option<wire::Dep>| -> baude_wire::Outgoing {
+            wire::Error { req: req.clone(), error: e, plain: Some(true), missing, ..Default::default() }.into()
         }
     };
     let Some(session) = server.sessions.get(&sid) else {
@@ -832,11 +833,11 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
                         let _ = s.save(&server.dir);
                         server.dirty = true;
                     }
-                    encode(wire::AutofixReply { req, session: sid.clone(), autofix: Some(listed), ..Default::default() })
+                    wire::AutofixReply { req, session: sid.clone(), autofix: Some(listed), ..Default::default() }.into()
                 }
             },
         };
-        server.send(conn, answer);
+        server.send_out(conn, answer);
     });
     None
 }
@@ -862,7 +863,7 @@ mod tests {
                          "author": {"login": "boss"}, "authorAssociation": "OWNER"}]
         }))
         .unwrap();
-        let at = crate::search::ref_epoch(&json!("2026-11-25T10:00:00Z")).unwrap();
+        let at = crate::search::ref_epoch_str(Some("2026-11-25T10:00:00Z")).unwrap();
         let (kept, found) = look(&af, &view, &[], at + 10.0, Some("me"), Some(at - 5.0));
         let kinds: Vec<&str> = found.iter().map(Found::kind).collect();
         assert_eq!(kinds, ["check", "conflict", "comment", "comment"]);

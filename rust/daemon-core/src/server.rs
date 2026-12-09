@@ -405,7 +405,9 @@ impl Server {
             front: Some(front),
             health: Some(self.health.state()),
             usage_alerts: Some(self.usage_alerts.items.clone()),
-            tool_names: Some(crate::toolnames::table(&self.identity["mcp_servers"])),
+            tool_names: Some(crate::toolnames::table(
+                self.identity["mcp_servers"].as_array().into_iter().flatten().filter_map(Value::as_str),
+            )),
         }
     }
 
@@ -1166,7 +1168,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             };
         }
         Request::UsageAlertDismiss(d) => Some(baude_wire::Outgoing::from(crate::usagealerts::dismiss(&mut server, d, req.clone())).to_json()),
-        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
+        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked).map(|o| o.to_json()),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
             let cap = if autofix.on.is_none() {
@@ -1177,7 +1179,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
                 Some(deny(&msg, cap))
             } else {
-                crate::autofix::op(host, &server, conn, autofix)
+                crate::autofix::op(host, &server, conn, autofix).map(|o| o.to_json())
             }
         }
         Request::Deciders(asked) => {
@@ -1185,7 +1187,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             None
         }
         Request::Decide(asked) => {
-            crate::deciders::decide(host, conn, asked, &msg);
+            crate::deciders::decide(host, conn, asked);
             None
         }
         Request::Fixes(f) => {

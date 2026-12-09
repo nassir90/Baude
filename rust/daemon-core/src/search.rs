@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use crate::{
     server::{Host, Server},
-    state::encode,
     wording::say,
 };
 
@@ -21,21 +20,28 @@ pub(crate) fn ref_epoch_str(iso: Option<&str>) -> Option<f64> {
     Some(at.as_microsecond() as f64 / 1e6)
 }
 
-/// An ISO time as an epoch (transcripts.ref_epoch), None if it isn't one.
-pub(crate) fn ref_epoch(iso: &Value) -> Option<f64> {
-    ref_epoch_str(iso.as_str())
+/// A record of a chat's transcript (its agent's), as far as search reads it: its kind, its message's text, its time.
+#[derive(serde::Deserialize)]
+struct Rec {
+    #[serde(rename = "type", default, deserialize_with = "crate::given::string")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    message: RecMessage,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    timestamp: Option<String>,
 }
 
-/// What a transcript record says: (who, its text, its ISO time); None for one that isn't a message.
-fn said(rec: &Value) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Option<String>)> {
-    let who = match rec["type"].as_str()? {
-        "user" => wire::SearchChatsReplyHitsItemWho::User,
-        "assistant" => wire::SearchChatsReplyHitsItemWho::Assistant,
-        _ => return None,
-    };
-    let content = &rec["message"]["content"];
-    let text = match content {
-        Value::String(s) => s.clone(),
+#[derive(Default, serde::Deserialize)]
+struct RecMessage {
+    #[serde(default, deserialize_with = "text_of")]
+    content: String,
+}
+
+/// A message's text: its content if that's a string, else its text blocks' texts, a line each.
+fn text_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    use serde::Deserialize;
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => s,
         Value::Array(blocks) => blocks
             .iter()
             .filter(|b| b["type"] == "text")
@@ -43,8 +49,17 @@ fn said(rec: &Value) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Optio
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
+    })
+}
+
+/// What a transcript record says: (who, its text, its ISO time); None for one that isn't a message.
+fn said(rec: Rec) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Option<String>)> {
+    let who = match rec.kind.as_deref()? {
+        "user" => wire::SearchChatsReplyHitsItemWho::User,
+        "assistant" => wire::SearchChatsReplyHitsItemWho::Assistant,
+        _ => return None,
     };
-    Some((who, text, rec["timestamp"].as_str().map(str::to_owned)))
+    Some((who, rec.message.content, rec.timestamp))
 }
 
 struct Hit {
@@ -72,11 +87,7 @@ fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f6
                 if !has(b"\"user\"") && !has(b"\"assistant\"") {
                     continue;
                 }
-                let Some((who, text, when)) = serde_json::from_slice::<Value>(&raw)
-                    .ok()
-                    .as_ref()
-                    .and_then(said)
-                else {
+                let Some((who, text, when)) = crate::given::parse::<Rec>(&raw).and_then(said) else {
                     continue;
                 };
                 if str::trim(&text).is_empty() {
@@ -127,15 +138,9 @@ fn mtime_ns(path: &PathBuf) -> Option<u128> {
         .map(|d| d.as_nanos())
 }
 
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<Value> {
+pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<baude_wire::Outgoing> {
     let req = asked.req.clone();
-    let fail = |e: String| {
-        encode(wire::Error {
-            req: req.clone(),
-            error: e,
-            ..Default::default()
-        })
-    };
+    let fail = |e: String| -> baude_wire::Outgoing { crate::server::failed(req.clone(), e).into() };
     let query = asked.query.clone();
     let limit = asked
         .limit
@@ -225,14 +230,26 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
             eb.total_cmp(&ea)
         });
         hits.truncate(limit);
-        host.lock().unwrap().send(
-            conn,
-            encode(wire::SearchChatsReply {
-                req,
-                hits,
-                ..Default::default()
-            }),
-        );
+        host.lock().unwrap().send_out(conn, wire::SearchChatsReply { req, hits, ..Default::default() });
     });
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transcripts_messages_are_read_for_their_text() {
+        let read = |line: &str| crate::given::parse::<Rec>(line.as_bytes()).and_then(said);
+        let (who, text, at) = read(
+            r#"{"type":"assistant","timestamp":"2026-01-02T03:04:05Z","message":{"content":[{"type":"text","text":"one"},{"type":"tool_use","name":"x"},{"type":"text","text":""},{"type":"text","text":"two"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!((who, text.as_str(), at.as_deref()), (wire::SearchChatsReplyHitsItemWho::Assistant, "one\ntwo", Some("2026-01-02T03:04:05Z")));
+        let (who, text, at) = read(r#"{"type":"user","message":{"content":"hi there"}}"#).unwrap();
+        assert_eq!((who, text.as_str(), at), (wire::SearchChatsReplyHitsItemWho::User, "hi there", None));
+        assert!(read(r#"{"type":"system","message":{"content":"x"}}"#).is_none());
+        assert_eq!(read(r#"{"type":"user","message":5}"#).map(|s| s.1), Some(String::new()));
+    }
 }

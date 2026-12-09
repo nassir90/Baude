@@ -109,14 +109,9 @@ fn server_title(name: &str) -> String {
 }
 
 /// What a host says of the tools' names: Baude's own servers and the ones its claude said it has.
-pub(crate) fn table(servers: &Value) -> wire::ToolNames {
+pub(crate) fn table<'a>(servers: impl Iterator<Item = &'a str>) -> wire::ToolNames {
     let mut out = BTreeMap::new();
-    for name in servers
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
+    for name in servers {
         if !name.is_empty() {
             out.insert(key(name), server_title(name));
         }

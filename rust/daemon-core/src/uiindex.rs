@@ -7,7 +7,17 @@ use std::{
     sync::OnceLock,
 };
 
-use serde_json::Value;
+/// A part of schema/ui's entity, as far as it's read here: its name, its copy keys, its own parts.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Part {
+    #[serde(deserialize_with = "crate::given::string")]
+    name: Option<String>,
+    #[serde(deserialize_with = "crate::given::each")]
+    copy: Vec<String>,
+    #[serde(deserialize_with = "crate::given::each")]
+    parts: Vec<Part>,
+}
 
 static CHECKOUT: OnceLock<PathBuf> = OnceLock::new();
 static COPY: OnceLock<HashMap<String, Vec<(String, String)>>> = OnceLock::new();
@@ -17,23 +27,15 @@ pub(crate) fn set_checkout(checkout: &Path) {
     let _ = CHECKOUT.set(checkout.to_owned());
 }
 
-fn parts(entity: &str, items: &Value, copies: &mut HashMap<String, Vec<(String, String)>>) {
-    for p in items.as_array().into_iter().flatten() {
-        let Some(name) = p["name"].as_str() else {
+fn parts(entity: &str, items: &[Part], copies: &mut HashMap<String, Vec<(String, String)>>) {
+    for p in items {
+        let Some(name) = p.name.as_deref() else {
             continue;
         };
-        for key in p["copy"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            copies
-                .entry(key.to_owned())
-                .or_default()
-                .push((entity.to_owned(), name.to_owned()));
+        for key in &p.copy {
+            copies.entry(key.clone()).or_default().push((entity.to_owned(), name.to_owned()));
         }
-        parts(entity, &p["parts"], copies);
+        parts(entity, &p.parts, copies);
     }
 }
 
@@ -52,7 +54,7 @@ fn copies() -> &'static HashMap<String, Vec<(String, String)>> {
             .collect();
         files.sort();
         for path in files {
-            let Some(entry) = crate::state::read_json(&path) else {
+            let Some(entry) = std::fs::read(&path).ok().and_then(|b| crate::given::parse::<Part>(&b)) else {
                 continue;
             };
             let entity = path
@@ -60,7 +62,7 @@ fn copies() -> &'static HashMap<String, Vec<(String, String)>> {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            parts(&entity, &entry["parts"], &mut copies);
+            parts(&entity, &entry.parts, &mut copies);
         }
         copies
     })

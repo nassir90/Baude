@@ -18,7 +18,7 @@ use baude_wire::{
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     procs,
@@ -687,8 +687,8 @@ pub(crate) struct Card {
     pub committer: String,
     pub ct: i64,
     pub message: String,
-    /// Each file's change: [path, added, removed] (null for a binary file's).
-    pub files: Vec<Vec<Value>>,
+    /// Each file's change: (path, added, removed) (none for a binary file's).
+    pub files: Vec<(String, Option<i64>, Option<i64>)>,
     /// The GitHub user its email names.
     pub login: Option<String>,
 }
@@ -715,7 +715,7 @@ pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Card> {
 }
 
 /// A commit's change per file, against its first parent: [[path, added, removed]], null for a binary file's.
-pub(crate) fn git_numstat(top: &str, sha: &str) -> Vec<Vec<Value>> {
+pub(crate) fn git_numstat(top: &str, sha: &str) -> Vec<(String, Option<i64>, Option<i64>)> {
     let out = git(top, &["show", "--numstat", "--format=", "-M", "--diff-merges=first-parent", sha], 20, None)
         .filter(|o| !o.is_empty())
         .or_else(|| git(top, &["show", "--numstat", "--format=", "-M", sha], 20, None))
@@ -726,7 +726,7 @@ pub(crate) fn git_numstat(top: &str, sha: &str) -> Vec<Vec<Value>> {
         .filter_map(|line| {
             let mut parts = line.splitn(3, '\t');
             let (a, d, path) = (parts.next()?, parts.next()?, parts.next()?);
-            Some(vec![json!(path), json!(digits(a)), json!(digits(d))])
+            Some((path.to_owned(), digits(a), digits(d)))
         })
         .collect()
 }

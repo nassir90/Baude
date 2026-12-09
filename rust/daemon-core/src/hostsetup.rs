@@ -91,7 +91,10 @@ pub(crate) fn handle(
             });
             None
         }
-        "trust_folder" => Some(crate::claudetrust::handle(server, msg)),
+        "trust_folder" => match request {
+            baude_wire::Request::TrustFolder(asked) => Some(crate::claudetrust::handle(server, asked).to_json()),
+            _ => None,
+        },
         "accounts" => match request {
             baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a).map(|o| o.to_json()),
             _ => None,

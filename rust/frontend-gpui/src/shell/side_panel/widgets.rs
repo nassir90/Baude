@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Div, IntoElement, ParentElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::Theme;
+use gpui_kit::Theme;
 
 use super::super::{
     skin::Skin,

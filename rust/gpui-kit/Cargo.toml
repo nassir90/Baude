@@ -1,0 +1,52 @@
+[package]
+name = "gpui-kit"
+description = "The GPUI components Baude's GPUI apps draw with: a trimmed port of gpui-component 0.5.1 (Apache-2.0, LICENSE-APACHE) onto official gpui"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+webview = ["dep:wry"]
+# (gpui-component's extra tree-sitter grammars: none built here, JSON's alone)
+tree-sitter-languages = []
+
+[dependencies]
+aho-corasick = "1.1.3"
+anyhow = "1"
+chrono = "0.4.38"
+enum-iterator = "2.1.0"
+gpui.workspace = true
+html5ever = "0.27"
+include_dir = "0.7"
+itertools = "0.13.0"
+lsp-types = { version = "0.97.0", features = ["proposed"] }
+markdown = "1.0.0"
+markup5ever_rcdom = "0.3.0"
+notify = "7.0.0"
+num-traits = "0.2"
+once_cell = "1.19.0"
+paste = "1"
+regex = "1"
+ropey = { version = "=2.0.0-beta.1", features = ["metric_lines_lf", "metric_utf16"] }
+rust-i18n = "3"
+schemars = "1"
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json.workspace = true
+serde_repr = "0.1"
+smallvec = "1"
+smol = "2"
+sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
+tracing = "0.1.41"
+tree-sitter = "0.25.4"
+tree-sitter-json = "0.24.8"
+unicode-segmentation = "1.12.0"
+uuid = "1.10"
+wry = { version = "0.53.3", optional = true, package = "lb-wry" }
+
+[dev-dependencies]
+indoc = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "=21.0.0"

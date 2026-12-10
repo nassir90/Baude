@@ -24,16 +24,19 @@ actions!(
         SendFeedback,
         Maximise,
         DialogTab,
-        DialogTabBack
+        DialogTabBack,
+        OpenFind
     ]
 );
 
 /// The keys ☰'s items take.
 pub fn bind_keys(cx: &mut gpui::App) {
     cx.bind_keys([
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-.", SendFeedback, None),
+        KeyBinding::new(gpui_kit::secondary!(","), OpenSettings, None),
+        KeyBinding::new(gpui_kit::secondary!("."), SendFeedback, None),
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
+        // (find in the chat: P271-1)
+        KeyBinding::new(gpui_kit::secondary!("f"), OpenFind, None),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
         KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),
@@ -279,7 +282,7 @@ impl Shell {
                         false,
                         look,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
                         this.area.drop = None;
                         this.open_view(action, Some(key.clone()), window, cx);

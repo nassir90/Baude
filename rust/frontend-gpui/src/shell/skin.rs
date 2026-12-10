@@ -123,7 +123,7 @@ impl Skin {
                 .flex_col()
                 .child(
                     div()
-                        .flex_grow()
+                        .flex_grow(1.)
                         .h(gpui::relative(0.66))
                         .bg(linear_gradient(
                             180.,
@@ -324,6 +324,7 @@ impl Skin {
                     .iter()
                     .filter(|shadow| !shadow.inset)
                     .map(|shadow| BoxShadow {
+                        inset: false,
                         color: shadow.color.map(hsla).unwrap_or(ink),
                         offset: point(px(shadow.x), px(shadow.y)),
                         blur_radius: px(shadow.blur),
@@ -482,6 +483,7 @@ impl Skin {
             .border_color(hsla(blob.rim).opacity(0.55))
             .text_color(hsla(blob.ink))
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: hsla(blob.shadow),
                 offset: point(px(0.), px(6.)),
                 blur_radius: px(14.),
@@ -540,6 +542,7 @@ impl Skin {
                     .border_color(gold),
             )
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: gpui::black().opacity(0.5),
                 offset: point(px(0.), px(3.)),
                 blur_radius: px(6.),
@@ -566,6 +569,7 @@ impl Skin {
             .px(px(14.))
             .py(px(9.))
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: gpui::black().opacity(0.45),
                 offset: point(px(0.), px(3.)),
                 blur_radius: px(5.),
@@ -718,6 +722,7 @@ impl Skin {
             .border_1()
             .border_color(gpui::white().opacity(0.6))
             .shadow(vec![BoxShadow {
+                inset: false,
                 color: hsla(orbs.shadow),
                 offset: point(px(0.), px(3.)),
                 blur_radius: px(6.),
@@ -760,6 +765,7 @@ fn tile(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
                         let frame =
                             Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h)));
                         let _ = window.paint_image(
+                            frame,
                             frame,
                             Corners::all(px(0.)),
                             image.clone(),
@@ -937,6 +943,7 @@ fn inset_shadows(
     for shadow in shadows {
         let reach = shadow.blur * 2. + shadow.spread.abs() + shadow.x.abs() + shadow.y.abs() + 2.;
         let cast = vec![BoxShadow {
+            inset: false,
             color: shadow.color.map(hsla).unwrap_or(ink),
             offset: point(px(shadow.x), px(shadow.y)),
             blur_radius: px(shadow.blur),

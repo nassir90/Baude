@@ -15,7 +15,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 use super::{
     Shell,
@@ -119,8 +119,8 @@ impl Shell {
                 };
                 if weak
                     .update(cx, |_, cx| {
-                        gpui_component::Theme::global_mut(cx).primary = mix;
-                        gpui_component::Theme::global_mut(cx).ring = mix;
+                        gpui_kit::Theme::global_mut(cx).primary = mix;
+                        gpui_kit::Theme::global_mut(cx).ring = mix;
                         cx.notify();
                     })
                     .is_err()
@@ -148,7 +148,7 @@ impl Shell {
                     page == self.area.page,
                     look,
                 )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                .cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.area.page = page;
                     this.area.drop = None;
                     this.page_shown(window, cx);
@@ -208,7 +208,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).when(enabled, |s| {
-            s.on_click(cx.listener(move |this, _, _, cx| {
+            s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 this.save_setting(|s| key.set(s, !on));
                 cx.notify();
             }))
@@ -264,7 +264,7 @@ impl Shell {
             choice,
             look,
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             this.area.drop = if this.area.drop.as_deref() == Some(id) {
                 None
             } else {
@@ -467,7 +467,7 @@ impl Shell {
         );
         // Show in Applications
         let installed = app_list::installed();
-        let launcher = kit::switch("sw-launcher", installed, look).on_click(cx.listener(
+        let launcher = kit::switch("sw-launcher", installed, look).cursor_pointer().on_click(cx.listener(
             move |this, _, _, cx| {
                 let said = this.launcher_toggled(!installed);
                 this.toast(said, cx);
@@ -625,7 +625,7 @@ impl Shell {
             face_icon,
             look,
         )
-        .on_click(cx.listener(|this, _, _, cx| {
+        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
             this.area.drop = if this.area.drop.as_deref() == Some("meta-model") {
                 None
             } else {

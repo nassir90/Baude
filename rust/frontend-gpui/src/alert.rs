@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, WindowExt, dialog::Dialog};
+use gpui_kit::{ActiveTheme, WindowExt, dialog::Dialog};
 
 pub const WIDTH: f32 = 300.;
 
@@ -93,7 +93,7 @@ impl Alert {
                             .gap(px(12.))
                             .child(
                                 answer("cancel", self.cancel, ink.opacity(0.1), ink, ink.opacity(0.15))
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                                    .cursor_pointer().on_click(|_, window, cx| window.close_dialog(cx)),
                             )
                             .child(answer("ok", self.ok, ok_bg, ok_fg, ok_hover).on_click(move |_, window, cx| {
                                 if yes(window, cx) {

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, rc::Rc};
 
 use gpui::{App, Window};
-use gpui_component::{Theme, ThemeMode, ThemeSet};
+use gpui_kit::{Theme, ThemeMode, ThemeSet};
 
 /// Install the package fonts and both palettes so system appearance can switch between them.
 /// Call after gpui-component initialization, whenever the selected package changes.

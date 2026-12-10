@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px,
 };
-use gpui_component::{Disableable, input::Input};
+use gpui_kit::{Disableable, input::Input};
 
 use super::{
     Shell,
@@ -71,7 +71,7 @@ impl Shell {
         }
         // (a dialog opened with nothing focused: focus put in it, so its keys reach it)
         if !self.area.overlays.is_empty() && window.focused(cx).is_none() {
-            window.focus(&self.overlay_focus);
+            window.focus(&self.overlay_focus, cx);
         }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
@@ -114,20 +114,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let step = |window: &mut Window| {
+        let step = |window: &mut Window, cx: &mut Context<Self>| {
             if forward {
-                window.focus_next()
+                window.focus_next(cx)
             } else {
-                window.focus_prev()
+                window.focus_prev(cx)
             }
         };
         if self.area.overlays.is_empty() {
-            step(window);
+            step(window, cx);
             return;
         }
         // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
         for _ in 0..512 {
-            step(window);
+            step(window, cx);
             if self.overlay_focus.contains_focused(window, cx)
                 && !self.overlay_focus.is_focused(window)
             {
@@ -135,7 +135,7 @@ impl Shell {
                 return;
             }
         }
-        window.focus(&self.overlay_focus);
+        window.focus(&self.overlay_focus, cx);
     }
 
     fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,7 +377,7 @@ impl Shell {
         let end: Vec<AnyElement> = update_all
             .then(|| {
                 kit::suggested("update-all", say("mesh_versions.update_all", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                         if let Some((_, machines)) = this.network.read(mesh_versions::machines) {
                             for m in machines.iter().filter(|m| m.can_update()) {
                                 this.mesh_update(m, cx);
@@ -492,7 +492,7 @@ impl Shell {
         let (k, e) = (key.clone(), entry.clone());
         let responses = vec![
             kit::response("rename-cancel", say("common.cancel", &[]), Response::Plain)
-                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
             kit::response("rename-ok", say("common.rename", &[]), Response::Suggested)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -633,7 +633,7 @@ impl Shell {
                 say("hosts.force_restart", &[]),
                 Response::Destructive,
             )
-            .on_click(cx.listener(respond(Some(true))))
+            .cursor_pointer().on_click(cx.listener(respond(Some(true))))
             .into_any_element(),
             kit::response(
                 "wait-restart",
@@ -1225,7 +1225,7 @@ impl Shell {
                 say("common.close", &[]),
                 Response::Plain,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                 this.area.access_typing = None;
                 this.close_overlay(cx);
             }))
@@ -1265,7 +1265,7 @@ impl Shell {
         });
         let host_name = picked.as_ref().map(|h| h.name.clone()).unwrap_or_default();
         let open = self.area.drop.as_deref() == Some("add-host");
-        let face = kit::drop_face("add-host-face", host_name, None, look).on_click(cx.listener(
+        let face = kit::drop_face("add-host-face", host_name, None, look).cursor_pointer().on_click(cx.listener(
             |this, _, _, cx| {
                 this.area.drop = if this.area.drop.as_deref() == Some("add-host") {
                     None
@@ -1550,7 +1550,7 @@ impl Shell {
                 kit::suggested("form-submit", button)
                     .tab_index(3)
                     .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.form_submit(i, cx))),
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.form_submit(i, cx))),
             );
         }
         let responses = vec![
@@ -1585,7 +1585,7 @@ impl Shell {
     fn card_view(
         &mut self,
         card: &SignInCard,
-        code: &gpui::Entity<gpui_component::input::InputState>,
+        code: &gpui::Entity<gpui_kit::input::InputState>,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1655,7 +1655,7 @@ impl Shell {
                             .child(device.clone()),
                     )
                     .child(
-                        kit::suggested("copy-code", say("common.copy", &[])).on_click(cx.listener(
+                        kit::suggested("copy-code", say("common.copy", &[])).cursor_pointer().on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(d.clone()));
                                 this.toast(say("subscriptions.code_copied", &[]), cx);
@@ -1923,7 +1923,7 @@ impl Shell {
                     c.label,
                     c.kind,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.alert_answered(i, answer, cx)))
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.alert_answered(i, answer, cx)))
                 .into_any_element()
             })
             .collect();
@@ -1937,6 +1937,28 @@ impl Shell {
             look,
         )
         .into_any_element()
+    }
+
+    /// ⌘↩ (Ctrl+↩ elsewhere): the dialog on top's main button pressed, as GTK's (#1064): an account form's
+    /// submit, Send Feedback's Save, an alert's suggested answer.
+    pub(super) fn press_main(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.area.overlays.len().checked_sub(1) else {
+            return;
+        };
+        match &self.area.overlays[i] {
+            Overlay::AccountForm(_) => self.form_submit(i, cx),
+            Overlay::Feedback => self.save_feedback(cx),
+            Overlay::Alert { choices, .. } => {
+                if let Some(answer) = choices
+                    .iter()
+                    .find(|c| matches!(c.kind, Response::Suggested))
+                    .map(|c| c.id)
+                {
+                    self.alert_answered(i, answer, cx);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
@@ -2049,7 +2071,7 @@ impl Shell {
                     say("common.remove", &[]),
                     Response::Destructive,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
+                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
                 .into_any_element(),
             );
         }
@@ -2077,7 +2099,7 @@ impl Shell {
         // (markdown formatted as it's typed, kept as markdown: the note's box as the chat's)
         let text = draft.text.clone();
         let note = cx.new(|cx| {
-            let mut state = gpui_component::input::InputState::new(window, cx)
+            let mut state = gpui_kit::input::InputState::new(window, cx)
                 .code_editor("markdown")
                 .line_number(false)
                 .soft_wrap(true)
@@ -2148,7 +2170,7 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .child("×")
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
                                 cx.stop_propagation();
                                 DRAFT.with(|d| {
                                     let mut d = d.borrow_mut();
@@ -2648,6 +2670,15 @@ impl Shell {
             .unwrap_or_default();
         match what {
             "settings" => self.open_settings(arg.as_deref(), window, cx),
+            "find" => {
+                self.on_open_find(&super::main_menu::OpenFind, window, cx);
+                if let Some(input) = self.find_input() {
+                    let words = arg.clone().unwrap_or_default();
+                    input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+                    self.find_look(&words, cx);
+                }
+            }
+            "inbox" => self.show_inbox(cx),
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),

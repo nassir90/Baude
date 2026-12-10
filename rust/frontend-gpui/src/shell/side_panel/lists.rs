@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Window,
     div, prelude::FluentBuilder, px, relative,
 };
-use gpui_component::{ActiveTheme, Theme, input::InputState, spinner::Spinner};
+use gpui_kit::{ActiveTheme, Theme, input::InputState, spinner::Spinner};
 
 use super::super::{
     Shell,
@@ -487,9 +487,9 @@ pub fn icon_button(
     path: &'static str,
     tip: String,
     theme: &Theme,
-) -> gpui_component::button::Button {
-    use gpui_component::Sizable;
-    use gpui_component::button::{Button, ButtonVariants};
+) -> gpui_kit::button::Button {
+    use gpui_kit::Sizable;
+    use gpui_kit::button::{Button, ButtonVariants};
     Button::new(id)
         .ghost()
         .small()

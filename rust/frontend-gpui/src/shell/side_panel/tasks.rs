@@ -21,7 +21,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Task as GTask, Window,
     anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
@@ -119,12 +119,12 @@ fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
     }
 }
 
-fn status_icon(status: Option<&str>, theme: &gpui_component::Theme) -> AnyElement {
+fn status_icon(status: Option<&str>, theme: &gpui_kit::Theme) -> AnyElement {
     let Some(status) = status else {
         return div().w(px(16.)).into_any_element();
     };
     match core::status_icon(status) {
-        None => gpui_component::spinner::Spinner::new()
+        None => gpui_kit::spinner::Spinner::new()
             .small()
             .into_any_element(),
         Some((name, class)) => {
@@ -146,7 +146,7 @@ fn status_icon(status: Option<&str>, theme: &gpui_component::Theme) -> AnyElemen
             div()
                 .id(SharedString::from(format!("status:{status}")))
                 .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(said.clone()).build(window, cx)
+                    gpui_kit::tooltip::Tooltip::new(said.clone()).build(window, cx)
                 })
                 .child(icon(path).text_color(color))
                 .into_any_element()
@@ -173,7 +173,7 @@ fn list_row(id: SharedString, dense: bool) -> gpui::Stateful<gpui::Div> {
         .gap(px(8.))
 }
 
-fn sep(theme: &gpui_component::Theme) -> impl IntoElement {
+fn sep(theme: &gpui_kit::Theme) -> impl IntoElement {
     div().h(px(1.)).bg(theme.border)
 }
 
@@ -558,7 +558,7 @@ fn list(
                     div()
                         .id(SharedString::from(format!("warn:{}", t.id)))
                         .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         })
                         .child(
                             icon("adwaita/dialog-warning-symbolic.svg").text_color(theme.warning),
@@ -698,7 +698,7 @@ fn icon_button(
     id: impl Into<SharedString>,
     path: &'static str,
     tip: String,
-    theme: &gpui_component::Theme,
+    theme: &gpui_kit::Theme,
 ) -> Button {
     flat(gpui::ElementId::Name(id.into()))
         .tooltip(tip)
@@ -800,7 +800,7 @@ fn task_page(
         }
         body = body.child(card);
     }
-    let dense = |rows: Vec<AnyElement>, theme: &gpui_component::Theme| {
+    let dense = |rows: Vec<AnyElement>, theme: &gpui_kit::Theme| {
         let mut card = widgets::boxed_list(skin, metrics, theme);
         for (i, r) in rows.into_iter().enumerate() {
             if i > 0 {
@@ -848,7 +848,7 @@ fn task_page(
                         div()
                             .id(SharedString::from(format!("tw:{}", tr.id)))
                             .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(e.clone()).build(window, cx)
+                                gpui_kit::tooltip::Tooltip::new(e.clone()).build(window, cx)
                             })
                             .child(
                                 icon("adwaita/dialog-warning-symbolic.svg")
@@ -958,7 +958,7 @@ fn task_page(
                         div()
                             .id(SharedString::from(format!("vw:{}", var.name)))
                             .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(warning.clone())
+                                gpui_kit::tooltip::Tooltip::new(warning.clone())
                                     .build(window, cx)
                             })
                             .child(
@@ -1122,7 +1122,7 @@ fn run_page(
             .items_start()
             .when(!version.is_empty(), |el| {
                 el.tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(version.clone()).build(window, cx)
+                    gpui_kit::tooltip::Tooltip::new(version.clone()).build(window, cx)
                 })
             })
             .child(status_icon(Some(&r.status), &theme))
@@ -1279,7 +1279,7 @@ fn step_button(
     id: &'static str,
     path: &'static str,
     delta: i64,
-    theme: &gpui_component::Theme,
+    theme: &gpui_kit::Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     icon_button(id, path, String::new(), theme)
@@ -1305,7 +1305,7 @@ fn dropdown(
     choices: Vec<String>,
     picked: usize,
     open: bool,
-    theme: &gpui_component::Theme,
+    theme: &gpui_kit::Theme,
     cx: &mut Context<Shell>,
     pick: impl Fn(&mut Shell, usize) + 'static,
 ) -> AnyElement {

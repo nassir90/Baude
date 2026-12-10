@@ -18,7 +18,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
     prelude::FluentBuilder, px, rgb,
 };
-use gpui_component::{ActiveTheme, Theme};
+use gpui_kit::{ActiveTheme, Theme};
 
 use super::{
     super::{
@@ -220,7 +220,7 @@ fn rows_of(
             let line = line
                 .id(SharedString::from(format!("proc:{id}")))
                 .when(live, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
+                    el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         lists::with(this, cx, |chat, _, _| {
                             if !chat.procs_open.remove(&tid) {
                                 chat.procs_open.insert(tid.clone());
@@ -354,7 +354,7 @@ pub fn render(
         }
         if !done.is_empty() {
             page = page.child(
-                lists::finished_header("procs-finished", open, &theme).on_click(cx.listener(
+                lists::finished_header("procs-finished", open, &theme).cursor_pointer().on_click(cx.listener(
                     |this, _, _, cx| {
                         lists::with(this, cx, |chat, _, _| {
                             chat.procs_finished = !chat.procs_finished

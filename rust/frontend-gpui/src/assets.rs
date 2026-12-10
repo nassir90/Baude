@@ -1,4 +1,4 @@
-//! Icons: Baude's own (schema/icons, the Python app's Adwaita and Baude symbolics), then gpui-component's Lucide set
+//! Icons: Baude's own (schema/icons, the Python app's Adwaita and Baude symbolics), then gpui-kit's Lucide set
 //! for those Adwaita has no copy of here (the window controls, the sidebar toggles, the main menu).
 
 use std::borrow::Cow;
@@ -35,14 +35,14 @@ impl AssetSource for Assets {
                         .join(path),
                 ) {
                     Ok(bytes) => Ok(Some(Cow::Owned(bytes))),
-                    Err(_) => gpui_component_assets::Assets.load(path),
+                    Err(_) => gpui_kit::assets::Assets.load(path),
                 }
             }
-            None => gpui_component_assets::Assets.load(path),
+            None => gpui_kit::assets::Assets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        gpui_component_assets::Assets.list(path)
+        gpui_kit::assets::Assets.list(path)
     }
 }

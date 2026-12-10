@@ -14,8 +14,8 @@ path = "src/main.rs"
 # The gtk-rs frontend (pages drawn by WebKitGTK 6 on Linux), the GPUI one (wry: WKWebView, WebView2, WebKitGTK), or
 # both: `emission --frontend gpui` picks one when both are built.
 gtk = ["dep:gtk4", "dep:libadwaita", "dep:webkit6", "dep:frontend-gtk", "frontend-gtk/gtk", "dep:x11-dl", "dep:gdk4-x11"]
-gpui = ["dep:gpui", "dep:gpui-component", "gpui-component/webview", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:objc2-app-kit", "dep:block2", "dep:gtk3", "dep:x11-dl", "dep:raw-window-handle"]
-runtime-shaders = ["gpui", "gpui/runtime_shaders"]
+gpui = ["dep:gpui", "dep:gpui-kit", "gpui-kit/webview", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:objc2-app-kit", "dep:block2", "dep:gtk3", "dep:x11-dl", "dep:raw-window-handle"]
+runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 
 [dependencies]
 client-core.workspace = true
@@ -29,7 +29,8 @@ gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
 libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 frontend-gpui = { path = "../frontend-gpui", optional = true }
 gpui = { workspace = true, optional = true }
-gpui-component = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
 baude-scene = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

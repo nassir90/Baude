@@ -21,11 +21,11 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage,
+    RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage,
     Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::FluentBuilder, px, size,
     svg,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Disableable, Icon, Root, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
@@ -200,7 +200,7 @@ impl BrowserPane {
                     this.offers.clear();
                     this.offer_at = None;
                     this.pane.submit_address(&text);
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     cx.notify();
                 }
                 InputEvent::Change => {
@@ -320,13 +320,18 @@ impl BrowserPane {
         let at = self.window_at;
         let back = me.clone();
         cx.defer(move |cx| {
-            let handle = open_window(chat, network, handle, skin, metrics, me, at, cx);
-            if let Some(pane) = back.upgrade() {
-                pane.update(cx, |p, cx| {
-                    p.out_window = handle;
-                    cx.notify();
-                });
-            }
+            // (a window opens as a task now: the pane takes its handle once it's open)
+            let opening = open_window(chat, network, handle, skin, metrics, me, at, cx);
+            cx.spawn(async move |cx| {
+                let handle = opening.await.ok().map(gpui::AnyWindowHandle::from);
+                if let Some(pane) = back.upgrade() {
+                    pane.update(cx, |p, cx| {
+                        p.out_window = handle;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
         });
         cx.notify();
     }
@@ -525,7 +530,7 @@ impl Render for BrowserPane {
             say("browser.back", &[]),
         )
         .disabled(!drives)
-        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
+        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
         let fwd = flat_icon(
             "b-fwd",
             "adwaita/go-next-symbolic.svg",
@@ -567,7 +572,7 @@ impl Render for BrowserPane {
             say("browser.new_tab", &[]),
         )
         .disabled(!drives)
-        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
+        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
         let lock = flat_icon(
             "b-ro",
             "adwaita/changes-prevent-symbolic.svg",
@@ -599,7 +604,7 @@ impl Render for BrowserPane {
                         .rounded(px(4.))
                         .hover(|s| s.bg(theme.accent))
                         .child(name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                             this.host_menu = false;
                             this.act(|p| p.pick_host(i), cx);
                         })),
@@ -628,7 +633,7 @@ impl Render for BrowserPane {
                 (if out { core::PUT_BACK } else { core::MOVE_OUT }).to_owned(),
             )
             .selected(out)
-            .on_click(cx.listener(move |this, _, window, cx| this.disembody(!out, window, cx)))
+            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.disembody(!out, window, cx)))
         });
         let bar = if self.window_mode {
             row()
@@ -701,8 +706,8 @@ impl Render for BrowserPane {
                         })
                         .when(t.loading, |el| {
                             el.child(
-                                gpui_component::spinner::Spinner::new()
-                                    .with_size(gpui_component::Size::XSmall),
+                                gpui_kit::spinner::Spinner::new()
+                                    .with_size(gpui_kit::Size::XSmall),
                             )
                         })
                         .child(
@@ -853,7 +858,7 @@ impl Render for BrowserPane {
                 };
                 window.with_content_mask(Some(gpui::ContentMask { bounds: frame }), |window| {
                     if let Some(glow) = glow {
-                        let _ = window.paint_image(frame, Corners::default(), glow, 0, false);
+                        let _ = window.paint_image(frame, frame, Corners::default(), glow, 0, false);
                     }
                     paint_pointer(window, &look, rgb, &at, x, y, sx, sy);
                 });
@@ -934,7 +939,7 @@ impl Render for BrowserPane {
                     .on_mouse_up(MouseButton::Left, cx.listener(release))
                     .on_mouse_up(MouseButton::Right, cx.listener(release))
                     .on_mouse_up(MouseButton::Middle, cx.listener(release))
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, _| {
                         let at = this.local(e.position);
                         this.pane.moved(at);
                         match e.delta {
@@ -984,7 +989,7 @@ impl Render for BrowserPane {
                 .child(said.text.clone())
                 .when_some(said.tip.clone(), |el, tip| {
                     el.tooltip(move |w, cx| {
-                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                        gpui_kit::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                     })
                 })
         });
@@ -1032,10 +1037,10 @@ impl Render for BrowserPane {
                                         .child(domain(&offer.url)),
                                 )
                             })
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                                 this.offers.clear();
                                 this.pane.submit_address(&url);
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     );
@@ -1074,9 +1079,9 @@ fn press(
     e: &MouseDownEvent,
     kind: MouseKind,
     window: &mut Window,
-    _cx: &mut Context<BrowserPane>,
+    cx: &mut Context<BrowserPane>,
 ) {
-    window.focus(&this.focus);
+    window.focus(&this.focus, cx);
     let at = this.local(e.position);
     this.pane.pressed(at, kind, mods(&e.modifiers));
 }
@@ -1201,9 +1206,9 @@ fn open_window(
     panel: gpui::WeakEntity<BrowserPane>,
     at: Option<Bounds<Pixels>>,
     cx: &mut App,
-) -> Option<gpui::AnyWindowHandle> {
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
     let bounds = at.unwrap_or_else(|| Bounds::centered(None, size(px(1180.), px(820.)), cx));
-    let opened = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("baude".into()),
@@ -1232,6 +1237,5 @@ fn open_window(
             });
             cx.new(|cx| Root::new(pane, window, cx))
         },
-    );
-    opened.ok().map(|w| w.into())
+    )
 }

@@ -18,7 +18,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
 
 use super::{
     super::{
@@ -586,7 +586,7 @@ fn tree_view(
                     })
                     .build(window, cx)
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     let state = &mut this.side.files;
                     state.menu = None;
                     state.now.selected = Some(p1.clone());
@@ -663,7 +663,7 @@ fn gallery_view(
                 for (i, e) in folders.into_iter().enumerate() {
                     let path = e.path.clone();
                     flow = flow.child(
-                        gpui_component::button::Button::new(SharedString::from(format!(
+                        gpui_kit::button::Button::new(SharedString::from(format!(
                             "gfolder:{i}"
                         )))
                         .outline()
@@ -856,7 +856,7 @@ pub fn lightbox(
             .items_center()
             .justify_center()
             .gap(px(8.))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                 this.side.files.lightbox = None;
                 cx.notify();
             }))

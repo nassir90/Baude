@@ -33,11 +33,11 @@ use frontend_gpui::{
     theme as gpui_theme,
 };
 use gpui::{
-    App, AppContext, Application, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
+    App, AppContext, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
     Subscription, Window, WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*,
     px, size,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, IconName, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
@@ -58,10 +58,10 @@ pub fn run(launch: Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    Application::new()
+    gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            gpui_component::init(cx);
+            gpui_kit::init(cx);
             let fonts: Vec<Cow<'static, [u8]>> = client_core::fonts::BUNDLED
                 .iter()
                 .map(|(_, bytes)| Cow::Borrowed(*bytes))
@@ -107,13 +107,13 @@ pub fn run(launch: Launch) -> ExitCode {
                         cx.new(|cx| Root::new(view, window, cx))
                     },
                 );
-                if let Err(error) = opened {
+                if let Err(error) = opened.await {
                     eprintln!("record: the window: {error}");
                     let _ = cx.update(|cx| cx.quit());
                 }
             })
             .detach();
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -1004,7 +1004,7 @@ impl Record {
                         .when(now - s.mtime < 180.0, |el| {
                             el.child(div().text_xs().text_color(cx.theme().success).child("live"))
                         })
-                        .on_click(move |_, window, cx| {
+                        .cursor_pointer().on_click(move |_, window, cx| {
                             let path = path.to_string_lossy().into_owned();
                             let _ = me.update(cx, |this, cx| this.open_chat(&path, true, cx));
                             window.close_dialog(cx);
@@ -1038,7 +1038,7 @@ impl Record {
                         .gap(px(6.))
                         .child(
                             Input::new(&search).prefix(
-                                gpui_component::Icon::new(IconName::Search)
+                                gpui_kit::Icon::new(IconName::Search)
                                     .text_color(ink.opacity(0.6)),
                             ),
                         )
@@ -1206,7 +1206,7 @@ impl Record {
             Alert {
                 heading: heading.clone().into(),
                 body: Some(
-                    gpui_component::checkbox::Checkbox::new("extras")
+                    gpui_kit::checkbox::Checkbox::new("extras")
                         .label("Include glossary and chats")
                         .checked(on)
                         .on_click(move |v, _, cx| {
@@ -1371,7 +1371,7 @@ impl Record {
                                 .flatten()
                                 .unwrap_or_else(|| "Working out size…".into()),
                         ),
-                        gpui_component::Icon::new(IconName::ChevronRight)
+                        gpui_kit::Icon::new(IconName::ChevronRight)
                             .size(px(16.))
                             .into_any_element(),
                     ))
@@ -1463,7 +1463,7 @@ impl Record {
                             .ghost()
                             .small()
                             .icon(
-                                gpui_component::Icon::empty()
+                                gpui_kit::Icon::empty()
                                     .path("adwaita/list-add-symbolic.svg")
                                     .size(px(16.)),
                             )
@@ -1495,7 +1495,7 @@ impl Record {
                     el.text_color(theme.muted_foreground).italic()
                 })
                 .child(div().truncate().child(short_page(&name).to_string()))
-                .on_click(move |_, window, cx| {
+                .cursor_pointer().on_click(move |_, window, cx| {
                     m.update(cx, |this, cx| this.open_note(&open, true, window, cx))
                 })
                 .context_menu(move |menu, _, _| {
@@ -1551,7 +1551,7 @@ impl Record {
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.06)))
                 .child(div().truncate().child(n.full_name()))
-                .on_click(move |_, window, cx| {
+                .cursor_pointer().on_click(move |_, window, cx| {
                     m.update(cx, |this, cx| this.show(Some(&id), window, cx))
                 })
                 .context_menu(move |menu, _, _| {
@@ -1642,7 +1642,7 @@ impl Record {
                     .text_color(ink)
                     .when(picked, |el| el.bg(ink.opacity(0.08)))
                     .hover(|el| el.bg(ink.opacity(0.06)))
-                    .child(gpui_component::Icon::new(icon).size(px(14.)))
+                    .child(gpui_kit::Icon::new(icon).size(px(14.)))
                     .child(div().truncate().child(label))
                     .when(picked, |el| {
                         el.child(
@@ -1656,8 +1656,8 @@ impl Record {
                                 .items_center()
                                 .justify_center()
                                 .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_component::Icon::new(IconName::Close).size(px(14.)))
-                                .on_click(move |_, _, cx| {
+                                .child(gpui_kit::Icon::new(IconName::Close).size(px(14.)))
+                                .cursor_pointer().on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     close.update(cx, |this, cx| this.close_tab(i, cx));
                                 }),
@@ -1734,7 +1734,7 @@ impl Record {
                             )
                             .selectable(true),
                         )
-                        .on_click(move |_, window, cx| {
+                        .cursor_pointer().on_click(move |_, window, cx| {
                             editor.update(cx, |this, cx| {
                                 if let Some(Tab::Note(n)) = this.tabs.get_mut(this.selected) {
                                     n.editing = true;
@@ -1931,7 +1931,7 @@ impl Render for Record {
             .opacity(0.55)
             .text_sm()
             .child(say("senders.local", &[]))
-            .child(gpui_component::Icon::new(IconName::ChevronDown).size(px(12.)));
+            .child(gpui_kit::Icon::new(IconName::ChevronDown).size(px(12.)));
         let menu_me = me.clone();
         let menu = Button::new("menu")
             .ghost()

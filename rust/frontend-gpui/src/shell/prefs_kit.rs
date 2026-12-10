@@ -8,7 +8,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     svg,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
 };

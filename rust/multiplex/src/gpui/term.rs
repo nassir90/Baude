@@ -28,10 +28,10 @@ use client_core::{
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
-    RenderImage, ScrollWheelEvent, SharedString, TextRun, Window, canvas, div, fill, img, point, prelude::*, px, rgb,
+    RenderImage, ScrollEvent, SharedString, TextRun, Window, canvas, div, fill, img, point, prelude::*, px, rgb,
     size,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 #[derive(Clone)]
 struct Listener(Arc<Mutex<Vec<TermEvent>>>);
@@ -368,8 +368,9 @@ impl Terminal {
         if self.status.is_some() { format!("{title} ({})", say("multiplex.ended", &[])) } else { title }
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus);
+    /// What takes the keys: focused, the terminal's typed into.
+    pub fn focus_handle(&self) -> gpui::FocusHandle {
+        self.focus.clone()
     }
 
     fn resize(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
@@ -482,7 +483,7 @@ impl Terminal {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let (at, side) = self.grid_point(event.position);
         let kind = match event.click_count {
             2 => SelectionType::Semantic,
@@ -518,7 +519,7 @@ impl Terminal {
         cx.notify();
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ch = f32::from(self.layout.get().cell.height).max(1.0);
         let lines = match event.delta {
             gpui::ScrollDelta::Lines(d) => d.y * 3.0,
@@ -789,7 +790,7 @@ impl Render for Terminal {
                 for piece in pieces {
                     let shaped =
                         window.text_system().shape_line(SharedString::from(piece.text), font_size, &piece.runs, Some(cell_w));
-                    let _ = shaped.paint(at(piece.line, piece.col), cell_h, window, cx);
+                    let _ = shaped.paint(at(piece.line, piece.col), cell_h, gpui::TextAlign::Left, None, window, cx);
                 }
                 if show_cursor && focused && cursor_char != ' ' && cursor_char != '\0' {
                     let (line, col) = (cursor_at.0 as usize, cursor_at.1);
@@ -803,7 +804,7 @@ impl Render for Terminal {
                         strikethrough: None,
                     };
                     let shaped = window.text_system().shape_line(text, font_size, &[run], Some(cell_w));
-                    let _ = shaped.paint(at(line, col), cell_h, window, cx);
+                    let _ = shaped.paint(at(line, col), cell_h, gpui::TextAlign::Left, None, window, cx);
                 }
             },
         )
@@ -826,7 +827,7 @@ impl Render for Terminal {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll_wheel(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(Self::scroll))
             .child(grid)
             .when_some(picture, |el, picture| {
                 el.child(

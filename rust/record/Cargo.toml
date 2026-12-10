@@ -13,8 +13,8 @@ path = "src/main.rs"
 [features]
 # The gtk-rs frontend, the GPUI one, or both: `record --frontend gpui` picks one when both are built.
 gtk = ["dep:gtk4", "dep:libadwaita", "dep:frontend-gtk", "frontend-gtk/gtk", "dep:baude-scene"]
-runtime-shaders = ["gpui", "gpui/runtime_shaders"]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:futures-util"]
+runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
+gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:futures-util"]
 
 [dependencies]
 baude-scene = { workspace = true, optional = true }
@@ -29,5 +29,6 @@ gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
 libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 frontend-gtk = { path = "../frontend-gtk", optional = true }
 gpui = { workspace = true, optional = true }
-gpui-component = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
 frontend-gpui = { path = "../frontend-gpui", optional = true }

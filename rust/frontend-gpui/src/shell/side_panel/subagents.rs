@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 use super::{
     super::{
@@ -156,7 +156,7 @@ pub fn render(
         }
         if !folded.done.is_empty() {
             page = page.child(
-                lists::finished_header("agents-finished", open, &theme).on_click(cx.listener(
+                lists::finished_header("agents-finished", open, &theme).cursor_pointer().on_click(cx.listener(
                     |this, _, _, cx| {
                         lists::with(this, cx, |chat, _, _| {
                             chat.agents_finished = !chat.agents_finished

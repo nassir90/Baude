@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, Icon, IconName};
+use gpui_kit::{ActiveTheme, Icon, IconName};
 
 pub const HEIGHT: f32 = 46.;
 
@@ -61,7 +61,7 @@ fn control(id: &'static str, icon: IconName, area: WindowControlArea, cx: &App, 
         .active(|el| el.bg(ink.opacity(0.25)))
         .window_control_area(area)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| {
+        .cursor_pointer().on_click(move |_, window, cx| {
             cx.stop_propagation();
             act(window);
         })

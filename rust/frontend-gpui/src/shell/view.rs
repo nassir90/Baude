@@ -13,12 +13,12 @@ use client_core::{
     wire::types::SessionState,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
+    AnyElement, App, ClickEvent, Context, Anchor, Div, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
@@ -125,7 +125,12 @@ impl Render for Shell {
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
-        let body = self.chat(&skin, metrics, window, cx);
+        // (the Inbox in the chat's place while it's open)
+        let body = if self.view.inbox_open {
+            div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
+        } else {
+            self.chat(&skin, metrics, window, cx)
+        };
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width)
             - if self.sidebar { SIDEBAR_WIDTH } else { 0. }
@@ -137,7 +142,7 @@ impl Render for Shell {
                 .id("dismiss-menu")
                 .absolute()
                 .inset_0()
-                .on_click(cx.listener(|this, _, _, cx| {
+                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     cx.notify();
                 }))
@@ -210,6 +215,7 @@ impl Render for Shell {
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_open_find))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
@@ -227,6 +233,13 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
+                } else if ev.keystroke.key == "escape" && this.find.is_some() {
+                    this.find_close(cx);
+                } else if ev.keystroke.key == "enter"
+                    && ev.keystroke.modifiers.secondary(cx)
+                    && !this.area.overlays.is_empty()
+                {
+                    this.press_main(cx);
                 }
             }))
     }
@@ -241,9 +254,9 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div
             deferred(
                 anchored()
                     .anchor(if right {
-                        Corner::TopRight
+                        Anchor::TopRight
                     } else {
-                        Corner::TopLeft
+                        Anchor::TopLeft
                     })
                     .snap_to_window_with_margin(px(8.))
                     // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
@@ -534,7 +547,7 @@ impl Shell {
         ]);
         let button_ink = sidebar_look.rest.color.map(hsla).unwrap_or(ink);
         // (GTK's button: 24px tall inside 5px padding; an icon's square, a label's padded 10px)
-        let clear = gpui_component::button::ButtonCustomVariant::new(cx)
+        let clear = gpui_kit::button::ButtonCustomVariant::new(cx)
             .color(gpui::transparent_black())
             .hover(gpui::transparent_black())
             .active(gpui::transparent_black())
@@ -584,7 +597,7 @@ impl Shell {
                 icon_button("sidebar-toggle-button")
                     .tooltip(say("window.sidebar_tip", &[]))
                     .child(
-                        gpui_component::Icon::new(IconName::PanelLeft)
+                        gpui_kit::Icon::new(IconName::PanelLeft)
                             .text_color(ink_of(&sidebar_look)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -662,7 +675,7 @@ impl Shell {
                                     ink_of(&model_look),
                                 )),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_menu(Menu::Model, cx);
                             if this.menu == Some(Menu::Model) {
                                 this.model_search.update(cx, |input, cx| {
@@ -690,7 +703,7 @@ impl Shell {
                         has_efforts,
                     )
                     .tooltip(say("chat_header.effort_tip", &[]))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         if has_efforts {
                             this.toggle_menu(Menu::Effort, cx)
                         }
@@ -722,7 +735,7 @@ impl Shell {
                         say("side_panel.toggle_tip", &[])
                     ))
                     .child(
-                        gpui_component::Icon::new(IconName::PanelRight)
+                        gpui_kit::Icon::new(IconName::PanelRight)
                             .text_color(ink_of(&panel_look)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -738,7 +751,7 @@ impl Shell {
                     icon_button("main-menu-button")
                         .tooltip(say("window.menu_tip", &[]))
                         .child(
-                            gpui_component::Icon::new(IconName::Menu)
+                            gpui_kit::Icon::new(IconName::Menu)
                                 .text_color(ink_of(&menu_look)),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
@@ -855,6 +868,7 @@ impl Shell {
                 menu_for(Menu::Groups),
                 false,
             ));
+        let inbox_count = self.network.read(client_core::inbox::waiting_count);
         let head = column()
             .gap(px(2.))
             .p(px(6.))
@@ -868,7 +882,7 @@ impl Shell {
                             say("sidebar.new_session", &[]),
                         )
                         .flex_1()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
                             this.start(cwd, None, cx)
                         })),
@@ -892,15 +906,28 @@ impl Shell {
             )
             .child(
                 nav_row(
+                    "inbox",
+                    "adwaita/mail-unread-symbolic.svg",
+                    say("inbox.title", &[]),
+                )
+                .when(inbox_count > 0, |el| {
+                    el.child(div().flex_1()).child(div().text_color(dim).child(inbox_count.to_string()))
+                })
+                .when(self.view.inbox_open, |el| el.bg(gpui::black().opacity(0.1)))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.show_inbox(cx))),
+            )
+            .child(
+                nav_row(
                     "folder",
                     "adwaita/folder-open-symbolic.svg",
                     say("feedback.open_folder", &[]),
                 )
                 .tooltip(|window, cx| {
-                    gpui_component::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
+                    gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
                         .build(window, cx)
                 })
-                .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
+                .cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
             )
             .child(
                 div().pt(px(4.)).child(
@@ -960,7 +987,7 @@ impl Shell {
                 )
                 .when(group.start_in.is_some(), |el| {
                     el.child(
-                        gpui_component::Icon::new(IconName::Plus)
+                        gpui_kit::Icon::new(IconName::Plus)
                             .size_4()
                             .text_color(folder_ink.unwrap_or(theme.foreground)),
                     )
@@ -1108,7 +1135,7 @@ impl Shell {
                                 .id(SharedString::from(format!("asleep:{}:{}", chat.host, chat.id)))
                                 .child(tinted("baude/baude-sleeping-symbolic.svg", dim))
                                 .tooltip(|window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(say(
+                                    gpui_kit::tooltip::Tooltip::new(say(
                                         "sidebar.subscription_disabled",
                                         &[],
                                     ))
@@ -1223,7 +1250,7 @@ impl Shell {
                         _ => self.view.sidebar_groups.contains(&key),
                     };
                     entries = entries.child(
-                        menu_button(SharedString::from(key.clone()), label, picked).on_click(
+                        menu_button(SharedString::from(key.clone()), label, picked).cursor_pointer().on_click(
                             cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 let modifiers = event.modifiers();
                                 let additive =
@@ -1276,7 +1303,7 @@ impl Shell {
                                 say(label_key, &[]),
                                 picked,
                             )
-                            .on_click(cx.listener(
+                            .cursor_pointer().on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.view.sidebar_grouping = mode;
                                     this.save_setting(|s| s.sidebar_group = Some(mode));
@@ -1350,7 +1377,7 @@ impl Shell {
                 }
                 for (id, label, picked, setting) in options {
                     entries =
-                        entries.child(menu_button(SharedString::from(id), label, picked).on_click(
+                        entries.child(menu_button(SharedString::from(id), label, picked).cursor_pointer().on_click(
                             cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)),
                         ));
                 }
@@ -1413,13 +1440,26 @@ impl Shell {
             self.list.reset(history.blocks.len());
         }
         let item_skin = Rc::clone(skin);
+        // (find's shading: the messages with a match, the current one's stronger)
+        let shades: std::collections::BTreeMap<usize, bool> = (0..history.blocks.len())
+            .filter_map(|i| self.find_shade(i).map(|c| (i, c)))
+            .collect();
+        let accent = theme.primary;
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = history.blocks.get(index) else {
                 return div().into_any_element();
             };
-            transcript_item(
+            let item = transcript_item(
                 &item_skin, block, index, &disclosed, &entity, metrics, dark, window, cx,
-            )
+            );
+            match shades.get(&index) {
+                None => item,
+                Some(current) => div()
+                    .rounded(px(8.))
+                    .bg(accent.opacity(if *current { 0.2 } else { 0.07 }))
+                    .child(item)
+                    .into_any_element(),
+            }
         })
         .flex_1()
         .min_h_0()
@@ -1532,7 +1572,7 @@ impl Shell {
         let fraction = fraction as f32;
         let meter = div()
             .id("context-meter")
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
             .relative()
             .w(px(110.))
             .h(px(15.))
@@ -1559,12 +1599,47 @@ impl Shell {
                     .text_color(theme.muted_foreground)
                     .child(meter_text),
             );
+        // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
+        let selected = self.view.selected_chat.clone();
+        let shown = self
+            .network
+            .read(|app| self.dots.borrow_mut().read(app, selected.as_ref()));
+        if shown.moving() && !self.dots_ticking.get() {
+            self.dots_ticking.set(true);
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(client_core::dots::STEP).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.dots_ticking.set(false);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let dot_colour = match shown {
+            client_core::dots::Dots::Asking => theme.warning,
+            client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
+            _ => theme.muted_foreground,
+        };
+        let lit = match shown {
+            client_core::dots::Dots::None => 0,
+            client_core::dots::Dots::Asking => 1,
+            client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
+            client_core::dots::Dots::Quiet(_) => 3,
+        };
+        // (all three laid out, the rest see-through, so what's after them doesn't move)
+        let dots = row().w(px(22.)).children((0..3).map(|i| {
+            div()
+                .text_color(dot_colour)
+                .when(i >= lit, |el| el.opacity(0.))
+                .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
+        }));
         let status = row()
             .h(px(26.))
             .gap(px(12.))
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
+            .child(dots)
             .child(chip(host))
             .child(div().flex_1().min_w_0().truncate().child(cwd))
             // (what runs in the background, the panel a click away: update_tasks_indicator)
@@ -1629,7 +1704,14 @@ impl Shell {
                     .children(greeting)
                     .into_any_element()
             } else {
-                transcript.into_any_element()
+                // (find's bar over the chat, while it's open)
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(self.find_bar(cx))
+                    .child(transcript)
+                    .into_any_element()
             })
             .child(
                 column()
@@ -1707,7 +1789,7 @@ pub(super) fn transcript_item(
         style.is_dark = dark;
         if dark {
             style.highlight_theme =
-                gpui_component::highlighter::HighlightTheme::default_dark().clone();
+                gpui_kit::highlighter::HighlightTheme::default_dark().clone();
         }
         let mut refinement = gpui::StyleRefinement::default();
         refinement.background = Some(code_bg.into());
@@ -1737,6 +1819,27 @@ pub(super) fn transcript_item(
             })
     };
     let item = match item {
+        // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
+        // as GTK's)
+        ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {
+            row().justify_end().child(
+                column()
+                    .max_w(relative(0.86))
+                    .gap(px(4.))
+                    .rounded(px(metrics.bubble))
+                    .bg(theme.foreground.opacity(0.08))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground)
+                            .text_right()
+                            .child(sender.from_line().join(" · ")),
+                    )
+                    .child(markdown("sender", said.trim(), window, cx)),
+            )
+        }
         ChatBlock::User(text) => row().justify_end().child(
             skin.dress(
                 div()
@@ -1821,7 +1924,15 @@ pub(super) fn transcript_item(
                             )
                         })
                         .child(pill(input_label))
-                        .when(tool.output.is_some(), |el| el.child(pill("meta.output"))),
+                        .when(tool.output.is_some(), |el| el.child(pill("meta.output")))
+                        // (still running: a spinner, till its output comes or its turn's over: ToolCall::running)
+                        .when(tool.running(), |el| {
+                            el.child(div().flex_1()).child(
+                                gpui_kit::spinner::Spinner::new()
+                                    .small()
+                                    .color(theme.muted_foreground),
+                            )
+                        }),
                 );
             if disclosed.contains(&(index, input_label)) {
                 card = card.child(code_box(&tool.body, metrics, &theme));
@@ -1844,7 +1955,7 @@ pub(super) fn transcript_item(
         .into_any_element()
 }
 
-fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
+fn code_box(text: &str, metrics: Metrics, theme: &gpui_kit::Theme) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("code:{:x}", fxhash(text))))
         .max_h(px(320.))

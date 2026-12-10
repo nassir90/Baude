@@ -14,7 +14,7 @@ use client_core::emission::{
     control::{Fut, PageState, Picture, Web},
     page::failure_page,
 };
-use gpui_component::wry;
+use gpui_kit::wry;
 use serde_json::Value;
 use tokio::sync::oneshot;
 

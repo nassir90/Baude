@@ -265,13 +265,7 @@ impl Signal {
             cands.entry(s).or_insert(c);
         }
         cands.retain(|s, _| !names::cloud_provider(s));
-        self.update(|st| {
-            if !st.shown_texts.iter().any(|t| t == text) {
-                st.shown_texts.push(text.to_owned());
-                let cut = st.shown_texts.len().saturating_sub(2000);
-                st.shown_texts.drain(..cut);
-            }
-        });
+        self.update(|st| remember_shown(&mut st.shown_texts, text));
         if self
             .live
             .lock()
@@ -909,5 +903,42 @@ pub fn switched_toast(on: bool, links: bool, stopped: &[String]) -> String {
                 format!(" ({})", stopped.join(", "))
             }
         )
+    }
+}
+
+/// A reply's text kept among those shown (the last 2000). One streaming in comes again a little longer with each
+/// frame: its earlier version, among the last few kept, is replaced rather than kept beside it, or a long reply
+/// streamed in was kept hundreds of times over and a chat left open through a long turn grew without end
+/// (BaudeInternal#646).
+fn remember_shown(shown: &mut Vec<String>, text: &str) {
+    let recent = shown.len().saturating_sub(8);
+    if shown.iter().any(|t| t == text) {
+        return;
+    }
+    if let Some(at) = shown[recent..].iter().rposition(|t| text.starts_with(t.as_str())) {
+        shown[recent + at] = text.to_owned();
+        return;
+    }
+    if shown[recent..].iter().any(|t| t.starts_with(text)) {
+        return; // (an earlier version of one kept whole already)
+    }
+    shown.push(text.to_owned());
+    let cut = shown.len().saturating_sub(2000);
+    shown.drain(..cut);
+}
+
+#[cfg(test)]
+mod shown_tests {
+    #[test]
+    fn a_reply_streaming_in_is_kept_once() {
+        let mut shown = vec!["an earlier reply".to_owned()];
+        for n in 1..=500 {
+            super::remember_shown(&mut shown, &"word ".repeat(n));
+        }
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[1], "word ".repeat(500));
+        super::remember_shown(&mut shown, "an earlier reply");
+        super::remember_shown(&mut shown, "another");
+        assert_eq!(shown.len(), 3);
     }
 }

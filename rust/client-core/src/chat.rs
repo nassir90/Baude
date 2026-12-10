@@ -413,7 +413,7 @@ pub fn control_reply<T: DeserializeOwned>(
         .iter()
         .rev()
         .find_map(|frame| {
-            let env: ControlResponseEnvelope<T> = serde_json::from_value(frame.clone()).ok()?;
+            let env: ControlResponseEnvelope<T> = serde_json::from_value(serde_json::Value::clone(frame)).ok()?;
             (env.kind == "control_response"
                 && env.response.subtype == "success"
                 && env.response.request_id == request_id)

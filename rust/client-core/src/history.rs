@@ -248,7 +248,7 @@ impl ChatHistory {
             self.pages.insert(chunk.offset, chunk.next);
         }
         for raw in &transcript.live[self.live..] {
-            if let Ok(row) = serde_json::from_value::<TranscriptRow>(raw.clone()) {
+            if let Ok(row) = TranscriptRow::deserialize(raw.as_ref()) {
                 self.take(row, true);
             }
         }
@@ -580,19 +580,19 @@ mod tests {
         let second = page(next, &[result]);
         transcript.size = second.next;
         transcript.chunks.insert(next, second);
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
         ));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#,
         ));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"thinking":"hm"}}}"#,
         ));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}"#,
         ));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"text":"so"}}}"#,
         ));
         assert!(history.update(&transcript));
@@ -604,7 +604,7 @@ mod tests {
         );
         assert!(matches!(&history.blocks[2], ChatBlock::Thinking(text) if text == "hm"));
         assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so"));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"assistant","uuid":"a","message":{"content":"so done"}}"#,
         ));
         history.update(&transcript);
@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn a_message_sent_shows_at_once_and_once() {
         let mut transcript = Transcript::default();
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"_said","uuid":"u1","message":{"role":"user","content":"hello"}}"#,
         ));
         let mut history = ChatHistory::read(&transcript);
@@ -627,7 +627,7 @@ mod tests {
         );
         transcript.size = first.next;
         transcript.chunks.insert(0, first);
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"assistant","uuid":"a","message":{"content":"hi"}}"#,
         ));
         history.update(&transcript);
@@ -645,12 +645,12 @@ mod tests {
     #[test]
     fn a_call_left_without_output_stops_running_as_its_turn_ends() {
         let mut transcript = Transcript::default();
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#,
         ));
         let mut history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if tool.running()));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#,
         ));
         history.update(&transcript);
@@ -699,10 +699,10 @@ mod tests {
     #[test]
     fn a_page_doesnt_end_the_reply_streaming_in() {
         let mut transcript = Transcript::default();
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
         ));
-        transcript.live.push(val(
+        transcript.push_live(val(
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"hm"}}}"#,
         ));
         let mut history = ChatHistory::read(&transcript);
@@ -796,13 +796,13 @@ mod turn_tests {
             ]
         };
         let mut transcript = Transcript::default();
-        transcript.live.push(v(
+        transcript.push_live(v(
             r#"{"type":"_said","uuid":"s2","message":{"role":"user","content":"second"}}"#,
         ));
         let mut history = ChatHistory::read(&transcript);
         let mut touched = BTreeSet::new();
         for row in turn("2") {
-            transcript.live.push(v(&row));
+            transcript.push_live(v(&row));
             history.update(&transcript);
             touched.extend(history.touched.iter().copied());
         }

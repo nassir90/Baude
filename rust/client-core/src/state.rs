@@ -305,7 +305,7 @@ impl HostState {
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
                     self.queues.insert(id.clone(), frame.queue.take().flatten());
-                    self.transcripts.entry(id.clone()).or_default().live.clear();
+                    self.transcripts.entry(id.clone()).or_default().clear_live();
                     self.attached.insert(id, *frame);
                 }
             }
@@ -318,9 +318,13 @@ impl HostState {
             }
             DesktopUpdate::Claude(frame) => {
                 if let Some(message) = frame.msg {
-                    let log = &mut self.transcripts.entry(frame.session).or_default().live;
+                    let transcript = self.transcripts.entry(frame.session).or_default();
                     // Schema Claude.event.json `msg` is an open agent stream-json object.
-                    log.push(Value::Object(message.into_iter().collect()));
+                    let whole = message.get("type").and_then(Value::as_str) == Some("assistant");
+                    transcript.push_live(Value::Object(message.into_iter().collect()));
+                    if whole {
+                        transcript.settle();
+                    }
                 }
             }
             DesktopUpdate::Tasks(frame) => {
@@ -347,10 +351,62 @@ pub struct Transcript {
     pub size: u64,
     /// Live agent frames received since attaching (Claude.event.json `msg` is raw agent stream-json).
     /// History offsets refer only to persisted bytes.
-    pub live: Vec<Value>,
+    /// Each shared, so a copy of the transcript taken to read it off the main thread is cheap however long the
+    /// turn's been (its frames copied whole, under the network's lock, held the network up: BaudeInternal#646).
+    pub live: Vec<std::sync::Arc<Value>>,
+    /// How many of live's first frames have had their spent deltas let go (settle).
+    pub settled: usize,
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    #[test]
+    fn a_messages_deltas_are_let_go_once_it_comes_whole() {
+        let mut transcript = Transcript::default();
+        let frame = |kind: &str| serde_json::json!({"type": kind});
+        for kind in ["stream_event", "stream_event", "assistant", "stream_event", "user", "assistant", "stream_event"] {
+            transcript.push_live(frame(kind));
+            if kind == "assistant" {
+                transcript.settle();
+            }
+        }
+        let kinds: Vec<_> = transcript.live.iter().map(|f| f.get("type").and_then(Value::as_str)).collect();
+        assert_eq!(
+            kinds,
+            [None, None, Some("assistant"), None, Some("user"), Some("assistant"), Some("stream_event")]
+        );
+        transcript.clear_live();
+        assert!(transcript.live.is_empty() && transcript.settled == 0);
+    }
 }
 
 impl Transcript {
+    /// A message come whole: the deltas streamed before it, its text as it came, let go (left as nulls, so where
+    /// each frame is stays put for those reading them). They're read no more, and they're most of a long turn's
+    /// frames: kept, a chat left open through a long live turn grew without end (BaudeInternal#646).
+    /// A live frame come.
+    pub fn push_live(&mut self, frame: Value) {
+        self.live.push(std::sync::Arc::new(frame));
+    }
+
+    /// Its live frames dropped, their room given back (a new attach's come from the start).
+    pub fn clear_live(&mut self) {
+        self.live = Vec::new();
+        self.settled = 0;
+    }
+
+    pub fn settle(&mut self) {
+        let end = self.live.len().saturating_sub(1);
+        for frame in &mut self.live[self.settled.min(end)..end] {
+            if frame.get("type").and_then(Value::as_str) == Some("stream_event") {
+                *frame = std::sync::Arc::new(Value::Null);
+            }
+        }
+        self.settled = end;
+    }
+
     /// Highest contiguous byte offset from `0` already cached in `chunks`.
     pub fn contiguous_end(&self) -> u64 {
         let mut end = 0u64;

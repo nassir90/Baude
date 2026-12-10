@@ -212,7 +212,7 @@ impl SideQuestion {
             context,
             answers: results.len(),
             thread: Transcript {
-                live: thread,
+                live: thread.into_iter().map(std::sync::Arc::new).collect(),
                 ..Transcript::default()
             },
         }

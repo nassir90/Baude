@@ -240,9 +240,7 @@ impl Network {
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            entry
-                .live
-                .push(serde_json::json!({"type": "_said", "uuid": uuid,
+            entry.push_live(serde_json::json!({"type": "_said", "uuid": uuid,
                 "message": {"role": "user", "content": text}}));
             self.shared.changed(&mut inner);
         }

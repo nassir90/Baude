@@ -34,6 +34,7 @@ pub(crate) struct Arguments {
 }
 
 impl Arguments {
+    /// (a tool's input, its JSON Schema: any JSON)
     pub fn new(tool: impl Into<String>, input: Value) -> Self {
         Arguments { tool: tool.into(), input }
     }
@@ -115,6 +116,7 @@ pub(crate) struct Tool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub description: String,
+    /// (a tool's input, its JSON Schema: any JSON)
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
 }

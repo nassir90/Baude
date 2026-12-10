@@ -462,6 +462,7 @@ struct Update {
     // (a tool's input and output, as agy has them: free form, each tool's own)
     #[serde(default)]
     raw_input: Option<Value>,
+    /// (any JSON: agy's own, passed on unread / Claude Code's stream-json as the host sends it)
     #[serde(default)]
     raw_output: Option<Value>,
     #[serde(default)]
@@ -2224,6 +2225,7 @@ impl Wire for AgyWire {
     }
 
     // (agent.rs's Wire: a head's message handed as JSON)
+    /// (any JSON: agy's own, passed on unread / Claude Code's stream-json as the host sends it)
     fn input(&mut self, msg: Value, io: &mut Io) {
         // (a head's message: what's not one of these is passed over)
         match serde_json::from_value::<HeadIn>(msg).unwrap_or(HeadIn::Other) {
@@ -2523,6 +2525,7 @@ pub(crate) fn signed_in(server: &mut Server, profile: &str) {
 
 /// What a chat's agy said its account's models are (its session's config). Whether that's news (heads told: the
 /// caller holds the host).
+/// (any JSON: agy's own, passed on unread / Claude Code's stream-json as the host sends it)
 pub(crate) fn model_update(choices: Vec<Value>, profile: &str) -> bool {
     // (as accounts.rs reads them off the chat's _agy_models message, JSON: decoded here)
     let choices: Vec<Choice> = choices

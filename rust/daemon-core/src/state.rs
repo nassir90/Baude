@@ -277,6 +277,7 @@ pub(crate) fn read_kept<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+/// (any JSON: a file or a line as another program or a head wrote it, read here)
 pub(crate) fn read_json(path: &Path) -> Option<Value> {
     let data = fs::read(path).ok()?;
     serde_json::from_slice(&data).ok()
@@ -317,6 +318,7 @@ pub(crate) fn timestamp() -> u128 {
         .as_nanos()
 }
 
+/// (any JSON: a file or a line as another program or a head wrote it, read here)
 pub(crate) fn id(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| is_id(s))
 }
@@ -332,6 +334,7 @@ pub(crate) fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// (any JSON: a file or a line as another program or a head wrote it, read here)
 pub(crate) fn text(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
 }
@@ -739,6 +742,7 @@ impl ListingSnapshot {
 }
 
 /// A wire message as it's sent.
+/// (any JSON: a file or a line as another program or a head wrote it, read here)
 pub(crate) fn encode(message: impl baude_wire::Message) -> Value {
     serde_json::to_value(message).expect("a wire type encodes")
 }

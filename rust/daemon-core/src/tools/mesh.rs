@@ -751,6 +751,7 @@ impl Mesh {
     }
 
     /// Any op of a host's, its fields as the agent gave them: its answer as the host gave it, but its req.
+    /// (any op's answer, as the host gives it: any JSON)
     fn call_op(&self, a: &CallOp) -> R<Value> {
         let op =
             a.op.as_deref()

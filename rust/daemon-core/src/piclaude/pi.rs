@@ -196,6 +196,7 @@ pub(crate) struct Ask {
     pub id: Option<String>,
     #[serde(default)]
     pub tool: String,
+    /// (any JSON: pi's own, a tool's arguments as it gave them)
     #[serde(default)]
     pub input: Value,
 }
@@ -233,6 +234,7 @@ pub(crate) struct Message {
     pub stop_reason: Option<String>,
     #[serde(rename = "errorMessage")]
     pub error_message: Option<String>,
+    /// (any JSON: pi's own, a tool's arguments as it gave them)
     #[serde(rename = "toolsAdded")]
     pub tools_added: Option<Value>,
     pub sections: Option<BTreeMap<String, Option<String>>>,
@@ -264,6 +266,7 @@ pub(crate) struct Part {
     pub thinking: Option<String>,
     pub id: Option<String>,
     pub name: Option<String>,
+    /// (any JSON: pi's own, a tool's arguments as it gave them)
     pub arguments: Option<Value>,
 }
 

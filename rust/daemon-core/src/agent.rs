@@ -42,8 +42,10 @@ pub(crate) trait Wire: Send + 'static {
         }
     }
     /// A message for it, in Claude Code's terms.
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     fn input(&mut self, msg: Value, io: &mut Io);
     /// What a blocking job it asked for (Io::jobs) came back with; its stdout isn't read till then.
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     fn back(&mut self, _back: Value, _io: &mut Io) {}
     /// The time it asked to be woken at (Io::wake) come.
     fn tick(&mut self, _io: &mut Io) {}
@@ -53,11 +55,14 @@ pub(crate) trait Wire: Send + 'static {
 /// off the task (jobs), and it told to end (kill) or its stdin closed (close).
 #[derive(Default)]
 pub(crate) struct Io {
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     pub emit: Vec<Value>,
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     pub write: Vec<Value>,
     pub settle: bool,
     pub kill: bool,
     pub close: bool,
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     pub jobs: Vec<Box<dyn FnOnce() -> Value + Send>>,
     /// Woken (tick) this long from now (Some(Some)), or not (Some(None)); None: as it was.
     pub wake: Option<Option<Duration>>,
@@ -78,12 +83,14 @@ impl Wire for Claude {
         }
     }
 
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     fn input(&mut self, msg: Value, io: &mut Io) {
         io.write.push(msg);
     }
 }
 
 /// A line to the agent as Python's ClaudeProc writes it (json.dumps: its spacing, non-ASCII escaped).
+/// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
 async fn write_py_line<W: tokio::io::AsyncWrite + Unpin>(
     writer: &mut W,
     value: &Value,
@@ -482,6 +489,7 @@ impl Agent {
         }
     }
 
+    /// (Claude Code's stream-json, to an agent or from it: any JSON, the agent's own protocol)
     pub fn send(&self, value: Value) {
         let _ = self.input.send(Input::Message(value));
     }

@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 /// Stringify a JSON value: a string as itself, any other value via serde_json Display.
+/// (any JSON: said as text)
 pub(crate) fn str_of(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -11,6 +12,7 @@ pub(crate) fn str_of(value: &Value) -> String {
 }
 
 /// Compact JSON string via serde_json.
+/// (any JSON: said as text)
 pub(crate) fn json_str(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
@@ -78,6 +80,7 @@ pub(crate) fn decode_text(bytes: &[u8]) -> Result<String, String> {
 }
 
 /// Recursively sort JSON object keys for deterministic hashing.
+/// (any JSON: said as text)
 pub(crate) fn sort_keys(v: &Value) -> Value {
     match v {
         Value::Object(map) => {
@@ -148,6 +151,7 @@ pub(crate) fn b64_decode(text: &str) -> Result<Vec<u8>, base64::DecodeError> {
 
 /// JSON text with ", " and ": " between items, keys sorted: what Python's Record hashes for a notebook's digest
 /// (json.dumps(book, sort_keys=True, ensure_ascii=False)), so both sides agree on it.
+/// (any JSON: said as text)
 pub(crate) fn json_spaced_sorted(value: &Value) -> String {
     struct Spaced;
     impl serde_json::ser::Formatter for Spaced {

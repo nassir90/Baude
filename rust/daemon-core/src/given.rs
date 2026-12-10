@@ -63,6 +63,7 @@ pub(crate) fn number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::
 }
 
 /// An integer as int() takes one, or none.
+/// (any JSON: what another program or a head gave, read here)
 pub(crate) fn loose_int(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)),
@@ -155,6 +156,7 @@ pub(crate) fn truthy_as<'de, D: Deserializer<'de>, T: DeserializeOwned>(
 }
 
 /// A value as Python's str() says it: None, True and False as Python spells them.
+/// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_str(value: &Value) -> String {
     match value {
         Value::Null => "None".to_owned(),
@@ -165,6 +167,7 @@ pub(crate) fn py_str(value: &Value) -> String {
 }
 
 /// A value as Python's int() takes it, or what int() says to one it doesn't.
+/// (any JSON: what another program or a head gave, read here)
 pub(crate) fn py_int(value: &Value) -> Result<i64, String> {
     match value {
         Value::Bool(b) => Ok(i64::from(*b)),
@@ -189,6 +192,7 @@ pub(crate) fn py_int_truthy<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i6
 }
 
 /// What was given, as T, with its error as text (a module's own errors are text).
+/// (any JSON: what another program or a head gave, read here)
 pub(crate) fn read_as<T: DeserializeOwned>(v: &Value) -> Result<T, String> {
     T::deserialize(v).map_err(|e| e.to_string())
 }
@@ -280,6 +284,7 @@ impl Default for Scalar {
 
 impl Scalar {
     /// As Python's int() takes it, or what it says to one it doesn't.
+    /// (any JSON: what another program or a head gave, read here)
     pub fn py_int(&self) -> Result<i64, String> {
         match self {
             Scalar::Flag(b) => Ok(i64::from(*b)),
@@ -295,6 +300,7 @@ impl Scalar {
     }
 
     /// As Python's str() says it.
+    /// (any JSON: what another program or a head gave, read here)
     pub fn py_str(&self) -> String {
         match self {
             Scalar::Flag(true) => "True".to_owned(),

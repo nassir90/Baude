@@ -106,6 +106,7 @@ struct Turn {
 /// A permission question put to Baude: pi's dialog it answers, what pi asked with, Claude's tool name.
 struct Asked {
     dialog: String,
+    /// (a tool call's input as pi gave it: any JSON, each tool's own shape)
     was: Value,
     name: String,
 }

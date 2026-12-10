@@ -88,6 +88,7 @@ impl ExtensionFiles {
     }
 }
 
+/// (any JSON: a value pi gave, judged as JavaScript does)
 fn truthy(v: &serde_json::Value) -> bool {
     crate::state::truthy(v)
 }

@@ -261,6 +261,7 @@ pub(crate) fn restore(path: &str, transcript: Option<&Path>) -> Result<Option<St
 }
 
 /// The note a session's watchers get when its worktree was made again.
+/// (Claude Code's stream-json: a note as the chat's agent would say it, passed on unread)
 pub(crate) fn note(path: &str, branch: &str) -> Value {
     let name = split(&realpath(path)).map_or_else(
         || {

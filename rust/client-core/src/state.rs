@@ -363,6 +363,23 @@ mod settle_tests {
     use super::*;
 
     #[test]
+    fn a_page_from_mid_line_starts_at_its_next_line() {
+        let file = b"line one\nline two\nline three\n";
+        let mut transcript = Transcript::default();
+        // (the end, read from the middle of "line two")
+        transcript.seed_bytes(12, 29, file[12..].to_vec());
+        assert_eq!(transcript.held(), Some((18, 29)));
+        // (the page before it, from the middle of "line one": its cut line dropped, what follows kept whole)
+        transcript.seed_bytes(3, 29, file[3..18].to_vec());
+        assert_eq!(transcript.held(), Some((9, 29)));
+        let chunk = &transcript.chunks[&9];
+        assert_eq!(&chunk.bytes[..], b"line two\n");
+        // (a page following one held isn't cut)
+        transcript.seed_bytes(0, 29, file[..9].to_vec());
+        assert_eq!(transcript.held(), Some((0, 29)));
+    }
+
+    #[test]
     fn a_messages_deltas_are_let_go_once_it_comes_whole() {
         let mut transcript = Transcript::default();
         let frame = |kind: &str| serde_json::json!({"type": kind});
@@ -419,16 +436,20 @@ impl Transcript {
         end
     }
 
-    /// Seed raw transcript bytes read directly from local disk (`0..len`).
-    pub fn seed_bytes(&mut self, bytes: Vec<u8>) {
-        let len = bytes.len() as u64;
-        if len == 0 || self.contiguous_end() >= len {
+    /// What's held of it, if anything: from the first byte of its first page to the end of its last.
+    pub fn held(&self) -> Option<(u64, u64)> {
+        Some((*self.chunks.keys().next()?, self.chunks.values().next_back()?.next))
+    }
+
+    /// Raw transcript bytes read directly from local disk, from offset, the file size long.
+    pub fn seed_bytes(&mut self, offset: u64, size: u64, bytes: Vec<u8>) {
+        if bytes.is_empty() {
             return;
         }
         self.insert(TranscriptChunk {
-            offset: 0,
-            next: len,
-            size: len.max(self.size),
+            offset,
+            next: offset + bytes.len() as u64,
+            size: size.max(self.size),
             bytes: Arc::from(bytes),
         });
     }
@@ -447,6 +468,15 @@ impl Transcript {
             self.chunks.clear();
         }
         self.size = chunk.size;
+        // (a page from the middle of a line: one read from a chat's end, or the page before what's here; its cut
+        // first line dropped, so every page starts where a line does)
+        if chunk.offset > 0 && !self.chunks.values().any(|old| old.next == chunk.offset) {
+            let Some(at) = chunk.bytes.iter().position(|b| *b == b'\n') else {
+                return;
+            };
+            chunk.offset += at as u64 + 1;
+            chunk.bytes = Arc::from(&chunk.bytes[at + 1..]);
+        }
         if chunk.bytes.is_empty() {
             return;
         }

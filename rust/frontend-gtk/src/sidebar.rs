@@ -868,6 +868,8 @@ fn chat_row(
         line.append(&cloud);
     }
     if asleep {
+        // (greyed as a whole, title to dot, as the theme dims what's inactive)
+        line.add_css_class("dim-label");
         line.append(&asleep_icon());
     }
     line.append(&status_dot(dot));
@@ -881,11 +883,10 @@ fn chat_row(
     (row, label.upcast())
 }
 
-/// The muted zzz of a chat whose subscription is disabled (BaudeInternal#625).
+/// The zzz of a chat whose subscription is disabled (BaudeInternal#625), muted with the row it's on.
 fn asleep_icon() -> gtk::Image {
     let zzz = gtk::Image::from_icon_name("baude-sleeping-symbolic");
     zzz.set_tooltip_text(Some(&say("sidebar.subscription_disabled", &[])));
-    zzz.add_css_class("dim-label");
     zzz
 }
 
@@ -926,6 +927,8 @@ fn bot_row(name: &str, dot: Dot, asleep: bool) -> (gtk::ListBoxRow, adw::Avatar,
             .build(),
     );
     if asleep {
+        // (greyed as a whole, title to dot, as the theme dims what's inactive)
+        line.add_css_class("dim-label");
         line.append(&asleep_icon());
     }
     line.append(&status_dot(dot));

@@ -1,6 +1,7 @@
-//! What an agent's Wire (codex.rs's, antigravity.rs's) tells the host, as Claude Code's stream-json says it: its
-//! messages, their blocks, a tool call's input and result, and the host's own (_stderr, _limit_reset…). Typed here;
-//! made JSON only as it's handed to agent.rs (Io's emit).
+//! What a chat's agent tells the host, as Claude Code's stream-json says it, written by every agent the host runs
+//! that isn't claude itself: Codex's and Antigravity's Wires (codex.rs, antigravity.rs, through agent.rs's Io) and
+//! pi-claude (piclaude/chat.rs, on its stdout, each line with its session's id: Line). Its messages, their blocks, a
+//! tool call's input and result, and the host's own (_stderr, _limit_reset…).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,37 +80,32 @@ pub(crate) enum Out {
     },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum StreamEvent {
-    MessageStart {
-        message: MessageId,
-    },
-    ContentBlockStart {
-        index: u64,
-        content_block: TextStart,
-    },
-    ContentBlockDelta {
-        index: u64,
-        delta: TextDelta,
-    },
+    MessageStart { message: MessageHead },
+    ContentBlockStart { index: u64, content_block: Block },
+    ContentBlockDelta { index: u64, delta: Delta },
+    ContentBlockStop { index: u64 },
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct MessageId {
+/// A message's start, as it's streamed: its id (and its model, its role, its content so far: none).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub(crate) struct MessageHead {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<[Block; 0]>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum TextStart {
-    Text,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(crate) enum TextDelta {
+pub(crate) enum Delta {
     TextDelta { text: String },
+    ThinkingDelta { thinking: String },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -119,6 +115,10 @@ pub(crate) struct AssistantMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub content: Vec<Block>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<Option<&'static str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 impl AssistantMessage {
@@ -128,6 +128,8 @@ impl AssistantMessage {
             role: "assistant",
             model,
             content,
+            stop_reason: None,
+            usage: None,
         }
     }
 }
@@ -147,7 +149,7 @@ impl ToolResults {
         ToolResults {
             role: "user",
             content: vec![Block::ToolResult {
-                tool_use_id: tool_use_id.into(),
+                tool_use_id: Some(tool_use_id.into()),
                 content,
                 is_error,
             }],
@@ -155,29 +157,33 @@ impl ToolResults {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Block {
     Text {
+        /// (a text block's start, as it's streamed: none yet, not written)
+        #[serde(skip_serializing_if = "String::is_empty")]
         text: String,
     },
     Thinking {
         thinking: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     ToolUse {
-        id: String,
+        id: Option<String>,
         name: String,
         input: ToolInput,
     },
     ToolResult {
-        tool_use_id: String,
+        tool_use_id: Option<String>,
         content: ToolContent,
         is_error: bool,
     },
 }
 
 /// A tool call's input, as Claude Code's tools have it.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ToolInput {
     Bash {
@@ -206,21 +212,21 @@ pub(crate) enum ToolInput {
 }
 
 /// A tool result's content: its text, or blocks of text and pictures.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum ToolContent {
     Text(String),
     Blocks(Vec<ResultBlock>),
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum ResultBlock {
     Text { text: String },
     Image { source: ImageData },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct ImageData {
     #[serde(rename = "type")]
     pub kind: &'static str,
@@ -232,8 +238,25 @@ pub(crate) struct ImageData {
 #[serde(tag = "subtype", rename_all = "snake_case")]
 pub(crate) enum System {
     Init {
+        #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
         model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tools: Option<Vec<&'static str>>,
+        #[serde(rename = "permissionMode", skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
+    },
+    /// pi-claude's context, as it counts it.
+    BaudeContext {
+        usage: ContextUsage,
+    },
+    /// What pi added to its session, for the host to keep (proxied.rs's PiSession): pi's own, passed on unread.
+    BaudePiSession {
+        header: Value,
+        from: Value,
+        entries: Value,
     },
     CodexTurnStarted {
         session_id: Option<String>,
@@ -243,12 +266,15 @@ pub(crate) enum System {
     },
     CodexDiscardEmptyThread {},
     Status {
-        status: Option<&'static str>,
+        status: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         compact_result: Option<&'static str>,
+        #[serde(rename = "permissionMode", skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
     },
     CompactBoundary {
-        compact_metadata: CompactMetadata,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compact_metadata: Option<CompactMetadata>,
     },
     TaskStarted {
         task_id: String,
@@ -274,18 +300,36 @@ pub(crate) struct CompactMetadata {
     pub trigger: &'static str,
 }
 
-/// A chat's context use, as get_context_usage answers and codex_context says it.
-#[derive(Clone, Debug, Serialize)]
+/// A chat's context use, as get_context_usage answers and codex_context and baude_context say it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ContextUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub categories: Option<[(); 0]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<Option<i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<Option<serde_json::Number>>,
-    pub show_without_limit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_without_limit: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percentage: Option<f64>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+impl ContextUsage {
+    /// used of a window of size tokens, and the share of it that is (pi-claude's).
+    pub(crate) fn of(used: i64, size: i64) -> Self {
+        Self {
+            categories: Some([]),
+            total_tokens: Some(Some(used)),
+            max_tokens: Some(Some(size.into())),
+            show_without_limit: None,
+            percentage: Some(if size > 0 { used as f64 * 100.0 / size as f64 } else { 0.0 }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct CanUseTool {
     pub subtype: &'static str,
     pub tool_name: String,
@@ -313,7 +357,10 @@ pub(crate) enum Answer {
     Initialize {
         current_permission_mode: String,
         commands: [(); 0],
-        applied: Applied,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        applied: Option<Applied>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<ModelInfo>>,
     },
     Settings {
         applied: Applied,
@@ -322,7 +369,22 @@ pub(crate) enum Answer {
     Running {
         running: bool,
     },
+    Rewound {
+        rewound: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Empty {},
+}
+
+/// A model as pi-claude's initialize lists it.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ModelInfo {
+    pub value: String,
+    #[serde(rename = "resolvedModel")]
+    pub resolved_model: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -339,6 +401,8 @@ pub(crate) struct TurnResult {
     pub is_error: bool,
     pub duration_ms: serde_json::Number,
     pub num_turns: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<u8>,
     pub usage: Usage,
 }
 
@@ -355,8 +419,67 @@ pub(crate) struct Usage {
     pub output_tokens: Option<i64>,
 }
 
+/// A message as pi-claude writes it on its stdout: its session's id with it (a control message's: none).
+#[derive(Debug, Serialize)]
+pub(crate) struct Line {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub out: Out,
+}
+
 /// out told the host (agent.rs's Io takes it as JSON).
 pub(crate) fn emit(io: &mut crate::agent::Io, out: Out) {
     io.emit
         .push(serde_json::to_value(out).expect("an agent's message encodes"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn says_what_baude_reads() {
+        let line = |out: Out| serde_json::to_value(Line { session_id: Some("s".into()), out }).unwrap();
+        assert_eq!(
+            line(Out::System(System::BaudeContext { usage: ContextUsage::of(8192, 32768) })),
+            json!({"type": "system", "session_id": "s", "subtype": "baude_context",
+                   "usage": {"categories": [], "totalTokens": 8192, "maxTokens": 32768, "percentage": 25.0}})
+        );
+        assert_eq!(
+            serde_json::to_value(Out::ControlResponse {
+                response: ControlResponse::Success { request_id: Some(RpcId::Text("r".into())), response: Answer::Empty {} },
+            })
+            .unwrap(),
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r", "response": {}}})
+        );
+        assert_eq!(
+            line(Out::StreamEvent {
+                event: StreamEvent::ContentBlockDelta { index: 1, delta: Delta::ThinkingDelta { thinking: "h".into() } },
+            }),
+            json!({"type": "stream_event", "session_id": "s", "event": {
+                "type": "content_block_delta", "index": 1, "delta": {"type": "thinking_delta", "thinking": "h"}}})
+        );
+        let v = line(Out::Assistant {
+            parent_tool_use_id: None,
+            message: AssistantMessage {
+                stop_reason: Some(Some("tool_use")),
+                usage: Some(Usage { input_tokens: Some(3), output_tokens: Some(0), cache_read_input_tokens: Some(0), cache_creation_input_tokens: Some(0) }),
+                ..AssistantMessage::of(
+                    "msg_1",
+                    Some("m".into()),
+                    vec![Block::ToolUse {
+                        id: Some("t".into()),
+                        name: "Bash".into(),
+                        input: ToolInput::Free(json!({"command": "ls"})),
+                    }],
+                )
+            },
+        });
+        assert_eq!(v["message"]["content"][0], json!({"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "ls"}}));
+        assert_eq!(v["message"]["stop_reason"], "tool_use");
+        assert_eq!(v["message"]["usage"]["cache_creation_input_tokens"], 0);
+        assert_eq!(v["session_id"], "s");
+    }
 }

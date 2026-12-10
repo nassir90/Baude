@@ -15,10 +15,10 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::{
     agent::{Io, Wire},
-    agentout::{
-        self, Answer, Applied, AssistantMessage, Block, CanUseTool, CompactMetadata, ContextUsage,
-        ControlResponse, ImageData, MessageId, Out, ResultBlock, RpcId, StreamEvent, System,
-        TextDelta, TextStart, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
+    agentmsg::out::{
+        Answer, Applied, AssistantMessage, Block, CanUseTool, CompactMetadata, ContextUsage,
+        ControlResponse, ImageData, MessageHead, Out, ResultBlock, RpcId, StreamEvent, System,
+        Delta, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
     },
     jsonfields::{Loose, Said, Truthy, present},
     wording::say,
@@ -902,7 +902,7 @@ struct SearchResult {
 }
 
 /// One of a file change's files, as Codex says it (and a Codex file changes call's input shows it).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FileChange {
     #[serde(default)]
     path: String,
@@ -913,14 +913,14 @@ pub(crate) struct FileChange {
 }
 
 /// What a change does to its file: its name (add, delete, update), or that and where it's moved to.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum ChangeKind {
     Named(String),
     Tagged(PatchKind),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct PatchKind {
     #[serde(rename = "type")]
     kind: String,
@@ -2536,7 +2536,7 @@ impl CodexWire {
                 error: error.to_owned(),
             },
         };
-        agentout::emit(io, Out::ControlResponse { response });
+        crate::agentmsg::out::emit(io, Out::ControlResponse { response });
     }
 
     fn reject(&self, io: &mut Io, rid: RpcId, message: &str) {
@@ -2556,7 +2556,7 @@ impl CodexWire {
         } else {
             "success"
         };
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::Result(TurnResult {
                 subtype,
@@ -2564,6 +2564,7 @@ impl CodexWire {
                 is_error: error.is_some(),
                 duration_ms: duration,
                 num_turns: 1,
+                total_cost_usd: None,
                 usage,
             }),
         );
@@ -2571,7 +2572,7 @@ impl CodexWire {
 
     /// It can't go on: its start refused, the turn ended with why, and it's stopped.
     fn fail(&mut self, io: &mut Io, error: &str) {
-        agentout::emit(io, Out::Stopping {});
+        crate::agentmsg::out::emit(io, Out::Stopping {});
         self.reply(io, Some(RpcId::Text(INIT_RID.into())), Err(error));
         self.result(io, Some(error), false, 0.into());
         io.kill = true;
@@ -2620,7 +2621,7 @@ impl CodexWire {
             return; // (each once: Codex repeats its warnings for every request)
         }
         self.said.insert(text.clone(), kind);
-        agentout::emit(io, Out::Stderr { text });
+        crate::agentmsg::out::emit(io, Out::Stderr { text });
     }
 
     fn forget(&mut self, kinds: &[&str]) {
@@ -2648,11 +2649,14 @@ impl CodexWire {
         } else {
             model.to_owned()
         };
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::System(System::Init {
                 session_id: Some(thread),
+                cwd: None,
                 model,
+                tools: None,
+                permission_mode: None,
             }),
         );
         let applied = Applied {
@@ -2662,7 +2666,8 @@ impl CodexWire {
         let answer = Answer::Initialize {
             current_permission_mode: self.mode.clone(),
             commands: [],
-            applied,
+            applied: Some(applied),
+            models: None,
         };
         self.reply(io, Some(RpcId::Text(INIT_RID.into())), Ok(answer));
         self.advance(io);
@@ -2701,7 +2706,7 @@ impl CodexWire {
                 }
                 self.steers.clear();
                 let session_id = self.thread.clone();
-                agentout::emit(io, Out::System(System::CodexTurnStarted { session_id }));
+                crate::agentmsg::out::emit(io, Out::System(System::CodexTurnStarted { session_id }));
             }
             "turn/completed" => {
                 let turn = need(msg.params::<TurnEvent>().turn, "turn")?;
@@ -2729,7 +2734,7 @@ impl CodexWire {
                     if snapshot.exhausted() {
                         // (its subscription used up: the host disables it, and stops its chats: accounts.rs)
                         let (reset, profile) = (snapshot.reset(), self.profile.clone());
-                        agentout::emit(io, Out::CodexExhausted { reset, profile });
+                        crate::agentmsg::out::emit(io, Out::CodexExhausted { reset, profile });
                     }
                 }
             }
@@ -2758,10 +2763,11 @@ impl CodexWire {
                     let usage = ContextUsage {
                         total_tokens: Some(Some(*used)),
                         max_tokens: Some(max),
-                        show_without_limit: true,
+                        show_without_limit: Some(true),
+                        ..Default::default()
                     };
                     self.context_usage = Some(usage.clone());
-                    agentout::emit(io, Out::System(System::CodexContext { usage }));
+                    crate::agentmsg::out::emit(io, Out::System(System::CodexContext { usage }));
                 }
             }
             "item/agentMessage/delta" => {
@@ -2819,7 +2825,7 @@ impl CodexWire {
     fn finish(&mut self, io: &mut Io, error: Option<&str>, duration: Number, interrupted: bool) {
         if let Some(reset) = self.reset.take() {
             // (when the usage limit that stopped it resets: the host's, hostresume.rs)
-            agentout::emit(io, Out::LimitReset { reset });
+            crate::agentmsg::out::emit(io, Out::LimitReset { reset });
         }
         self.turn = None;
         self.interrupting = false;
@@ -2931,10 +2937,8 @@ impl CodexWire {
             let index = self.indices;
             self.indices += 1;
             self.streams.insert(item_id.to_owned(), index);
-            let message = MessageId {
-                id: item_id.to_owned(),
-            };
-            agentout::emit(
+            let message = MessageHead { id: item_id.to_owned(), ..Default::default() };
+            crate::agentmsg::out::emit(
                 io,
                 Out::StreamEvent {
                     event: StreamEvent::MessageStart { message },
@@ -2942,20 +2946,20 @@ impl CodexWire {
             );
             let event = StreamEvent::ContentBlockStart {
                 index,
-                content_block: TextStart::Text,
+                content_block: Block::Text { text: String::new() },
             };
-            agentout::emit(io, Out::StreamEvent { event });
+            crate::agentmsg::out::emit(io, Out::StreamEvent { event });
         }
         let event = StreamEvent::ContentBlockDelta {
             index: self.streams[item_id],
-            delta: TextDelta::TextDelta { text },
+            delta: Delta::TextDelta { text },
         };
-        agentout::emit(io, Out::StreamEvent { event });
+        crate::agentmsg::out::emit(io, Out::StreamEvent { event });
     }
 
     fn assistant(&self, io: &mut Io, item_id: &str, block: Block) {
         let message = AssistantMessage::of(item_id, None, vec![block]);
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::Assistant {
                 parent_tool_use_id: None,
@@ -2969,7 +2973,7 @@ impl CodexWire {
             io,
             item_id,
             Block::ToolUse {
-                id: item_id.to_owned(),
+                id: Some(item_id.to_owned()),
                 name: name.to_owned(),
                 input,
             },
@@ -2978,7 +2982,7 @@ impl CodexWire {
 
     fn tool_result(&self, io: &mut Io, item_id: &str, content: ToolContent, is_error: bool) {
         let message = ToolResults::one(item_id, content, is_error);
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::User {
                 parent_tool_use_id: None,
@@ -3022,6 +3026,7 @@ impl CodexWire {
                     &item_id,
                     Block::Thinking {
                         thinking: summary.join("\n"),
+                        signature: None,
                     },
                 );
             }
@@ -3029,20 +3034,22 @@ impl CodexWire {
                 // (its conversation compacted: marked in the chat as Claude Code's is, #324)
                 if !completed {
                     let status = System::Status {
-                        status: Some("compacting"),
+                        status: Some("compacting".into()),
                         compact_result: None,
+                        permission_mode: None,
                     };
-                    agentout::emit(io, Out::System(status));
+                    crate::agentmsg::out::emit(io, Out::System(status));
                 } else {
                     let status = System::Status {
                         status: None,
                         compact_result: Some("success"),
+                        permission_mode: None,
                     };
-                    agentout::emit(io, Out::System(status));
+                    crate::agentmsg::out::emit(io, Out::System(status));
                     let compact_metadata = CompactMetadata { trigger: "auto" };
-                    agentout::emit(
+                    crate::agentmsg::out::emit(
                         io,
-                        Out::System(System::CompactBoundary { compact_metadata }),
+                        Out::System(System::CompactBoundary { compact_metadata: Some(compact_metadata) }),
                     );
                 }
             }
@@ -3228,7 +3235,7 @@ impl CodexWire {
             input: inp,
             tool_use_id,
         };
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::ControlRequest {
                 request_id: Some(rid),
@@ -3301,9 +3308,8 @@ impl CodexWire {
             Some("get_context_usage") => {
                 // (as the host answers it for a Codex chat: what it last said, else that it has no limit to show)
                 let usage = self.context_usage.clone().unwrap_or(ContextUsage {
-                    total_tokens: None,
-                    max_tokens: None,
-                    show_without_limit: true,
+                    show_without_limit: Some(true),
+                    ..Default::default()
                 });
                 self.reply(io, rid, Ok(Answer::Usage(usage)))
             }
@@ -3374,7 +3380,7 @@ impl CodexWire {
                     {
                         self.params.thread_id = None;
                         self.params.exclude_turns = None;
-                        agentout::emit(io, Out::System(System::CodexDiscardEmptyThread {}));
+                        crate::agentmsg::out::emit(io, Out::System(System::CodexDiscardEmptyThread {}));
                         let params = self.params.clone();
                         self.rpc(io, "thread/start", params, Pending::Open { resume: false });
                     } else {
@@ -3382,7 +3388,7 @@ impl CodexWire {
                     }
                 }
                 Pending::Steer(msg) => self.refused(io, msg),
-                Pending::Interrupt => agentout::emit(io, Out::Stderr { text: message }),
+                Pending::Interrupt => crate::agentmsg::out::emit(io, Out::Stderr { text: message }),
             }
             return Ok(());
         }

@@ -14,7 +14,6 @@
 //! A served model's server is its own: Ollama's or the endpoint's, there or not (said as the turn's error).
 
 mod chat;
-mod claude;
 mod count;
 mod model;
 mod pi;

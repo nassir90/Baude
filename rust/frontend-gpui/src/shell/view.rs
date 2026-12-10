@@ -1097,9 +1097,11 @@ impl Shell {
                             .truncate()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .when(depth > 0, |el| el.opacity(0.85))
+                            // (greyed as a whole with its subscription disabled, in the theme's muted ink)
+                            .when(chat_row.asleep, |el| el.text_color(dim))
                             .child(title),
                     )
-                    // (its subscription disabled: a muted zzz, as GTK's row has it: BaudeInternal#625)
+                    // (its subscription disabled: a zzz in the muted ink the row is greyed in, as GTK's: BaudeInternal#625)
                     .when(chat_row.asleep, |el| {
                         el.child(
                             div()
@@ -1114,7 +1116,10 @@ impl Shell {
                                 }),
                         )
                     })
-                    .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
+                    .children(dot.map(|color| {
+                        let color = if chat_row.asleep { dim } else { color };
+                        div().size(px(8.)).rounded_full().bg(color)
+                    }))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_chat(item.clone(), window, cx)

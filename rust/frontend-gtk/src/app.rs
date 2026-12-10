@@ -126,7 +126,10 @@ pub fn run() -> ExitCode {
     let result = Rc::new(Cell::new(ExitCode::SUCCESS));
     app.connect_activate({
         let result = Rc::clone(&result);
-        move |app| match Shell::new(app, &launch) {
+        move |app| match {
+            crate::widgets::pointer_cursors();
+            Shell::new(app, &launch)
+        } {
             Ok(shell) => {
                 shell.watch();
                 if launch.check {
@@ -214,6 +217,8 @@ pub struct Shell {
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
+    /// The working dots over time: when the open chat's agent last said something (client_core::dots).
+    dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
@@ -443,6 +448,7 @@ impl Shell {
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
             was_busy: Cell::new(false),
+            dots: RefCell::default(),
             drafts: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             parts: RefCell::new(Arc::new(Vec::new())),
@@ -573,6 +579,15 @@ impl Shell {
 
     /// Every change to the hosts heard, and the window drawn again where what it shows changed.
     fn watch(self: &Rc<Self>) {
+        // (the working dots: moved each step while the agent's at it, and set as the turn goes)
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(client_core::dots::STEP, move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            shell.refresh_dots();
+            glib::ControlFlow::Continue
+        });
         let mut changes = self.network.changes();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -983,6 +998,7 @@ impl Shell {
             let row = gtk::ListBoxRow::builder()
                 .child(&line)
                 .css_classes(["model-row"])
+                .cursor(&gtk::gdk::Cursor::from_name("pointer", None).expect("a named cursor"))
                 .build();
             list.append(&row);
             let weak = Rc::downgrade(self);
@@ -1120,7 +1136,8 @@ impl Shell {
             return;
         }
         // Avoid spawning duplicate background parses for the exact same (item, stamp).
-        if !reset && *self.in_flight_parse.borrow() == Some((Some(item_key.clone()), Some(stamp_val)))
+        if !reset
+            && *self.in_flight_parse.borrow() == Some((Some(item_key.clone()), Some(stamp_val)))
         {
             return;
         }
@@ -1168,13 +1185,20 @@ impl Shell {
             history.update(&snapshot);
             // Reuse existing Arc<ChatBlock> handles for unchanged prefix blocks so ListView skips rebinding them.
             let reuse = if history.rebuilds == rebuilds_before {
-                settled_before.min(prev_blocks.len()).min(history.blocks.len())
+                settled_before
+                    .min(prev_blocks.len())
+                    .min(history.blocks.len())
             } else {
                 0
             };
             let mut blocks = Vec::with_capacity(history.blocks.len());
-            for b in &prev_blocks[..reuse] {
-                blocks.push(Arc::clone(b));
+            // (but those it changed in place: a call's output come, its turn over)
+            for (at, b) in prev_blocks[..reuse].iter().enumerate() {
+                blocks.push(if history.touched.contains(&at) {
+                    Arc::new(history.blocks[at].clone())
+                } else {
+                    Arc::clone(b)
+                });
             }
             for b in &history.blocks[reuse..] {
                 blocks.push(Arc::new(b.clone()));
@@ -1195,6 +1219,37 @@ impl Shell {
             *shell.in_flight_parse.borrow_mut() = None;
             shell.apply_parsed_transcript(Some(item_key), Some(stamp_val), history, blocks, reset);
         });
+    }
+
+    /// The working dots as the open chat's turn is (client_core::dots: windowproc.sync_dots).
+    fn refresh_dots(&self) {
+        let item = self.view.borrow().selected_chat.clone();
+        let dots = self
+            .network
+            .read(|app| self.dots.borrow_mut().read(app, item.as_ref()));
+        if !self.changed("dots", format!("{dots:?}")) {
+            return;
+        }
+        let label = &self.chat.dots;
+        label.set_visible(dots != client_core::dots::Dots::None);
+        label.set_markup(&dots.markup());
+        for class in ["dots-asking", "dots-quiet"] {
+            label.remove_css_class(class);
+        }
+        if let Some(class) = dots.class() {
+            label.add_css_class(class);
+        }
+        label.set_tooltip_text(
+            match dots {
+                client_core::dots::Dots::Working(_) => Some(say("common.working", &[])),
+                client_core::dots::Dots::Asking => Some(say("status_bar.needs_you", &[])),
+                client_core::dots::Dots::Quiet(seconds) => {
+                    Some(say("status_bar.quiet", &[("seconds", seconds.into())]))
+                }
+                client_core::dots::Dots::None => None,
+            }
+            .as_deref(),
+        );
     }
 
     fn refresh_status(self: &Rc<Self>) {
@@ -1255,8 +1310,7 @@ impl Shell {
         self.chat
             .status
             .set_text(&desktop::pretty_path(&path, home.as_deref()));
-        self.chat.dots.set_visible(busy);
-        self.chat.dots.set_text("•••");
+        self.refresh_dots();
         set_send_button(&self.chat.send, busy);
         self.chat
             .send
@@ -1453,7 +1507,8 @@ impl Shell {
             let mut offset = have_offset;
             // Local host fast-path: read raw bytes directly off-thread instead of base64-streaming megabytes over socket.
             if let Some(path) = local_path
-                && let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&path)).await
+                && let Ok(Ok(bytes)) =
+                    tokio::task::spawn_blocking(move || std::fs::read(&path)).await
                 && !bytes.is_empty()
             {
                 offset = bytes.len() as u64;
@@ -1522,11 +1577,14 @@ impl Shell {
         let origin = source.clone();
         let message = text.clone();
         let target = host.clone();
+        let network = self.network.clone();
         self.pending.set(true);
         self.refresh_status();
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
-                client.send_chat(&item.id, &message).await?;
+                let uuid = client.send_chat(&item.id, &message).await?;
+                // (shown at once, as the host tells this chat's other windows, till its transcript has it)
+                network.said(&item.host, &item.id, &uuid, &message);
                 Ok(None)
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
@@ -1679,6 +1737,9 @@ impl Shell {
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
         let mut scrolled = false;
+        let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
+        let mut churned = false;
+        let mut churn_until = None::<std::time::Instant>;
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(shell) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1700,11 +1761,130 @@ impl Shell {
             {
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's message typed and sent, send:TEXT; then the shot taken once the chat's settled after it, or
+            // wait:MS has passed)
+            if let Some(text) = shell
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("send:"))
+                .filter(|_| !sent)
+            {
+                shell.chat.input.buffer().set_text(text);
+                shell.send();
+                sent = true;
+                sent_at = Some(std::time::Instant::now());
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            if let Some(text) = shell
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("type:"))
+                .filter(|_| !sent)
+            {
+                let buffer = shell.chat.input.buffer();
+                buffer.set_text(&text.replace("\\n", "\n"));
+                // (the cursor at its end, in sight, as typing leaves it)
+                buffer.place_cursor(&buffer.end_iter());
+                shell.chat.input.scroll_mark_onscreen(&buffer.get_insert());
+                shell.chat.input.grab_focus();
+                sent = true;
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
+            let wait = shell
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok());
+            if let (Some(wait), Some(at)) = (wait, sent_at.or(Some(start)))
+                && at.elapsed() < Duration::from_millis(wait)
+            {
+                return glib::ControlFlow::Continue;
+            }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {
                 let adjustment = shell.chat.scroller.vadjustment();
                 adjustment.set_value((adjustment.upper() - adjustment.page_size()) * fraction);
                 scrolled = true;
+                // (a scene's jitter: where the chat's scrolled to, every 50 ms for 6 s, as it settles: BaudeInternal#639)
+                // (jitter:STEP: scrolled STEP px a frame, as a wheel does, for 3 s first; the value asked for logged too)
+                if let Some(step) = shell.scene.iter().find_map(|s| {
+                    s.strip_prefix("jitter").map(|n| n.trim_start_matches(':').parse::<f64>().unwrap_or(0.0))
+                }) {
+                    let (adjustment, at) = (adjustment.clone(), std::time::Instant::now());
+                    glib::timeout_add_local(Duration::from_millis(16), move || {
+                        let mut asked = adjustment.value();
+                        if at.elapsed() < Duration::from_secs(3) && step != 0.0 {
+                            asked += step;
+                            adjustment.set_value(asked);
+                        }
+                        eprintln!(
+                            "jitter {} {:.1} {:.1} {:.1}",
+                            at.elapsed().as_millis(),
+                            adjustment.value(),
+                            adjustment.upper(),
+                            asked
+                        );
+                        if at.elapsed() < Duration::from_secs(7) {
+                            glib::ControlFlow::Continue
+                        } else {
+                            glib::ControlFlow::Break
+                        }
+                    });
+                    churn_until = Some(std::time::Instant::now() + Duration::from_millis(7500));
+                    return glib::ControlFlow::Continue;
+                }
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
+            // (a scene's churn:SECONDS: the chat scrolled end to end and back, a step a frame, for that long, this
+            // process's RSS said every 5 s: BaudeInternal#646)
+            // (rss:SECONDS: only the RSS said, the chat left where it is)
+            let still = shell.scene.iter().any(|s| s.starts_with("rss:"));
+            if let Some(secs) = shell.scene.iter().find_map(|s| {
+                s.strip_prefix("churn:").or_else(|| s.strip_prefix("rss:"))?.parse::<u64>().ok()
+            }) && !churned
+            {
+                churned = true;
+                let (adjustment, at, mut said) = (shell.chat.scroller.vadjustment(), std::time::Instant::now(), 0);
+                let mut down = false;
+                glib::timeout_add_local(Duration::from_millis(16), move || {
+                    let step = if still { 0.0 } else { adjustment.page_size() * 0.5 };
+                    let next = adjustment.value() + if down { step } else { -step };
+                    adjustment.set_value(next);
+                    if still {
+                    } else if adjustment.value() <= 0.0 || adjustment.value() >= adjustment.upper() - adjustment.page_size() - 1.0 {
+                        down = !down;
+                    }
+                    let elapsed = at.elapsed().as_secs();
+                    if elapsed >= said {
+                        let rss = std::process::Command::new("ps")
+                            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                            .output()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                            .unwrap_or_default();
+                        // (with GOBJECT_DEBUG=instance-count: how many of each kind of object are alive)
+                        let counts: Vec<String> = [
+                            "GtkLabel", "GtkBox", "GtkTextView", "GtkTextBuffer", "PangoLayout", "AdwClamp",
+                            "BaudeTranscriptItem", "GtkImage", "GtkButton", "GdkTexture", "GtkListItem",
+                        ]
+                        .iter()
+                        .filter_map(|name| {
+                            let ty = glib::Type::from_name(*name)?;
+                            // SAFETY: a registered type's count, as GObject keeps it.
+                            let n = unsafe { glib::gobject_ffi::g_type_get_instance_count(glib::translate::IntoGlib::into_glib(ty)) };
+                            Some(format!("{name}={n}"))
+                        })
+                        .collect();
+                        eprintln!("rss {elapsed} {rss} {}", counts.join(" "));
+                        said += 5;
+                    }
+                    if elapsed < secs { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                });
+                churn_until = Some(std::time::Instant::now() + Duration::from_secs(secs + 1));
+                return glib::ControlFlow::Continue;
+            }
+            if churn_until.is_some_and(|until| std::time::Instant::now() < until) {
                 return glib::ControlFlow::Continue;
             }
             // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
@@ -1734,6 +1914,12 @@ impl Shell {
                 window.close();
                 app.quit();
                 return glib::ControlFlow::Break;
+            }
+            // (a scene's survey of the cursors the clickable and typeable widgets show: BaudeInternal#639)
+            if shell.scene.iter().any(|s| s == "cursors") {
+                for (kind, count) in crate::widgets::cursor_survey(window.upcast_ref()) {
+                    eprintln!("cursor {kind} {count}");
+                }
             }
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(
@@ -1859,9 +2045,13 @@ fn chat_pane() -> ChatPane {
     #[allow(non_snake_case)]
     let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
     let transcript = chat::TranscriptView::new();
-    // ListView implements GtkScrollable directly — never wrap it in a Viewport or virtualisation is disabled.
-    let scroller = gtk::ScrolledWindow::builder()
+    // (not scrolled to what takes the focus: a click in a reply would move the conversation)
+    let viewport = gtk::Viewport::builder()
         .child(&transcript.list)
+        .scroll_to_focus(false)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&viewport)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
@@ -1919,6 +2109,25 @@ fn chat_pane() -> ChatPane {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::External)
         .build();
+    // (the box grows a line after its text has scrolled for it, and GTK leaves its page the line it was: once it's
+    // grown to hold all its text, scrolled back to its top, or what it now has room for stays cut off at its top, a
+    // gap under it, BaudeInternal#639; looked at for a few frames after each change, not every frame)
+    input.buffer().connect_changed({
+        let input = input.clone();
+        move |_| {
+            let frames = std::cell::Cell::new(0);
+            input.add_tick_callback(move |input, _| {
+                if let Some(adj) = input.vadjustment()
+                    && f64::from(input.height()) >= adj.upper()
+                    && adj.value() > 0.0
+                {
+                    adj.set_value(0.0);
+                }
+                frames.set(frames.get() + 1);
+                if frames.get() < 4 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+            });
+        }
+    });
     let head = column(0);
     head.add_css_class("composer-head");
     let body = column(0);

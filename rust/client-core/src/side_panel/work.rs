@@ -1297,7 +1297,7 @@ mod tests {
 
     fn live(frames: Vec<Value>) -> Transcript {
         Transcript {
-            live: frames,
+            live: frames.into_iter().map(std::sync::Arc::new).collect(),
             ..Transcript::default()
         }
     }

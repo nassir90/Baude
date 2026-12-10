@@ -23,6 +23,8 @@ pub mod disk;
 pub mod dock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
+pub mod dots;
+pub mod sender;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod emission;
 #[cfg(not(target_arch = "wasm32"))]

@@ -13,93 +13,47 @@ use client_core::{
     copy::say,
     history::{ChatBlock, ToolCall, input_word, tool_label},
 };
-use gtk::{gio, glib, prelude::*, subclass::prelude::ObjectSubclassIsExt};
+use gtk::{glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
 
 use crate::widgets::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
-/// Expanded tool-card disclosures remembered across `gtk::ListView` row recycling: `(tool_id, is_output)`.
+/// Expanded tool-card disclosures remembered across a chat's rows being drawn again: `(tool_id, is_output)`.
 type Disclosed = Rc<RefCell<HashSet<(String, bool)>>>;
 
-mod item {
-    use std::{
-        cell::{Cell, RefCell},
-        sync::Arc,
-    };
-
-    use client_core::history::ChatBlock;
-    use gtk::{glib, subclass::prelude::*};
-    use gtk4 as gtk;
-
-    #[derive(Default)]
-    pub struct TranscriptItem {
-        pub index: Cell<u32>,
-        pub block: RefCell<Option<Arc<ChatBlock>>>,
-    }
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for TranscriptItem {
-        const NAME: &'static str = "BaudeTranscriptItem";
-        type Type = super::TranscriptItem;
-    }
-
-    impl ObjectImpl for TranscriptItem {}
-}
-
-glib::wrapper! {
-    pub struct TranscriptItem(ObjectSubclass<item::TranscriptItem>);
-}
-
-impl TranscriptItem {
-    pub fn new(index: u32, block: Arc<ChatBlock>) -> Self {
-        let obj: Self = glib::Object::new();
-        obj.imp().index.set(index);
-        *obj.imp().block.borrow_mut() = Some(block);
-        obj
-    }
-
-    pub fn index(&self) -> u32 {
-        self.imp().index.get()
-    }
-
-    pub fn block(&self) -> Option<Arc<ChatBlock>> {
-        self.imp().block.borrow().clone()
-    }
-}
-
-struct BoundRow {
-    /// Its block's index in the whole chat (find's shading).
-    index: usize,
-    slot: glib::WeakRef<gtk::Box>,
-    clamp: glib::WeakRef<adw::Clamp>,
+/// A block drawn in the conversation: its widget in a clamp (the chat's column), and what it was drawn from.
+struct Row {
+    clamp: adw::Clamp,
+    slot: gtk::Box,
     block: Arc<ChatBlock>,
     linked: Option<String>,
 }
 
-/// How many trailing blocks to load into `gtk::ListView` on initial chat open (2–3 screenfuls).
-/// GTK4's `ListView` eagerly binds up to ~200 rows per tile, so opening straight into a 40-row tail window
-/// avoids binding hundreds of off-screen rows at swap time while still loading older history seamlessly on scroll-up.
+/// How many of the last blocks are drawn as a chat opens (2–3 screenfuls); older ones are drawn as it's scrolled
+/// up to them.
 const INITIAL_TAIL: usize = 40;
-/// How many older blocks to prepend each time the user scrolls near the top of the loaded window.
+/// How many older blocks are drawn each time the conversation is scrolled near the top of what's drawn.
 const PAGE_UP_BATCH: usize = 60;
 
-/// Virtualised transcript view backed by `gtk::ListView`: opens on the newest tail window so initial chat swaps
-/// stay fast regardless of total history length, prepends older pages seamlessly on scroll-up, preserves opened
-/// tool-card disclosures across recycling, and updates only visible replies on Signal relinks.
+/// The conversation: the last blocks of the open chat, each drawn once into a plain column, older ones drawn above
+/// as it's scrolled up to them, the view held where it was while they are (as Python's ChatView did). Not a
+/// ListView: one guesses the heights of rows it hasn't laid out, and with messages from a line to several screens
+/// tall its guesses swung by thousands of pixels as it scrolled, so the conversation jumped back and forth under
+/// the wheel (BaudeInternal#639); and it drew a row's block again each time it came back into sight.
 pub struct TranscriptView {
-    pub list: gtk::ListView,
-    model: gio::ListStore,
-    /// Full history of the open chat (shared via Arc, parsed off the GTK main thread).
+    pub list: gtk::Box,
+    /// The open chat's blocks, all of them (parsed off the main thread).
     all_blocks: Rc<RefCell<Vec<Arc<ChatBlock>>>>,
-    /// Start index in `all_blocks` currently exposed in `model` (`all_blocks[window_start..]`).
+    /// Where in all_blocks what's drawn starts (all_blocks[window_start..]).
     window_start: Rc<Cell<usize>>,
-    /// Guard against re-entrant page-up loads while adjusting scroll position.
+    /// The rows drawn, in order: all_blocks[window_start..]'s.
+    rows: Rc<RefCell<Vec<Row>>>,
+    /// While older blocks are being drawn above: no more asked for till they are.
     paging: Rc<Cell<bool>>,
     full_width: Rc<Cell<bool>>,
     disclosed: Disclosed,
-    bound: Rc<RefCell<Vec<BoundRow>>>,
     /// What find looks for and its current match (block, nth in it), shaded in the rows drawn.
     find: Finding,
 }
@@ -115,142 +69,67 @@ fn clamp_sizes(full: bool) -> (i32, i32) {
     }
 }
 
+/// A block's row (index: its place in the whole chat): its widget in the chat's column, find's words shaded in it.
+fn row_of(block: &Arc<ChatBlock>, index: usize, full: bool, disclosed: &Disclosed, find: &Finding) -> Row {
+    let slot = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_start(px("gap.chat-h"))
+        .margin_end(px("gap.chat-h"))
+        .margin_top(5)
+        .margin_bottom(5)
+        .build();
+    let (most, tighten) = clamp_sizes(full);
+    let clamp = adw::Clamp::builder()
+        .child(&slot)
+        .maximum_size(most)
+        .tightening_threshold(tighten)
+        .build();
+    let linked_text = linked(block);
+    slot.append(&render_linked_with(block, linked_text.as_deref(), disclosed));
+    if let Some((query, current)) = find.borrow().as_ref() {
+        shade(slot.upcast_ref(), query, current.filter(|(b, _)| *b == index).map(|(_, n)| n));
+    }
+    Row {
+        clamp,
+        slot,
+        block: Arc::clone(block),
+        linked: linked_text,
+    }
+}
+
 impl TranscriptView {
     pub fn new() -> Self {
-        let model = gio::ListStore::new::<TranscriptItem>();
-        let selection = gtk::NoSelection::new(Some(model.clone()));
-        let full_width = Rc::new(Cell::new(false));
-        let disclosed: Disclosed = Rc::default();
-        let bound: Rc<RefCell<Vec<BoundRow>>> = Rc::default();
-        let find: Finding = Rc::default();
-
-        let factory = gtk::SignalListItemFactory::new();
-        {
-            let full_width = Rc::clone(&full_width);
-            factory.connect_setup(move |_, obj| {
-                let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                list_item.set_activatable(false);
-                list_item.set_selectable(false);
-                let slot = gtk::Box::builder()
-                    .orientation(gtk::Orientation::Vertical)
-                    .margin_start(px("gap.chat-h"))
-                    .margin_end(px("gap.chat-h"))
-                    .margin_top(5)
-                    .margin_bottom(5)
-                    .build();
-                let (most, tighten) = clamp_sizes(full_width.get());
-                let clamp = adw::Clamp::builder()
-                    .child(&slot)
-                    .maximum_size(most)
-                    .tightening_threshold(tighten)
-                    .build();
-                list_item.set_child(Some(&clamp));
-            });
-        }
-        {
-            let full_width = Rc::clone(&full_width);
-            let disclosed = Rc::clone(&disclosed);
-            let bound = Rc::clone(&bound);
-            let find = Rc::clone(&find);
-            factory.connect_bind(move |_, obj| {
-                let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let Some(item) = list_item.item().and_downcast::<TranscriptItem>() else {
-                    return;
-                };
-                let Some(block) = item.block() else { return };
-                let Some(clamp) = list_item.child().and_downcast::<adw::Clamp>() else {
-                    return;
-                };
-                let Some(slot) = clamp.child().and_downcast::<gtk::Box>() else {
-                    return;
-                };
-                let (most, tighten) = clamp_sizes(full_width.get());
-                if clamp.maximum_size() != most {
-                    clamp.set_maximum_size(most);
-                    clamp.set_tightening_threshold(tighten);
-                }
-                while let Some(child) = slot.first_child() {
-                    slot.remove(&child);
-                }
-                let linked_text = linked(&block);
-                let widget = render_linked_with(&block, linked_text.as_deref(), &disclosed);
-                slot.append(&widget);
-                let index = item.index() as usize;
-                if let Some((query, current)) = find.borrow().as_ref() {
-                    shade(slot.upcast_ref(), query, current.filter(|(b, _)| *b == index).map(|(_, n)| n));
-                }
-                let mut rows = bound.borrow_mut();
-                rows.retain(|r| r.slot.upgrade().is_some_and(|s| s != slot));
-                rows.push(BoundRow {
-                    index,
-                    slot: slot.downgrade(),
-                    clamp: clamp.downgrade(),
-                    block,
-                    linked: linked_text,
-                });
-            });
-        }
-        {
-            let bound = Rc::clone(&bound);
-            factory.connect_unbind(move |_, obj| {
-                let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
-                    return;
-                };
-                let Some(clamp) = list_item.child().and_downcast::<adw::Clamp>() else {
-                    return;
-                };
-                let Some(slot) = clamp.child().and_downcast::<gtk::Box>() else {
-                    return;
-                };
-                while let Some(child) = slot.first_child() {
-                    slot.remove(&child);
-                }
-                bound
-                    .borrow_mut()
-                    .retain(|r| r.slot.upgrade().is_some_and(|s| s != slot));
-            });
-        }
-
-        let list = gtk::ListView::builder()
-            .model(&selection)
-            .factory(&factory)
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
             .css_classes(["transcript-list", "zoomable"])
             .build();
         Self {
             list,
-            model,
             all_blocks: Rc::default(),
             window_start: Rc::new(Cell::new(0)),
+            rows: Rc::default(),
             paging: Rc::new(Cell::new(false)),
-            full_width,
-            disclosed,
-            bound,
-            find,
+            full_width: Rc::new(Cell::new(false)),
+            disclosed: Rc::default(),
+            find: Rc::default(),
         }
     }
 
     /// The line of what's selected in the chat drawn, if anything is (find's words as it's opened).
     pub fn selected_line(&self) -> Option<String> {
-        for row in self.bound.borrow().iter() {
-            let Some(slot) = row.slot.upgrade() else { continue };
-            let mut stack: Vec<gtk::Widget> = vec![slot.upcast()];
-            while let Some(w) = stack.pop() {
-                if let Some(label) = w.downcast_ref::<gtk::Label>()
-                    && let Some((a, b)) = label.selection_bounds()
-                    && a != b
-                {
-                    let text: String = label.text().chars().skip(a.min(b) as usize).take((a - b).unsigned_abs() as usize).collect();
-                    return text.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned());
-                }
-                let mut child = w.first_child();
-                while let Some(c) = child {
-                    child = c.next_sibling();
-                    stack.push(c);
-                }
+        let mut stack: Vec<gtk::Widget> = vec![self.list.clone().upcast()];
+        while let Some(w) = stack.pop() {
+            if let Some(label) = w.downcast_ref::<gtk::Label>()
+                && let Some((a, b)) = label.selection_bounds()
+                && a != b
+            {
+                let text: String = label.text().chars().skip(a.min(b) as usize).take((a - b).unsigned_abs() as usize).collect();
+                return text.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
             }
         }
         None
@@ -265,35 +144,36 @@ impl TranscriptView {
     /// and in each as it's drawn.
     pub fn set_find(&self, found: Option<(String, Option<(usize, usize)>)>) {
         *self.find.borrow_mut() = found.clone();
-        for row in self.bound.borrow().iter() {
-            if let Some(slot) = row.slot.upgrade() {
-                match &found {
-                    Some((query, current)) => shade(
-                        slot.upcast_ref(),
-                        query,
-                        current.filter(|(b, _)| *b == row.index).map(|(_, n)| n),
-                    ),
-                    None => shade(slot.upcast_ref(), "", None),
-                }
+        let start = self.window_start.get();
+        for (at, row) in self.rows.borrow().iter().enumerate() {
+            match &found {
+                Some((query, current)) => shade(
+                    row.slot.upcast_ref(),
+                    query,
+                    current.filter(|(b, _)| *b == start + at).map(|(_, n)| n),
+                ),
+                None => shade(row.slot.upcast_ref(), "", None),
             }
         }
     }
 
-    /// Watch `scroller`'s vertical adjustment to prepend older history batches seamlessly when scrolled near the top.
+    /// Older blocks drawn above as scroller's scrolled near the top of what's drawn, the view held where it was.
     pub fn attach_scroller(&self, scroller: &gtk::ScrolledWindow) {
-        let model = self.model.clone();
-        let all_blocks = Rc::clone(&self.all_blocks);
-        let window_start = Rc::clone(&self.window_start);
-        let paging = Rc::clone(&self.paging);
-        let list = self.list.clone();
+        let (all_blocks, window_start, rows, paging) = (
+            Rc::clone(&self.all_blocks),
+            Rc::clone(&self.window_start),
+            Rc::clone(&self.rows),
+            Rc::clone(&self.paging),
+        );
+        let (list, full_width, disclosed, find) =
+            (self.list.clone(), Rc::clone(&self.full_width), Rc::clone(&self.disclosed), Rc::clone(&self.find));
         scroller.vadjustment().connect_value_changed(move |adj| {
             let start = window_start.get();
             if start == 0 || paging.get() || adj.value() > 400.0 || adj.upper() <= adj.page_size() {
                 return;
             }
             let new_start = start.saturating_sub(PAGE_UP_BATCH);
-            let added_count = start - new_start;
-            let added: Vec<TranscriptItem> = {
+            let added: Vec<Row> = {
                 let blocks = all_blocks.borrow();
                 if start > blocks.len() {
                     return;
@@ -301,16 +181,21 @@ impl TranscriptView {
                 blocks[new_start..start]
                     .iter()
                     .enumerate()
-                    .map(|(off, block)| {
-                        TranscriptItem::new((new_start + off) as u32, Arc::clone(block))
-                    })
+                    .map(|(off, block)| row_of(block, new_start + off, full_width.get(), &disclosed, &find))
                     .collect()
             };
             paging.set(true);
             window_start.set(new_start);
-            model.splice(0, 0, &added);
-            // Keep the previously visible top item anchored in place after prepending older items.
-            list.scroll_to(added_count as u32, gtk::ListScrollFlags::NONE, None);
+            // (the rows put in above, and the view moved down by their height at once, so what was in sight stays)
+            let width = list.width().max(1);
+            let mut grown = 0;
+            for row in added.iter().rev() {
+                list.prepend(&row.clamp);
+                grown += row.clamp.measure(gtk::Orientation::Vertical, width).1;
+            }
+            rows.borrow_mut().splice(0..0, added);
+            let (value, upper) = (adj.value() + f64::from(grown), adj.upper() + f64::from(grown));
+            adj.configure(value, adj.lower(), upper, adj.step_increment(), adj.page_increment(), adj.page_size());
             let paging_done = Rc::clone(&paging);
             glib::idle_add_local_once(move || paging_done.set(false));
         });
@@ -323,17 +208,14 @@ impl TranscriptView {
     pub fn set_full_width(&self, full: bool) {
         self.full_width.set(full);
         let (most, tighten) = clamp_sizes(full);
-        let mut bound = self.bound.borrow_mut();
-        bound.retain(|row| {
-            let Some(clamp) = row.clamp.upgrade() else {
-                return false;
-            };
-            clamp.set_maximum_size(most);
-            clamp.set_tightening_threshold(tighten);
-            true
-        });
+        for row in self.rows.borrow().iter() {
+            row.clamp.set_maximum_size(most);
+            row.clamp.set_tightening_threshold(tighten);
+        }
     }
 
+    /// The chat's blocks drawn: only those changed (by Arc, else by what they are) drawn again; reset (another
+    /// chat) from its last INITIAL_TAIL, at its end.
     pub fn sync(
         &self,
         blocks: &[Arc<ChatBlock>],
@@ -348,113 +230,92 @@ impl TranscriptView {
         } else {
             old_start.min(blocks.len())
         };
-        let old_slice = &all[old_start..];
-        let new_slice = &blocks[new_start..];
+        let mut rows = self.rows.borrow_mut();
         let keep = if reset || old_start != new_start {
             0
         } else {
-            old_slice
-                .iter()
-                .zip(new_slice)
-                .take_while(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+            rows.iter()
+                .zip(&blocks[new_start..])
+                .take_while(|(row, b)| Arc::ptr_eq(&row.block, b) || *row.block == ***b)
                 .count()
         };
-        if keep == old_slice.len()
-            && keep == new_slice.len()
-            && old_start == new_start
-            && all.len() == blocks.len()
-            && !reset
-        {
+        if keep == rows.len() && new_start + keep == blocks.len() && all.len() == blocks.len() && !reset {
             return;
         }
         let adjustment = scroller.vadjustment();
-        let follow =
-            reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
-        let removed = (old_slice.len() - keep) as u32;
-        let added: Vec<TranscriptItem> = new_slice[keep..]
-            .iter()
-            .enumerate()
-            .map(|(off, block)| {
-                TranscriptItem::new((new_start + keep + off) as u32, Arc::clone(block))
-            })
-            .collect();
-        self.paging.set(true);
-        self.window_start.set(new_start);
-        self.model.splice(keep as u32, removed, &added);
-        *all = blocks.to_vec();
-        let shown_len = new_slice.len();
-        drop(all);
-        if follow {
-            stick.set(true);
-            if shown_len > 0 {
-                let last = (shown_len - 1) as u32;
-                self.list.scroll_to(last, gtk::ListScrollFlags::NONE, None);
-                if reset {
-                    let list = self.list.clone();
-                    let stick_adj = scroller.vadjustment();
-                    let paging_done = Rc::clone(&self.paging);
-                    glib::idle_add_local_once(move || {
-                        if list.model().is_some_and(|m| m.n_items() > last) {
-                            list.scroll_to(last, gtk::ListScrollFlags::NONE, None);
-                            stick_adj
-                                .set_value((stick_adj.upper() - stick_adj.page_size()).max(0.0));
-                        }
-                        paging_done.set(false);
-                    });
-                    return;
-                }
-            }
+        let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
+        for row in rows.drain(keep..) {
+            self.list.remove(&row.clamp);
         }
-        self.paging.set(false);
+        for (at, block) in blocks.iter().enumerate().skip(new_start + keep) {
+            let row = row_of(block, at, self.full_width.get(), &self.disclosed, &self.find);
+            self.list.append(&row.clamp);
+            rows.push(row);
+        }
+        self.window_start.set(new_start);
+        *all = blocks.to_vec();
+        drop((all, rows));
+        if follow {
+            // (at the end: kept there as what's added is laid out, app's stick)
+            stick.set(true);
+            let adj = adjustment.clone();
+            glib::idle_add_local_once(move || adj.set_value((adj.upper() - adj.page_size()).max(0.0)));
+        }
     }
 
-    /// Re-render only currently bound visible replies whose Signal links changed (zero off-screen work or scroll jump).
+    /// Only the replies drawn whose Signal links changed drawn again.
     pub fn relink(&self) {
-        let mut bound = self.bound.borrow_mut();
-        bound.retain_mut(|row| {
-            let Some(slot) = row.slot.upgrade() else {
-                return false;
-            };
+        for row in self.rows.borrow_mut().iter_mut() {
             let Some(now) = linked(&row.block) else {
-                return true;
+                continue;
             };
             if row.linked.as_deref() == Some(now.as_str()) {
-                return true;
+                continue;
             }
-            while let Some(child) = slot.first_child() {
-                slot.remove(&child);
+            while let Some(child) = row.slot.first_child() {
+                row.slot.remove(&child);
             }
-            slot.append(&render_linked_with(&row.block, Some(&now), &self.disclosed));
+            row.slot.append(&render_linked_with(&row.block, Some(&now), &self.disclosed));
             row.linked = Some(now);
-            true
-        });
+        }
     }
 
-    /// Scroll to an arbitrary block index in the full history, expanding the loaded window upward if needed.
+    /// The conversation scrolled to a block (its index in all the chat's), older ones drawn first if it's among
+    /// them: false if there's no such block.
     pub fn jump_to(&self, index: usize) -> bool {
         let all = self.all_blocks.borrow();
         if index >= all.len() {
             return false;
         }
-        let cur_start = self.window_start.get();
-        if index < cur_start {
+        let start = self.window_start.get();
+        if index < start {
             let new_start = index.saturating_sub(10);
-            let added: Vec<TranscriptItem> = all[new_start..cur_start]
+            let added: Vec<Row> = all[new_start..start]
                 .iter()
                 .enumerate()
-                .map(|(off, block)| {
-                    TranscriptItem::new((new_start + off) as u32, Arc::clone(block))
-                })
+                .map(|(off, block)| row_of(block, new_start + off, self.full_width.get(), &self.disclosed, &self.find))
                 .collect();
-            self.paging.set(true);
+            for row in added.iter().rev() {
+                self.list.prepend(&row.clamp);
+            }
+            self.rows.borrow_mut().splice(0..0, added);
             self.window_start.set(new_start);
-            self.model.splice(0, 0, &added);
-            self.paging.set(false);
         }
-        let pos = (index - self.window_start.get()) as u32;
+        let target = self.rows.borrow()[index - self.window_start.get()].clamp.clone();
         drop(all);
-        self.list
-            .scroll_to(pos, gtk::ListScrollFlags::NONE, None);
+        // (once it's laid out: its top at the view's)
+        let frames = Cell::new(0);
+        self.list.add_tick_callback(move |list, _| {
+            frames.set(frames.get() + 1);
+            let scroller = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
+            if let (Some(scroller), Some(at)) = (scroller, target.compute_point(list, &gtk::graphene::Point::zero()))
+                && target.height() > 0
+            {
+                scroller.vadjustment().set_value(f64::from(at.y()));
+                return glib::ControlFlow::Break;
+            }
+            if frames.get() < 10 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+        });
         true
     }
 }
@@ -478,8 +339,29 @@ pub fn render_linked(block: &ChatBlock, linked: Option<&str>) -> gtk::Widget {
     render_linked_with(block, linked, &empty)
 }
 
-fn render_linked_with(block: &ChatBlock, linked: Option<&str>, disclosed: &Disclosed) -> gtk::Widget {
+fn render_linked_with(
+    block: &ChatBlock,
+    linked: Option<&str>,
+    disclosed: &Disclosed,
+) -> gtk::Widget {
     match block {
+        // (a message from another than you, its host's sender tag at its head: grey, who it's from on top, the tag
+        // never shown: SenderTurn)
+        ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {
+            let bubble = column(4);
+            let from = gtk::Label::builder()
+                .label(sender.from_line().join(" · "))
+                .xalign(1.0)
+                .wrap(true)
+                .css_classes(["sender-from"])
+                .build();
+            bubble.append(&from);
+            bubble.append(&markdown(said.trim()));
+            bubble.set_halign(gtk::Align::End);
+            bubble.add_css_class("user-bubble");
+            bubble.add_css_class("sender-bubble");
+            bubble.upcast()
+        }
         ChatBlock::User(text) => {
             let bubble = markdown(text);
             bubble.set_halign(gtk::Align::End);
@@ -890,7 +772,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             disclosed,
             move || code_block("", &text).upcast(),
         );
-    } else {
+    } else if tool.running() {
         let spinner = gtk::Spinner::builder()
             .spinning(true)
             .width_request(16)

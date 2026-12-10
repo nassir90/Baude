@@ -89,6 +89,7 @@ fn composer(tip: &str) -> Composer {
         .css_classes(["card", "composer-box"])
         .build();
     root.append(&text);
+    root.set_cursor_from_name(Some("text"));
     // (a click anywhere in it is in the text)
     let click = gtk::GestureClick::new();
     let focus = input.clone();
@@ -576,7 +577,7 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
             .remotes
             .get(&session.host)
             .and_then(|r| r.transcripts.get(&session.id))
-            .map(|t| t.live.clone())
+            .map(|t| t.live.iter().map(|frame| serde_json::Value::clone(frame)).collect())
             .unwrap_or_default()
     })
 }

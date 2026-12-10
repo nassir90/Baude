@@ -59,7 +59,7 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
             .remotes
             .get(&session.host)
             .and_then(|r| r.transcripts.get(&session.id))
-            .map(|t| t.live.clone())
+            .map(|t| t.live.iter().map(|frame| serde_json::Value::clone(frame)).collect())
             .unwrap_or_default()
     })
 }

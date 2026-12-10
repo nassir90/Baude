@@ -1015,9 +1015,14 @@ impl Shell {
         self.failure = None;
         let sent = text.clone();
         let id = chat.id.clone();
-        let task = self
-            .runtime
-            .spawn(async move { client.send_chat(&id, sent.trim()).await });
+        let (network, host) = (self.network.clone(), chat.host.clone());
+        let task = self.runtime.spawn(async move {
+            let said = sent.trim().to_owned();
+            let uuid = client.send_chat(&id, &said).await?;
+            // (shown at once, as the host tells this chat's other windows, till its transcript has it)
+            network.said(&host, &id, &uuid, &said);
+            Ok::<(), client_core::connection::Error>(())
+        });
         let window = self.window.clone();
         cx.spawn(async move |weak, cx| {
             let result = task.await;

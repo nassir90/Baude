@@ -2,6 +2,7 @@
 
 use gtk::prelude::*;
 use gtk4 as gtk;
+use gtk::glib;
 
 /// A dimension token's pixels (baudelib.tokens.px): schema/tokens, as the Python and Android apps read them.
 pub fn px(path: &str) -> i32 {
@@ -160,4 +161,191 @@ pub fn while_mapped(
             id.remove();
         }
     });
+}
+
+/// The cursor a widget of this kind shows under the pointer when nothing's set one for it: the pointing hand over
+/// what a click does something to (buttons, switches, check boxes, an expander's title, a list's rows that open or
+/// pick something). GTK leaves them all the plain arrow; text and splits already have theirs (text, col-resize).
+fn clickable_cursor(widget: &gtk::Widget) -> Option<&'static str> {
+    if widget.cursor().is_some() {
+        return None;
+    }
+    let clicks = widget.is::<gtk::Button>()
+        || widget.is::<gtk::Switch>()
+        || widget.is::<gtk::CheckButton>()
+        || (widget.css_name() == "title" && widget.ancestor(gtk::Expander::static_type()).is_some())
+        || widget.downcast_ref::<gtk::ListBoxRow>().is_some_and(|row| {
+            row.is_activatable()
+                && row
+                    .parent()
+                    .and_downcast::<gtk::ListBox>()
+                    .is_some_and(|list| list.selection_mode() != gtk::SelectionMode::None || has_handlers(&list, "row-activated"))
+        })
+        || (widget.type_().name() == "GtkListItemWidget"
+            && widget
+                .parent()
+                .and_downcast::<gtk::ListView>()
+                .and_then(|list| list.model())
+                .is_some_and(|model| !model.is::<gtk::NoSelection>()));
+    if clicks {
+        return Some("pointer");
+    }
+    // (a split's handle: dragged sideways, or up and down)
+    let paned = widget.parent().and_downcast::<gtk::Paned>().filter(|_| widget.css_name() == "separator")?;
+    Some(match paned.orientation() {
+        gtk::Orientation::Horizontal => "col-resize",
+        _ => "row-resize",
+    })
+}
+
+/// Whether anything's connected to object's signal (a list whose rows' activation does something).
+fn has_handlers(object: &impl IsA<glib::Object>, signal: &str) -> bool {
+    use glib::translate::{IntoGlib, ToGlibPtr};
+    let Some(id) = glib::subclass::SignalId::lookup(signal, object.type_()) else {
+        return false;
+    };
+    // SAFETY: a live object and a signal of its type, as g_signal_has_handler_pending asks.
+    unsafe {
+        glib::gobject_ffi::g_signal_has_handler_pending(
+            object.as_ref().to_glib_none().0,
+            id.into_glib(),
+            0,
+            glib::ffi::GFALSE,
+        ) != glib::ffi::GFALSE
+    }
+}
+
+/// Every widget shown from now on, in every window, popover and dialog, given the pointing hand if it's clickable
+/// (clickable_cursor): once, as the app starts. A hook on every widget's map rather than each button made by hand,
+/// so a new one can't be missed.
+pub fn pointer_cursors() {
+    use glib::translate::IntoGlib;
+    unsafe extern "C" fn mapped(
+        _: *mut glib::gobject_ffi::GSignalInvocationHint,
+        count: std::ffi::c_uint,
+        values: *const glib::gobject_ffi::GValue,
+        _: glib::ffi::gpointer,
+    ) -> glib::ffi::gboolean {
+        if count > 0 {
+            // SAFETY: glib::Value is a transparent GValue; the first is the widget mapped.
+            let value = unsafe { &*values.cast::<glib::Value>() };
+            if let Ok(widget) = value.get::<gtk::Widget>() {
+                if let Some(name) = clickable_cursor(&widget) {
+                    widget.set_cursor_from_name(Some(name));
+                }
+                if let Some(dialog) = widget.downcast_ref::<libadwaita::Dialog>() {
+                    submit_on_primary_return(dialog);
+                }
+            }
+        }
+        glib::ffi::GTRUE
+    }
+    // (the widget class made first: its signals are made with it)
+    let _class = glib::Class::<gtk::Widget>::from_type(gtk::Widget::static_type());
+    let Some(id) = glib::subclass::SignalId::lookup("map", gtk::Widget::static_type()) else {
+        eprintln!("baude: no map signal to give clickable widgets the pointer");
+        return;
+    };
+    // SAFETY: map is a RUN_FIRST signal of GtkWidget's, so hooks may be added; the hook lives as long as the app.
+    unsafe {
+        glib::gobject_ffi::g_signal_add_emission_hook(id.into_glib(), 0, Some(mapped), std::ptr::null_mut(), None);
+    }
+}
+
+/// ⌘↩ (Ctrl+Enter elsewhere) in a dialog pressing its main button (the suggested-action one shown and usable), as
+/// a click on it would, the text it's typed in included (BaudeInternal#644): once a dialog.
+fn submit_on_primary_return(dialog: &libadwaita::Dialog) {
+    // SAFETY: only this function sets or reads the key, and always as a unit.
+    unsafe {
+        if dialog.data::<()>("baude-submit-key").is_some() {
+            return;
+        }
+        dialog.set_data("baude-submit-key", ());
+    }
+    fn main_button(widget: &gtk::Widget) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>()
+            && button.has_css_class("suggested-action")
+            && button.is_drawable()
+            && button.is_sensitive()
+        {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if let Some(found) = main_button(&c) {
+                return Some(found);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+    let keys = gtk::ShortcutController::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    for key in ["<Primary>Return", "<Primary>KP_Enter"] {
+        keys.add_shortcut(shortcut(key, |widget, _| match main_button(widget) {
+            Some(button) => {
+                button.emit_clicked();
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
+        }));
+    }
+    dialog.add_controller(keys);
+}
+
+/// What cursor each kind of clickable or typeable widget under root shows (its own, else the nearest ancestor's),
+/// counted: "Button pointer 41", "Button (none) 3"… (a scene's cursors survey).
+pub fn cursor_survey(root: &gtk::Widget) -> std::collections::BTreeMap<String, usize> {
+    fn walk(widget: &gtk::Widget, out: &mut std::collections::BTreeMap<String, usize>) {
+        let kind = [
+            (widget.is::<gtk::Button>(), "Button"),
+            (widget.is::<gtk::Switch>(), "Switch"),
+            (widget.is::<gtk::CheckButton>(), "CheckButton"),
+            (widget.is::<gtk::ListBoxRow>(), "ListBoxRow"),
+            (widget.is::<gtk::TextView>(), "TextView"),
+            (widget.is::<gtk::Text>(), "Text"),
+            (
+                widget.css_name() == "separator" && widget.parent().is_some_and(|p| p.is::<gtk::Paned>()),
+                "Paned handle",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(is, kind)| is.then_some(kind));
+        if let Some(kind) = kind
+            && widget.is_mapped()
+        {
+            let mut at = Some(widget.clone());
+            let mut cursor = None;
+            while let Some(w) = at {
+                if let Some(c) = w.cursor() {
+                    cursor = c.name().map(|n| n.to_string());
+                    break;
+                }
+                at = w.parent();
+            }
+            *out.entry(format!("{kind} {}", cursor.as_deref().unwrap_or("(none)"))).or_default() += 1;
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            walk(&c, out);
+            child = c.next_sibling();
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, &mut out);
+    out
+}
+
+/// A key as GTK takes it, client-core's `<Primary>` (⌘ on a Mac, Ctrl elsewhere) said as GTK's own for it: GTK 4
+/// reads `<Primary>` as Control on macOS too, so ⌘, and ⌘. did nothing and ☰ showed "^," (BaudeInternal#643, #644).
+pub fn accel(key: &str) -> String {
+    key.replace("<Primary>", if cfg!(target_os = "macos") { "<Meta>" } else { "<Control>" })
+}
+
+/// A shortcut of key (accel's) doing what.
+pub fn shortcut(
+    key: &str,
+    what: impl Fn(&gtk::Widget, Option<&glib::Variant>) -> glib::Propagation + 'static,
+) -> gtk::Shortcut {
+    gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(&accel(key)), Some(gtk::CallbackAction::new(what)))
 }

@@ -212,7 +212,7 @@ impl SideQuestion {
             context,
             answers: results.len(),
             thread: Transcript {
-                live: thread,
+                live: thread.into_iter().map(std::sync::Arc::new).collect(),
                 ..Transcript::default()
             },
         }
@@ -321,7 +321,7 @@ pub async fn ask(client: &Client, session: &str, text: &str, first: bool) -> Res
     } else {
         text.to_owned()
     };
-    client.send_chat(session, &text).await
+    client.send_chat(session, &text).await.map(drop)
 }
 
 /// Its answer stopped.

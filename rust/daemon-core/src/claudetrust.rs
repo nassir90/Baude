@@ -49,17 +49,23 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
     if real_folder != real(Path::new(cwd)) || real_folder.parent().is_none() {
         return Err(format!("{folder} isn't this chat's folder"));
     }
+    write_trust(&path, folder, config)
+}
+
+/// projects[folder].hasTrustDialogAccepted set in the Claude config at path, the rest of it kept (written again if
+/// Claude writes it meanwhile).
+fn write_trust(path: &Path, folder: &str, config: &str) -> Result<(), String> {
     let stamp = |p: &Path| {
         fs::metadata(p)
             .ok()
             .map(|m| (crate::platform::mtime_ns(&m), m.len()))
     };
     for _ in 0..TRIES {
-        let before = stamp(&path);
-        let mut data: Value = match fs::read(&path) {
+        let before = stamp(path);
+        let mut data: Value = match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-            Err(e) => return Err(os_text(&e, Some(&path))),
+            Err(e) => return Err(os_text(&e, Some(path))),
         };
         if !data.is_object() {
             return Err(format!("{config} isn't a Claude config"));
@@ -75,11 +81,11 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
             data["projects"][folder] = json!({});
         }
         data["projects"][folder]["hasTrustDialogAccepted"] = json!(true);
-        if stamp(&path) != before {
+        if stamp(path) != before {
             continue;
         }
         atomic::write_json(
-            &path,
+            path,
             &data,
             Some(2),
             atomic::Options {
@@ -87,10 +93,33 @@ fn trust(folder: &str, config: &str, cwd: Option<&str>) -> Result<(), String> {
                 strict: true,
             },
         )
-        .map_err(|e| os_text(&e, Some(&path)))?;
+        .map_err(|e| os_text(&e, Some(path)))?;
         return Ok(());
     }
     Err(format!("{config} kept changing: try again"))
+}
+
+/// Whether the Claude config at path trusts folder.
+fn trusts(path: &Path, folder: &str) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|data| data["projects"][folder]["hasTrustDialogAccepted"] == json!(true))
+}
+
+/// A chat another started trusted where that one is (BaudeInternal#636): its folder trusted in each of this host's
+/// Claude configs that trusts its parent's, so its project's allow rules are taken as its parent's are.
+pub(crate) fn inherit(parent: &str, child: &str) {
+    if child.is_empty() || !Path::new(child).is_absolute() {
+        return;
+    }
+    for path in configs() {
+        if trusts(&path, parent) && !trusts(&path, child) {
+            if let Err(error) = write_trust(&path, child, &path.display().to_string()) {
+                eprintln!("baude-server: trusting {child} as {parent} is: {error}");
+            }
+        }
+    }
 }
 
 /// The trust_folder op: the chat's folder trusted, its rules taken.

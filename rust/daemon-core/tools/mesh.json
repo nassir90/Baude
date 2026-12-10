@@ -64,7 +64,7 @@
       "default",
       "plan"
      ],
-     "description": "Its permission mode: auto (default), or a lower one. Never above auto; a model with no modes runs in default"
+     "description": "Its permission mode. None given: yours, as anything it does you could have (auto if you're on another host). A lower one keeps it to that; never above yours or auto, whichever is higher. A model with no modes runs in default"
     },
     "wait": {
      "type": "boolean",

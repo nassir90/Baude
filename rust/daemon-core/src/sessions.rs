@@ -221,6 +221,28 @@ fn model_unavailable(server: &Server, model: Option<&str>) -> Failure {
     ))
 }
 
+/// Every tool permission the chat's agent waits on allowed, as it was asked (its questions, AskUserQuestion, still
+/// the user's to answer). Whether any was.
+fn allow_waiting(session: &mut Session) -> bool {
+    let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) else {
+        return false;
+    };
+    let waiting: Vec<String> = session
+        .asks
+        .iter()
+        .filter(|(_, ask)| ask["request"]["tool_name"] != "AskUserQuestion")
+        .map(|(rid, _)| rid.clone())
+        .collect();
+    for rid in &waiting {
+        if let Some(ask) = session.asks.remove(rid) {
+            let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
+            proc.send(control(&ask["request_id"], json!({"behavior":"allow","updatedInput":input})));
+        }
+        session.ask_due.remove(rid);
+    }
+    !waiting.is_empty()
+}
+
 /// How much a permission mode lets an agent do without asking, least first.
 fn mode_rank(mode: &str) -> u8 {
     match mode {
@@ -1665,7 +1687,14 @@ fn input(
             let set = |field: &str| text(&req[field]).map(str::to_owned);
             match kind {
                 "set_model" if set("model").is_some() => session.meta.model = set("model"),
-                "set_permission_mode" if set("mode").is_some() => session.meta.mode = set("mode"),
+                "set_permission_mode" if set("mode").is_some() => {
+                    session.meta.mode = set("mode");
+                    // (Bypass Permissions picked: what's waiting for Allow or Deny allowed now, as it'd be asked
+                    // from here on: BaudeInternal#651)
+                    if session.meta.mode.as_deref() == Some("bypassPermissions") && allow_waiting(session) {
+                        server.dirty = true;
+                    }
+                }
                 "set_effort" if set("effort").is_some() => session.meta.effort = set("effort"),
                 _ => {}
             }

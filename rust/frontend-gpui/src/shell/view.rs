@@ -1532,7 +1532,7 @@ impl Shell {
         let fraction = fraction as f32;
         let meter = div()
             .id("context-meter")
-            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
             .relative()
             .w(px(110.))
             .h(px(15.))

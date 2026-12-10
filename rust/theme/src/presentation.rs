@@ -52,13 +52,13 @@ impl Theme {
 
     /// The picked choices' CSS (picked: settings.json's theme_options for this theme, {option id: choice id}), each
     /// after the last, for after the theme's theme.css (themes.option_css).
-    pub fn option_css(&self, picked: &Value) -> String {
+    pub fn option_css(&self, picked: &std::collections::BTreeMap<String, String>) -> String {
         let Some(artwork) = self.artwork() else {
             return String::new();
         };
         let mut out = String::new();
         for option in self.options() {
-            let choice = option.choice(picked.get(&option.id).and_then(Value::as_str));
+            let choice = option.choice(picked.get(&option.id).map(String::as_str));
             if let Some(text) = choice
                 .css
                 .as_deref()

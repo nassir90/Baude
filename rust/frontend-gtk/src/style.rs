@@ -10,6 +10,9 @@ use gtk::gdk;
 use gtk4 as gtk;
 use libadwaita as adw;
 
+/// settings.json's theme_options: {theme name: {option id: choice id}}.
+pub type Options = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
 pub struct Style {
     theme: Rc<RefCell<Theme>>,
     provider: gtk::CssProvider,
@@ -17,7 +20,7 @@ pub struct Style {
     /// Where the theme drawn came from (its package, or its installed folder).
     path: RefCell<Option<std::path::PathBuf>>,
     /// settings.json's theme_options: {theme name: {option id: choice id}}.
-    options: Rc<RefCell<serde_json::Value>>,
+    options: Rc<RefCell<Options>>,
 }
 
 impl Style {
@@ -94,7 +97,7 @@ impl Style {
     }
 
     /// settings.json's theme_options as it's read: the theme's picked choices drawn if they changed.
-    pub fn set_options(&self, options: serde_json::Value) {
+    pub fn set_options(&self, options: Options) {
         if *self.options.borrow() == options {
             return;
         }
@@ -112,15 +115,11 @@ impl Style {
         self.path.borrow().clone()
     }
 
-    /// The theme drawn.
-    pub fn theme(&self) -> std::cell::Ref<'_, Theme> {
-        self.theme.borrow()
-    }
 }
 
-fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool, options: &serde_json::Value) {
+fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool, options: &Options) {
     let mut css = theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light });
-    css.push_str(&theme.option_css(options.get(&theme.name).unwrap_or(&serde_json::Value::Null)));
+    css.push_str(&theme.option_css(options.get(&theme.name).unwrap_or(&Default::default())));
     // (a window of one inside's skin: skin::css; Baude's own window's is skin::apply's, on its own provider)
     css.push('\n');
     css.push_str(&crate::skin::css(theme));

@@ -189,7 +189,7 @@ fn detach(shell: &Shell) {
 fn shot(shell: &Shell) -> Shot {
     match shell.main_stack.visible_child_name().as_deref() {
         Some("inbox") => Shot::Inbox,
-        Some("chat") if shell.chat.transcript.first_child().is_none() => Shot::Home,
+        Some("chat") if shell.chat_len() == 0 => Shot::Home,
         _ => Shot::Chat,
     }
 }

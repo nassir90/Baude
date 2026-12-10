@@ -350,7 +350,6 @@ struct State {
     asks: Vec<(glib::WeakRef<gtk::Widget>, String)>,
     /// Called once a new skin's drawn: the window dresses its parts again.
     changed: Vec<Rc<dyn Fn()>>,
-    fonts: Vec<PathBuf>,
 }
 
 use gtk::glib;
@@ -546,28 +545,21 @@ pub fn dress_sidebar(
     }
 }
 
-// ---- the Inbox's asks (its AskCard, when the gtk-rs Inbox draws them, calls these)
+// ---- the Inbox's asks (inbox.rs's ask cards)
 
 /// What picks an ask's card (themeskin.ask_key): its Bot's chat's id (a task's ask, or a Bot chat's own), so a Bot's
 /// asks look alike; an ask from a chat that isn't a Bot, its own id.
-#[allow(dead_code)]
-pub fn ask_key(ask: &serde_json::Value) -> String {
-    let has = |k: &str| ask.get(k).is_some_and(|v| !v.is_null() && v != false && v != "");
-    let text = |v: &serde_json::Value| match v {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Null => String::new(),
-        other => other.to_string(),
-    };
-    if (has("bot") || has("run")) && has("session") {
-        text(&ask["session"])
+pub fn ask_key(ask: &client_core::wire::types::InboxAsk) -> String {
+    let has = |v: &Option<Option<String>>| v.as_ref().and_then(Option::as_deref).is_some_and(|s| !s.is_empty());
+    if (has(&ask.bot) || has(&ask.run)) && !ask.session.is_empty() {
+        ask.session.clone()
     } else {
-        ask.get("id").map(text).unwrap_or_default()
+        ask.id.clone()
     }
 }
 
 /// An ask's card (its widget, .ask-card.card) given its look's classes (ask-look-<kind>, ask-tint-<n>), or none;
 /// dressed again as the skin changes.
-#[allow(dead_code)]
 pub fn dress_ask(card: &impl IsA<gtk::Widget>, key: &str) {
     let widget = card.as_ref().clone().upcast::<gtk::Widget>();
     STATE.with_borrow_mut(|s| {
@@ -646,7 +638,7 @@ pub fn dress_shelf(switcher: &adw::ViewSwitcher, stack: &adw::ViewStack) {
                 .flatten();
             let face = shelf.faces.get(k).and_then(Option::as_ref);
             let Some(image) =
-                baude_theme::shelf::dress(&shelf.presents[k], face, svg.as_deref(), shelf.tag_ink)
+                baude_theme::presents::dress(&shelf.presents[k], face, svg.as_deref(), shelf.tag_ink)
             else {
                 continue;
             };

@@ -624,6 +624,8 @@ settings! {
     auto_update: bool,
     /// The theme picked, by name.
     theme: String,
+    /// Each theme package's options picked (ThemeOption.json): {theme name: {option id: choice id}}.
+    theme_options: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     /// The accent picked (one of prefs::ACCENTS; unset: System).
     accent: String,
     code_font: String,

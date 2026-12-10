@@ -969,7 +969,7 @@ impl Shell {
             return;
         }
         let kept = client_core::main_menu::read_only_kept(&self.area.settings, &item.id, !on);
-        self.save_setting("read_only_sessions", kept);
+        self.save_setting(|s| s.read_only_sessions = kept);
         cx.notify();
     }
 

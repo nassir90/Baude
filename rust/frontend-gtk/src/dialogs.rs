@@ -1125,11 +1125,8 @@ pub fn set_read_only(shell: &Rc<Shell>, on: bool) {
         return;
     };
     let settings = shell.settings.current();
-    crate::settings::save(
-        shell,
-        "read_only_sessions",
-        client_core::main_menu::read_only_kept(&settings, &item.id, on),
-    );
+    let kept = client_core::main_menu::read_only_kept(&settings, &item.id, on);
+    crate::settings::save(shell, |s| s.read_only_sessions = kept);
     apply_read_only(shell);
 }
 

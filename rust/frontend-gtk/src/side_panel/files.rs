@@ -477,7 +477,7 @@ impl View {
                 self.expand(pos, true);
             }
         }
-        if new && core::setting(core::GALLERY_KEY).and_then(|v| v.as_bool()) == Some(true) {
+        if new && core::gallery_on() {
             self.show_gallery(true, Some(root.to_owned()), false);
         }
     }
@@ -701,7 +701,7 @@ impl View {
         }
         if save {
             // Free-form user preferences stored in settings.json.
-            core::set_setting(core::GALLERY_KEY, serde_json::Value::Bool(on));
+            core::keep_gallery(on);
         }
         let root = self.0.root.borrow().clone();
         match (on, root) {

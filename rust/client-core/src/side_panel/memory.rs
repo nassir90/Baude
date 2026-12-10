@@ -57,10 +57,5 @@ pub fn working(chat: &Session) -> bool {
 
 /// Full-width text, as the Memory page has it (botmemory.fit_width: on unless it's been turned off).
 pub fn full_width(settings: &crate::state::Settings) -> bool {
-    settings
-        .0
-        .get("full_width")
-        // Settings is free-form settings.json shared across extensions and pages.
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true)
+    settings.full_width.unwrap_or(true)
 }

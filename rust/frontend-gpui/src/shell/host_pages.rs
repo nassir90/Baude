@@ -6,7 +6,7 @@ use client_core::{
     access_rules as ar,
     copy::say,
     deps_page::{self, DepEnd},
-    host_filter::{self, HostChoice, Picked},
+    host_filter::{self, HostChoice, HostsKey, Picked},
     models,
     subscriptions::{self as subs, Card, CardAction, Heading, HostSubs, Lines, View},
     telemetry_page::{self as tp, Row, TelemetryRequest},
@@ -31,25 +31,25 @@ use super::{
 impl Shell {
     // ---- the Hosts filter
 
-    fn filter_picked(&self, setting: &str) -> Picked {
+    fn filter_picked(&self, setting: HostsKey) -> Picked {
         host_filter::picked(&self.area.settings, setting, &self.picked_host_key(), false)
     }
 
-    fn filter_shown(&self, setting: &str) -> Vec<HostChoice> {
+    fn filter_shown(&self, setting: HostsKey) -> Vec<HostChoice> {
         host_filter::shown(&self.hosts_here(), &self.filter_picked(setting))
     }
 
     /// The Hosts filter's button and, open, its list: a click picks one alone, Shift/Ctrl/⌘ adds or takes out.
     fn hosts_filter(
         &mut self,
-        setting: &'static str,
+        setting: HostsKey,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let hosts = self.hosts_here();
         let picked = self.filter_picked(setting);
         let label = host_filter::label(&hosts, &picked);
-        let id = format!("filter-{setting}");
+        let id = format!("filter-{setting:?}");
         let open = self.area.drop.as_deref() == Some(id.as_str());
         let open_id: String = id.clone();
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
@@ -97,7 +97,7 @@ impl Shell {
                             &key,
                             additive,
                         );
-                        this.save_setting(setting, keep);
+                        this.save_setting(|s| setting.set(s, keep));
                         if !additive {
                             this.area.drop = None;
                         }
@@ -124,7 +124,7 @@ impl Shell {
     // ---- Subscriptions
 
     pub(super) fn subs_shown(&mut self, cx: &mut Context<Self>) {
-        let shown = self.filter_shown("subscription_hosts");
+        let shown = self.filter_shown(HostsKey::Subscriptions);
         let same: Vec<_> = self
             .area
             .subs
@@ -244,7 +244,7 @@ impl Shell {
             .child(pill(say("new_session.host", &[]), view == View::Host))
             .on_click(cx.listener(|this, _, _, cx| {
                 let v = subs::set_view(&this.area.settings, View::Host);
-                this.save_setting("subscription_view", v);
+                this.save_setting(|s| s.subscription_view = Some(v));
                 cx.notify();
             }));
         let by_provider = div()
@@ -256,7 +256,7 @@ impl Shell {
             ))
             .on_click(cx.listener(|this, _, _, cx| {
                 let v = subs::set_view(&this.area.settings, View::Provider);
-                this.save_setting("subscription_view", v);
+                this.save_setting(|s| s.subscription_view = Some(v));
                 cx.notify();
             }));
         let mut sorts = kit::row().gap(px(1.));
@@ -269,7 +269,7 @@ impl Shell {
                     .child(pill(label, on))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let v = subs::set_sort(&this.area.settings, key);
-                        this.save_setting("subscription_sort", v);
+                        this.save_setting(|s| s.subscription_sort = v);
                         cx.notify();
                     })),
             );
@@ -280,14 +280,14 @@ impl Shell {
         )
         .on_click(cx.listener(|this, _, _, cx| {
             let hosts = this.hosts_here();
-            let first = this.filter_shown("subscription_hosts").first().cloned();
+            let first = this.filter_shown(HostsKey::Subscriptions).first().cloned();
             let at = first
                 .and_then(|f| hosts.iter().position(|h| *h == f))
                 .unwrap_or(0);
             this.area.overlays.push(Overlay::AddKind { host: at });
             cx.notify();
         }));
-        let filter = self.hosts_filter("subscription_hosts", look, cx);
+        let filter = self.hosts_filter(HostsKey::Subscriptions, look, cx);
         let bar = div()
             .flex()
             .flex_row()
@@ -568,7 +568,7 @@ impl Shell {
     // ---- Dependencies
 
     pub(super) fn deps_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.filter_shown("deps_hosts");
+        let shown = self.filter_shown(HostsKey::Deps);
         let same: Vec<_> = self.area.deps.iter().map(|d| d.host.clone()).collect();
         if same != shown {
             self.area.deps = shown
@@ -646,7 +646,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let filter = self.hosts_filter("deps_hosts", look, cx);
+        let filter = self.hosts_filter(HostsKey::Deps, look, cx);
         let mut out = vec![
             kit::row()
                 .w_full()
@@ -1132,7 +1132,7 @@ impl Shell {
     // ---- Access
 
     pub(super) fn access_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.filter_shown("access_hosts");
+        let shown = self.filter_shown(HostsKey::Access);
         let same: Vec<_> = self.area.access.iter().map(|a| a.host.clone()).collect();
         if same != shown {
             self.area.access = shown
@@ -1192,7 +1192,7 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let filter = self.hosts_filter("access_hosts", look, cx);
+        let filter = self.hosts_filter(HostsKey::Access, look, cx);
         let mut out = vec![
             kit::row()
                 .w_full()

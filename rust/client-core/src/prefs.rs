@@ -9,9 +9,6 @@ use std::{
     sync::OnceLock,
 };
 
-// settings.json holds free-form user/theme preference entries.
-use serde_json::{Map, Value};
-
 use crate::{copy::say, state::Settings};
 
 /// libadwaita's accents in Settings' order (widgets.ACCENTS, schema/tokens accent.*), System first in the row.
@@ -145,13 +142,104 @@ pub fn token_number(path: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The on/off settings a row or ☰'s menu switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flag {
+    FullWidth,
+    CodeWrap,
+    Notify,
+    AutoUpdate,
+    MetaCodeMode,
+    MetaCommands,
+}
+
+impl Flag {
+    fn slot(self, settings: &mut Settings) -> &mut Option<bool> {
+        match self {
+            Self::FullWidth => &mut settings.full_width,
+            Self::CodeWrap => &mut settings.code_wrap,
+            Self::Notify => &mut settings.notify,
+            Self::AutoUpdate => &mut settings.auto_update,
+            Self::MetaCodeMode => &mut settings.meta_code_mode,
+            Self::MetaCommands => &mut settings.meta_commands,
+        }
+    }
+
+    /// As it's kept, None unset.
+    pub fn get(self, settings: &Settings) -> Option<bool> {
+        match self {
+            Self::FullWidth => settings.full_width,
+            Self::CodeWrap => settings.code_wrap,
+            Self::Notify => settings.notify,
+            Self::AutoUpdate => settings.auto_update,
+            Self::MetaCodeMode => settings.meta_code_mode,
+            Self::MetaCommands => settings.meta_commands,
+        }
+    }
+
+    pub fn set(self, settings: &mut Settings, on: bool) {
+        *self.slot(settings) = Some(on);
+    }
+}
+
+/// The size rows: Text Scale, Icon Scale and Global Scale (the chat zoom Ctrl+0 goes back to).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Text,
+    Icon,
+    Zoom,
+}
+
+impl Scale {
+    pub fn get(self, settings: &Settings) -> Option<f64> {
+        match self {
+            Self::Text => settings.text_scale,
+            Self::Icon => settings.icon_scale,
+            Self::Zoom => settings.zoom_default,
+        }
+    }
+
+    /// Keeps value, in the row's range, to 2 decimals.
+    pub fn set(self, settings: &mut Settings, value: f64) {
+        let value = scale_value(self, value);
+        let slot = match self {
+            Self::Text => &mut settings.text_scale,
+            Self::Icon => &mut settings.icon_scale,
+            Self::Zoom => &mut settings.zoom_default,
+        };
+        *slot = Some(value);
+    }
+}
+
+/// The settings a drop-down row picks a name for (None: its default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    CodeFont,
+    Accent,
+    Theme,
+    MetaModel,
+    MetaEffort,
+}
+
+impl Pick {
+    pub fn set(self, settings: &mut Settings, value: Option<String>) {
+        *match self {
+            Self::CodeFont => &mut settings.code_font,
+            Self::Accent => &mut settings.accent,
+            Self::Theme => &mut settings.theme,
+            Self::MetaModel => &mut settings.meta_model,
+            Self::MetaEffort => &mut settings.meta_effort,
+        } = value;
+    }
+}
+
 /// What the General page's rows show, read from the settings now.
 pub trait GeneralSettings {
     fn accent(&self) -> Option<&str>;
     fn code_font(&self) -> String;
-    fn scale(&self, key: &str) -> f64;
+    fn scale(&self, scale: Scale) -> f64;
     fn zoom_default(&self) -> f64;
-    fn flag(&self, key: &str) -> bool;
+    fn flag(&self, flag: Flag) -> bool;
     fn notify(&self) -> bool;
     fn auto_update(&self) -> bool;
     fn theme(&self) -> Option<&str>;
@@ -160,63 +248,50 @@ pub trait GeneralSettings {
 impl GeneralSettings for Settings {
     /// The accent picked, None for System (or one not libadwaita's).
     fn accent(&self) -> Option<&str> {
-        self.0
-            .get("accent")
-            .and_then(Value::as_str)
+        self.accent
+            .as_deref()
             .filter(|name| ACCENTS.contains(name))
     }
 
     /// Settings → Code Font (fontsetup.code_font): DEFAULT_CODE_FONT unless one's been picked.
     fn code_font(&self) -> String {
-        self.0
-            .get("code_font")
-            .and_then(Value::as_str)
+        self.code_font
+            .as_deref()
             .filter(|name| !name.trim().is_empty())
             .unwrap_or(DEFAULT_CODE_FONT)
             .to_owned()
     }
 
-    /// "text_scale" or "icon_scale", 1.0 the usual (widgets.scale_setting).
-    fn scale(&self, key: &str) -> f64 {
-        let value = self
-            .0
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|v| *v != 0.0);
-        round2(value.unwrap_or(1.0).clamp(SCALE_MIN, SCALE_MAX))
+    /// A size row's value, 1.0 the usual (widgets.scale_setting).
+    fn scale(&self, scale: Scale) -> f64 {
+        let (low, high) = scale_range(scale);
+        let value = scale.get(self).filter(|v| *v != 0.0);
+        round2(value.unwrap_or(1.0).clamp(low, high))
     }
 
     /// Global Scale: the chat zoom Ctrl+0 goes back to.
     fn zoom_default(&self) -> f64 {
-        let value = self
-            .0
-            .get("zoom_default")
-            .and_then(Value::as_f64)
-            .filter(|v| *v != 0.0);
-        round2(value.unwrap_or(1.0).clamp(ZOOM_MIN, ZOOM_MAX))
+        self.scale(Scale::Zoom)
     }
 
-    /// A plain on/off setting ("full_width", "code_wrap"), off unless set.
-    fn flag(&self, key: &str) -> bool {
-        self.0.get(key).and_then(Value::as_bool).unwrap_or(false)
+    /// A plain on/off setting (full-width text, code wrap), off unless set.
+    fn flag(&self, flag: Flag) -> bool {
+        flag.get(self).unwrap_or(false)
     }
 
     /// Notifications: on unless switched off (widgets.notifications_on).
     fn notify(&self) -> bool {
-        self.0.get("notify") != Some(&Value::Bool(false))
+        self.notify != Some(false)
     }
 
     /// Auto restart on update: off until turned on, and never with BAUDE_UPDATE=0 (update.enabled).
     fn auto_update(&self) -> bool {
-        updates_allowed() && self.0.get("auto_update") == Some(&Value::Bool(true))
+        updates_allowed() && self.auto_update == Some(true)
     }
 
     /// The theme picked (its name), None for Default.
     fn theme(&self) -> Option<&str> {
-        self.0
-            .get("theme")
-            .and_then(Value::as_str)
-            .filter(|name| !name.is_empty())
+        self.theme.as_deref().filter(|name| !name.is_empty())
     }
 }
 
@@ -224,9 +299,9 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// A size row's range: Global Scale's ("zoom_default") the chat zoom's, Text and Icon Scale's widgets.SCALE_MIN/MAX.
-pub fn scale_range(key: &str) -> (f64, f64) {
-    if key == "zoom_default" {
+/// A size row's range: Global Scale's the chat zoom's, Text and Icon Scale's widgets.SCALE_MIN/MAX.
+pub fn scale_range(scale: Scale) -> (f64, f64) {
+    if scale == Scale::Zoom {
         (ZOOM_MIN, ZOOM_MAX)
     } else {
         (SCALE_MIN, SCALE_MAX)
@@ -234,26 +309,21 @@ pub fn scale_range(key: &str) -> (f64, f64) {
 }
 
 /// A size as settings.json keeps it: in its row's range, to 2 decimals (theming.settings_size).
-pub fn scale_value(key: &str, value: f64) -> f64 {
-    let (low, high) = scale_range(key);
+pub fn scale_value(scale: Scale, value: f64) -> f64 {
+    let (low, high) = scale_range(scale);
     round2(value.clamp(low, high))
 }
 
 /// A size row's − (up false) or + pressed: one ZOOM_STEP from value, kept in range.
-pub fn step_scale(key: &str, value: f64, up: bool) -> f64 {
+pub fn step_scale(scale: Scale, value: f64, up: bool) -> f64 {
     scale_value(
-        key,
+        scale,
         if up {
             value + ZOOM_STEP
         } else {
             value - ZOOM_STEP
         },
     )
-}
-
-/// One change to settings.json, as a row writes it.
-pub fn change(key: &str, value: Value) -> Map<String, Value> {
-    Map::from_iter([(key.to_owned(), value)])
 }
 
 /// The code fonts the row lists: the ones there are, then a hand-written one and the one running, if they aren't.
@@ -469,7 +539,7 @@ mod tests {
     fn settings_read_with_their_defaults() {
         let settings = Settings::default();
         assert_eq!(settings.code_font(), DEFAULT_CODE_FONT);
-        assert_eq!(settings.scale("text_scale"), 1.0);
+        assert_eq!(settings.scale(Scale::Text), 1.0);
         assert!(settings.notify());
         assert!(settings.accent().is_none());
         let fonts = code_fonts("Hack", DEFAULT_CODE_FONT);

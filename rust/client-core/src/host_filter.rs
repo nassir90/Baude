@@ -4,7 +4,6 @@
 //! "deps_hosts", "access_hosts"). With nothing kept: the host picked beside New session.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value; // settings.json holds free-form user/theme preference entries.
 
 use crate::{
     copy::say,
@@ -62,6 +61,34 @@ pub fn hosts_here(app: &AppState) -> Vec<HostChoice> {
     out
 }
 
+/// The host pages whose filter settings.json keeps: Subscriptions', Dependencies' and Access's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostsKey {
+    Subscriptions,
+    Deps,
+    Access,
+}
+
+impl HostsKey {
+    pub fn get(self, settings: &Settings) -> Option<&HostsPick> {
+        match self {
+            Self::Subscriptions => settings.subscription_hosts.as_ref(),
+            Self::Deps => settings.deps_hosts.as_ref(),
+            Self::Access => settings.access_hosts.as_ref(),
+        }
+    }
+
+    /// Keeps pick under this page's key.
+    pub fn set(self, settings: &mut Settings, pick: HostsPick) {
+        let slot = match self {
+            Self::Subscriptions => &mut settings.subscription_hosts,
+            Self::Deps => &mut settings.deps_hosts,
+            Self::Access => &mut settings.access_hosts,
+        };
+        *slot = Some(pick);
+    }
+}
+
 /// What's picked: every host, or these keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picked {
@@ -69,10 +96,10 @@ pub enum Picked {
     Keys(Vec<String>),
 }
 
-/// On-disk encoding of a host filter pick in settings.json: `"all"` or a list of host keys.
+/// A host filter's pick as settings.json keeps it: `"all"` or a list of host keys.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-enum StoredPick {
+pub enum HostsPick {
     Word(String),
     Keys(Vec<String>),
 }
@@ -85,13 +112,12 @@ impl Picked {
         }
     }
 
-    /// Encode this pick for `settings.json` (`"all"` or a JSON array of host keys).
-    pub fn to_setting(&self) -> Value {
-        let stored = match self {
-            Picked::All => StoredPick::Word("all".into()),
-            Picked::Keys(keys) => StoredPick::Keys(keys.clone()),
-        };
-        serde_json::to_value(stored).unwrap_or(Value::Null)
+    /// This pick as settings.json keeps it.
+    pub fn to_setting(&self) -> HostsPick {
+        match self {
+            Picked::All => HostsPick::Word("all".into()),
+            Picked::Keys(keys) => HostsPick::Keys(keys.clone()),
+        }
     }
 }
 
@@ -105,15 +131,11 @@ pub fn default_key(new_host: Option<&str>, here: Option<&str>) -> String {
 }
 
 /// The pick kept under setting (None kept: default_key alone, or every host with every_first).
-pub fn picked(settings: &Settings, setting: &str, default_key: &str, every_first: bool) -> Picked {
-    match settings
-        .0
-        .get(setting)
-        .and_then(|v| serde_json::from_value::<StoredPick>(v.clone()).ok())
-    {
-        Some(StoredPick::Word(s)) if s == "all" => Picked::All,
-        Some(StoredPick::Keys(keys)) if keys.is_empty() => Picked::All,
-        Some(StoredPick::Keys(keys)) => Picked::Keys(keys),
+pub fn picked(settings: &Settings, setting: HostsKey, default_key: &str, every_first: bool) -> Picked {
+    match setting.get(settings) {
+        Some(HostsPick::Word(s)) if s == "all" => Picked::All,
+        Some(HostsPick::Keys(keys)) if keys.is_empty() => Picked::All,
+        Some(HostsPick::Keys(keys)) => Picked::Keys(keys.clone()),
         _ if every_first => Picked::All,
         _ => Picked::Keys(vec![default_key.to_owned()]),
     }
@@ -157,7 +179,7 @@ pub fn click_pick(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bo
 }
 
 /// A click on key (additive: with Shift, Ctrl or ⌘): what to keep under the setting.
-pub fn click(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bool) -> Value {
+pub fn click(hosts: &[HostChoice], picked: &Picked, key: &str, additive: bool) -> HostsPick {
     click_pick(hosts, picked, key, additive).to_setting()
 }
 

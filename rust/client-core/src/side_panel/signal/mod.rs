@@ -22,12 +22,11 @@ use std::{
 };
 
 // Free-form settings.json user preferences (signal_chats and toggles).
-use serde_json::Value;
 use tokio::sync::watch;
 
 pub use refs::{Loc, Ref};
 
-use crate::{copy::say, side_panel::files};
+use crate::{copy::say, side_panel::files, state::ChatSwitches};
 
 pub fn now() -> f64 {
     SystemTime::now()
@@ -62,33 +61,29 @@ pub const SIGNAL_CHATS: usize = 500;
 /// (WindowSignal.chat_signal, settings' signal_chats, shared with the Python app).
 pub fn chat_switches(chat: Option<&str>) -> (bool, bool) {
     let kept = chat.and_then(|id| {
-        files::setting("signal_chats")?
-            .get(id)?
-            .as_array()
-            .filter(|a| a.len() == 2)
-            .map(|a| {
-                (
-                    a[0].as_bool().unwrap_or(false),
-                    a[1].as_bool().unwrap_or(true),
-                )
-            })
+        files::settings()
+            .signal_chats?
+            .0
+            .into_iter()
+            .find(|c| c.chat == id)
+            .map(|c| (c.on, c.links))
     });
     kept.unwrap_or((false, true))
 }
 
 /// A chat's switches kept (keep_chat_signal): the last SIGNAL_CHATS chats'.
 pub fn keep_chat_switches(chat: &str, on: bool, links: bool) {
-    // settings.json stores free-form per-chat `[on, links]` flags under `"signal_chats"`.
-    let mut chats: Vec<(String, Value)> = files::setting("signal_chats")
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(k, _)| k != chat)
-        .collect();
-    chats.push((chat.to_owned(), Value::Array(vec![Value::Bool(on), Value::Bool(links)])));
-    let start = chats.len().saturating_sub(SIGNAL_CHATS);
-    let kept: serde_json::Map<String, Value> = chats.drain(start..).collect();
-    files::set_setting("signal_chats", Value::Object(kept));
+    files::change_settings(|settings| {
+        let chats = &mut settings.signal_chats.get_or_insert_default().0;
+        chats.retain(|c| c.chat != chat);
+        chats.push(ChatSwitches {
+            chat: chat.to_owned(),
+            on,
+            links,
+        });
+        let start = chats.len().saturating_sub(SIGNAL_CHATS);
+        chats.drain(..start);
+    });
 }
 
 // --------------------------------------------------------------------------------------------- one folder's Signal --
@@ -823,33 +818,25 @@ pub struct Options {
 }
 
 pub fn options() -> Options {
-    let get = |k: &str| files::setting(k);
-    let model = get("signal_model")
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "sonnet".into());
+    let settings = files::settings();
+    let model = settings.signal_model.unwrap_or_else(|| "sonnet".into());
     Options {
         model: refs::capitalise(&model),
-        reader: get("signal_reader")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true),
-        lsp: get("signal_lsp")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(lsp_installed),
-        tools: get("signal_tool_schemas")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        reader: settings.signal_reader.unwrap_or(true),
+        lsp: settings.signal_lsp.unwrap_or_else(lsp_installed),
+        tools: settings.signal_tool_schemas.unwrap_or(false),
     }
 }
 
 /// An option kept: "reader", "lsp" or "tools".
 pub fn set_option(which: &str, on: bool) {
-    let key = match which {
-        "reader" => "signal_reader",
-        "lsp" => "signal_lsp",
-        _ => "signal_tool_schemas",
-    };
-    // settings.json stores free-form option values.
-    files::set_setting(key, Value::Bool(on));
+    files::change_settings(|settings| {
+        *match which {
+            "reader" => &mut settings.signal_reader,
+            "lsp" => &mut settings.signal_lsp,
+            _ => &mut settings.signal_tool_schemas,
+        } = Some(on);
+    });
     if which == "lsp" && on && lsp::commands().is_empty() {
         std::thread::spawn(lsp::fetch); // (the first time on: the pinned servers fetched once, with npm)
     }

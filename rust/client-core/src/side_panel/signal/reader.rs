@@ -856,12 +856,9 @@ impl Signal {
             }
             let r = &mut st.reader;
             if r.model.is_empty() {
-                r.model = super::files::setting("signal_model")
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "sonnet".into());
-                r.budget = super::files::setting("signal_budget")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(5.);
+                let settings = super::files::settings();
+                r.model = settings.signal_model.unwrap_or_else(|| "sonnet".into());
+                r.budget = settings.signal_budget.unwrap_or(5.);
             }
             let known: Vec<(String, String)> = events
                 .iter()

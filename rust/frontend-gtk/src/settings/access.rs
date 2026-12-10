@@ -8,7 +8,7 @@ use adw::prelude::*;
 use client_core::{
     access_rules::{self as ar, State},
     copy::say,
-    host_filter::HostChoice,
+    host_filter::{HostChoice, HostsKey},
     wire::types::{AccessReply, AccessRule, AccessSet, AccessSetReply},
 };
 use gtk::{gdk, glib};
@@ -566,7 +566,7 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
         sections: RefCell::default(),
     });
     let weak = Rc::downgrade(&this);
-    let filter = HostsFilter::new(shell, "access_hosts", move || {
+    let filter = HostsFilter::new(shell, HostsKey::Access, move || {
         if let Some(page) = weak.upgrade() {
             page.show_hosts();
         }

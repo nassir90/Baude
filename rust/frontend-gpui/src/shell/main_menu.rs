@@ -5,14 +5,12 @@
 use client_core::{
     copy::say,
     main_menu::{self, Action, Section, UsageRow, UsageTarget},
-    prefs::GeneralSettings,
+    prefs::{Flag, GeneralSettings},
 };
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, KeyBinding, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
 };
-// Free-form user preferences stored in settings.json.
-use serde_json::Value;
 
 use super::{
     Shell,
@@ -107,8 +105,8 @@ impl Shell {
                         }
                         let checked = match action {
                             Action::ReadOnly => Some(read_only),
-                            Action::FullWidth => Some(self.area.settings.flag("full_width")),
-                            Action::CodeWrap => Some(self.area.settings.flag("code_wrap")),
+                            Action::FullWidth => Some(self.area.settings.flag(Flag::FullWidth)),
+                            Action::CodeWrap => Some(self.area.settings.flag(Flag::CodeWrap)),
                             _ => None,
                         };
                         let enabled = !(action == Action::ReadOnly && archived);
@@ -174,12 +172,12 @@ impl Shell {
             Action::Maximise => self.maximise(cx),
             Action::FullWidth | Action::CodeWrap => {
                 let key = if action == Action::FullWidth {
-                    "full_width"
+                    Flag::FullWidth
                 } else {
-                    "code_wrap"
+                    Flag::CodeWrap
                 };
                 let on = self.area.settings.flag(key);
-                self.save_setting(key, Value::Bool(!on));
+                self.save_setting(|s| key.set(s, !on));
             }
             Action::Settings => self.open_settings(None, window, cx),
             Action::Changelog => self.open_changelog(None, cx),

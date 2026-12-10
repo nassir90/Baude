@@ -20,8 +20,6 @@ use client_core::{
 use gtk::{glib, pango};
 use gtk4 as gtk;
 use libadwaita as adw;
-// Free-form user preferences stored in settings.json (`task_log_wrap`).
-use serde_json::Value;
 
 use super::{PanelPage, widgets};
 use crate::{app::Shell, host_ask, widgets::px};
@@ -265,13 +263,7 @@ impl PanelPage for View {
     fn connect(&self, shell: &Rc<Shell>) {
         *self.inner.shell.borrow_mut() = Some(Rc::downgrade(shell));
         self.inner.wrap.set(
-            shell
-                .settings
-                .current()
-                .0
-                .get("task_log_wrap")
-                .and_then(Value::as_bool)
-                != Some(false),
+            shell.settings.current().task_log_wrap != Some(false),
         );
         *self.inner.scene.borrow_mut() = shell
             .scene
@@ -849,9 +841,8 @@ impl Inner {
             if let Some(inner) = weak.upgrade() {
                 inner.wrap.set(b.is_active());
                 if let Some(shell) = inner.shell() {
-                    let mut m = serde_json::Map::new();
-                    m.insert("task_log_wrap".into(), Value::Bool(b.is_active()));
-                    let _ = shell.settings.update(m);
+                    let on = b.is_active();
+                    let _ = shell.settings.update(|s| s.task_log_wrap = Some(on));
                 }
                 let inner2 = inner.clone();
                 glib::idle_add_local_once(move || inner2.draw(true));

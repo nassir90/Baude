@@ -1055,12 +1055,7 @@ fn filter_popover(
                     return;
                 }
                 shell.view.borrow_mut().sidebar_grouping = mode;
-                // settings.json stores free-form user preferences (`sidebar_group`).
-                crate::settings::save(
-                    &shell,
-                    "sidebar_group",
-                    serde_json::Value::String(mode.as_str().to_owned()),
-                );
+                crate::settings::save(&shell, |s| s.sidebar_group = Some(mode));
                 shell.sidebar.groups_menu.popdown();
                 shell.sidebar.refresh(&shell);
             });

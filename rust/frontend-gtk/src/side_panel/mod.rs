@@ -30,8 +30,6 @@ use adw::prelude::*;
 use client_core::side_panel::{self as core, Page, RunningTask, width};
 use gtk::{gdk, glib};
 use libadwaita as adw;
-// Free-form user preferences stored in settings.json (`side_panel_width`).
-use serde_json::{Map, Value};
 
 use crate::app::Shell;
 use gtk4 as gtk;
@@ -196,13 +194,7 @@ impl SidePanel {
         self.root.set_size_request(width::LEAST, -1);
         let slide = slide::PaneSlide::new(split, &self.root, &[toggle.clone()], true);
         let sidebar_slide = slide::PaneSlide::new(outer, sidebar, &[sidebar_toggle.clone()], false);
-        let remembered = shell
-            .settings
-            .current()
-            .0
-            .get(width::KEY)
-            .and_then(Value::as_i64)
-            .map(|w| w as i32);
+        let remembered = shell.settings.current().panel_width.map(|w| w as i32);
         let weak = Rc::downgrade(shell);
         slide.0.closed_by_drag.replace(Some(Box::new(move |was| {
             // (dragged on past its least and closed: what's kept is the width it was, not that)
@@ -515,9 +507,7 @@ fn page_in_view(scroll: &gtk::ScrolledWindow, switcher: &adw::ViewSwitcher) {
 }
 
 fn save_width(shell: &Rc<Shell>, was: i32) {
-    let mut changes = Map::new();
-    changes.insert(width::KEY.into(), Value::from(was));
-    if let Err(error) = shell.settings.update(changes) {
+    if let Err(error) = shell.settings.update(|s| s.panel_width = Some(f64::from(was))) {
         eprintln!("baude: the panel's width not saved: {error}");
     }
 }

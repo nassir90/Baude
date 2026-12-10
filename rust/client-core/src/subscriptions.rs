@@ -16,7 +16,6 @@ use baude_wire::types::{
     AccountsReply, AccountsReplyAntigravityUsageAdditional, AccountsReplyTracked, AccountsWhat,
     ChatLogin, ChatLoginMethod, ChatLoginState, Dep, Error as WireError, UsageLimit,
 };
-use serde_json::Value; // settings.json stores free-form user preferences (view/sort values).
 
 use crate::{copy::say, host_filter::HostChoice, prefs, state::Settings, when};
 
@@ -865,7 +864,8 @@ impl MenuItem {
 }
 
 /// How the rows are grouped (settings.json's subscription_view).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum View {
     Host,
     Provider,
@@ -873,24 +873,16 @@ pub enum View {
 }
 
 pub fn view(settings: &Settings) -> View {
-    match settings.0.get("subscription_view").and_then(Value::as_str) {
-        Some("provider") => View::Provider,
-        Some("none") => View::None,
-        _ => View::Host,
-    }
+    settings.subscription_view.unwrap_or(View::Host)
 }
 
 /// Group By's Host or Provider pressed: grouped so; pressed again while on, not grouped (what to keep).
-pub fn set_view(settings: &Settings, pressed: View) -> Value {
-    let now = view(settings);
-    Value::String(
-        match (now == pressed, pressed) {
-            (true, _) => "none",
-            (false, View::Provider) => "provider",
-            _ => "host",
-        }
-        .into(),
-    )
+pub fn set_view(settings: &Settings, pressed: View) -> View {
+    match (view(settings) == pressed, pressed) {
+        (true, _) => View::None,
+        (false, View::Provider) => View::Provider,
+        _ => View::Host,
+    }
 }
 
 /// Sort By's keys and their copy.
@@ -901,7 +893,7 @@ pub const SORTS: [(&str, &str); 2] = [
 
 /// How the rows are sorted: (key, descending), None by name.
 pub fn sort(settings: &Settings) -> Option<(String, bool)> {
-    let got = settings.0.get("subscription_sort")?.as_str()?;
+    let got = settings.subscription_sort.as_deref()?;
     let key = got.trim_start_matches('-');
     SORTS
         .iter()
@@ -910,11 +902,11 @@ pub fn sort(settings: &Settings) -> Option<(String, bool)> {
 }
 
 /// A sort pressed: ascending, descending if it was, then off; another's ascending (what to keep).
-pub fn set_sort(settings: &Settings, key: &str) -> Value {
+pub fn set_sort(settings: &Settings, key: &str) -> Option<String> {
     match sort(settings) {
-        Some((now, false)) if now == key => Value::String(format!("-{key}")),
-        Some((now, true)) if now == key => Value::Null,
-        _ => Value::String(key.to_owned()),
+        Some((now, false)) if now == key => Some(format!("-{key}")),
+        Some((now, true)) if now == key => None,
+        _ => Some(key.to_owned()),
     }
 }
 

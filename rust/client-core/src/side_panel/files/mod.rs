@@ -27,8 +27,15 @@ pub struct ChatFiles {
     pub gallery: Option<String>,
 }
 
-/// The settings key the gallery's on/off is remembered under, for the next folder too (codeview's "files_gallery").
-pub const GALLERY_KEY: &str = "files_gallery";
+/// Whether the gallery was last on, kept for the next folder too (codeview's "files_gallery").
+pub fn gallery_on() -> bool {
+    settings().files_gallery == Some(true)
+}
+
+/// The gallery's on/off kept for the next folder.
+pub fn keep_gallery(on: bool) {
+    change_settings(|settings| settings.files_gallery = Some(on));
+}
 
 /// A row's thumbnail's size, a little over an icon (FilesPage.THUMB), and its tooltip's (PREVIEW).
 pub const THUMB: u32 = 20;
@@ -505,23 +512,17 @@ impl Copy {
     }
 }
 
-/// A setting as settings.json has it now (what the Python app and this share).
-/// Returns free-form JSON because settings.json stores arbitrary user/extension keys.
-pub fn setting(key: &str) -> Option<serde_json::Value> {
-    crate::state::Settings::load_default()
-        .ok()?
-        .0
-        .get(key)
-        .cloned()
+/// settings.json as it is now (what the Python app and this share), default settings where it can't be read.
+pub fn settings() -> crate::state::Settings {
+    crate::state::Settings::load_default().unwrap_or_default()
 }
 
-/// A setting kept in settings.json, over what's there now.
-/// Accepts free-form JSON because settings.json stores arbitrary user/extension keys.
-pub fn set_setting(key: &str, value: serde_json::Value) {
+/// A change kept in settings.json, over what's there now.
+pub fn change_settings(change: impl FnOnce(&mut crate::state::Settings)) {
     if let Ok(path) = crate::state::Settings::default_path()
         && let Ok(mut settings) = crate::state::Settings::load(&path)
     {
-        settings.0.insert(key.to_owned(), value);
+        change(&mut settings);
         let _ = settings.save(&path);
     }
 }

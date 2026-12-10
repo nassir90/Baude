@@ -5,7 +5,6 @@
 //! Changelog, Mesh, Send Feedback…, Ongoing Feedback, Restart Baude, Restart Daemon, Quit Baude).
 
 use baude_wire::types::{Accounts, AccountsOp, AccountsReply, AccountsWhat};
-use serde_json::Value; // settings.json stores free-form user preferences (read_only_sessions).
 
 use crate::{
     copy::say,
@@ -311,28 +310,22 @@ pub fn read(reply: Result<&AccountsReply, &str>) -> Lines {
 /// The chats kept read-only (settings.json's read_only_sessions).
 pub fn read_only(settings: &crate::state::Settings, id: &str) -> bool {
     settings
-        .0
-        .get("read_only_sessions")
-        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+        .read_only_sessions
+        .as_ref()
         .is_some_and(|ids| ids.iter().any(|i| i == id))
 }
 
 /// read_only_sessions with id on or off.
-pub fn read_only_kept(settings: &crate::state::Settings, id: &str, on: bool) -> Value {
+pub fn read_only_kept(settings: &crate::state::Settings, id: &str, on: bool) -> Option<Vec<String>> {
     let mut ids: Vec<String> = settings
-        .0
-        .get("read_only_sessions")
-        .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| i != id)
+        .read_only_sessions
+        .iter()
+        .flatten()
+        .filter(|i| *i != id)
+        .cloned()
         .collect();
     if on {
         ids.push(id.to_owned());
     }
-    if ids.is_empty() {
-        Value::Null
-    } else {
-        serde_json::to_value(ids).unwrap_or(Value::Null)
-    }
+    (!ids.is_empty()).then_some(ids)
 }

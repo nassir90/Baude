@@ -29,8 +29,6 @@ use gpui_component::{
     switch::Switch,
     text::TextView,
 };
-// Free-form user preferences stored in settings.json (`task_log_wrap`).
-use serde_json::Value;
 
 use super::{
     super::{
@@ -206,7 +204,7 @@ pub fn render(
                 .frame
                 .settings
                 .as_ref()
-                .and_then(|s| s.current().0.get("task_log_wrap").and_then(Value::as_bool))
+                .and_then(|s| s.current().task_log_wrap)
                 != Some(false),
         );
     }
@@ -1087,9 +1085,7 @@ fn run_page(
                 let on = !shell.side.tasks.wrap.unwrap_or(true);
                 shell.side.tasks.wrap = Some(on);
                 if let Some(s) = &shell.side.frame.settings {
-                    let mut m = serde_json::Map::new();
-                    m.insert("task_log_wrap".into(), Value::Bool(on));
-                    let _ = s.update(m);
+                    let _ = s.update(|s| s.task_log_wrap = Some(on));
                 }
                 cx.notify();
             }))

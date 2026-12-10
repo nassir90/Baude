@@ -17,14 +17,12 @@ use client_core::{
     copy::say,
     host_ask,
     meta_settings::{self, MetaModel},
-    prefs::{self, GeneralSettings},
+    prefs::{self, Flag, GeneralSettings, Scale},
     state::Settings,
 };
 use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-// Free-form user/theme preferences stored in settings.json.
-use serde_json::Value;
 
 use crate::app::Shell;
 
@@ -130,8 +128,8 @@ pub fn follow(
 }
 
 /// One change kept in settings.json.
-pub fn save(shell: &Shell, key: &str, value: Value) {
-    if let Err(error) = shell.settings.update(prefs::change(key, value)) {
+pub fn save(shell: &Shell, change: impl FnOnce(&mut Settings)) {
+    if let Err(error) = shell.settings.update(change) {
         eprintln!("baude: settings.json: {error}");
     }
 }
@@ -140,7 +138,7 @@ pub fn save(shell: &Shell, key: &str, value: Value) {
 fn switch_row(
     shell: &Rc<Shell>,
     title: &str,
-    key: &'static str,
+    flag: Flag,
     read: fn(&Settings) -> bool,
 ) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder().title(title).build();
@@ -151,7 +149,8 @@ fn switch_row(
         if !quiet.get()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, key, Value::Bool(row.is_active()));
+            let on = row.is_active();
+            save(&shell, |s| flag.set(s, on));
         }
     });
     let shown = row.downgrade();
@@ -167,10 +166,10 @@ fn switch_row(
 fn size_row(
     shell: &Rc<Shell>,
     title: &str,
-    key: &'static str,
+    scale: Scale,
     read: fn(&Settings) -> f64,
 ) -> adw::SpinRow {
-    let (low, high) = prefs::scale_range(key);
+    let (low, high) = prefs::scale_range(scale);
     let row = adw::SpinRow::with_range(low, high, prefs::ZOOM_STEP);
     row.set_digits(1);
     row.set_title(title);
@@ -181,7 +180,8 @@ fn size_row(
         if !quiet.get()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, key, Value::from(prefs::scale_value(key, row.value())));
+            let value = row.value();
+            save(&shell, |s| scale.set(s, value));
         }
     });
     let shown = row.downgrade();
@@ -200,14 +200,14 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     group.add(&switch_row(
         shell,
         &say("meta_settings.full_width", &[]),
-        "full_width",
-        |s| s.flag("full_width"),
+        Flag::FullWidth,
+        |s| s.flag(Flag::FullWidth),
     ));
     group.add(&switch_row(
         shell,
         &say("code_view.wrap", &[]),
-        "code_wrap",
-        |s| s.flag("code_wrap"),
+        Flag::CodeWrap,
+        |s| s.flag(Flag::CodeWrap),
     ));
     group.add(&code_font_row(shell, dialog));
     group.add(&accent_row(shell));
@@ -217,7 +217,7 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     group.add(&switch_row(
         shell,
         &say("shared_settings.notifications", &[]),
-        "notify",
+        Flag::Notify,
         |s| s.notify(),
     ));
     let (title, subtitle) = prefs::version_row();
@@ -234,19 +234,19 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     sizes.add(&size_row(
         shell,
         &say("meta_settings.text_scale", &[]),
-        "text_scale",
-        |s| s.scale("text_scale"),
+        Scale::Text,
+        |s| s.scale(Scale::Text),
     ));
     sizes.add(&size_row(
         shell,
         &say("meta_settings.icon_scale", &[]),
-        "icon_scale",
-        |s| s.scale("icon_scale"),
+        Scale::Icon,
+        |s| s.scale(Scale::Icon),
     ));
     sizes.add(&size_row(
         shell,
         &say("meta_settings.global_scale", &[]),
-        "zoom_default",
+        Scale::Zoom,
         |s| s.zoom_default(),
     ));
     page.add(&sizes);
@@ -310,7 +310,8 @@ fn code_font_row(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Co
             && let Some(shell) = weak.upgrade()
             && let Some(font) = list.get(row.selected() as usize)
         {
-            save(&shell, "code_font", Value::String(font.clone()));
+            let font = font.clone();
+            save(&shell, |s| s.code_font = Some(font));
         }
     });
     let shown = row.downgrade();
@@ -397,7 +398,7 @@ fn accent_row(shell: &Rc<Shell>) -> adw::ComboRow {
         }
         let Some(shell) = weak.upgrade() else { return };
         let name = prefs::ACCENTS.get((row.selected() as usize).wrapping_sub(1));
-        save(&shell, "accent", name.map_or(Value::Null, |n| Value::String((*n).to_owned())));
+        save(&shell, |s| s.accent = name.map(|n| (*n).to_owned()));
     });
     let shown = row.downgrade();
     follow(shell, &row, syncing, move |settings| {
@@ -473,15 +474,7 @@ fn theme_row(shell: &Rc<Shell>) -> adw::ComboRow {
         let Some(name) = list.borrow().get(row.selected() as usize).cloned() else {
             return;
         };
-        save(
-            &shell,
-            "theme",
-            if name.is_empty() {
-                Value::Null
-            } else {
-                Value::String(name)
-            },
-        );
+        save(&shell, |s| s.theme = (!name.is_empty()).then_some(name));
     });
     let shown = row.downgrade();
     follow(shell, &row, Rc::clone(&syncing), move |settings| {
@@ -549,7 +542,8 @@ fn auto_restart_row(shell: &Rc<Shell>) -> adw::SwitchRow {
             && row.is_sensitive()
             && let Some(shell) = weak.upgrade()
         {
-            save(&shell, "auto_update", Value::Bool(row.is_active()));
+            let on = row.is_active();
+            save(&shell, |s| s.auto_update = Some(on));
         }
     });
     let shown = row.downgrade();
@@ -640,23 +634,20 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
                 .borrow()
                 .get((row.selected() as usize).wrapping_sub(1))
                 .cloned();
-            save(
-                &shell,
-                "meta_effort",
-                level.map_or(Value::Null, Value::String),
-            );
+            save(&shell, |s| s.meta_effort = level);
         });
     }
     for (row, key) in [
-        (&commands_row, "meta_commands"),
-        (&code_row, "meta_code_mode"),
+        (&commands_row, Flag::MetaCommands),
+        (&code_row, Flag::MetaCodeMode),
     ] {
         let (quiet, weak) = (Rc::clone(&syncing), Rc::downgrade(shell));
         row.connect_active_notify(move |row| {
             if !quiet.get()
                 && let Some(shell) = weak.upgrade()
             {
-                save(&shell, key, Value::Bool(row.is_active()));
+                let on = row.is_active();
+                save(&shell, |s| key.set(s, on));
             }
         });
     }
@@ -839,7 +830,8 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
                     pop.popdown();
                 }
                 if let Some(shell) = weak.upgrade() {
-                    save(&shell, "meta_model", Value::String(value.clone()));
+                    let value = value.clone();
+                    save(&shell, |s| s.meta_model = Some(value));
                 }
             });
             row.add_controller(click);
@@ -903,7 +895,7 @@ fn provider_menu(
                     .network
                     .read(|app| meta_settings::models(&settings, app));
                 if let Some(value) = meta_settings::provider_model(&settings, &offered, &pid) {
-                    save(&shell, "meta_model", Value::String(value));
+                    save(&shell, |s| s.meta_model = Some(value));
                 }
             });
             content.append(&button);

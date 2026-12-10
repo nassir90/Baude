@@ -1679,6 +1679,7 @@ impl Shell {
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
         let mut scrolled = false;
+        let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(shell) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1697,6 +1698,22 @@ impl Shell {
                     || revision == 0
                     || crate::side_panel::signal::settling(&shell)
                     || crate::dialogs::scene_settling())
+            {
+                return glib::ControlFlow::Continue;
+            }
+            // (a scene's message typed and sent, send:TEXT; then the shot taken once the chat's settled after it, or
+            // wait:MS has passed)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("send:")).filter(|_| !sent) {
+                shell.chat.input.buffer().set_text(text);
+                shell.send();
+                sent = true;
+                sent_at = Some(std::time::Instant::now());
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            let wait = shell.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok());
+            if let (Some(wait), Some(at)) = (wait, sent_at.or(Some(start)))
+                && at.elapsed() < Duration::from_millis(wait)
             {
                 return glib::ControlFlow::Continue;
             }

@@ -10,6 +10,8 @@ mod dialogs;
 #[cfg(feature = "gtk")]
 mod docs_pane;
 #[cfg(feature = "gtk")]
+mod find;
+
 mod host_ask;
 
 mod inbox;

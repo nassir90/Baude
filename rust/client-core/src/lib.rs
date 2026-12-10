@@ -30,6 +30,7 @@ pub mod feedback;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod find;
 pub mod fonts;
 pub mod glow;
 pub mod history;

@@ -182,6 +182,8 @@ pub struct ChatPane {
     pub dots: gtk::Label,
     pub tasks: gtk::Button,
     pub tasks_label: gtk::Label,
+    /// Find in the chat (⌘F): its bar over the chat.
+    pub find: Rc<crate::find::FindBar>,
 }
 
 /// The bar's controls for the chat (ChatView.make_header).
@@ -468,6 +470,7 @@ impl Shell {
             glib::Propagation::Proceed
         });
         shell.actions();
+        shell.chat.find.connect(&shell);
         if launch.theme.is_none() {
             shell.follow_theme();
         }
@@ -552,8 +555,19 @@ impl Shell {
                 _ => adw::ColorScheme::Default,
             });
         });
-        for action in [theme, default_theme, scheme] {
+        // (⌘F / Ctrl+F: find in the chat, P271-1)
+        let find = gio::SimpleAction::new("find", None);
+        let weak = Rc::downgrade(self);
+        find.connect_activate(move |_, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.chat.find.open(&shell);
+            }
+        });
+        for action in [theme, default_theme, scheme, find] {
             self.window.add_action(&action);
+        }
+        if let Some(app) = self.window.application() {
+            app.set_accels_for_action("win.find", &["<primary>f"]);
         }
     }
 
@@ -1882,6 +1896,8 @@ fn chat_pane() -> ChatPane {
         move |adj| stick.set(adj.upper() - adj.value() - adj.page_size() < 36.0)
     });
     let root = column(0);
+    let find = crate::find::FindBar::new();
+    root.append(&find.bar);
     root.append(&scroller);
 
     // the box (composerview.Composer)
@@ -2026,6 +2042,7 @@ fn chat_pane() -> ChatPane {
         dots,
         tasks,
         tasks_label,
+        find,
     }
 }
 

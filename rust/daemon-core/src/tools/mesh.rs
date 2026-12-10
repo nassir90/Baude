@@ -1269,7 +1269,8 @@ impl Mesh {
         let mut start = wire::Start {
             prompt: Some(prompt.clone()),
             title: Some(Some(title.clone())),
-            mode: Some(Some(a.mode.clone().unwrap_or_else(|| "auto".into()))),
+            // (none asked: the host gives it its parent's, else auto: BaudeInternal#636)
+            mode: a.mode.clone().map(Some),
             attach: Some(true),
             answers: Some(false),
             start_key: Some(uuid::Uuid::new_v4().to_string()),

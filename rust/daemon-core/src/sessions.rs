@@ -221,6 +221,19 @@ fn model_unavailable(server: &Server, model: Option<&str>) -> Failure {
     ))
 }
 
+/// How much a permission mode lets an agent do without asking, least first.
+fn mode_rank(mode: &str) -> u8 {
+    match mode {
+        "plan" => 0,
+        "default" => 1,
+        "acceptEdits" => 2,
+        "auto" => 3,
+        "dontAsk" => 4,
+        "bypassPermissions" => 5,
+        _ => 1,
+    }
+}
+
 fn mode(program: &str, requested: &str) -> String {
     match (program, requested) {
         ("codex", "bypassPermissions" | "auto") => requested.to_owned(),
@@ -400,11 +413,26 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     let sid = new_id();
     let prompt = s.prompt.clone().unwrap_or_default();
     let parent = origin.or_else(|| spawned_by.as_deref().and_then(|p| server.sessions.get(p)));
-    let requested = mode_given.as_deref().unwrap_or("default");
+    // (a chat another started works as that one would, as anything it does its parent could have done: its mode
+    // unless it asks for another, no stronger than its parent's; its parent's always-allowed tools; its folder
+    // trusted where its parent's is: BaudeInternal#636. Not for a member that couldn't run a shell itself.)
+    let inherits = origin_member.is_none() || server.allowed(conn, "shell", None);
+    let spawner = spawned_by.as_deref().and_then(|p| server.sessions.get(p)).filter(|_| inherits);
+    let spawner_mode = spawner.and_then(|p| p.meta.mode.clone());
+    let spawner_allowed = spawner.map(|p| p.allowed.clone()).unwrap_or_default();
+    let spawner_tools = spawner.map(|p| p.meta.options.allowed_tools.clone()).unwrap_or_default();
+    let spawner_cwd = spawner.map(|p| p.meta.cwd.clone());
+    let requested = match (&spawner_mode, mode_given.as_deref()) {
+        (Some(theirs), None) => theirs.as_str(),
+        // (its parent on another host: auto, as an agent's start_session gave it)
+        (None, None) if spawned_by.is_some() && inherits => "auto",
+        _ => mode_given.as_deref().unwrap_or("default"),
+    };
     let requested = if ephemeral && program == "codex" {
         "default"
     } else if (parent.is_some() && spawned_by.is_some() || s.as_meta == Some(true))
         && !matches!(requested, "auto" | "acceptEdits" | "default" | "plan")
+        && !spawner_mode.as_deref().is_some_and(|theirs| mode_rank(requested) <= mode_rank(theirs))
     {
         "auto"
     } else {
@@ -469,8 +497,17 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         }
         meta.profiles.insert(program.to_string(), account.clone());
     }
+    for tool in spawner_tools {
+        if !meta.options.allowed_tools.contains(&tool) {
+            meta.options.allowed_tools.push(tool);
+        }
+    }
     let source_id = source.map(|o| o.session_id().to_owned());
     let mut session = Session { meta, environment: env, ..Session::default() };
+    session.allowed.extend(spawner_allowed);
+    if let Some(theirs) = &spawner_cwd {
+        crate::claudetrust::inherit(theirs, &session.meta.cwd);
+    }
     if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
         session.remote_bot_memory = Some(text);
     }

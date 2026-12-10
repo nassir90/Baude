@@ -36,6 +36,8 @@ struct Row {
 const INITIAL_TAIL: usize = 40;
 /// How many older blocks are drawn each time the conversation is scrolled near the top of what's drawn.
 const PAGE_UP_BATCH: usize = 60;
+/// How long older rows are drawn for at a time before the frame's let go.
+const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// The conversation: the last blocks of the open chat, each drawn once into a plain column, older ones drawn above
 /// as it's scrolled up to them, the view held where it was while they are (as Python's ChatView did). Not a
@@ -187,32 +189,45 @@ impl TranscriptView {
                 }
                 return;
             }
-            let new_start = start.saturating_sub(PAGE_UP_BATCH);
-            let added: Vec<Row> = {
-                let blocks = all_blocks.borrow();
-                if start > blocks.len() {
-                    return;
-                }
-                blocks[new_start..start]
-                    .iter()
-                    .enumerate()
-                    .map(|(off, block)| row_of(block, new_start + off, full_width.get(), &disclosed, &find))
-                    .collect()
-            };
-            paging.set(true);
-            window_start.set(new_start);
-            // (the rows put in above, and the view moved down by their height at once, so what was in sight stays)
-            let width = list.width().max(1);
-            let mut grown = 0;
-            for row in added.iter().rev() {
-                list.prepend(&row.clamp);
-                grown += row.clamp.measure(gtk::Orientation::Vertical, width).1;
+            // (the older rows drawn a few at a time, as long as a frame has room for (STEP_BUDGET), each step's put
+            // in above and the view moved down by its height, so what's in sight stays: 60 at once held a frame up
+            // for 100 ms and more)
+            if start > all_blocks.borrow().len() {
+                return;
             }
-            rows.borrow_mut().splice(0..0, added);
-            let (value, upper) = (adj.value() + f64::from(grown), adj.upper() + f64::from(grown));
-            adj.configure(value, adj.lower(), upper, adj.step_increment(), adj.page_increment(), adj.page_size());
-            let paging_done = Rc::clone(&paging);
-            glib::idle_add_local_once(move || paging_done.set(false));
+            paging.set(true);
+            let mut left = PAGE_UP_BATCH.min(start);
+            let (all_blocks, window_start, rows, paging) =
+                (Rc::clone(&all_blocks), Rc::clone(&window_start), Rc::clone(&rows), Rc::clone(&paging));
+            let (list, full_width, disclosed, find, adj) =
+                (list.clone(), Rc::clone(&full_width), Rc::clone(&disclosed), Rc::clone(&find), adj.clone());
+            glib::idle_add_local(move || {
+                let began = std::time::Instant::now();
+                let width = list.width().max(1);
+                let mut grown = 0;
+                while left > 0 && began.elapsed() < STEP_BUDGET {
+                    let at = window_start.get();
+                    let Some(block) = at.checked_sub(1).and_then(|i| all_blocks.borrow().get(i).cloned()) else {
+                        left = 0;
+                        break;
+                    };
+                    let row = row_of(&block, at - 1, full_width.get(), &disclosed, &find);
+                    list.prepend(&row.clamp);
+                    grown += row.clamp.measure(gtk::Orientation::Vertical, width).1;
+                    rows.borrow_mut().insert(0, row);
+                    window_start.set(at - 1);
+                    left -= 1;
+                }
+                if grown > 0 {
+                    let (value, upper) = (adj.value() + f64::from(grown), adj.upper() + f64::from(grown));
+                    adj.configure(value, adj.lower(), upper, adj.step_increment(), adj.page_increment(), adj.page_size());
+                }
+                if left > 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                paging.set(false);
+                glib::ControlFlow::Break
+            });
         });
     }
 

@@ -1409,6 +1409,9 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         .build();
     let card = gtk::Overlay::builder()
         .child(&scroller)
+        // (its text's square background clipped to its rounded corners, as the chat's box is: it covered the border
+        // there, BaudeInternal#643)
+        .overflow(gtk::Overflow::Hidden)
         .css_classes(["card", "composer-box", "feedback-note"])
         .build();
     let add = gtk::Button::builder()
@@ -1611,17 +1614,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         let s = Rc::clone(&do_save);
         save.connect_clicked(move |_| s());
     }
-    let keys = gtk::ShortcutController::new();
-    keys.set_scope(gtk::ShortcutScope::Managed);
-    let s = Rc::clone(&do_save);
-    keys.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("<Primary>Return"),
-        Some(gtk::CallbackAction::new(move |_, _| {
-            s();
-            glib::Propagation::Stop
-        })),
-    ));
-    note.add_controller(keys);
+    // (⌘↩ presses Save, as in every dialog: widgets::pointer_cursors' hook)
     dialog.present(Some(&shell.window));
     note.grab_focus();
     let end = note.buffer().end_iter();

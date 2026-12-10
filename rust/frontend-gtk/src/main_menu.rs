@@ -83,7 +83,7 @@ pub fn model() -> gio::Menu {
                         )
                     };
                     if let Some(accel) = action.accel() {
-                        item.set_attribute_value("accel", Some(&accel.to_variant()));
+                        item.set_attribute_value("accel", Some(&crate::widgets::accel(accel).to_variant()));
                     }
                     part.append_item(&item);
                 }
@@ -180,11 +180,12 @@ pub fn install(shell: &Rc<Shell>) {
     let keys = gtk::ShortcutController::new();
     keys.set_scope(gtk::ShortcutScope::Global);
     for (trigger, action) in [
-        ("<Primary>comma", "win.settings"),
-        ("<Primary>period", "win.feedback"),
+        (client_core::main_menu::Action::Settings, "win.settings"),
+        (client_core::main_menu::Action::Feedback, "win.feedback"),
     ] {
+        let Some(trigger) = trigger.accel() else { continue };
         keys.add_shortcut(gtk::Shortcut::new(
-            gtk::ShortcutTrigger::parse_string(trigger),
+            gtk::ShortcutTrigger::parse_string(&crate::widgets::accel(trigger)),
             Some(gtk::NamedAction::new(action)),
         ));
     }
@@ -295,6 +296,7 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
         .icon_name("pan-down-symbolic")
         .popover(&caret_pop)
         .css_classes(["flat", "baude-family-hosts"])
+        .has_frame(false)
         .valign(gtk::Align::Center)
         .halign(gtk::Align::Center)
         .build();

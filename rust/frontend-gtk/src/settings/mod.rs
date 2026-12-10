@@ -61,7 +61,7 @@ pub fn open(shell: &Rc<Shell>, page: Option<&str>) -> adw::PreferencesDialog {
     }
     let close = gtk::ShortcutController::new();
     close.add_shortcut(gtk::Shortcut::new(
-        gtk::ShortcutTrigger::parse_string("<Primary>comma"),
+        gtk::ShortcutTrigger::parse_string(&crate::widgets::accel("<Primary>comma")),
         Some(gtk::CallbackAction::new(|widget, _| {
             if let Some(dialog) = widget.downcast_ref::<adw::Dialog>() {
                 dialog.close();
@@ -818,6 +818,7 @@ fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) 
                 .child(&line)
                 .css_classes(["model-row"])
                 .build();
+            row.set_cursor_from_name(Some("pointer"));
             list.append(&row);
             rows.push((
                 row.clone(),

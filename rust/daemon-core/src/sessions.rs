@@ -752,7 +752,13 @@ fn session_request(
             {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "browser_write"))));
             }
-            input(server, conn, msg, session, msg["msg"].clone(), false)?;
+            if going && subscription_off(&session.meta) {
+                // (its subscription disabled: kept in its queue, pictures and all, sent once it's back, as what's
+                // queued then waits; not sent to an agent that can't take it and lost: BaudeInternal#634)
+                keep_queued(server, conn, msg, session)?;
+            } else {
+                input(server, conn, msg, session, msg["msg"].clone(), false)?;
+            }
             return Ok(request
                 .req()
                 .map(|_| Outgoing::from(wire::Accepted { req, session: sid, ..Default::default() })));
@@ -2386,6 +2392,36 @@ fn said_by(sender: &Value, content: &Value) -> Value {
         blocks.insert(0, json!({"type":"text","text":head.trim_end()}));
     }
     json!(blocks)
+}
+
+/// A user message kept at the end of the chat's queue rather than sent (its subscription's disabled), the queue
+/// waiting for it to be back (send_ready). Every head that has the chat open is told (QueueChanged).
+fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Session) -> io::Result<()> {
+    let inner = &msg["msg"];
+    let content = inner["message"]["content"].clone();
+    let text = match &content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => String::new(),
+    };
+    let id = inner["uuid"].as_str().filter(|u| crate::state::is_id(u)).map_or_else(new_id, str::to_owned);
+    let mut turns = queue(session)["turns"].as_array().cloned().unwrap_or_default();
+    let mut turn = json!({"id": id, "text": text, "content": content, "at": now()});
+    if let Some(sender) = sent_by(server, conn, msg) {
+        turn["sender"] = json!(sender);
+    }
+    turns.push(turn);
+    let upto = queue(session)["upto"].as_str().map(str::to_owned);
+    put_queue(server, session, &turns, upto.as_deref(), None)?;
+    session.meta.queue_paused = true;
+    session.save(&server.dir)?;
+    server.dirty = true;
+    Ok(())
 }
 
 pub(crate) fn queue(session: &Session) -> Value {

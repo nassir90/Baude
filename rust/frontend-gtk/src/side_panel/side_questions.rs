@@ -121,8 +121,11 @@ fn send_tip() -> String {
 
 /// Whether a key press sends (Ctrl+Enter, ⌘Enter): Enter alone is a new line.
 fn sends(key: gdk::Key, state: gdk::ModifierType) -> bool {
-    matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-        && state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK)
+    client_core::keys::submits(
+        matches!(key, gdk::Key::Return | gdk::Key::KP_Enter),
+        state.contains(gdk::ModifierType::META_MASK),
+        state.contains(gdk::ModifierType::CONTROL_MASK),
+    )
 }
 
 /// One side question's row, kept while it's listed.
@@ -421,6 +424,8 @@ impl View {
             }
         });
         let keys = gtk::EventControllerKey::new();
+        // (before the text takes the Enter as a new line)
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (s, i) = (shell.clone(), item.clone());
         keys.connect_key_pressed(move |_, k, _, state| {
             let Some(shell) = s.upgrade() else {
@@ -781,6 +786,8 @@ impl PanelPage for View {
             }
         });
         let keys = gtk::EventControllerKey::new();
+        // (before the text takes the Enter as a new line)
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(shell);
         keys.connect_key_pressed(move |_, key, _, state| {
             if sends(key, state) {

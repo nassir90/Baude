@@ -83,7 +83,8 @@ fn main() {
         .unwrap_or_else(|| make_long_jsonl(250));
     let raw_kb = bytes.len() / 1024;
     let mut raw = Transcript::default();
-    raw.seed_bytes(bytes);
+    let size = bytes.len() as u64;
+    raw.seed_bytes(0, size, bytes);
 
     let t_parse = Instant::now();
     let hist = ChatHistory::read(&raw);

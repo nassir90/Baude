@@ -170,7 +170,9 @@ fn clickable_cursor(widget: &gtk::Widget) -> Option<&'static str> {
     if widget.cursor().is_some() {
         return None;
     }
+    // (a menu's items made from its model are GtkModelButtons, not buttons; a dropdown's are its list's rows)
     let clicks = widget.is::<gtk::Button>()
+        || matches!(widget.type_().name(), "GtkModelButton" | "GtkPopoverMenuBarItem")
         || widget.is::<gtk::Switch>()
         || widget.is::<gtk::CheckButton>()
         || (widget.css_name() == "title" && widget.ancestor(gtk::Expander::static_type()).is_some())
@@ -279,17 +281,24 @@ fn submit_on_primary_return(dialog: &libadwaita::Dialog) {
         }
         None
     }
-    let keys = gtk::ShortcutController::new();
+    use gtk::gdk;
+    let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    for key in ["<Primary>Return", "<Primary>KP_Enter"] {
-        keys.add_shortcut(shortcut(key, |widget, _| match main_button(widget) {
+    let weak = dialog.downgrade();
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let submits = client_core::keys::submits(
+            matches!(key, gdk::Key::Return | gdk::Key::KP_Enter),
+            state.contains(gdk::ModifierType::META_MASK),
+            state.contains(gdk::ModifierType::CONTROL_MASK),
+        );
+        match weak.upgrade().filter(|_| submits).and_then(|d| main_button(d.upcast_ref())) {
             Some(button) => {
                 button.emit_clicked();
                 glib::Propagation::Stop
             }
             None => glib::Propagation::Proceed,
-        }));
-    }
+        }
+    });
     dialog.add_controller(keys);
 }
 
@@ -299,6 +308,7 @@ pub fn cursor_survey(root: &gtk::Widget) -> std::collections::BTreeMap<String, u
     fn walk(widget: &gtk::Widget, out: &mut std::collections::BTreeMap<String, usize>) {
         let kind = [
             (widget.is::<gtk::Button>(), "Button"),
+            (widget.type_().name() == "GtkModelButton", "Menu item"),
             (widget.is::<gtk::Switch>(), "Switch"),
             (widget.is::<gtk::CheckButton>(), "CheckButton"),
             (widget.is::<gtk::ListBoxRow>(), "ListBoxRow"),
@@ -342,10 +352,23 @@ pub fn accel(key: &str) -> String {
     key.replace("<Primary>", if cfg!(target_os = "macos") { "<Meta>" } else { "<Control>" })
 }
 
-/// A shortcut of key (accel's) doing what.
-pub fn shortcut(
-    key: &str,
-    what: impl Fn(&gtk::Widget, Option<&glib::Variant>) -> glib::Propagation + 'static,
-) -> gtk::Shortcut {
-    gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(&accel(key)), Some(gtk::CallbackAction::new(what)))
+
+/// What's typed in a box sent by its send key (client_core::keys: ⌘↩ on a Mac, Ctrl+Enter anywhere), caught before
+/// the box takes the Enter as a new line: a controller on the window let it reach the box first, which kept it.
+pub fn on_submit(widget: &impl IsA<gtk::Widget>, send: impl Fn() + 'static) {
+    use gtk::gdk;
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        if client_core::keys::submits(
+            matches!(key, gdk::Key::Return | gdk::Key::KP_Enter),
+            state.contains(gdk::ModifierType::META_MASK),
+            state.contains(gdk::ModifierType::CONTROL_MASK),
+        ) {
+            send();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    widget.add_controller(keys);
 }

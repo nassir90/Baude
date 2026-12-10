@@ -98,7 +98,31 @@ impl Launch {
     }
 }
 
+/// When the app started, for BAUDE_STALLS's log: main-thread stalls, and each time the chat's rows are drawn.
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn since_start() -> u128 {
+    STARTED.get().map_or(0, |at| at.elapsed().as_millis())
+}
+
+/// With BAUDE_STALLS: every main-thread stall over 40 ms logged, with when it ended.
+fn watch_stalls() {
+    if std::env::var_os("BAUDE_STALLS").is_none() {
+        return;
+    }
+    let last = Cell::new(std::time::Instant::now());
+    glib::timeout_add_local(Duration::from_millis(5), move || {
+        let gap = last.get().elapsed().as_millis();
+        if gap > 40 {
+            eprintln!("stall {gap} ms ending at {} ms", since_start());
+        }
+        last.set(std::time::Instant::now());
+        glib::ControlFlow::Continue
+    });
+}
+
 pub fn run() -> ExitCode {
+    STARTED.get_or_init(std::time::Instant::now);
     let launch = match Launch::parse() {
         Ok(launch) => Rc::new(launch),
         Err(error) => {
@@ -124,6 +148,7 @@ pub fn run() -> ExitCode {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let result = Rc::new(Cell::new(ExitCode::SUCCESS));
+    app.connect_startup(|_| watch_stalls());
     app.connect_activate({
         let result = Rc::clone(&result);
         move |app| match {
@@ -230,6 +255,8 @@ pub struct Shell {
     parse_gen: Cell<u64>,
     /// The `(item, stamp)` currently being parsed off-thread, to avoid duplicate spawns.
     in_flight_parse: RefCell<Option<(Option<HostItem>, Option<TranscriptStamp>)>>,
+    /// The older pages asked for (chat, where what was held of it started): each asked once.
+    fetching_older: RefCell<std::collections::BTreeSet<(HostItem, u64)>>,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
@@ -455,6 +482,7 @@ impl Shell {
             transcript_cache: RefCell::default(),
             parse_gen: Cell::new(0),
             in_flight_parse: RefCell::default(),
+            fetching_older: RefCell::default(),
             drawn: RefCell::default(),
             note: RefCell::default(),
             title,
@@ -518,9 +546,6 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             match key {
-                gdk::Key::Return | gdk::Key::KP_Enter if shell.chat.input.has_focus() => {
-                    shell.send()
-                }
                 gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
                 gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
                     shell.panel.toggle_panel(&shell)
@@ -531,6 +556,18 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        let weak = Rc::downgrade(&shell);
+        crate::widgets::on_submit(&shell.chat.input, move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.send();
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        shell.chat.transcript.set_on_top(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.fetch_older();
+            }
+        });
         crate::dialogs::install(&shell);
         shell.refresh();
         Ok(shell)
@@ -1089,11 +1126,20 @@ impl Shell {
         self.chat
             .cost
             .set_text(&client_core::chat::cost_text(history.cost, model.as_deref()));
+        let drawn_at = std::time::Instant::now();
+        let block_count = blocks.len();
         *self.history.borrow_mut() = (item, history);
         *self.parts.borrow_mut() = Arc::clone(&blocks);
         self.chat
             .transcript
             .sync(&blocks, reset, &self.chat.stick, &self.chat.scroller);
+        if std::env::var_os("BAUDE_STALLS").is_some() {
+            eprintln!(
+                "drawn {block_count} blocks at {} ms, in {} ms",
+                since_start(),
+                drawn_at.elapsed().as_millis()
+            );
+        }
         crate::side_panel::signal::window(self);
     }
 
@@ -1480,15 +1526,19 @@ impl Shell {
         let Some(client) = self.network.client(&item.host) else {
             return;
         };
-        let (have_offset, local_path) = self.network.read(|app| {
+        // (a chat not held yet read from its end, its last page; one held, from where what's held ends)
+        let (have_offset, size, local_path) = self.network.read(|app| {
             let Some(remote) = app.hosts.remotes.get(&item.host) else {
-                return (0, None);
+                return (0, 0, None);
             };
-            let have = remote
-                .transcripts
-                .get(&item.id)
-                .map_or(0, |t| t.contiguous_end());
-            let local_path = (have == 0 && remote.mine())
+            let size: u64 = app
+                .session(&item)
+                .and_then(|s| s.size.as_ref())
+                .and_then(client_core::wire::Integer::as_i64)
+                .map_or(0, |n| n.max(0) as u64);
+            let held = remote.transcripts.get(&item.id).and_then(|t| t.held());
+            let have = held.map_or(size.saturating_sub(client_core::chat::TRANSCRIPT_FIRST), |(_, end)| end);
+            let local_path = (held.is_none() && remote.mine())
                 .then(|| {
                     app.session(&item)?
                         .transcript
@@ -1498,25 +1548,34 @@ impl Shell {
                         .filter(|p| p.is_file())
                 })
                 .flatten();
-            (have, local_path)
+            (have, size, local_path)
         });
         let network = self.network.clone();
         let host = item.host.clone();
         let id = item.id.clone();
+        let probe = std::env::var_os("BAUDE_STALLS").is_some();
+        if probe {
+            eprintln!("fetch {} from {have_offset} of {size} at {} ms", item.id, since_start());
+        }
         let task = tokio::spawn(async move {
             let mut offset = have_offset;
-            // Local host fast-path: read raw bytes directly off-thread instead of base64-streaming megabytes over socket.
+            // Local host fast-path: its file's end read directly off-thread instead of base64-streaming it over socket.
             if let Some(path) = local_path
-                && let Ok(Ok(bytes)) =
-                    tokio::task::spawn_blocking(move || std::fs::read(&path)).await
+                && let Ok(Ok((bytes, size))) =
+                    tokio::task::spawn_blocking(move || read_from(&path, offset, None)).await
                 && !bytes.is_empty()
             {
-                offset = bytes.len() as u64;
-                network.seed_transcript(&host, &id, bytes);
+                let start = offset;
+                offset += bytes.len() as u64;
+                network.seed_transcript(&host, &id, start, size.max(offset), bytes);
             }
+
             if attach {
                 // (this window answers what the chat asks)
                 client.attach_chat_from(&id, true, offset).await?;
+                if probe {
+                    eprintln!("attached and read at {} ms", since_start());
+                }
                 ChatAsked::ask(&client, &id).await.map(Some)
             } else {
                 client.read_chat_from(&id, offset).await.map(|()| None)
@@ -1527,6 +1586,43 @@ impl Shell {
                 shell.asked.borrow_mut().insert(item, asked);
             }
         });
+    }
+
+    /// The page of the open chat's transcript before what's held of it, read as the conversation's scrolled up to
+    /// its top (a long chat's opened at its end): from its file, on this machine, else from its host.
+    fn fetch_older(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        let Some(client) = self.network.client(&item.host) else { return };
+        let (first, local_path) = self.network.read(|app| {
+            let remote = app.hosts.remotes.get(&item.host)?;
+            let (first, _) = remote.transcripts.get(&item.id)?.held()?;
+            let path = remote
+                .mine()
+                .then(|| app.session(&item)?.transcript.clone().flatten().map(PathBuf::from))
+                .flatten()
+                .filter(|p| p.is_file());
+            Some((first, path))
+        })
+        .unwrap_or((0, None));
+        if first == 0 || !self.fetching_older.borrow_mut().insert((item.clone(), first)) {
+            return;
+        }
+        let (network, host, id) = (self.network.clone(), item.host.clone(), item.id.clone());
+        let task = tokio::spawn(async move {
+            let start = first.saturating_sub(client_core::chat::TRANSCRIPT_PAGE);
+            match local_path {
+                Some(path) => {
+                    if let Ok(Ok((bytes, size))) =
+                        tokio::task::spawn_blocking(move || read_from(&path, start, Some(first))).await
+                    {
+                        network.seed_transcript(&host, &id, start, size, bytes);
+                    }
+                    Ok(None::<()>)
+                }
+                None => client.read_chat_before(&id, first).await.map(|()| None),
+            }
+        });
+        self.finish(task, |_, _| {});
     }
 
     fn is_busy(&self) -> bool {
@@ -2035,7 +2131,7 @@ fn set_send_button(send: &gtk::Button, busy: bool) {
         send.add_css_class("destructive-action");
     } else {
         send.set_icon_name("baude-return-symbolic");
-        send.set_tooltip_text(Some("Send (Ctrl+Enter)\nNew line: Enter"));
+        send.set_tooltip_text(Some(&say("composer.send", &[("key", client_core::keys::submit_key().into())])));
         send.remove_css_class("destructive-action");
     }
 }
@@ -2301,4 +2397,16 @@ pub fn clicked(button: &gtk::Button, shell: &Rc<Shell>, action: impl Fn(&Rc<Shel
             action(&shell);
         }
     });
+}
+
+/// A file's bytes from start to end (its end: None), read without the rest, and the file's size.
+fn read_from(path: &std::path::Path, start: u64, end: Option<u64>) -> std::io::Result<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let end = end.unwrap_or(size).min(size);
+    file.seek(SeekFrom::Start(start.min(end)))?;
+    let mut bytes = Vec::with_capacity((end - start.min(end)) as usize);
+    file.take(end - start.min(end)).read_to_end(&mut bytes)?;
+    Ok((bytes, size))
 }

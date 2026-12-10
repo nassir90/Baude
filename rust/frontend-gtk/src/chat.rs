@@ -56,6 +56,8 @@ pub struct TranscriptView {
     disclosed: Disclosed,
     /// What find looks for and its current match (block, nth in it), shaded in the rows drawn.
     find: Finding,
+    /// Asked for as it's scrolled to its top with every block held drawn: the chat's older page, if it has one.
+    on_top: Rc<RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 /// Find's words and its current match, as the transcript shades them.
@@ -112,7 +114,13 @@ impl TranscriptView {
             full_width: Rc::new(Cell::new(false)),
             disclosed: Rc::default(),
             find: Rc::default(),
+            on_top: Rc::default(),
         }
+    }
+
+    /// What's done as it's scrolled to its top with every block held drawn (the chat's older page read).
+    pub fn set_on_top(&self, on_top: impl Fn() + 'static) {
+        *self.on_top.borrow_mut() = Some(Box::new(on_top));
     }
 
     /// The line of what's selected in the chat drawn, if anything is (find's words as it's opened).
@@ -167,9 +175,16 @@ impl TranscriptView {
         );
         let (list, full_width, disclosed, find) =
             (self.list.clone(), Rc::clone(&self.full_width), Rc::clone(&self.disclosed), Rc::clone(&self.find));
+        let on_top = Rc::clone(&self.on_top);
         scroller.vadjustment().connect_value_changed(move |adj| {
             let start = window_start.get();
-            if start == 0 || paging.get() || adj.value() > 400.0 || adj.upper() <= adj.page_size() {
+            if paging.get() || adj.value() > 400.0 {
+                return;
+            }
+            if start == 0 {
+                if let Some(on_top) = on_top.borrow().as_ref() {
+                    on_top();
+                }
                 return;
             }
             let new_start = start.saturating_sub(PAGE_UP_BATCH);
@@ -225,13 +240,36 @@ impl TranscriptView {
     ) {
         let mut all = self.all_blocks.borrow_mut();
         let old_start = self.window_start.get().min(all.len());
+        let mut rows = self.rows.borrow_mut();
+        // (an older page come in front, as it's scrolled up: what's drawn is the same blocks, further on; the rows
+        // stay, any whose block the older page changed (a call's output that was before it) drawn again in place)
+        let shift = blocks.len().saturating_sub(all.len());
+        let prepended = !reset
+            && shift > 0
+            && rows
+                .last()
+                .is_some_and(|row| blocks.get(old_start + shift + rows.len() - 1).is_some_and(|b| *row.block == **b));
         let new_start = if reset {
             blocks.len().saturating_sub(INITIAL_TAIL)
+        } else if prepended {
+            old_start + shift
         } else {
             old_start.min(blocks.len())
         };
-        let mut rows = self.rows.borrow_mut();
-        let keep = if reset || old_start != new_start {
+        if prepended {
+            for (i, row) in rows.iter_mut().enumerate() {
+                let block = &blocks[new_start + i];
+                if *row.block == **block {
+                    row.block = Arc::clone(block);
+                    continue;
+                }
+                let new = row_of(block, new_start + i, self.full_width.get(), &self.disclosed, &self.find);
+                self.list.insert_child_after(&new.clamp, Some(&row.clamp));
+                self.list.remove(&row.clamp);
+                *row = new;
+            }
+        }
+        let keep = if reset || (old_start != new_start && !prepended) {
             0
         } else {
             rows.iter()
@@ -255,6 +293,10 @@ impl TranscriptView {
         self.window_start.set(new_start);
         *all = blocks.to_vec();
         drop((all, rows));
+        if prepended && adjustment.value() <= 400.0 {
+            // (scrolled up to the top already: the older blocks drawn above at once)
+            adjustment.emit_by_name::<()>("value-changed", &[]);
+        }
         if follow {
             // (at the end: kept there as what's added is laid out, app's stick)
             stick.set(true);

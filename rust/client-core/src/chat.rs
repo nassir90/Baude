@@ -26,6 +26,13 @@ pub struct ChatOptions {
     pub fast: bool,
 }
 
+/// How much of a long chat's transcript is read at a time from its end: its last page shown at once, older ones as
+/// it's scrolled up to (a long chat read from its start held the window up while it came, worst over the mesh).
+pub const TRANSCRIPT_PAGE: u64 = 512 * 1024;
+/// How much of a long chat's end is read as it's opened: a screenful or more, small enough to come at once over the
+/// mesh's relay (a few hundred KB a second).
+pub const TRANSCRIPT_FIRST: u64 = 128 * 1024;
+
 impl ChatOptions {
     /// A new chat's: claude's own model and effort, its mode not the last one's (default_mode).
     pub fn new_chat() -> Self {
@@ -217,13 +224,23 @@ impl Client {
         self.attach_chat_from(session, answers, 0).await
     }
 
-    /// Like `attach_chat`, resuming transcript fetch from `start_offset` so already-cached bytes aren't re-transferred.
+    /// Like `attach_chat`, its transcript read from `start_offset` at the same time as it's attached (neither waits
+    /// on the other: over the mesh each is a round trip).
     pub async fn attach_chat_from(
         &self,
         session: &str,
         answers: bool,
         start_offset: u64,
     ) -> Result<(), Error> {
+        let (attached, read) = tokio::join!(
+            self.attach_only(session, answers),
+            self.read_chat_from(session, start_offset)
+        );
+        attached.and(read)
+    }
+
+    /// The chat attached (its live messages sent to this window; answers: this window answers what it asks).
+    async fn attach_only(&self, session: &str, answers: bool) -> Result<(), Error> {
         let _: Attached = self
             .call(&Attach {
                 op: AttachOp::Value,
@@ -237,7 +254,7 @@ impl Client {
                 env: None,
             })
             .await?;
-        self.read_chat_from(session, start_offset).await
+        Ok(())
     }
 
     pub async fn detach_chat(&self, session: &str) -> Result<(), Error> {
@@ -253,6 +270,23 @@ impl Client {
     /// The chat's transcript read page by page into the host's state (Transcript.chunks).
     pub async fn read_chat(&self, session: &str) -> Result<(), Error> {
         self.read_chat_from(session, 0).await
+    }
+
+    /// The page of a chat's transcript before `before` (where what's held of it starts): read as it's scrolled up
+    /// to, a long chat having been opened at its end (TRANSCRIPT_PAGE).
+    pub async fn read_chat_before(&self, session: &str, before: u64) -> Result<(), Error> {
+        let start = before.saturating_sub(TRANSCRIPT_PAGE);
+        let _: TranscriptReply = self
+            .call(&TranscriptRequest {
+                op: TranscriptOp::Value,
+                req: None,
+                trace: None,
+                session: session.to_owned(),
+                offset: Some((start as i64).into()),
+                limit: Some(((before - start) as i64).into()),
+            })
+            .await?;
+        Ok(())
     }
 
     /// Read a chat's transcript starting at `start_offset` (resuming past already-cached contiguous bytes).

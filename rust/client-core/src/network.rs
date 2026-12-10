@@ -222,13 +222,13 @@ impl Network {
     }
 
     /// Seed a local chat's transcript bytes read directly from disk so switching doesn't re-stream megabytes over base64.
-    pub fn seed_transcript(&self, host: &str, session: &str, bytes: Vec<u8>) {
+    pub fn seed_transcript(&self, host: &str, session: &str, offset: u64, size: u64, bytes: Vec<u8>) {
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            let before = entry.contiguous_end();
-            entry.seed_bytes(bytes);
-            if entry.contiguous_end() > before {
+            let before = entry.held();
+            entry.seed_bytes(offset, size, bytes);
+            if entry.held() != before {
                 self.shared.changed(&mut inner);
             }
         }

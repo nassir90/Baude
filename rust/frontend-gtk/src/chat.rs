@@ -281,7 +281,7 @@ impl TranscriptView {
             return;
         }
         let adjustment = scroller.vadjustment();
-        let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
+        let follow = reset || stick.get();
         for row in rows.drain(keep..) {
             self.list.remove(&row.clamp);
         }
@@ -298,10 +298,8 @@ impl TranscriptView {
             adjustment.emit_by_name::<()>("value-changed", &[]);
         }
         if follow {
-            // (at the end: kept there as what's added is laid out, app's stick)
+            // (at the end: put there after what's added is laid out, crate::follow)
             stick.set(true);
-            let adj = adjustment.clone();
-            glib::idle_add_local_once(move || adj.set_value((adj.upper() - adj.page_size()).max(0.0)));
         }
     }
 

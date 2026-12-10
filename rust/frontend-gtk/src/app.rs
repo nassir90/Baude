@@ -758,6 +758,11 @@ impl Shell {
             .or_else(|| self.here())
     }
 
+    /// The health button's detail opened (the health scene).
+    pub fn open_health(&self) {
+        self.health.popup();
+    }
+
     fn refresh_health(&self) {
         let note = self.note.borrow().clone();
         let notes = self.network.read(|app| {

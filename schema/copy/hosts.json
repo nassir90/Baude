@@ -4,6 +4,7 @@
     "looking": "Looking for {$host} on the network…",
     "down": "Can't connect to {$host} at the moment",
     "down_because": "Can't connect to {$host} at the moment: {$why}",
+    "not_a_host": "it answered, but not as a Baude host",
     "deactivated": "{$host} is deactivated",
     "activate": "Activate",
     "deactivate": "Deactivate",

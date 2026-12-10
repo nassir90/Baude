@@ -16,9 +16,9 @@ use serde_json::{Number, Value, json};
 
 use crate::{
     agent::{Io, Wire},
-    agentout::{
-        self, Answer, Applied, AssistantMessage, Block, CanUseTool, ContextUsage, ControlResponse,
-        MessageId, Out, RpcId, StreamEvent, System, TextDelta, TextStart, ToolContent, ToolInput,
+    agentmsg::out::{
+        Answer, Applied, AssistantMessage, Block, CanUseTool, ContextUsage, ControlResponse,
+        MessageHead, Out, RpcId, StreamEvent, System, Delta, ToolContent, ToolInput,
         ToolResults, TurnResult, Usage,
     },
     codex::McpServerSpec,
@@ -1000,7 +1000,7 @@ impl Subagents {
             subagent_type: told(&inp.subagent_type).map(str::to_owned),
             prompt: inp.prompt,
         };
-        agentout::emit(io, Out::System(started));
+        crate::agentmsg::out::emit(io, Out::System(started));
     }
 
     fn open(&self) -> bool {
@@ -1135,14 +1135,14 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
                 let cid = format!("{tool_id}:{at}:{i}");
                 call.tools.push_back(cid.clone());
                 content.push(Block::ToolUse {
-                    id: cid,
+                    id: Some(cid),
                     name,
                     input: inp,
                 });
             }
             if !content.is_empty() {
                 let message = AssistantMessage::of(format!("{tool_id}:{at}"), None, content);
-                agentout::emit(
+                crate::agentmsg::out::emit(
                     io,
                     Out::Assistant {
                         parent_tool_use_id: Some(tool_id.to_owned()),
@@ -1161,7 +1161,7 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
                 .iter()
                 .collect();
             let message = ToolResults::one(cid, ToolContent::Text(tail), error);
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::User {
                     parent_tool_use_id: Some(tool_id.to_owned()),
@@ -1176,7 +1176,7 @@ fn step_of(io: &mut Io, tool_id: &str, call: &mut Call, step: &Step) {
                     status: "completed",
                     summary: call.report.clone().filter(|r| !r.is_empty()),
                 };
-                agentout::emit(io, Out::System(done));
+                crate::agentmsg::out::emit(io, Out::System(done));
             }
         }
         _ => {}
@@ -1431,7 +1431,7 @@ impl AgyWire {
                 error: error.to_owned(),
             },
         };
-        agentout::emit(io, Out::ControlResponse { response });
+        crate::agentmsg::out::emit(io, Out::ControlResponse { response });
     }
 
     fn applied(&self) -> Applied {
@@ -1458,14 +1458,15 @@ impl AgyWire {
             is_error: error.is_some(),
             duration_ms: Number::from(duration),
             num_turns: 1,
+            total_cost_usd: None,
             usage: Usage::default(),
         };
-        agentout::emit(io, Out::Result(result));
+        crate::agentmsg::out::emit(io, Out::Result(result));
     }
 
     fn fail(&mut self, io: &mut Io, error: &str) {
         self.flush_thought(io);
-        agentout::emit(io, Out::Stopping {});
+        crate::agentmsg::out::emit(io, Out::Stopping {});
         if self.opened.is_none() {
             self.opened = Some(false);
         }
@@ -1564,13 +1565,17 @@ impl AgyWire {
         self.opened = Some(true);
         let init = System::Init {
             session_id: self.thread.clone(),
+            cwd: None,
             model: self.model.clone(),
+            tools: None,
+            permission_mode: None,
         };
-        agentout::emit(io, Out::System(init));
+        crate::agentmsg::out::emit(io, Out::System(init));
         let answer = Answer::Initialize {
             current_permission_mode: self.mode.clone(),
             commands: [],
-            applied: self.applied(),
+            applied: Some(self.applied()),
+            models: None,
         };
         self.reply(io, &Some(RpcId::Text(INIT_RID.into())), Ok(answer));
         self.advance(io);
@@ -1594,7 +1599,7 @@ impl AgyWire {
         let choices = model_options(&self.config);
         if !choices.is_empty() {
             // (the host's catalog for this account: models.rs's picker, hello's list)
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::AgyModels {
                     choices,
@@ -1756,9 +1761,9 @@ impl AgyWire {
             && let Some(reset) = quota_reset(&self.last_text, now())
         {
             // (its quota notice: the turn a usage limit's stopped, as Claude's and Codex's are, BaudeInternal#346)
-            agentout::emit(io, Out::LimitReset { reset });
+            crate::agentmsg::out::emit(io, Out::LimitReset { reset });
             let (profile, model) = (self.profile.clone(), self.model.clone());
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::AgyExhausted {
                     reset,
@@ -1798,36 +1803,37 @@ impl AgyWire {
         if self.text_parts.is_empty() {
             let id = new_id();
             self.text_id = Some(id.clone());
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::StreamEvent {
                     event: StreamEvent::MessageStart {
-                        message: MessageId { id },
+                        message: MessageHead { id, ..Default::default() },
                     },
                 },
             );
             let event = StreamEvent::ContentBlockStart {
                 index: 0,
-                content_block: TextStart::Text,
+                content_block: Block::Text { text: String::new() },
             };
-            agentout::emit(io, Out::StreamEvent { event });
+            crate::agentmsg::out::emit(io, Out::StreamEvent { event });
         }
         self.text_parts.push(text.clone());
         self.last_text.push_str(&text);
         let event = StreamEvent::ContentBlockDelta {
             index: 0,
-            delta: TextDelta::TextDelta { text },
+            delta: Delta::TextDelta { text },
         };
-        agentout::emit(io, Out::StreamEvent { event });
+        crate::agentmsg::out::emit(io, Out::StreamEvent { event });
     }
 
     fn flush_thought(&mut self, io: &mut Io) {
         if !self.thought_parts.is_empty() {
             let content = vec![Block::Thinking {
                 thinking: self.thought_parts.concat(),
+                signature: None,
             }];
             let message = AssistantMessage::of(new_id(), Some(self.model.clone()), content);
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::Assistant {
                     parent_tool_use_id: None,
@@ -1847,8 +1853,10 @@ impl AgyWire {
                 content: vec![Block::Text {
                     text: self.text_parts.concat(),
                 }],
+                stop_reason: None,
+                usage: None,
             };
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::Assistant {
                     parent_tool_use_id: None,
@@ -1862,12 +1870,12 @@ impl AgyWire {
 
     fn tool_use(&self, io: &mut Io, id: &str, name: &str, input: ToolInput) {
         let content = vec![Block::ToolUse {
-            id: id.to_owned(),
+            id: Some(id.to_owned()),
             name: name.to_owned(),
             input,
         }];
         let message = AssistantMessage::of(id, None, content);
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::Assistant {
                 parent_tool_use_id: None,
@@ -1903,7 +1911,7 @@ impl AgyWire {
             }
             let failed = update.status.as_deref() == Some("failed");
             let message = ToolResults::one(tool_id.clone(), ToolContent::Text(output), failed);
-            agentout::emit(
+            crate::agentmsg::out::emit(
                 io,
                 Out::User {
                     parent_tool_use_id: None,
@@ -1935,10 +1943,11 @@ impl AgyWire {
                 let usage = ContextUsage {
                     total_tokens: Some(update.used),
                     max_tokens: Some(update.size.map(Number::from)),
-                    show_without_limit: true,
+                    show_without_limit: Some(true),
+                    ..Default::default()
                 };
                 self.context_usage = Some(usage.clone());
-                agentout::emit(io, Out::System(System::CodexContext { usage }));
+                crate::agentmsg::out::emit(io, Out::System(System::CodexContext { usage }));
                 let cost = update.cost.unwrap_or_default();
                 if let (Some(used), Some(size)) = (update.used, update.size)
                     && let Err(e) = baude_accounts::note_antigravity_usage(
@@ -1954,7 +1963,7 @@ impl AgyWire {
                         "Antigravity usage could not be saved: {}",
                         crate::accounts::said(&e)
                     );
-                    agentout::emit(io, Out::Stderr { text });
+                    crate::agentmsg::out::emit(io, Out::Stderr { text });
                 }
             }
             _ => {}
@@ -1983,7 +1992,7 @@ impl AgyWire {
             input: inp,
             tool_use_id: tool.tool_call_id,
         };
-        agentout::emit(
+        crate::agentmsg::out::emit(
             io,
             Out::ControlRequest {
                 request_id: Some(rid),
@@ -2177,7 +2186,7 @@ impl Wire for AgyWire {
     fn out(&mut self, line: &str, io: &mut Io) {
         let Ok(msg) = serde_json::from_str::<Incoming>(line) else {
             if !line.trim().is_empty() {
-                agentout::emit(
+                crate::agentmsg::out::emit(
                     io,
                     Out::Stderr {
                         text: line.trim().to_owned(),

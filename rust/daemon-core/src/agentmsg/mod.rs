@@ -1,6 +1,10 @@
-//! What a chat's agent says (Claude Code's stream-json, which the other programs' adapters speak too: agentout.rs),
+//! What a chat's agent says (Claude Code's stream-json, which the other programs' adapters speak too: out.rs; what
+//! the host sends one: input.rs),
 //! as far as the host reads it: read once as it comes (agent_event), each field leniently (an agent's message is
 //! another program's: one of an unexpected type reads as none). The message itself goes on to heads as it was said.
+
+pub(crate) mod input;
+pub(crate) mod out;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;

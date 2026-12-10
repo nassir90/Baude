@@ -16,14 +16,16 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
+use crate::agentmsg::{
+    input::{ControlRequest, Incoming, PermissionAnswer, UserBlock, UserContent},
+    out::{
+        Answer, Applied, AssistantMessage, Block, CanUseTool, ContextUsage, ControlResponse, Delta, Line, MessageHead,
+        ModelInfo, Out, RpcId, StreamEvent, System, ToolContent, ToolInput, ToolResults, TurnResult, Usage,
+    },
+};
+
 use super::{
     Args, ExtensionFiles,
-    claude::{
-        Answer, Applied, AssistantMessage, AssistantOut, Block, CanUseTool, ContextUsage,
-        ControlRequest, ControlRequestOut, ControlResponseBody, ControlResponseOut, Delta,
-        Incoming, MessageHead, ModelInfo, Out, PermissionAnswer, StreamEvent, StreamEventOut,
-        System, SystemOut, ToolResultMessage, TurnResult, Usage, UserBlock, UserContent, UserOut,
-    },
     count::{IMAGE_CHARS, Tally, parts_chars},
     model::{self, CONTEXT, Kind, Model, SMALL_WINDOW},
     pi::{
@@ -123,10 +125,10 @@ enum Phase {
 
 fn usage_of(u: &PiUsage) -> Usage {
     Usage {
-        input_tokens: u.input,
-        output_tokens: u.output,
-        cache_read_input_tokens: u.cache_read,
-        cache_creation_input_tokens: u.cache_write,
+        input_tokens: Some(u.input),
+        output_tokens: Some(u.output),
+        cache_read_input_tokens: Some(u.cache_read),
+        cache_creation_input_tokens: Some(u.cache_write),
     }
 }
 
@@ -160,7 +162,7 @@ struct Chat {
     mode: String,
     thinking: &'static str,
     relay: bool,
-    out: mpsc::UnboundedSender<Out>,
+    out: mpsc::UnboundedSender<Line>,
     events: mpsc::UnboundedSender<Event>,
     phase: Phase,
     failed: Option<String>,
@@ -191,7 +193,7 @@ pub(crate) async fn run(args: Args) -> std::io::Result<()> {
     let model = tokio::task::spawn_blocking(move || Model::find(&asked))
         .await
         .map_err(std::io::Error::other)?;
-    let (out, mut out_rx) = mpsc::unbounded_channel::<Out>();
+    let (out, mut out_rx) = mpsc::unbounded_channel::<Line>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(o) = out_rx.recv().await {
@@ -286,33 +288,25 @@ pub(crate) async fn run(args: Args) -> std::io::Result<()> {
 }
 
 impl Chat {
-    fn emit(&self, o: Out) {
-        let _ = self.out.send(o);
+    /// out written on stdout: with its session's id, but for a control message.
+    fn emit(&self, out: Out) {
+        let control = matches!(out, Out::ControlRequest { .. } | Out::ControlResponse { .. });
+        let session_id = (!control).then(|| self.session_id.clone());
+        let _ = self.out.send(Line { session_id, out });
     }
 
     fn reply(&self, request_id: String, response: Answer) {
-        self.emit(Out::ControlResponse(ControlResponseOut {
-            response: ControlResponseBody {
-                subtype: "success",
-                request_id,
-                response,
-            },
-        }));
+        self.emit(Out::ControlResponse {
+            response: ControlResponse::Success { request_id: Some(RpcId::Text(request_id)), response },
+        });
     }
 
     fn system(&self, kind: System) {
-        self.emit(Out::System(SystemOut {
-            session_id: self.session_id.clone(),
-            kind,
-        }));
+        self.emit(Out::System(kind));
     }
 
     fn stream(&self, event: StreamEvent) {
-        self.emit(Out::StreamEvent(StreamEventOut {
-            event,
-            parent_tool_use_id: None,
-            session_id: self.session_id.clone(),
-        }));
+        self.emit(Out::StreamEvent { event });
     }
 
     fn ready(&self) -> bool {
@@ -384,22 +378,21 @@ impl Chat {
                     Answer::Initialize {
                         commands: [],
                         current_permission_mode: self.mode.clone(),
-                        models: vec![ModelInfo {
+                        applied: None,
+                        models: Some(vec![ModelInfo {
                             value: self.model.value.clone(),
                             resolved_model: self.model.repo.clone(),
                             display_name: self.model.display_name.clone(),
-                        }],
+                        }]),
                     },
                 );
                 let asked = self.args.tools.as_deref().unwrap_or("Read,Bash,Edit,Write");
                 self.system(System::Init {
-                    cwd: self.cwd.clone(),
+                    session_id: None,
+                    cwd: Some(self.cwd.clone()),
                     model: self.model.display_name.clone(),
-                    tools: asked
-                        .split(',')
-                        .filter_map(|t| tools::claude_tool(t.trim()))
-                        .collect(),
-                    permission_mode: self.mode.clone(),
+                    tools: Some(asked.split(',').filter_map(|t| tools::claude_tool(t.trim())).collect()),
+                    permission_mode: Some(self.mode.clone()),
                 });
             }
             ControlRequest::GetContextUsage => {
@@ -446,7 +439,8 @@ impl Chat {
                 self.reply(rid, Answer::Empty {});
                 self.system(System::Status {
                     status: None,
-                    permission_mode: self.mode.clone(),
+                    compact_result: None,
+                    permission_mode: Some(self.mode.clone()),
                 });
             }
             ControlRequest::RewindConversation {
@@ -1068,37 +1062,37 @@ impl Chat {
                 self.stream(StreamEvent::MessageStart {
                     message: MessageHead {
                         id: mid,
-                        model: self.model.repo.clone(),
-                        role: "assistant",
-                        content: [],
+                        model: Some(self.model.repo.clone()),
+                        role: Some("assistant"),
+                        content: Some([]),
                     },
                 });
             }
             Record::MessageUpdate { event: Some(part) } => {
                 let event = match part {
                     StreamPart::TextStart { index } => StreamEvent::ContentBlockStart {
-                        index,
+                        index: index as u64,
                         content_block: Block::Text {
                             text: String::new(),
                         },
                     },
                     StreamPart::TextDelta { index, delta } => StreamEvent::ContentBlockDelta {
-                        index,
+                        index: index as u64,
                         delta: Delta::TextDelta { text: delta },
                     },
                     StreamPart::ThinkingStart { index } => StreamEvent::ContentBlockStart {
-                        index,
+                        index: index as u64,
                         content_block: Block::Thinking {
                             thinking: String::new(),
-                            signature: String::new(),
+                            signature: Some(String::new()),
                         },
                     },
                     StreamPart::ThinkingDelta { index, delta } => StreamEvent::ContentBlockDelta {
-                        index,
+                        index: index as u64,
                         delta: Delta::ThinkingDelta { thinking: delta },
                     },
                     StreamPart::TextEnd { index } | StreamPart::ThinkingEnd { index } => {
-                        StreamEvent::ContentBlockStop { index }
+                        StreamEvent::ContentBlockStop { index: index as u64 }
                     }
                     StreamPart::Other => return,
                 };
@@ -1115,18 +1109,17 @@ impl Chat {
             } => {
                 let parts = result.map(|r| r.content).unwrap_or_default();
                 self.tally.tool_result(parts_chars(&parts));
-                self.emit(Out::User(UserOut {
+                self.emit(Out::User {
                     parent_tool_use_id: None,
-                    session_id: self.session_id.clone(),
-                    message: ToolResultMessage {
+                    message: ToolResults {
                         role: "user",
                         content: vec![Block::ToolResult {
                             tool_use_id: tool_call_id,
-                            content: result_text(&parts),
+                            content: ToolContent::Text(result_text(&parts)),
                             is_error,
                         }],
                     },
-                }));
+                });
             }
             Record::ExtensionUiRequest(dialog) => self.on_dialog(dialog),
             Record::CompactionStart => self.tally.compaction_started(),
@@ -1135,7 +1128,7 @@ impl Chat {
                 self.tally
                     .compaction_ended(result.map(|r| r.estimated_tokens_after));
                 if done {
-                    self.system(System::CompactBoundary);
+                    self.system(System::CompactBoundary { compact_metadata: None });
                 }
             }
             Record::AgentSettled => self.end_turn(),
@@ -1157,7 +1150,7 @@ impl Chat {
                         if let Some(t) = c.thinking.clone().filter(|t| !t.is_empty()) {
                             content.push(Block::Thinking {
                                 thinking: t,
-                                signature: String::new(),
+                                signature: Some(String::new()),
                             });
                         }
                     }
@@ -1169,7 +1162,7 @@ impl Chat {
                         content.push(Block::ToolUse {
                             id: c.id.clone(),
                             name,
-                            input,
+                            input: ToolInput::Free(input),
                         });
                     }
                     _ => {}
@@ -1197,12 +1190,11 @@ impl Chat {
                 _ => None,
             })
             .collect();
-        self.emit(Out::Assistant(AssistantOut {
+        self.emit(Out::Assistant {
             parent_tool_use_id: None,
-            session_id: self.session_id.clone(),
             message: AssistantMessage {
-                id: self.mid.clone().unwrap_or_else(|| new_id("msg_")),
-                model: self.model.repo.clone(),
+                id: Some(self.mid.clone().unwrap_or_else(|| new_id("msg_"))),
+                model: Some(self.model.repo.clone()),
                 role: "assistant",
                 content,
                 // (length: cut short, at MAX_OUT)
@@ -1214,7 +1206,7 @@ impl Chat {
                 }),
                 usage: Some(usage_of(&u)),
             },
-        }));
+        });
         if let Some(t) = &mut self.turn {
             t.messages += 1;
             if !text.is_empty() {
@@ -1233,20 +1225,14 @@ impl Chat {
         };
         self.turn_on.send_replace(false);
         if let Some(e) = turn.error.as_ref().filter(|_| turn.text.is_empty()) {
-            self.emit(Out::Assistant(AssistantOut {
+            self.emit(Out::Assistant {
                 parent_tool_use_id: None,
-                session_id: self.session_id.clone(),
-                message: AssistantMessage {
-                    id: new_id("msg_"),
-                    model: self.model.repo.clone(),
-                    role: "assistant",
-                    content: vec![Block::Text {
-                        text: format!("⚠ {e}"),
-                    }],
-                    stop_reason: None,
-                    usage: None,
-                },
-            }));
+                message: AssistantMessage::of(
+                    new_id("msg_"),
+                    Some(self.model.repo.clone()),
+                    vec![Block::Text { text: format!("⚠ {e}") }],
+                ),
+            });
         }
         let result = if turn.text.is_empty() {
             turn.error.clone().unwrap_or_default()
@@ -1256,11 +1242,10 @@ impl Chat {
         self.emit(Out::Result(TurnResult {
             subtype: "success",
             is_error: turn.error.is_some(),
-            session_id: self.session_id.clone(),
             result,
             num_turns: turn.messages.max(1),
-            duration_ms: turn.start.elapsed().as_millis() as u64,
-            total_cost_usd: 0,
+            duration_ms: (turn.start.elapsed().as_millis() as u64).into(),
+            total_cost_usd: Some(0),
             usage: usage_of(&turn.usage),
         }));
     }
@@ -1325,15 +1310,15 @@ impl Chat {
                 name: name.clone(),
             },
         );
-        self.emit(Out::ControlRequest(ControlRequestOut {
-            request_id: rid,
+        self.emit(Out::ControlRequest {
+            request_id: Some(RpcId::Text(rid)),
             request: CanUseTool {
                 subtype: "can_use_tool",
                 tool_name: name,
-                input,
+                input: ToolInput::Free(input),
                 tool_use_id: ask.id,
             },
-        }));
+        });
     }
 
     fn on_permission(&mut self, rid: &str, answer: PermissionAnswer) {

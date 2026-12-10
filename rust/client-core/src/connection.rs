@@ -438,7 +438,12 @@ async fn exchange<Q: Message, R: Message>(
     rt::timeout(wait, async {
         channel.send(line).await?;
         loop {
-            let reply = read(channel).await?;
+            // (a line that isn't a wire frame at all: something else listens there, said so, not in serde's
+            // words: BaudeInternal#650)
+            let reply = read(channel).await.map_err(|error| match error {
+                Error::Json(_) => Error::Protocol(crate::copy::say("hosts.not_a_host", &[])),
+                error => error,
+            })?;
             if reply.op == Ping::OP {
                 continue;
             }

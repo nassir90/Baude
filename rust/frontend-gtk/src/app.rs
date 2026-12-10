@@ -248,7 +248,20 @@ impl Shell {
         launch: &Launch,
     ) -> Result<Rc<Self>, Box<dyn std::error::Error>> {
         ensure_icons();
-        let style = Style::new(launch.theme.as_deref(), launch.dark)?;
+        // (the theme Settings picked unless one's given; one that won't load leaves Default: BaudeInternal#1043)
+        let picked = launch
+            .theme
+            .is_none()
+            .then(client_core::themes::picked)
+            .flatten();
+        let style = match Style::new(launch.theme.as_deref().or(picked.as_deref()), launch.dark) {
+            Ok(style) => style,
+            Err(error) if picked.is_some() => {
+                eprintln!("baude: the theme picked in Settings didn't load: {error}");
+                Style::new(None, launch.dark)?
+            }
+            Err(error) => return Err(error),
+        };
         let network = Network::start(NetworkOptions::default())?;
         let settings = SettingsFile::open_default()?;
         let (width, height) = launch.size.unwrap_or((1150, 800));
@@ -453,6 +466,9 @@ impl Shell {
             glib::Propagation::Proceed
         });
         shell.actions();
+        if launch.theme.is_none() {
+            shell.follow_theme();
+        }
         shell.sidebar.connect(&shell);
         shell.panel.connect(&shell);
         if let Some(page) = launch.page.as_deref() {
@@ -740,6 +756,11 @@ impl Shell {
             .map(|item| item.host.clone())
             .or_else(|| self.sidebar.new_host())
             .or_else(|| self.here())
+    }
+
+    /// The health button's detail opened (the health scene).
+    pub fn open_health(&self) {
+        self.health.popup();
     }
 
     fn refresh_health(&self) {
@@ -1301,6 +1322,25 @@ impl Shell {
                 && let Some(path) = file.path()
             {
                 shell.new_chat(path);
+            }
+        });
+    }
+
+    /// The theme Settings picks (here or in another app) drawn as it's picked.
+    fn follow_theme(self: &Rc<Self>) {
+        let shown = RefCell::new(self.settings.current().theme);
+        let weak = Rc::downgrade(self);
+        crate::settings::follow(self, &self.window, Rc::default(), move |settings| {
+            if settings.theme == *shown.borrow() {
+                return;
+            }
+            shown.replace(settings.theme.clone());
+            if let Some(shell) = weak.upgrade()
+                && let Err(error) = shell
+                    .style
+                    .load(client_core::themes::picked_in(settings).as_deref())
+            {
+                shell.failed(error.to_string());
             }
         });
     }

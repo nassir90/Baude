@@ -34,6 +34,13 @@ impl Shell {
         if let Some(package) = self.pending_theme.take() {
             self.set_theme(package, window, cx);
         }
+        if let Some(scene) = self.pending_scene.take() {
+            self.backdrop = None;
+            self.scene_frame = None;
+            if let Some(path) = scene {
+                self.start_scene(path, window, cx);
+            }
+        }
         let look = Look::of(cx);
         let mut out = vec![];
         for i in 0..self.area.overlays.len() {

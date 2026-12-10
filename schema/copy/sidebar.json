@@ -25,6 +25,7 @@
     "open_folder_on": "Open a folder on {$host}",
     "host_picker_tip": "The host a new session is made on, and whose chats are listed. Right-click (or press and hold) for Add Host…",
     "no_connection": "No connection",
+    "subscription_disabled": "Its subscription is disabled: nothing is sent to it till it's enabled or another's picked",
     "archive": "Archive",
     "archive_n": "Archive {$n} Chats",
     "trash_n": "Move {$n} Chats to Trash…",

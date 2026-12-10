@@ -26,10 +26,14 @@ pub fn folder() -> Option<PathBuf> {
 
 /// The theme to draw: its package (or folder), or None for Baude's own look.
 pub fn picked() -> Option<PathBuf> {
+    picked_in(&Settings::load_default().ok()?)
+}
+
+/// The theme settings pick: its package (or folder), or None for Baude's own look (or BAUDE_NO_THEME=1).
+pub fn picked_in(settings: &Settings) -> Option<PathBuf> {
     if std::env::var("BAUDE_NO_THEME").as_deref() == Ok("1") {
         return None;
     }
-    let settings = Settings::load_default().ok()?;
     let name = settings.theme.as_deref()?;
     if !is_name(name) {
         return None;

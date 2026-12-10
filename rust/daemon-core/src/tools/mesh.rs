@@ -1699,6 +1699,7 @@ impl Mesh {
                 bot,
                 cwd: s.cwd.flatten(),
                 model: s.model.flatten(),
+                archived: s.archived == Some(true),
             });
         }
         let me = self.me();
@@ -2305,6 +2306,9 @@ struct ChatListed {
     bot: Option<String>,
     cwd: Option<String>,
     model: Option<String>,
+    /// Archived: listed so it can be found, said so it isn't taken for a live chat (BaudeInternal#627).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    archived: bool,
 }
 
 #[derive(Serialize)]

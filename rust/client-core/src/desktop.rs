@@ -40,6 +40,8 @@ pub struct SidebarRow {
     pub dot: Dot,
     /// Its host isn't connected: its row says so.
     pub dead: bool,
+    /// Its subscription is disabled, so nothing's sent to it: its row shows a muted zzz (BaudeInternal#625).
+    pub asleep: bool,
 }
 
 impl SidebarRow {
@@ -309,6 +311,7 @@ pub fn sidebar_groups_at(
         depth,
         dot: Dot::of(entry.chat, entry.dead),
         dead: entry.dead,
+        asleep: !entry.dead && entry.chat.account_disabled == Some(true),
     };
 
     let mut groups: Vec<SidebarGroup> = Vec::new();

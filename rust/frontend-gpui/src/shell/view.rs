@@ -1099,6 +1099,21 @@ impl Shell {
                             .when(depth > 0, |el| el.opacity(0.85))
                             .child(title),
                     )
+                    // (its subscription disabled: a muted zzz, as GTK's row has it: BaudeInternal#625)
+                    .when(chat_row.asleep, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("asleep:{}:{}", chat.host, chat.id)))
+                                .child(tinted("baude/baude-sleeping-symbolic.svg", dim))
+                                .tooltip(|window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(say(
+                                        "sidebar.subscription_disabled",
+                                        &[],
+                                    ))
+                                    .build(window, cx)
+                                }),
+                        )
+                    })
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {

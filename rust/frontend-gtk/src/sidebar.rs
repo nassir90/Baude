@@ -460,6 +460,7 @@ impl Sidebar {
                         depth: row.depth,
                         dot: row.dot,
                         dead: row.dead,
+                        asleep: row.asleep,
                         tooltip: row.chat.cwd.clone().flatten().unwrap_or_default(),
                     });
                 }
@@ -645,16 +646,17 @@ impl Sidebar {
                 depth,
                 dot,
                 dead,
+                asleep,
                 tooltip,
             } => {
                 let (row, anchor) = if bot {
-                    let (row, avatar, frame) = bot_row(&title, dot);
+                    let (row, avatar, frame) = bot_row(&title, dot, asleep);
                     if let Some(stamp) = picture.as_deref() {
                         self.load_bot_picture(shell, &item.host, &item.id, stamp, &avatar);
                     }
                     (row, frame.upcast::<gtk::Widget>())
                 } else {
-                    chat_row(&title, depth, dot, dead)
+                    chat_row(&title, depth, dot, dead, asleep)
                 };
                 if !tooltip.is_empty() {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
@@ -684,6 +686,7 @@ enum Built {
         depth: usize,
         dot: Dot,
         dead: bool,
+        asleep: bool,
         tooltip: String,
     },
 }
@@ -836,7 +839,13 @@ fn draw_tree_lines(
 }
 
 /// Title ··· [dot], one line; a chat another started, nested under it (SessionSidebar.session_row).
-fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> (gtk::ListBoxRow, gtk::Widget) {
+fn chat_row(
+    title: &str,
+    depth: usize,
+    dot: Dot,
+    dead: bool,
+    asleep: bool,
+) -> (gtk::ListBoxRow, gtk::Widget) {
     let line = gtk::Box::builder()
         .spacing(px("rows.gap"))
         .margin_start(px("rows.start") + depth as i32 * px("rows.indent"))
@@ -858,6 +867,9 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> (gtk::ListBoxRow
         cloud.add_css_class("dim-label");
         line.append(&cloud);
     }
+    if asleep {
+        line.append(&asleep_icon());
+    }
     line.append(&status_dot(dot));
     let row = gtk::ListBoxRow::builder()
         .child(&line)
@@ -869,8 +881,16 @@ fn chat_row(title: &str, depth: usize, dot: Dot, dead: bool) -> (gtk::ListBoxRow
     (row, label.upcast())
 }
 
+/// The muted zzz of a chat whose subscription is disabled (BaudeInternal#625).
+fn asleep_icon() -> gtk::Image {
+    let zzz = gtk::Image::from_icon_name("baude-sleeping-symbolic");
+    zzz.set_tooltip_text(Some(&say("sidebar.subscription_disabled", &[])));
+    zzz.add_css_class("dim-label");
+    zzz
+}
+
 /// A Bot: twice a chat's height, its picture (its initials till it has one) and its name (SessionSidebar.bot_row).
-fn bot_row(name: &str, dot: Dot) -> (gtk::ListBoxRow, adw::Avatar, gtk::Overlay) {
+fn bot_row(name: &str, dot: Dot, asleep: bool) -> (gtk::ListBoxRow, adw::Avatar, gtk::Overlay) {
     let line = gtk::Box::builder()
         .spacing(px("gap.avatar-gap"))
         .margin_start(px("rows.bot-start"))
@@ -905,6 +925,9 @@ fn bot_row(name: &str, dot: Dot) -> (gtk::ListBoxRow, adw::Avatar, gtk::Overlay)
             .css_classes(["bot-name"])
             .build(),
     );
+    if asleep {
+        line.append(&asleep_icon());
+    }
     line.append(&status_dot(dot));
     let row = gtk::ListBoxRow::builder()
         .child(&line)

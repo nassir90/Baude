@@ -2027,6 +2027,47 @@ impl Shell {
                 churn_until = Some(std::time::Instant::now() + Duration::from_secs_f64(secs + 1.0));
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's typing / scrolling: a letter typed into the box, or the chat scrolled up 40 px, each frame for 4 s,
+            // each frame's time logged)
+            let action = shell.scene.iter().find_map(|s| match s.as_str() {
+                "typing" | "scrolling" => Some(s.clone()),
+                _ => None,
+            });
+            if let Some(action) = action.filter(|_| !churned) {
+                churned = true;
+                shell.chat.input.grab_focus();
+                let (at, last, times) = (std::time::Instant::now(), Cell::new(0i64), RefCell::new(Vec::new()));
+                let weak = Rc::downgrade(&shell);
+                shell.window.add_tick_callback(move |_, clock| {
+                    let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+                    let now = clock.frame_time();
+                    if last.get() > 0 {
+                        times.borrow_mut().push((now - last.get()) as f64 / 1000.0);
+                    }
+                    last.set(now);
+                    if action == "typing" {
+                        let buffer = shell.chat.input.buffer();
+                        buffer.insert_at_cursor(if times.borrow().len() % 9 == 8 { " " } else { "a" });
+                    } else {
+                        let adj = shell.chat.scroller.vadjustment();
+                        adj.set_value((adj.value() - 40.0).max(0.0));
+                    }
+                    if at.elapsed().as_secs_f64() < 4.0 {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let mut ms = times.borrow().clone();
+                    ms.sort_by(f64::total_cmp);
+                    let pick = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(0.0);
+                    eprintln!(
+                        "{action} frames {} median {:.1} ms p95 {:.1} ms max {:.1} ms over 16 ms {} over 33 ms {}",
+                        ms.len(), pick(0.5), pick(0.95), pick(1.0),
+                        ms.iter().filter(|m| **m > 16.7).count(), ms.iter().filter(|m| **m > 33.4).count()
+                    );
+                    glib::ControlFlow::Break
+                });
+                churn_until = Some(std::time::Instant::now() + Duration::from_secs(5));
+                return glib::ControlFlow::Continue;
+            }
             // (a scene's follow:TEXT: scrolled to the top, TEXT sent, then where the view is against its end every
             // 100 ms for 9 s, scrolled up 300 px by hand at 4 s: it should jump to the end on send, stay at it as the
             // reply streams, and stay where it's put once scrolled up)

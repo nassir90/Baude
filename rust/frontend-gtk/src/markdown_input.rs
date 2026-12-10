@@ -173,6 +173,8 @@ pub fn dress(view: &gtk::TextView) {
         glib::Propagation::Stop
     });
     view.add_controller(keys);
+    // (what's in it already, a draft put back, given its bullets and looks)
+    me.bullets();
     me.restyle();
 }
 

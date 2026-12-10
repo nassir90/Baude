@@ -227,6 +227,11 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
+                } else if ev.keystroke.key == "enter"
+                    && ev.keystroke.modifiers.secondary(cx)
+                    && !this.area.overlays.is_empty()
+                {
+                    this.press_main(cx);
                 }
             }))
     }
@@ -1559,12 +1564,47 @@ impl Shell {
                     .text_color(theme.muted_foreground)
                     .child(meter_text),
             );
+        // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
+        let selected = self.view.selected_chat.clone();
+        let shown = self
+            .network
+            .read(|app| self.dots.borrow_mut().read(app, selected.as_ref()));
+        if shown.moving() && !self.dots_ticking.get() {
+            self.dots_ticking.set(true);
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(client_core::dots::STEP).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.dots_ticking.set(false);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let dot_colour = match shown {
+            client_core::dots::Dots::Asking => theme.warning,
+            client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
+            _ => theme.muted_foreground,
+        };
+        let lit = match shown {
+            client_core::dots::Dots::None => 0,
+            client_core::dots::Dots::Asking => 1,
+            client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
+            client_core::dots::Dots::Quiet(_) => 3,
+        };
+        // (all three laid out, the rest see-through, so what's after them doesn't move)
+        let dots = row().w(px(22.)).children((0..3).map(|i| {
+            div()
+                .text_color(dot_colour)
+                .when(i >= lit, |el| el.opacity(0.))
+                .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
+        }));
         let status = row()
             .h(px(26.))
             .gap(px(12.))
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
+            .child(dots)
             .child(chip(host))
             .child(div().flex_1().min_w_0().truncate().child(cwd))
             // (what runs in the background, the panel a click away: update_tasks_indicator)
@@ -1737,6 +1777,27 @@ pub(super) fn transcript_item(
             })
     };
     let item = match item {
+        // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
+        // as GTK's)
+        ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {
+            row().justify_end().child(
+                column()
+                    .max_w(relative(0.86))
+                    .gap(px(4.))
+                    .rounded(px(metrics.bubble))
+                    .bg(theme.foreground.opacity(0.08))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground)
+                            .text_right()
+                            .child(sender.from_line().join(" · ")),
+                    )
+                    .child(markdown("sender", said.trim(), window, cx)),
+            )
+        }
         ChatBlock::User(text) => row().justify_end().child(
             skin.dress(
                 div()
@@ -1821,7 +1882,15 @@ pub(super) fn transcript_item(
                             )
                         })
                         .child(pill(input_label))
-                        .when(tool.output.is_some(), |el| el.child(pill("meta.output"))),
+                        .when(tool.output.is_some(), |el| el.child(pill("meta.output")))
+                        // (still running: a spinner, till its output comes or its turn's over: ToolCall::running)
+                        .when(tool.running(), |el| {
+                            el.child(div().flex_1()).child(
+                                gpui_kit::spinner::Spinner::new()
+                                    .small()
+                                    .color(theme.muted_foreground),
+                            )
+                        }),
                 );
             if disclosed.contains(&(index, input_label)) {
                 card = card.child(code_box(&tool.body, metrics, &theme));

@@ -1939,6 +1939,28 @@ impl Shell {
         .into_any_element()
     }
 
+    /// ⌘↩ (Ctrl+↩ elsewhere): the dialog on top's main button pressed, as GTK's (#1064): an account form's
+    /// submit, Send Feedback's Save, an alert's suggested answer.
+    pub(super) fn press_main(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.area.overlays.len().checked_sub(1) else {
+            return;
+        };
+        match &self.area.overlays[i] {
+            Overlay::AccountForm(_) => self.form_submit(i, cx),
+            Overlay::Feedback => self.save_feedback(cx),
+            Overlay::Alert { choices, .. } => {
+                if let Some(answer) = choices
+                    .iter()
+                    .find(|c| matches!(c.kind, Response::Suggested))
+                    .map(|c| c.id)
+                {
+                    self.alert_answered(i, answer, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
         if i >= self.area.overlays.len() {
             return;

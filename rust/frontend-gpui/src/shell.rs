@@ -336,6 +336,9 @@ struct Shell {
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
     bot_fetching: BTreeSet<(String, String, String)>,
+    /// The working dots over time (client_core::dots), and whether a redraw's asked for their next step.
+    dots: std::cell::RefCell<client_core::dots::DotsClock>,
+    dots_ticking: std::cell::Cell<bool>,
 }
 
 impl Shell {
@@ -473,6 +476,8 @@ impl Shell {
             overlay_focus: cx.focus_handle(),
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
+            dots: Default::default(),
+            dots_ticking: Default::default(),
             view: ViewState::default(),
         };
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)

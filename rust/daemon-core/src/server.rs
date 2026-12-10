@@ -627,16 +627,21 @@ impl Server {
                 snap = Some((self.dir.clone(), entries));
             }
         }
-        for (sid, session) in &mut self.sessions {
-            if !session.busy
-                && session.asks.is_empty()
-                && session.viewers.is_empty()
-                && self
-                    .updated
-                    .get(sid)
-                    .is_some_and(|t| t.elapsed() >= self.idle)
-                && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
-            {
+        // (a chat idle this long, no one watching, its claude stopped: not one at work, its background shells,
+        // monitors and subagents too, which would die with it, the notice it waits for never coming: BaudeInternal#607)
+        let idle: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(sid, session)| {
+                session.viewers.is_empty()
+                    && session.process.as_ref().is_some_and(|p| !p.stopping)
+                    && self.updated.get(*sid).is_some_and(|t| t.elapsed() >= self.idle)
+                    && !crate::bot::at_work(self, session, 0)
+            })
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        for sid in idle {
+            if let Some(proc) = self.sessions.get_mut(&sid).and_then(|s| s.process.as_mut()) {
                 proc.stop(true, true);
             }
         }

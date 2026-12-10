@@ -321,6 +321,32 @@ pub struct Warning {
     pub alert: UsageAlert,
 }
 
+/// A Warning's line: the window's use of the subscription, when it resets, how many chats run on it
+/// (usage_alerts.*, as inboxview's warning row says it).
+pub fn warning_line(alert: &UsageAlert, now: f64) -> String {
+    use crate::copy::Arg;
+    let window = if alert.window == "five_hour" {
+        "usage_alerts.five_hour"
+    } else {
+        "usage_alerts.seven_day"
+    };
+    let mut words = vec![say(
+        window,
+        &[
+            ("name", alert.name.clone().into()),
+            ("percent", Arg::Number(alert.percent.as_f64().unwrap_or(0.0))),
+        ],
+    )];
+    if let Some(resets) = alert.resets.as_ref().and_then(|r| r.as_f64()) {
+        words.push(say("usage_alerts.resets", &[("time", clock_when(resets, now).into())]));
+    }
+    words.push(say(
+        "usage_alerts.chats",
+        &[("n", Arg::Number(alert.chats.as_i64().unwrap_or(0) as f64))],
+    ));
+    words.join(" · ")
+}
+
 /// A day's heading over Dismissed asks, and the asks that came that day.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Day {

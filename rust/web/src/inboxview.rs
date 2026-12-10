@@ -348,33 +348,7 @@ fn Section(
 fn WarningRow(warning: Warning) -> impl IntoView {
     let network = shell().network;
     let alert = warning.alert.clone();
-    let window = if alert.window == "five_hour" {
-        "usage_alerts.five_hour"
-    } else {
-        "usage_alerts.seven_day"
-    };
-    let mut words = vec![say(
-        window,
-        &[
-            ("name", alert.name.clone().into()),
-            (
-                "percent",
-                Arg::Number(alert.percent.as_f64().unwrap_or(0.0)),
-            ),
-        ],
-    )];
-    if let Some(resets) = alert.resets.as_ref().and_then(|r| r.as_f64()) {
-        let now = rt::now();
-        words.push(say(
-            "usage_alerts.resets",
-            &[("time", inbox::clock_when(resets, now).into())],
-        ));
-    }
-    words.push(say(
-        "usage_alerts.chats",
-        &[("n", Arg::Number(alert.chats.as_i64().unwrap_or(0) as f64))],
-    ));
-    let line = words.join(" · ");
+    let line = inbox::warning_line(&alert, rt::now());
     let dismiss = move |_| {
         let (host, alert) = (warning.host.clone(), warning.alert.clone());
         if let Some(client) = network.client(&host) {

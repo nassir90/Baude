@@ -63,7 +63,8 @@ pub struct Field {
 }
 
 impl Field {
-    fn from_wire(f: &TaskField) -> Self {
+    /// A form's field as the wire has it (a task's run form, an ask's form).
+    pub fn from_wire(f: &TaskField) -> Self {
         Self {
             name: f.name.clone(),
             label: f.label.clone().flatten(),

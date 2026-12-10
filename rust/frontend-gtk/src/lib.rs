@@ -11,6 +11,8 @@ mod dialogs;
 mod docs_pane;
 #[cfg(feature = "gtk")]
 mod host_ask;
+
+mod inbox;
 #[cfg(feature = "gtk")]
 mod main_menu;
 #[cfg(feature = "gtk")]

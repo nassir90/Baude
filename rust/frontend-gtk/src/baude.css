@@ -429,3 +429,8 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .composer-box.side-question-ask { background-color: alpha(currentColor, 0.1); }
 .side-question-ask textview, .side-question-ask textview > text, .side-question-ask .composer-head {
   background-color: transparent; }
+
+/* The Inbox's Ongoing rows (inbox.rs): one button each, its title as the sidebar's, not a button's bold */
+.inbox-row { padding: 4px 8px; }
+.inbox-row label { font-weight: normal; }
+.inbox-ongoing .row-tag { padding: 0 5px; }

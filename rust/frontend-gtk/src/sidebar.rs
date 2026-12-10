@@ -762,7 +762,7 @@ fn group_header(
 }
 
 /// A chat's dot: working, waiting, done; none while it's inactive (sessionsidebar.StatusDot).
-fn status_dot(dot: Dot) -> gtk::Image {
+pub(crate) fn status_dot(dot: Dot) -> gtk::Image {
     let image = gtk::Image::builder()
         .icon_name("baude-dot-symbolic")
         .valign(gtk::Align::Center)

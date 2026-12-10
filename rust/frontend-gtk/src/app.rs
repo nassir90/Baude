@@ -235,6 +235,8 @@ pub struct Shell {
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
     pub panel: SidePanel,
+    /// The Inbox page (inbox.rs).
+    pub inbox: Rc<crate::inbox::InboxPage>,
     /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
     pub scene: Vec<String>,
     /// The header's Signal button (side_panel::signal::header), and the window's toasts.
@@ -364,9 +366,8 @@ impl Shell {
         let chat = chat_pane();
         let main_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         main_stack.add_named(&inside(&chat.root, true), Some("chat"));
-        let inbox = column(8);
-        margins(&inbox, 16, 12);
-        main_stack.add_named(&inside(&scrolled(&inbox), true), Some("inbox"));
+        let inbox = crate::inbox::InboxPage::new();
+        main_stack.add_named(&inside(&inbox.root, true), Some("inbox"));
         for (name, title, icon) in [
             (
                 "meta",
@@ -456,6 +457,7 @@ impl Shell {
             main_stack,
             chat,
             panel,
+            inbox,
             scene: launch.scene.clone(),
             signal_btn: signal_btn.clone(),
             toasts: toasts.clone(),
@@ -636,6 +638,7 @@ impl Shell {
         self.refresh_health();
         self.refresh_header();
         self.sidebar.refresh(self);
+        self.inbox.refresh(self);
         crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
         self.refresh_status();

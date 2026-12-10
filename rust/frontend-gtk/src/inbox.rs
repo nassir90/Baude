@@ -1,0 +1,556 @@
+//! The Inbox page (inboxview.py, schema/ui/Inbox.page.json), drawn from client-core's `inbox`, as Baude for the
+//! Web's: each ask a card (its title, who asked and when, its body, its form and buttons, a box to write under it,
+//! Dismiss), those whose answer's written but not yet taken, then Warnings, Pending requests and Running.
+//!
+//! The Ongoing rows (Pending, Running) are one button each, a run's lines inside it, so the whole row lights and
+//! answers a click as one (BaudeInternal#630); each has a leading slot of one width (a Bot's face, or nothing) and
+//! a dot slot of one width at its end, whatever else it carries, so faces and dots line up down the list
+//! (BaudeInternal#631).
+
+use std::{cell::RefCell, collections::HashMap, future::Future, rc::Rc};
+
+use client_core::{
+    connection::{Client, Error},
+    copy::say,
+    desktop::Dot,
+    inbox::{self, AskRef, ChatRef, Filters, Inbox, Warning},
+    inboxask,
+    side_panel::tasks::{self as forms, Field, FormValue},
+    state::HostItem,
+    wire::types::{InboxAskStatus, InboxButton, InboxButtonStyle},
+};
+use adw::prelude::*;
+use gtk::glib;
+use gtk4 as gtk;
+use libadwaita as adw;
+
+use crate::{
+    app::Shell,
+    widgets::{column, margins, paragraph},
+};
+
+/// The leading slot's width (a Bot's face) and the dot slot's, the same on every Ongoing row.
+const FACE: i32 = 20;
+const DOT: i32 = 12;
+
+pub struct InboxPage {
+    pub root: gtk::ScrolledWindow,
+    list: gtk::Box,
+    shown: RefCell<Option<Inbox>>,
+    /// What's typed into each ask's form, by ask id, kept as the page is drawn again.
+    values: RefCell<HashMap<String, Vec<FormValue>>>,
+}
+
+impl InboxPage {
+    pub fn new() -> Rc<Self> {
+        let list = column(12);
+        margins(&list, 24, 16);
+        let clamp = adw::Clamp::builder().maximum_size(820).child(&list).build();
+        let root = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .hexpand(true)
+            .child(&clamp)
+            .css_classes(["inbox-page"])
+            .build();
+        Rc::new(Self {
+            root,
+            list,
+            shown: RefCell::default(),
+            values: RefCell::default(),
+        })
+    }
+
+    /// Drawn again if what it shows changed (the network's state, the view's search and filters).
+    pub fn refresh(self: &Rc<Self>, shell: &Rc<Shell>) {
+        let now = client_core::rt::now();
+        let inbox = {
+            let view = shell.view.borrow();
+            let filters = Filters {
+                query: &view.inbox_query,
+                bots: &view.inbox_bots,
+                hosts: &view.inbox_hosts,
+            };
+            shell.network.read(|app| inbox::inbox(app, &filters, now))
+        };
+        if self.shown.borrow().as_ref() == Some(&inbox) {
+            return;
+        }
+        self.draw(shell, &inbox);
+        *self.shown.borrow_mut() = Some(inbox);
+    }
+
+    fn draw(self: &Rc<Self>, shell: &Rc<Shell>, inbox: &Inbox) {
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        for ask in &inbox.asks {
+            self.list.append(&self.ask_card(shell, ask));
+        }
+        if !inbox.replied.is_empty() {
+            self.list.append(&heading(&say("inbox.comment_pending", &[])));
+            for ask in &inbox.replied {
+                self.list.append(&self.ask_card(shell, ask));
+            }
+        }
+        if !inbox.warnings.is_empty() {
+            self.list.append(&heading(&say("usage_alerts.warnings", &[])));
+            for warning in &inbox.warnings {
+                self.list.append(&warning_row(shell, warning));
+            }
+        }
+        for (title, rows, pending) in [
+            (say("inbox.pending_requests", &[]), &inbox.pending, true),
+            (say("signal.running", &[]), &inbox.running, false),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            self.list.append(&heading(&title));
+            let group = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(2)
+                .css_classes(["inbox-ongoing"])
+                .build();
+            // (every row's actions one width, none or Allow and Deny, so the dots before them line up)
+            let actions = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+            for row in rows {
+                group.append(&chat_row(shell, row, pending, &actions));
+            }
+            self.list.append(&group);
+        }
+        if let Some(empty) = &inbox.empty {
+            let label = paragraph(empty);
+            label.add_css_class("dim-label");
+            label.set_halign(gtk::Align::Center);
+            label.set_margin_top(48);
+            self.list.append(&label);
+        }
+    }
+
+    /// An ask: its title and when, who asked, its body, its form and buttons, a box to write under it, Dismiss.
+    fn ask_card(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef) -> gtk::Widget {
+        let card = column(8);
+        card.add_css_class("ask-card");
+        margins(&card, 16, 12);
+        let frame = gtk::Box::builder().css_classes(["card"]).build();
+        frame.append(&card);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::builder()
+            .label(ask.title())
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .css_classes(["heading"])
+            .build();
+        if ask.stopped() {
+            title.add_css_class("dim-label");
+        }
+        head.append(&title);
+        let when = ask.stopped_reason().unwrap_or_else(|| {
+            inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), client_core::rt::now())
+        });
+        let when = gtk::Label::builder()
+            .label(when)
+            .css_classes(["dim-label", "caption"])
+            .valign(gtk::Align::Start)
+            .build();
+        head.append(&when);
+        card.append(&head);
+        let from = gtk::Button::builder()
+            .label(ask.from_line())
+            .halign(gtk::Align::Start)
+            .css_classes(["flat", "dim-label", "caption", "ask-from"])
+            .build();
+        let (weak, chat) = (
+            Rc::downgrade(shell),
+            HostItem {
+                host: ask.host.clone(),
+                id: ask.ask.session.clone(),
+            },
+        );
+        from.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.open(chat.clone());
+            }
+        });
+        card.append(&from);
+        let Some(version) = ask.latest().cloned() else {
+            return frame.upcast();
+        };
+        card.append(&crate::chat::markdown(&inboxask::body(ask, &version, false)));
+        let note = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .css_classes(["error", "caption"])
+            .build();
+        if matches!(
+            ask.ask.status,
+            InboxAskStatus::Answered | InboxAskStatus::Withdrawn
+        ) {
+            card.append(&note);
+            return frame.upcast();
+        }
+        let fields: Vec<Field> = version.form.iter().map(Field::from_wire).collect();
+        let id = ask.ask.id.clone();
+        if !fields.is_empty() {
+            let mut values = self.values.borrow_mut();
+            let kept = values
+                .entry(id.clone())
+                .or_insert_with(|| forms::form_start(&fields));
+            if kept.len() != fields.len() {
+                *kept = forms::form_start(&fields);
+            }
+            drop(values);
+            card.append(&self.form(&id, &fields));
+        }
+        let buttons = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .column_spacing(6)
+            .row_spacing(6)
+            .max_children_per_line(6)
+            .build();
+        let n = version.n.as_ref().and_then(|n| n.as_i64());
+        for (i, button) in version.buttons.iter().enumerate() {
+            let pressed = ask_button(button);
+            let (page, weak, host, id, fields, note) = (
+                Rc::downgrade(self),
+                Rc::downgrade(shell),
+                ask.host.clone(),
+                id.clone(),
+                fields.clone(),
+                note.clone(),
+            );
+            pressed.connect_clicked(move |_| {
+                let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                let values = page.values.borrow().get(&id).cloned().unwrap_or_default();
+                let inputs: serde_json::Map<String, serde_json::Value> = forms::form_inputs(&fields, &values)
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k, serde_json::to_value(v).ok()?)))
+                    .collect();
+                let id = id.clone();
+                act(&shell, &host, note.clone(), move |c| async move {
+                    c.inbox_press(&id, i, inputs, n).await
+                });
+            });
+            buttons.insert(&pressed, -1);
+        }
+        let dismiss = gtk::Button::builder()
+            .label(say("code_apart.dismiss", &[]))
+            .tooltip_text(say("inbox.dismiss_tip", &[]))
+            .css_classes(["flat"])
+            .build();
+        let (weak, host, id_d, note_d) = (Rc::downgrade(shell), ask.host.clone(), id.clone(), note.clone());
+        dismiss.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                let id = id_d.clone();
+                act(&shell, &host, note_d.clone(), move |c| async move {
+                    c.inbox_dismiss(&id, false).await
+                });
+            }
+        });
+        buttons.insert(&dismiss, -1);
+        card.append(&buttons);
+        // (words written under it: its asker's answered in them, not the chat)
+        let write = gtk::Entry::builder()
+            .placeholder_text(say("inbox.reply_tip", &[]))
+            .css_classes(["ask-write"])
+            .build();
+        let (weak, host, note_w) = (Rc::downgrade(shell), ask.host.clone(), note.clone());
+        write.connect_activate(move |entry| {
+            let text = entry.text().trim().to_owned();
+            let Some(shell) = weak.upgrade().filter(|_| !text.is_empty()) else {
+                return;
+            };
+            entry.set_text("");
+            let id = id.clone();
+            act(&shell, &host, note_w.clone(), move |c| async move {
+                c.inbox_say(&id, &text, &[]).await
+            });
+        });
+        card.append(&write);
+        card.append(&note);
+        frame.upcast()
+    }
+
+    /// An ask's form: each field a row of its kind, what's typed kept by the page.
+    fn form(self: &Rc<Self>, id: &str, fields: &[Field]) -> gtk::Widget {
+        let group = adw::PreferencesGroup::new();
+        let values = self.values.borrow().get(id).cloned().unwrap_or_default();
+        for (i, (field, value)) in fields.iter().zip(values).enumerate() {
+            let keep = {
+                let (page, id) = (Rc::downgrade(self), id.to_owned());
+                move |value: FormValue| {
+                    if let Some(page) = page.upgrade()
+                        && let Some(values) = page.values.borrow_mut().get_mut(&id)
+                        && let Some(slot) = values.get_mut(i)
+                    {
+                        *slot = value;
+                    }
+                }
+            };
+            match (field.kind.as_str(), value) {
+                ("bool", FormValue::Bool(on)) => {
+                    let row = adw::SwitchRow::builder().title(field.title()).active(on).build();
+                    row.connect_active_notify(move |row| keep(FormValue::Bool(row.is_active())));
+                    group.add(&row);
+                }
+                ("choice", FormValue::Choice(picked)) => {
+                    let choices = field.choices.clone().unwrap_or_default();
+                    let model = gtk::StringList::new(&choices.iter().map(String::as_str).collect::<Vec<_>>());
+                    let row = adw::ComboRow::builder().title(field.title()).model(&model).build();
+                    if let Some(at) = choices.iter().position(|c| *c == picked) {
+                        row.set_selected(at as u32);
+                    }
+                    row.connect_selected_notify(move |row| {
+                        if let Some(choice) = choices.get(row.selected() as usize) {
+                            keep(FormValue::Choice(choice.clone()));
+                        }
+                    });
+                    group.add(&row);
+                }
+                (_, value) => {
+                    let text = match value {
+                        FormValue::Text(t) => t,
+                        _ => String::new(),
+                    };
+                    let row = adw::EntryRow::builder().title(field.title()).text(text).build();
+                    row.connect_changed(move |row| keep(FormValue::Text(row.text().to_string())));
+                    group.add(&row);
+                }
+            }
+        }
+        group.upcast()
+    }
+}
+
+/// An ask's button, in its style (primary: the accent; a colour: that tint).
+fn ask_button(button: &InboxButton) -> gtk::Button {
+    let b = gtk::Button::builder().label(&button.label).build();
+    match button.style {
+        Some(InboxButtonStyle::Primary) => b.add_css_class("suggested-action"),
+        Some(InboxButtonStyle::Secondary) | None => {}
+        Some(style) => {
+            b.add_css_class("ask-tint");
+            b.add_css_class(&format!("ask-{}", serde_json::to_value(style).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()));
+        }
+    }
+    b
+}
+
+/// A section's heading, small and faint, as the sidebar's groups.
+fn heading(title: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .margin_top(8)
+        .css_classes(["heading", "dim-label", "inbox-heading"])
+        .build()
+}
+
+/// A subscription near a limit: its line and Dismiss.
+fn warning_row(shell: &Rc<Shell>, warning: &Warning) -> gtk::Widget {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("usage-alert");
+    row.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+    let line = inbox::warning_line(&warning.alert, client_core::rt::now());
+    row.append(
+        &gtk::Label::builder()
+            .label(&line)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .tooltip_text(&line)
+            .build(),
+    );
+    let note = gtk::Label::new(None);
+    let dismiss = gtk::Button::builder()
+        .label(say("code_apart.dismiss", &[]))
+        .tooltip_text(say("usage_alerts.dismiss_tip", &[]))
+        .css_classes(["flat"])
+        .build();
+    let (weak, host, alert) = (Rc::downgrade(shell), warning.host.clone(), warning.alert.clone());
+    dismiss.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            let alert = alert.clone();
+            act(&shell, &host, note.clone(), move |c| async move {
+                c.usage_alert_dismiss(&alert).await
+            });
+        }
+    });
+    row.append(&dismiss);
+    row.upcast()
+}
+
+/// A chat in Pending or Running: one button, the whole row (its runs' lines too) one place to hover and click
+/// (BaudeInternal#630): its face slot, its title, what it waits on, its model and host, its dot slot; a
+/// permission's Allow and Deny, a cut-short chat's Continue, beside it.
+fn chat_row(shell: &Rc<Shell>, row: &ChatRef, pending: bool, actions: &gtk::SizeGroup) -> gtk::Widget {
+    let item = HostItem {
+        host: row.host.clone(),
+        id: row.chat.id.clone(),
+    };
+    let lines = column(2);
+    let first = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // (the leading slot, one width on every row: a Bot's face, or nothing: BaudeInternal#631)
+    let face = gtk::Box::builder()
+        .width_request(FACE)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Center)
+        .build();
+    if let Some(bot) = row.chat.bot.clone().flatten() {
+        let avatar = adw::Avatar::builder().size(FACE).text(&bot.name).show_initials(true).build();
+        face.append(&avatar);
+        if let Some(stamp) = bot.picture.clone().flatten() {
+            shell
+                .sidebar
+                .load_bot_picture(shell, &row.host, &row.chat.id, &stamp.to_string(), &avatar);
+        }
+    }
+    first.append(&face);
+    let title = gtk::Label::builder()
+        .label(client_core::desktop::chat_title(&row.chat))
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    first.append(&title);
+    if !row.tag.is_empty() {
+        first.append(&tag(&row.tag));
+    }
+    if let Some(model) = &row.model {
+        let m = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        if let Some(icon) = model.icon() {
+            m.append(&gtk::Image::from_icon_name(&icon));
+        }
+        m.append(&gtk::Label::builder().label(&model.label).css_classes(["dim-label", "caption"]).build());
+        first.append(&m);
+    }
+    if !pending {
+        first.append(&tag(&row.host_label));
+    }
+    if row.dead {
+        let cloud = gtk::Image::from_icon_name("baude-no-connection-symbolic");
+        cloud.set_tooltip_text(Some(&say("sidebar.no_connection", &[])));
+        cloud.add_css_class("dim-label");
+        first.append(&cloud);
+    }
+    first.append(&dot_slot(row.dot));
+    lines.append(&first);
+    // (a Bot's task runs: lines of the same row, under its title, their dots in the same slot)
+    for (name, asking) in &row.runs {
+        let run = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        run.append(&gtk::Box::builder().width_request(FACE).build());
+        run.append(
+            &gtk::Label::builder()
+                .label(name)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
+        run.append(&dot_slot(if *asking { Dot::Waiting } else { Dot::Working }));
+        lines.append(&run);
+    }
+    let button = gtk::Button::builder()
+        .child(&lines)
+        .hexpand(true)
+        .css_classes(["flat", "inbox-row"])
+        .build();
+    button.set_margin_start(row.depth as i32 * crate::widgets::px("rows.indent"));
+    let weak = Rc::downgrade(shell);
+    button.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            shell.open(item.clone());
+        }
+    });
+    let out = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    out.append(&button);
+    let tail = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    actions.add_widget(&tail);
+    let note = gtk::Label::builder().css_classes(["error", "caption"]).visible(false).build();
+    if let Some(permission) = &row.permission {
+        for (label, allow) in [(say("common.allow", &[]), true), (say("common.deny", &[]), false)] {
+            let b = gtk::Button::builder().label(label).valign(gtk::Align::Center).css_classes(["flat"]).build();
+            let (weak, host, session, request, note) = (
+                Rc::downgrade(shell),
+                row.host.clone(),
+                row.chat.id.clone(),
+                permission.request_id.clone(),
+                note.clone(),
+            );
+            b.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    let (session, request) = (session.clone(), request.clone());
+                    act(&shell, &host, note.clone(), move |c| async move {
+                        c.answer_permission(&session, &request, allow).await
+                    });
+                }
+            });
+            tail.append(&b);
+        }
+    } else if pending && row.chat.cut.as_ref().is_some_and(Option::is_some) {
+        let b = gtk::Button::builder()
+            .label(say("common.continue", &[]))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let (weak, host, session, note) = (Rc::downgrade(shell), row.host.clone(), row.chat.id.clone(), note.clone());
+        b.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                let session = session.clone();
+                act(&shell, &host, note.clone(), move |c| async move {
+                    c.send_chat(&session, &say("cut_short.message", &[])).await
+                });
+            }
+        });
+        tail.append(&b);
+    }
+    out.append(&tail);
+    out.append(&note);
+    out.upcast()
+}
+
+/// The dot slot: one width on every row, the dot in it where there is one (BaudeInternal#631).
+fn dot_slot(dot: Dot) -> gtk::Widget {
+    let slot = gtk::Box::builder()
+        .width_request(DOT)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::Center)
+        .build();
+    slot.append(&crate::sidebar::status_dot(dot));
+    slot.upcast()
+}
+
+fn tag(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes(["dim-label", "caption", "row-tag"])
+        .build()
+}
+
+/// What's asked of the host done on the runtime (the connection's there), its refusal said in note.
+fn act<F, Fut>(shell: &Rc<Shell>, host: &str, note: gtk::Label, f: F)
+where
+    F: FnOnce(Client) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), Error>> + Send + 'static,
+{
+    let client = shell.network.client(host);
+    note.set_visible(false);
+    glib::spawn_future_local(async move {
+        let done = match client {
+            None => Err(say("sidebar.no_connection", &[])),
+            Some(client) => tokio::spawn(async move { f(client).await.map_err(|e| e.to_string()) })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string())),
+        };
+        if let Err(why) = done {
+            note.set_label(&why);
+            note.set_visible(true);
+        }
+    });
+}

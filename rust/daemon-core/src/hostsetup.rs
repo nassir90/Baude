@@ -414,14 +414,17 @@ pub(crate) fn info(server: &Server) -> (wire::TelemetryState, Vec<wire::Telemetr
 }
 
 /// A turn of a session of this host's ended (its result, msg): its tokens kept (telemetry's turn_ended).
-pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Session, msg: &Value) {
+pub(crate) fn turn_ended(
+    server: &mut Server,
+    session: &mut crate::state::Session,
+    said: &crate::agentmsg::Said,
+    result: &crate::telemetry::TurnResult,
+) {
     if let Some(t) = &server.setup.telemetry {
-        // (the agent's result: what it says of the turn's tokens and models)
-        let result: crate::telemetry::TurnResult = serde_json::from_value(msg.clone()).unwrap_or_default();
         t.turn(
             server.id(),
             session.session_id(),
-            &result,
+            result,
             session.meta.model.as_deref(),
             session.meta.effort.as_deref(),
             None,
@@ -429,7 +432,7 @@ pub(crate) fn turn_ended(server: &mut Server, session: &mut crate::state::Sessio
     }
     // (a usage limit stopped it: resumed as it resets, if it's to be; the reset its agent said, this turn's only)
     let reset = server.setup.limit_resets.remove(session.session_id());
-    crate::hostresume::turn_over(server, session, reset, msg);
+    crate::hostresume::turn_over(server, session, reset, said);
 }
 
 /// Its sessions running on a local model (MLX's, Ollama's), for telemetry's local_models: [{session, title, model,

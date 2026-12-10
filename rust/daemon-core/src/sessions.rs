@@ -896,7 +896,7 @@ fn session_request(
             } else {
                 BTreeMap::new()
             };
-            let shown: BTreeMap<String, Value> =
+            let shown: BTreeMap<String, crate::state::Peek> =
                 [("browser", "browser_read"), ("terminal", "shell")]
                     .into_iter()
                     .filter(|(k, cap)| peeks.contains_key(*k) && server.allowed(conn, cap, None))
@@ -1714,7 +1714,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
         && session.process.as_ref().is_some_and(|p| p.pid() == pid)
     {
         // (what's the host's own of it, an adapter's notes for it, taken here: not a head's)
-        if crate::accounts::claude_message(server, &mut session, msg) {
+        if crate::accounts::claude_message(server, &mut session, &crate::agentmsg::Said::of(msg), msg) {
             server.sessions.insert(sid, session);
             return;
         }
@@ -1725,7 +1725,9 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
     };
     match event {
         Event::Message(_, _, mut msg) => {
-            let kind = msg["type"].as_str().unwrap_or_default().to_owned();
+            // (what of it the host reads, read once: the message itself goes on to heads as it was said)
+            let said = crate::agentmsg::Said::of(&msg);
+            let kind = said.kind.clone().unwrap_or_default();
             if kind == "control_response" {
                 let rid = msg["response"]["request_id"].as_str().unwrap_or_default();
                 if rid == "baude_1" && proc.initializing {
@@ -1863,43 +1865,40 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     session.meta.path = Default::default();
                     let _ = session.save(&server.dir);
                 }
-                if matches!(kind.as_str(), "assistant" | "stream_event")
-                    && msg["parent_tool_use_id"].is_null()
-                {
+                if matches!(kind.as_str(), "assistant" | "stream_event") && said.top() {
                     if !session.busy {
                         session.turn_began = Some(now());
                     }
                     session.busy = true;
                 }
-                if kind == "stream_event"
-                    && msg["parent_tool_use_id"].as_str().is_none_or(str::is_empty)
-                {
+                if kind == "stream_event" && said.parent().is_none() {
                     // (its text said as it's written: the same text come whole after is late)
                     session.streamed = true;
                 }
                 if matches!(kind.as_str(), "stream_event" | "assistant") {
                     let streamed = session.streamed;
-                    let acting = note_acting(&mut session.acting_by, &msg, streamed);
+                    let acting = note_acting(&mut session.acting_by, &said, streamed);
                     if acting != session.acting {
                         session.acting = acting;
                         server.dirty = true;
                     }
                 }
-                if kind == "assistant" && msg["parent_tool_use_id"].as_str().is_none() {
-                    server.dirty |= note_doing(&mut session, &msg);
+                if kind == "assistant" && said.top() {
+                    server.dirty |= note_doing(&mut session, &said);
                 }
-                if kind == "assistant" && msg["parent_tool_use_id"].is_null() {
+                if kind == "assistant" && said.top() {
                     let began = session.meta.said;
                     crate::inbox::delivered(server, &sid, None, began);
                 }
-                server.dirty |= session.track.follow(&msg);
+                server.dirty |= session.track.follow(&said);
                 if kind == "result" {
                     crate::autofix::turn_over(&mut session, now());
-                    crate::hostsetup::turn_ended(server, &mut session, &msg);
+                    let result: crate::telemetry::TurnResult = crate::given::read_as(&msg).unwrap_or_default();
+                    crate::hostsetup::turn_ended(server, &mut session, &said, &result);
                     session.busy = false;
                     session.acting = false;
                     session.acting_by.clear();
-                    crate::inbox::turn_over(server, &session, &msg);
+                    crate::inbox::turn_over(server, &session, &said);
                     asks_gone(server, &mut session);
                     session.ask_due.clear();
                     session.meta.said = Some(now());
@@ -1951,17 +1950,16 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 if kind == "result" {
                     ask_context(server, &mut session);
                     // (its tasks' asks it took: answered; a task's run's chat: its Bot told)
-                    let said = if truthy(&msg["result"]) { crate::tasks::text_of(&msg["result"]) } else { String::new() };
-                    crate::tasks::turn_over(server, &sid, &said, truthy(&msg["is_error"]));
-                    let over = if msg["subtype"] == "error_during_execution" {
+                    let text = said.result_text();
+                    crate::tasks::turn_over(server, &sid, &text, said.is_error.truthy());
+                    let over = if said.subtype_is("error_during_execution") {
                         "stopped"
-                    } else if truthy(&msg["is_error"]) {
+                    } else if said.is_error.truthy() {
                         "failed"
                     } else {
                         "finished"
                     };
-                    let said = if truthy(&msg["result"]) { crate::tasks::text_of(&msg["result"]) } else { String::new() };
-                    crate::tasks::chat_over(server, &mut session, &said, over);
+                    crate::tasks::chat_over(server, &mut session, &text, over);
                     let followed = std::mem::take(&mut session.sent_at_turn)
                         || server
                             .setup
@@ -2458,7 +2456,7 @@ pub(crate) struct Peeked {
 fn peek_cached(
     host: &crate::server::Host,
     sid: &str,
-    peeks: &BTreeMap<String, Value>,
+    peeks: &BTreeMap<String, crate::state::Peek>,
     browser: &baude_wire::types::BotRef,
     checkout: &Path,
     python: &str,
@@ -2512,14 +2510,14 @@ fn peek_cached(
 
 /// What a chat's turn's tools look at now, small: its browser's page (a frame of its Emission's, if that's running:
 /// never started for this) and the last lines of the terminal it's at.
-fn peek(peeks: &BTreeMap<String, Value>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> PeekData {
+fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::types::BotRef, checkout: &Path, python: &str) -> PeekData {
     let mut out = PeekData::default();
     if peeks.contains_key("browser")
         && let Ok(path) = crate::emission::profile_socket(&crate::emission::bot_profile_id(&browser.id))
     {
         out.browser = watch_frame(&path);
     }
-    if let Some(terminal) = peeks.get("terminal").and_then(|t| t["id"].as_str())
+    if let Some(terminal) = peeks.get("terminal").and_then(|t| t.id.as_deref())
         && let Ok(screen) = crate::multiplex::call(
             &crate::phones::Free::from([("op".to_owned(), "read".into()), ("terminal".to_owned(), terminal.into())]),
             None,
@@ -2593,52 +2591,32 @@ const DOING_KEEP: usize = 2;
 /// call of Emission's begun (its block started, as it's streamed; or come whole), and it is; another tool's call, or
 /// text, begun, and it isn't. streamed: text come whole is what was streamed already, not looked at. Thinking, and the
 /// rest, leave it as it was (serverstate.turn_acting).
-fn turn_acting(msg: &Value, was: bool, streamed: bool) -> bool {
-    let stream = msg["type"] == "stream_event";
-    let blocks: Vec<&Value> = if stream {
-        let event = &msg["event"];
-        if event["type"] != "content_block_start" {
+fn turn_acting(said: &crate::agentmsg::Said, was: bool, streamed: bool) -> bool {
+    let stream = said.is("stream_event");
+    let blocks: Vec<&crate::agentmsg::Block> = if stream {
+        let Some(event) = said.event.as_ref().filter(|e| e.kind.as_deref() == Some("content_block_start")) else {
             return was;
-        }
-        vec![&event["content_block"]]
+        };
+        event.content_block.iter().collect()
     } else {
-        msg["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|c| c.is_object())
-            .collect()
+        said.blocks().iter().collect()
     };
-    let calls: Vec<&&Value> = blocks
-        .iter()
-        .filter(|b| matches!(b["type"].as_str(), Some("tool_use" | "server_tool_use")))
-        .collect();
+    let calls: Vec<&&crate::agentmsg::Block> =
+        blocks.iter().filter(|b| matches!(b.kind.as_deref(), Some("tool_use" | "server_tool_use"))).collect();
     if !calls.is_empty() {
-        return calls.iter().any(|b| {
-            b["name"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with(EMISSION_TOOL)
-        });
+        return calls.iter().any(|b| b.name.as_deref().unwrap_or_default().starts_with(EMISSION_TOOL));
     }
     if !stream && streamed {
         return was;
     }
-    if blocks.iter().any(|b| b["type"] == "text") {
-        false
-    } else {
-        was
-    }
+    if blocks.iter().any(|b| b.is("text")) { false } else { was }
 }
 
-/// Whether any of a turn's agents (its own, and its subagents: msg's parent_tool_use_id) is at Emission's tools, once
-/// msg has come; by (whose call's begun) kept for it (serverstate.note_acting).
-fn note_acting(by: &mut BTreeMap<Option<String>, bool>, msg: &Value, streamed: bool) -> bool {
-    let who = msg["parent_tool_use_id"]
-        .as_str()
-        .filter(|w| !w.is_empty())
-        .map(str::to_owned);
-    if turn_acting(msg, by.get(&who).copied().unwrap_or(false), streamed) {
+/// Whether any of a turn's agents (its own, and its subagents: said's parent_tool_use_id) is at Emission's tools,
+/// once said has come; by (whose call's begun) kept for it (serverstate.note_acting).
+fn note_acting(by: &mut BTreeMap<Option<String>, bool>, said: &crate::agentmsg::Said, streamed: bool) -> bool {
+    let who = said.parent().map(str::to_owned);
+    if turn_acting(said, by.get(&who).copied().unwrap_or(false), streamed) {
         by.insert(who, true);
     } else {
         by.remove(&who);
@@ -2647,44 +2625,31 @@ fn note_acting(by: &mut BTreeMap<Option<String>, bool>, msg: &Value, streamed: b
 }
 
 /// Its turn's own tool calls as Running says them (and what they look at, for peek): whether that's changed.
-fn note_doing(session: &mut Session, msg: &Value) -> bool {
+fn note_doing(session: &mut Session, said: &crate::agentmsg::Said) -> bool {
     let mut changed = false;
-    for c in msg["message"]["content"].as_array().into_iter().flatten() {
-        if c["type"] != "tool_use" || !c["id"].is_string() {
+    for c in said.blocks() {
+        if !c.is("tool_use") || c.id.is_none() {
             continue;
         }
-        let Some(name) = c["name"].as_str() else {
+        let Some(name) = c.name.as_deref() else {
             continue;
         };
-        let inp = if c["input"].is_object() {
-            c["input"].clone()
-        } else {
-            json!({})
-        };
         let began = session.turn_began.unwrap_or(0.0);
-        if !session.busy
-            || session
-                .doing
-                .last()
-                .is_some_and(|d| d["at"].as_f64().unwrap_or(0.0) < began)
-        {
+        if !session.busy || session.doing.last().is_some_and(|d| d.at < began) {
             // (a turn before's: gone)
             session.doing.clear();
             session.peeks.clear();
         }
         if name.starts_with("mcp__emission__") {
-            session.peeks.insert("browser".into(), json!({"at": now()}));
+            session.peeks.insert("browser".into(), crate::state::Peek { at: now(), id: None });
         } else if name.starts_with("mcp__multiplex__")
-            && let Some(terminal) = inp["terminal"].as_str()
-            && !truthy(&inp["host"])
+            && let Some(terminal) = c.input_str("terminal")
+            && !c.input.get("host").is_some_and(truthy)
         {
-            session
-                .peeks
-                .insert("terminal".into(), json!({"at": now(), "id": terminal}));
+            session.peeks.insert("terminal".into(), crate::state::Peek { at: now(), id: Some(terminal.to_owned()) });
         }
-        session
-            .doing
-            .push(json!({"text": crate::toolnames::doing(name, &inp), "at": now()}));
+        let inp = Value::Object(c.input.clone());
+        session.doing.push(crate::state::Doing { text: crate::toolnames::doing(name, &inp), at: now() });
         let extra = session.doing.len().saturating_sub(DOING_KEEP);
         session.doing.drain(..extra);
         changed = true;

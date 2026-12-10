@@ -24,6 +24,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
+    agentmsg::Said as AgentSaid,
     server::{Host, Sender, Server, send_on},
     state::{now, number, os_text},
     wording,
@@ -244,34 +245,24 @@ fn needs_login(text: &str) -> bool {
 }
 
 /// The error of a message of claude's that signing in again would fix, or None (hostlogin.login_error).
-fn login_error(msg: &Value) -> Option<String> {
-    if msg["type"] == "result" {
-        let text = msg["result"].as_str().unwrap_or_default();
-        return (msg["is_error"] == true && needs_login(text)).then(|| text.to_owned());
+fn login_error(said: &AgentSaid) -> Option<String> {
+    if said.is("result") {
+        let text = said.result_str().unwrap_or_default();
+        return (said.is_error_true() && needs_login(text)).then(|| text.to_owned());
     }
-    if msg["type"] != "assistant" || crate::state::truthy(&msg["parent_tool_use_id"]) {
+    if !said.is("assistant") || said.parent().is_some() {
         return None;
     }
-    let m = &msg["message"];
-    let api = crate::state::truthy(&msg["isApiErrorMessage"])
-        || crate::state::truthy(&msg["is_api_error_message"])
-        || m["model"] == "<synthetic>"
-        || msg["error"] == "authentication_failed";
-    if !api {
+    let auth = said.error.as_deref() == Some("authentication_failed");
+    let synthetic = said.message.as_ref().and_then(|m| m.model.as_deref()) == Some("<synthetic>");
+    if !(said.is_api_error || said.is_api_error_message || synthetic || auth) {
         return None;
     }
-    let text: String = m["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["type"] == "text")
-        .filter_map(|c| c["text"].as_str())
-        .collect::<String>()
-        .trim()
-        .to_owned();
-    if msg["error"] == "authentication_failed" || needs_login(&text) {
+    let text: String =
+        said.blocks().iter().filter(|c| c.is("text")).filter_map(|c| c.text.as_deref()).collect::<String>().trim().to_owned();
+    if auth || needs_login(&text) {
         if text.is_empty() {
-            return msg["error"].as_str().map(str::to_owned);
+            return said.error.clone();
         }
         return Some(text);
     }
@@ -307,13 +298,11 @@ fn asked(error: &str, turn: u64) -> wire::ChatLogin {
 
 /// What a chat's claude said, as it moves the chat's sign-in (hostlogin.heard): a reply or result saying it failed
 /// for want of signing in makes it needed; a turn that ends well ends it.
-pub(crate) fn heard(server: &mut Server, sid: &str, msg: &Value) {
-    if !(msg["type"] == "assistant" || msg["type"] == "result")
-        || crate::state::truthy(&msg["parent_tool_use_id"])
-    {
+pub(crate) fn heard(server: &mut Server, sid: &str, said: &AgentSaid) {
+    if !(said.is("assistant") || said.is("result")) || said.parent().is_some() {
         return;
     }
-    let error = login_error(msg);
+    let error = login_error(said);
     let c = server.setup.chat_logins.entry(sid.to_owned()).or_default();
     if let Some(error) = error {
         if !c.heard {
@@ -326,11 +315,11 @@ pub(crate) fn heard(server: &mut Server, sid: &str, msg: &Value) {
         } else {
             tell(server, sid, Some(login));
         }
-    } else if msg["type"] == "result" && msg["is_error"] != true && c.signing.is_empty() {
+    } else if said.is("result") && !said.is_error_true() && c.signing.is_empty() {
         c.before = None;
         tell(server, sid, None);
     }
-    if msg["type"] == "result"
+    if said.is("result")
         && let Some(c) = server.setup.chat_logins.get_mut(sid)
     {
         c.heard = false;
@@ -823,7 +812,7 @@ fn update_seen(
 }
 
 /// What a claude chat's rate_limit_event says of its subscription's limits (its fields read here).
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RateLimits {
     rate_limit_type: Option<String>,
@@ -1977,6 +1966,7 @@ fn walk(dir: &Path, each: &mut dyn FnMut(&Path)) {
 pub(crate) fn claude_message(
     server: &mut Server,
     session: &mut crate::state::Session,
+    said: &AgentSaid,
     msg: &Value,
 ) -> bool {
     let sid = session.session_id().to_owned();
@@ -2060,20 +2050,20 @@ pub(crate) fn claude_message(
     {
         let _ = store::remember_claude_session(cli, &profile);
     }
-    if let Some(reset) = claude_limit(msg) {
+    if let Some(reset) = claude_limit(said) {
         server.setup.limit_resets.insert(sid.clone(), reset);
     }
     if msg["type"] == "rate_limit_event" {
         let key = store::usage_key("claude", &profile);
         let reset = server.setup.limit_resets.get(&sid).copied();
         let until = reset.map(crate::hostresume::after);
-        let info = crate::given::read_as::<RateLimits>(&msg["rate_limit_info"]);
-        if info.is_ok_and(|info| note_limits(&server.dir, &key, &info)) && store::exhausted(&key, until)
+        if said.rate_limit_info.as_ref().is_some_and(|info| note_limits(&server.dir, &key, info))
+            && store::exhausted(&key, until)
         {
             limit_reached(server, session, &key, reset);
         }
     }
-    heard(server, &sid, msg);
+    heard(server, &sid, said);
     false
 }
 
@@ -2122,23 +2112,15 @@ fn limit_reached(
 }
 
 /// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.
-fn claude_limit(msg: &Value) -> Option<f64> {
-    let info = if msg["type"] == "rate_limit_event" {
-        &msg["rate_limit_info"]
-    } else if msg["type"] == "assistant" && msg["error"] == "rate_limit" {
-        let p = &msg["apiErrorParams"]["rate_limit_info"];
-        if crate::state::truthy(p) {
-            p
-        } else {
-            &msg["rate_limit_info"]
-        }
+fn claude_limit(said: &AgentSaid) -> Option<f64> {
+    let info = if said.is("rate_limit_event") {
+        said.rate_limit_info.as_ref()
+    } else if said.is("assistant") && said.error.as_deref() == Some("rate_limit") {
+        said.api_error_params.rate_limit_info.as_ref().filter(|p| p.status.is_some()).or(said.rate_limit_info.as_ref())
     } else {
         return None;
     };
-    if !info.is_object() || info["status"] != "rejected" {
-        return None;
-    }
-    store::reset_time(&info["resetsAt"])
+    info.filter(|i| i.status.as_deref() == Some("rejected"))?.resets_at
 }
 
 /// A chat's claude started under its Claude account (claude.py's claude_launch, with the profile the chat's meta

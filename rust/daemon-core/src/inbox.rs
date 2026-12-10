@@ -2169,7 +2169,7 @@ pub(crate) fn delivered(server: &mut Server, sid: &str, ids: Option<&[String]>, 
 
 /// A chat's turn ended (the session out of the map, the caller's): one asked to answer an ask, its answer taken; a
 /// chat with an answer to be told, the watch woken. Its model's waits end.
-pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, msg: &Value) -> bool {
+pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, said: &crate::agentmsg::Said) -> bool {
     let sid = session.session_id().to_owned();
     *server.inbox.turns.entry(sid.clone()).or_default() += 1;
     server.inbox.changed.notify_waiters();
@@ -2179,9 +2179,13 @@ pub(crate) fn turn_over(server: &mut Server, session: &crate::state::Session, ms
         server.inbox.woken = true;
     }
     let Some(aid) = aid else { return false };
-    // (msg: its agent's result message, as its agent sent it)
-    let result = crate::text::str_of(&msg["result"]);
-    let failed = truthy(&msg["is_error"]).then(|| if truthy(&msg["result"]) { result.clone() } else { "error".into() });
+    // (said: its agent's result message)
+    let result = match &said.result {
+        crate::given::Scalar::Text(t) => t.clone(),
+        crate::given::Scalar::Other(crate::given::Kind::Null) => "null".to_owned(),
+        other => other.py_str(),
+    };
+    let failed = said.is_error.truthy().then(|| if said.result.truthy() { result.clone() } else { "error".into() });
     proposed(server, &aid, Some(&result), failed);
     true
 }

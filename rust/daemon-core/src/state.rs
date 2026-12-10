@@ -410,10 +410,10 @@ pub(crate) struct Session {
     pub acting_by: BTreeMap<Option<String>, bool>,
     /// Its agent streams what it writes (text come whole after is what was streamed already).
     pub streamed: bool,
-    /// Its turn's latest tool calls in plain words ({text, at}, the newest last): Inbox Running's lines (#492).
-    pub doing: Vec<Value>,
-    /// What its turn's tools looked at: browser, terminal ({at, id?}), Running's pictures (#492).
-    pub peeks: BTreeMap<String, Value>,
+    /// Its turn's latest tool calls in plain words (the newest last): Inbox Running's lines (#492).
+    pub doing: Vec<Doing>,
+    /// What its turn's tools looked at: browser, terminal, Running's pictures (#492).
+    pub peeks: BTreeMap<String, Peek>,
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
     pub context_route: Option<String>,
@@ -421,12 +421,26 @@ pub(crate) struct Session {
     pub renames: BTreeMap<String, (u64, Value, String, Instant)>,
 }
 
+/// A tool call of a turn's, in plain words, and when it began.
+#[derive(Clone, Debug)]
+pub(crate) struct Doing {
+    pub text: String,
+    pub at: f64,
+}
+
+/// What a turn's tool looked at (its browser, a terminal: its id), and when.
+#[derive(Clone, Debug)]
+pub(crate) struct Peek {
+    pub at: f64,
+    pub id: Option<String>,
+}
+
 impl Session {
     /// What its turn's tools looked at, of this turn (peek's).
-    pub fn this_turns_peeks(&self) -> BTreeMap<String, Value> {
+    pub fn this_turns_peeks(&self) -> BTreeMap<String, Peek> {
         self.peeks
             .iter()
-            .filter(|(_, v)| v["at"].as_f64().unwrap_or(0.0) >= self.turn_began.unwrap_or(0.0))
+            .filter(|(_, v)| v.at >= self.turn_began.unwrap_or(0.0))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     }
@@ -542,11 +556,8 @@ impl Session {
 
     /// Bash and PowerShell calls running, oldest first; a call waiting on its own permission ask hasn't started.
     pub fn running_commands(&self) -> Vec<wire::Command> {
-        let asked: Vec<&Value> = self
-            .asks
-            .values()
-            .map(|ask| &ask["request"]["tool_use_id"])
-            .collect();
+        let asked: Vec<&str> =
+            self.asks.values().filter_map(|ask| ask["request"]["tool_use_id"].as_str()).collect();
         self.track.commands(&asked)
     }
 
@@ -583,13 +594,8 @@ impl Session {
             let began = self.turn_began.unwrap_or(0.0);
             self.doing
                 .iter()
-                .filter_map(|d| {
-                    let at = d["at"].as_f64().unwrap_or(0.0);
-                    (at >= began).then(|| wire::SessionDoingItem {
-                        text: d["text"].as_str().unwrap_or_default().to_owned(),
-                        at: number(at),
-                    })
-                })
+                .filter(|d| d.at >= began)
+                .map(|d| wire::SessionDoingItem { text: d.text.clone(), at: number(d.at) })
                 .collect()
         } else {
             Vec::new()

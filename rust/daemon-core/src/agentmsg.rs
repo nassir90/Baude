@@ -1,0 +1,203 @@
+//! What a chat's agent says (Claude Code's stream-json, which the other programs' adapters speak too: agentout.rs),
+//! as far as the host reads it: read once as it comes (agent_event), each field leniently (an agent's message is
+//! another program's: one of an unexpected type reads as none). The message itself goes on to heads as it was said.
+
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+use crate::given::{self, Scalar};
+
+/// A message of the agent's, as the host reads it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Said {
+    /// What it is: system, assistant, user, result, stream_event, rate_limit_event, control_request,
+    /// control_response, or an adapter's own (_stopping, _limit_reset…).
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub subtype: Option<String>,
+    /// The subagent call it's of (none: the turn's own agent's).
+    #[serde(deserialize_with = "given::string")]
+    pub parent_tool_use_id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub session_id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub uuid: Option<String>,
+    /// A result's: what the turn said (any value: its text as Python's str() says it).
+    pub result: Scalar,
+    pub is_error: Scalar,
+    #[serde(deserialize_with = "given::string")]
+    pub error: Option<String>,
+    #[serde(rename = "isApiErrorMessage", deserialize_with = "given::truthy")]
+    pub is_api_error: bool,
+    #[serde(deserialize_with = "given::truthy")]
+    pub is_api_error_message: bool,
+    #[serde(rename = "apiErrorParams", deserialize_with = "given::lenient")]
+    pub api_error_params: ApiErrorParams,
+    /// A rate_limit_event's (or a refused turn's) limit and its windows.
+    #[serde(deserialize_with = "given::lenient")]
+    pub rate_limit_info: Option<crate::accounts::RateLimits>,
+    #[serde(deserialize_with = "given::lenient")]
+    pub message: Option<Message>,
+    #[serde(deserialize_with = "given::lenient")]
+    pub event: Option<StreamEvent>,
+    #[serde(deserialize_with = "given::string")]
+    pub task_id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub task_type: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub tool_use_id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub description: Option<String>,
+    #[serde(deserialize_with = "given::truthy")]
+    pub is_backgrounded: bool,
+    /// An init's MCP servers: their names.
+    #[serde(deserialize_with = "given::each")]
+    pub mcp_servers: Vec<Named>,
+    // (an adapter's notes for the host)
+    #[serde(deserialize_with = "given::number")]
+    pub reset: Option<f64>,
+    #[serde(deserialize_with = "given::string")]
+    pub profile: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub model: Option<String>,
+}
+
+impl Said {
+    /// A message of the agent's read as the host reads it (any JSON it said).
+    pub(crate) fn of(msg: &Value) -> Self {
+        given::read_as(msg).unwrap_or_default()
+    }
+
+    pub fn is(&self, kind: &str) -> bool {
+        self.kind.as_deref() == Some(kind)
+    }
+
+    pub fn subtype_is(&self, subtype: &str) -> bool {
+        self.subtype.as_deref() == Some(subtype)
+    }
+
+    /// Whether it's its turn's own agent's (not a subagent's).
+    pub fn top(&self) -> bool {
+        self.parent_tool_use_id.is_none()
+    }
+
+    /// Its subagent call, if it's a subagent's (none for an empty one).
+    pub fn parent(&self) -> Option<&str> {
+        self.parent_tool_use_id.as_deref().filter(|p| !p.is_empty())
+    }
+
+    /// Its message's blocks (none if it has no message, or its content's a text).
+    pub fn blocks(&self) -> &[Block] {
+        self.message.as_ref().map_or(&[], |m| &m.content)
+    }
+
+    /// Whether it says it's an error: is_error true (not only truthy).
+    pub fn is_error_true(&self) -> bool {
+        self.is_error == Scalar::Flag(true)
+    }
+
+    /// A result's text, if it's a string.
+    pub fn result_str(&self) -> Option<&str> {
+        match &self.result {
+            Scalar::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// A result's text, as Python's str() says it ("" if it's falsy).
+    pub fn result_text(&self) -> String {
+        if self.result.truthy() { self.result.py_str() } else { String::new() }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ApiErrorParams {
+    #[serde(deserialize_with = "given::lenient")]
+    pub rate_limit_info: Option<crate::accounts::RateLimits>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Named {
+    #[serde(deserialize_with = "given::text")]
+    pub name: Option<String>,
+}
+
+/// An assistant's or a user's message: its id, its model, its blocks.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Message {
+    #[serde(deserialize_with = "given::string")]
+    pub id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub model: Option<String>,
+    /// Its blocks: each that's an object (a content that's a text: none).
+    #[serde(deserialize_with = "given::each")]
+    pub content: Vec<Block>,
+}
+
+/// A block of a message: text, a tool's call (tool_use: its id, name and input) or its result (tool_result).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Block {
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub name: Option<String>,
+    /// A call's input: the tool's own (any JSON, each tool's own shape; read by toolnames).
+    #[serde(deserialize_with = "given::lenient")]
+    pub input: serde_json::Map<String, Value>,
+    #[serde(deserialize_with = "given::string")]
+    pub text: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub tool_use_id: Option<String>,
+    /// A result's content, as its text: its parts' texts, a line each.
+    #[serde(deserialize_with = "result_text")]
+    pub content: String,
+}
+
+impl Block {
+    pub fn is(&self, kind: &str) -> bool {
+        self.kind.as_deref() == Some(kind)
+    }
+
+    /// A field of a call's input, if it's a string.
+    pub fn input_str(&self, key: &str) -> Option<&str> {
+        self.input.get(key).and_then(Value::as_str)
+    }
+}
+
+/// A tool result's content as text: a string as it is, each part's (its text, a string, else JSON's) a line each.
+fn result_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let parts = match Value::deserialize(d)? {
+        Value::Array(parts) => parts,
+        other => vec![other],
+    };
+    Ok(parts
+        .iter()
+        .map(|p| match p {
+            Value::Object(_) => p["text"].as_str().unwrap_or_default().to_owned(),
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// A stream_event's event: its kind, a block started, a message started.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct StreamEvent {
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    pub kind: Option<String>,
+    #[serde(deserialize_with = "given::lenient")]
+    pub content_block: Option<Block>,
+    #[serde(deserialize_with = "given::lenient")]
+    pub message: Option<Message>,
+}

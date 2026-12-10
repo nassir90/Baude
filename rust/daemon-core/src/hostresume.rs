@@ -184,9 +184,9 @@ pub(crate) fn keep(server: &mut Server, s: &mut Session, reset: Option<f64>) -> 
 
 /// A turn's end: one that went through clears the resumes in a row; one a usage limit stopped has its chat's resume
 /// kept for when the limit resets. reset: when its agent said the limit resets.
-pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>, msg: &Value) {
+pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>, said: &crate::agentmsg::Said) {
     let model = s.meta.model.clone();
-    if !crate::state::truthy(&msg["is_error"]) {
+    if !said.is_error.truthy() {
         if s.meta.resumed.take().is_some()
         {
             let _ = s.save(&server.dir);
@@ -210,7 +210,7 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
         }
         return;
     }
-    let reset = reset.or_else(|| msg["result"].as_str().and_then(|r| said_reset(r, None)));
+    let reset = reset.or_else(|| said.result_str().and_then(|r| said_reset(r, None)));
     let (Some(reset), Some(key)) = (reset, crate::accounts::subscription(&s.meta)) else {
         return;
     };

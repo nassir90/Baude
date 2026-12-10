@@ -410,20 +410,40 @@ impl Chat {
         })
     }
 
-    fn reply_ask(&self, a: &Args) -> R<AskSaid> {
+    fn reply_ask(&self, a: Args) -> R<AskSaid> {
         self.mine()?;
+        let ask = a.ask.clone().ok_or_else(|| Error::key("ask"))?;
         let got: wire::InboxDone = self.mesh.request_as(
             &self.mesh.local,
             wire::InboxThreadReply {
-                ask: a.ask.clone().ok_or_else(|| Error::key("ask"))?,
+                ask: ask.clone(),
                 text: a.text.clone().unwrap_or_default(),
                 ..Default::default()
             },
             30.0,
         )?;
+        // (the buttons the reply leaves: the ask's own replaced, a new version of it, as revise_ask's, so its
+        // buttons say what's still to decide as the thread goes on: BaudeInternal#657)
+        let Some(buttons) = a.buttons.filter(|b| !b.is_empty()) else {
+            return Ok(AskSaid {
+                status: Some("waiting".into()),
+                ..AskSaid::of(got.ask)
+            });
+        };
+        let revised: wire::InboxRaised = self.mesh.request_as(
+            &self.mesh.local,
+            wire::InboxRevise {
+                ask,
+                buttons: Some(Some(buttons.into_iter().map(Into::into).collect())),
+                ..Default::default()
+            },
+            60.0,
+        )?;
         Ok(AskSaid {
             status: Some("waiting".into()),
-            ..AskSaid::of(got.ask)
+            version: Some(Some(revised.version)),
+            answered: revised.answered.flatten(),
+            ..AskSaid::of(revised.ask)
         })
     }
 
@@ -535,7 +555,7 @@ pub(crate) fn serve(me: Option<String>, socket: Option<PathBuf>) {
             "shared_docs" => chat.shared_docs(&a),
             "ask_user" => told(chat.ask_user(a)),
             "revise_ask" => told(chat.revise_ask(a)),
-            "reply_ask" => told(chat.reply_ask(&a)),
+            "reply_ask" => told(chat.reply_ask(a)),
             "withdraw_ask" => told(chat.withdraw_ask(&a)),
             _ => told(chat.read_ask(&a)),
         }

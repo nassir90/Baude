@@ -20,7 +20,7 @@ use client_core::{
     wire::types::{InboxAskStatus, InboxButton, InboxButtonStyle},
 };
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gdk, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
 
@@ -255,22 +255,37 @@ impl InboxPage {
         buttons.insert(&dismiss, -1);
         card.append(&buttons);
         // (words written under it: its asker's answered in them, not the chat)
-        let write = gtk::Entry::builder()
-            .placeholder_text(say("inbox.reply_tip", &[]))
-            .css_classes(["ask-write"])
-            .build();
+        let write = crate::markdown_input::message_box(&say("inbox.reply_tip", &[]));
+        write.root.add_css_class("ask-write");
         let (weak, host, note_w) = (Rc::downgrade(shell), ask.host.clone(), note.clone());
-        write.connect_activate(move |entry| {
-            let text = entry.text().trim().to_owned();
-            let Some(shell) = weak.upgrade().filter(|_| !text.is_empty()) else {
-                return;
-            };
-            entry.set_text("");
-            let id = id.clone();
-            act(&shell, &host, note_w.clone(), move |c| async move {
-                c.inbox_say(&id, &text, &[]).await
-            });
+        let reply: Rc<dyn Fn()> = {
+            let input = write.input.clone();
+            Rc::new(move || {
+                let text = crate::markdown_input::text(&input).trim().to_owned();
+                let Some(shell) = weak.upgrade().filter(|_| !text.is_empty()) else {
+                    return;
+                };
+                input.buffer().set_text("");
+                let id = id.clone();
+                act(&shell, &host, note_w.clone(), move |c| async move {
+                    c.inbox_say(&id, &text, &[]).await
+                });
+            })
+        };
+        let sent = Rc::clone(&reply);
+        write.send.connect_clicked(move |_| sent());
+        // (Enter sends, as the reply's one-line box did; Shift+Enter a new line; Enter on a list item its next item:
+        // markdown_input)
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+                reply();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
         });
+        write.input.add_controller(keys);
+        let write = write.root;
         card.append(&write);
         card.append(&note);
         frame.upcast()

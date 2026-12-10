@@ -44,6 +44,7 @@ mod inbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
+mod markdown_input;
 mod prefs_kit;
 mod scene;
 mod settings_view;
@@ -353,7 +354,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10));
+        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(markdown_input::styler()));
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(client_core::copy::say("sidebar.search", &[]))
         });

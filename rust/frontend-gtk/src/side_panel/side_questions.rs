@@ -27,78 +27,7 @@ use libadwaita as adw;
 use super::{PanelPage, expand::Expand, lists};
 use crate::{app::Shell, chat, widgets::px};
 
-const COMPOSER_PAD: i32 = 10;
-
-/// A side question's box (composerview.Composer): its text, and its send button by the text's last line.
-struct Composer {
-    root: gtk::Box,
-    input: gtk::TextView,
-    send: gtk::Button,
-}
-
-fn composer(tip: &str) -> Composer {
-    let (button, inset) = (px("composer.button"), px("composer.inset"));
-    let input = gtk::TextView::builder()
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(COMPOSER_PAD)
-        .bottom_margin(COMPOSER_PAD)
-        .left_margin(COMPOSER_PAD)
-        .right_margin(inset + button + COMPOSER_PAD)
-        .accepts_tab(false)
-        .vexpand(true)
-        .css_classes(["zoomable"])
-        .build();
-    let scroll = gtk::ScrolledWindow::builder()
-        .min_content_height(button + 2 * inset)
-        .max_content_height(220)
-        .propagate_natural_height(true)
-        .hexpand(true)
-        .vexpand(true)
-        .child(&input)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::External)
-        .build();
-    // (its button by the text's last line, not the box's foot: over the text alone, the box under it as tall as
-    // it's made)
-    scroll.set_vexpand(false);
-    let text = gtk::Overlay::builder()
-        .child(&scroll)
-        .hexpand(true)
-        .valign(gtk::Align::Start)
-        .build();
-    let send = gtk::Button::builder()
-        .icon_name("baude-return-symbolic")
-        .tooltip_text(tip)
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::End)
-        .margin_end(inset)
-        .margin_bottom(inset)
-        .css_classes(["composer-send"])
-        .build();
-    let actions = gtk::Box::builder()
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::End)
-        .css_classes(["composer-actions"])
-        .build();
-    actions.append(&send);
-    text.add_overlay(&actions);
-    let root = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .hexpand(true)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["card", "composer-box"])
-        .build();
-    root.append(&text);
-    root.set_cursor_from_name(Some("text"));
-    // (a click anywhere in it is in the text)
-    let click = gtk::GestureClick::new();
-    let focus = input.clone();
-    click.connect_pressed(move |_, _, _, _| {
-        focus.grab_focus();
-    });
-    root.add_controller(click);
-    Composer { root, input, send }
-}
+use crate::markdown_input::{MessageBox as Composer, message_box as composer};
 
 fn text_of(view: &gtk::TextView) -> String {
     let buffer = view.buffer();
@@ -583,6 +512,11 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<serde_json::Value> {
 }
 
 /// question asked on the side of the open chat ("/btw" in its box): a row at the top, open under its line.
+/// The new question's box given text, as if typed (the compose:side scene).
+pub fn set_draft(shell: &Rc<Shell>, text: &str) {
+    lists::with(shell, |chat, _, _| chat.questions.draft = text.to_owned());
+}
+
 pub fn ask(shell: &Rc<Shell>, question: &str) {
     let Some((item, key)) = lists::with(shell, |chat, _, item| {
         (item.clone(), chat.questions.add(question))
@@ -672,6 +606,8 @@ fn refused(
 
 /// text sent to its session (first: its first question), noted where its session's messages are up to.
 fn send(shell: &Rc<Shell>, item: &HostItem, key: u64, text: String, first: bool) {
+    // (its bullets "-" again: markdown_input)
+    let text = client_core::markdown_box::to_markdown(&text);
     let Some(q) = lists::with_chat(item, |chat| chat.questions.get(key).cloned()).flatten() else {
         return;
     };

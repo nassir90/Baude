@@ -2101,10 +2101,9 @@ impl Shell {
         let text = draft.text.clone();
         let note = cx.new(|cx| {
             let mut state = gpui_kit::input::InputState::new(window, cx)
-                .code_editor("markdown")
-                .line_number(false)
+                .multi_line(true)
                 .soft_wrap(true)
-                .searchable(false);
+                .styled(super::markdown_input::styler());
             state.set_value(text, window, cx);
             state
         });
@@ -2689,6 +2688,44 @@ impl Shell {
             }
             "menu" => {
                 self.menu = Some(super::Menu::Main);
+                cx.notify();
+            }
+            // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
+            // feedback note; the side question's and the reply's made as their page is drawn, so filled after)
+            "compose" => {
+                let sample = client_core::markdown_box::SAMPLE;
+                let which = arg.clone().unwrap_or_else(|| "chat".into());
+                match which.as_str() {
+                    "feedback" => {
+                        DRAFT.with(|d| d.borrow_mut().text = sample.to_owned());
+                        self.open_feedback(window, cx);
+                    }
+                    "side" | "inbox" => {
+                        if which == "side" {
+                            self.show_page(client_core::side_panel::Page::SideQuestions, cx);
+                        } else {
+                            self.show_inbox(cx);
+                        }
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                let input = if which == "side" {
+                                    this.side.lists.ask.clone()
+                                } else {
+                                    this.inbox_inputs.writes.values().next().cloned()
+                                };
+                                if let Some(input) = input {
+                                    input.update(cx, |s, cx| s.set_value(sample, window, cx));
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    _ => {
+                        self.composer.update(cx, |s, cx| s.set_value(sample, window, cx));
+                    }
+                }
                 cx.notify();
             }
             "menu-hosts" | "menu-new-host" => {

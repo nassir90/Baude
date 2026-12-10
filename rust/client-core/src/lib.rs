@@ -13,6 +13,7 @@ pub mod chat;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod codex_relay;
 pub mod composer;
+pub mod markdown_box;
 pub mod connection;
 pub mod copy;
 pub mod deps_page;

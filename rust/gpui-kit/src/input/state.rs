@@ -332,7 +332,13 @@ pub struct InputState {
 
     pub(super) _context_menu_task: Task<Result<()>>,
     pub(super) inline_completion: InlineCompletion,
+    /// How a plain input's text is styled as it's typed (Self::styled), if it is.
+    pub(super) styler: Option<Styler>,
 }
+
+/// A text's styles, the app's theme at hand: (bytes, style), in any order, overlapping or not; what none covers is
+/// drawn plain.
+pub type Styler = std::rc::Rc<dyn Fn(&str, &gpui::App) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>>;
 
 impl EventEmitter<InputEvent> for InputState {}
 
@@ -411,7 +417,15 @@ impl InputState {
             _context_menu_task: Task::ready(Ok(())),
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
+            styler: None,
         }
+    }
+
+    /// The text styled as it's typed, by styler (a message box's Markdown, say): a plain input's, not a code
+    /// editor's (its highlighter does).
+    pub fn styled(mut self, styler: Styler) -> Self {
+        self.styler = Some(styler);
+        self
     }
 
     /// Set Input to use multi line mode.

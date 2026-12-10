@@ -744,6 +744,17 @@ impl TextElement {
         let text = &state.text;
         let is_multi_line = state.mode.is_multi_line();
 
+        if let Some(styler) = state.styler.clone()
+            && !matches!(state.mode, InputMode::CodeEditor { .. })
+        {
+            // (the visible lines' bytes, each line's break with it, as a code editor's are)
+            let mut end = visible_byte_range.start;
+            for line in text.iter_lines().skip(visible_range.start).take(visible_range.len()) {
+                end += line.len() + usize::from(is_multi_line);
+            }
+            let whole = text.to_string();
+            return Some(partition(visible_byte_range.start..end, styler(&whole, cx)));
+        }
         let (highlighter, diagnostics) = match &state.mode {
             InputMode::CodeEditor {
                 highlighter,
@@ -788,6 +799,34 @@ impl TextElement {
 
         Some(styles)
     }
+}
+
+/// range cut where any of styles starts or ends, each piece styled by every one over it (in their order): pieces
+/// end to end over all of range, as a line's runs are.
+fn partition(
+    range: Range<usize>,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = vec![range.start, range.end];
+    for (r, _) in &styles {
+        for at in [r.start, r.end] {
+            if range.start < at && at < range.end {
+                cuts.push(at);
+            }
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|w| {
+            let piece = w[0]..w[1];
+            let style = styles
+                .iter()
+                .filter(|(r, _)| r.start <= piece.start && piece.end <= r.end)
+                .fold(HighlightStyle::default(), |acc, (_, s)| acc.highlight(*s));
+            (piece, style)
+        })
+        .collect()
 }
 
 pub(super) struct PrepaintState {

@@ -530,6 +530,169 @@ pub fn context_count(usage: &ContextUsage) -> Option<(String, f64)> {
     Some((count, (used as f64 / total as f64).min(1.0)))
 }
 
+/// Whether a model's run on your own machines, which costs nothing a token (providers.runs_free): Apple's, MLX's,
+/// Ollama's, or one of those on another host of the mesh (as an agent there, or its mesh endpoint here).
+pub fn runs_free(model: &str) -> bool {
+    let local = |p: &str| model == p || model.starts_with(&format!("{p}/"));
+    if ["apple", "mlx", "ollama", "agent"].iter().any(|p| local(p)) {
+        return true;
+    }
+    model
+        .strip_prefix("openai/mesh-")
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|id| id.rsplit_once('-'))
+        .is_some_and(|(member, provider)| {
+            !member.is_empty()
+                && member.len() <= 8
+                && member.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && matches!(provider, "ollama" | "mlx" | "apple")
+        })
+}
+
+/// What a chat's spent, as the status bar says it: $0.0125; a model run on your own machines while it's spent nothing,
+/// "$0.00 (local)", so it reads as a price and not as one missing (windowproc.cost_said, P264-1).
+pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
+    let cost = cost.unwrap_or(0.0);
+    if cost == 0.0 && model.is_some_and(runs_free) {
+        return say("status_bar.cost_local", &[]);
+    }
+    say("status_bar.cost", &[("cost", format!("{cost:.4}").into())])
+}
+
+/// The context bar as it's shown (chatparts.ContextUsage): its count, its fill and its tooltip. From get_context_usage's
+/// answer: "24k / 200k", the share used, "Context window usage: 12%" and what the tokens are; the window it says is
+/// remembered for its model. Before a session's said: the window its model last had, "— / 200k" (P286-1); else "—".
+pub fn context_shown(usage: Option<&ContextUsage>, model: Option<&str>) -> (String, f64, String) {
+    // (claude's own default, no model picked: "default", as models.said_window keys it)
+    let model = Some(model.filter(|m| !m.is_empty()).unwrap_or("default"));
+    if let Some(usage) = usage
+        && let Some((count, fill)) = context_count(usage)
+    {
+        let total = usage
+            .max_tokens
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(baude_wire::Integer::as_i64)
+            .unwrap_or(0);
+        if let Some(model) = model {
+            windows::remember(model, total);
+        }
+        let categories: Vec<String> = usage
+            .categories
+            .iter()
+            .flatten()
+            .filter(|c| c.tokens.as_i64().unwrap_or(0) > 0 && c.kind.as_ref().and_then(Option::as_deref) != Some("deferred"))
+            .map(|c| format!("{}: {}", c.name, fmt_tokens(c.tokens.as_i64().unwrap_or(0).max(0) as u64)))
+            .collect();
+        let tip = say(
+            "context_usage.usage_percent",
+            &[
+                ("percent", format!("{:.0}%", fill * 100.0).into()),
+                ("categories", categories.join("\n").into()),
+            ],
+        );
+        return (count, fill, tip.trim_end().to_owned());
+    }
+    match model.and_then(windows::said) {
+        Some(total) => (
+            say("context_usage.window_only", &[("total", fmt_tokens(total).into())]),
+            0.0,
+            say("context_usage.window_known", &[("total", crate::copy::Arg::Number(total as f64))]),
+        ),
+        None => (say("context_usage.nothing", &[]), 0.0, say("context_usage.tooltip", &[])),
+    }
+}
+
+/// The context window each model's sessions last said they had (get_context_usage's maxTokens), by the model's value,
+/// for its next session's bar before that one's said (models.said_window): kept in the cache's windows.json.
+mod windows {
+    use std::{collections::BTreeMap, path::PathBuf, sync::Mutex};
+
+    static KEPT: Mutex<Option<BTreeMap<String, u64>>> = Mutex::new(None);
+
+    fn path() -> Option<PathBuf> {
+        // (a test's own, not the person's cache)
+        #[cfg(test)]
+        return Some(std::env::temp_dir().join(format!("baude-windows-test-{}.json", std::process::id())));
+        #[cfg(all(not(test), not(target_arch = "wasm32")))]
+        {
+            use etcetera::BaseStrategy;
+            Some(etcetera::choose_base_strategy().ok()?.cache_dir().join("baude/windows.json"))
+        }
+        #[cfg(all(not(test), target_arch = "wasm32"))]
+        None
+    }
+
+    fn with<R>(f: impl FnOnce(&mut BTreeMap<String, u64>) -> R) -> R {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let map = kept.get_or_insert_with(|| {
+            path()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+        f(map)
+    }
+
+    pub fn said(model: &str) -> Option<u64> {
+        with(|m| m.get(model).copied())
+    }
+
+    pub fn remember(model: &str, tokens: i64) {
+        let Ok(tokens) = u64::try_from(tokens) else { return };
+        if model.is_empty() || tokens == 0 || said(model) == Some(tokens) {
+            return;
+        }
+        let all = with(|m| {
+            m.insert(model.to_owned(), tokens);
+            m.clone()
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = path() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+            if let Ok(bytes) = serde_json::to_vec(&all) {
+                let _ = crate::files::write_atomic(&p, &bytes);
+            }
+        }
+        let _ = all;
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn local_models_run_free() {
+        assert!(runs_free("ollama/qwen3:8b"));
+        assert!(runs_free("agent/studio/mlx"));
+        assert!(runs_free("openai/mesh-ab12cd-ollama/llama3"));
+        assert!(!runs_free("openai/work/gpt-6"));
+        assert!(!runs_free("claude-opus-5-5"));
+        assert_eq!(cost_text(Some(0.0), Some("ollama/qwen3:8b")), say("status_bar.cost_local", &[]));
+        assert_ne!(cost_text(Some(0.0), Some("claude-opus-5-5")), say("status_bar.cost_local", &[]));
+    }
+
+    #[test]
+    fn the_context_bar_says_its_share_and_its_models_window_before_it_s_said() {
+        let usage: ContextUsage = serde_json::from_value(serde_json::json!({
+            "totalTokens": 50000, "maxTokens": 200000,
+            "categories": [{"name": "Messages", "tokens": 30000}, {"name": "Tools", "tokens": 20000},
+                           {"name": "Deferred", "tokens": 5, "kind": "deferred"}]
+        }))
+        .unwrap();
+        let model = format!("test-model-{}", std::process::id());
+        let (count, fill, tip) = context_shown(Some(&usage), Some(&model));
+        assert_eq!(count, "50k / 200k");
+        assert!((fill - 0.25).abs() < 1e-9);
+        assert!(tip.contains("25%") && tip.contains("Messages: 30k") && !tip.contains("Deferred"));
+        // (its next session's, before it says: the window it had)
+        let (count, fill, _) = context_shown(None, Some(&model));
+        assert_eq!((count.as_str(), fill), ("— / 200k", 0.0));
+        assert_eq!(context_shown(None, Some("never-seen-model")).0, "—");
+    }
+}
+
 /// The mode a new chat starts in, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
 pub fn default_mode(model: Option<&str>) -> &'static str {
     if permission_modes(model).len() == 3 {

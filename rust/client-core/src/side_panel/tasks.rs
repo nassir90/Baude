@@ -787,9 +787,17 @@ pub fn matches(choice: &Choice, words: &[String]) -> bool {
     words.iter().all(|w| hay.contains(w.as_str()))
 }
 
+/// One of a run form's values, as it's sent: a checkbox's, a number, or text.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum TaskValue {
+    Bool(bool),
+    Number(serde_json::Number),
+    Text(String),
+}
+
 /// text as a number (baudelib.tasks.number_of): Ok(None) when empty; Err when it isn't a finite number in plain digits.
-/// Returns `Value` because task form inputs (`RunTask.inputs`) are schema-open JSON values.
-pub fn number_of(text: &str) -> Result<Option<Value>, ()> {
+pub fn number_of(text: &str) -> Result<Option<serde_json::Number>, ()> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -802,11 +810,11 @@ pub fn number_of(text: &str) -> Result<Option<Value>, ()> {
     if !n.is_finite() {
         return Err(());
     }
-    Ok(Some(if n.fract() == 0. && n.abs() < 9e15 {
-        Value::from(n as i64)
+    Ok(if n.fract() == 0. && n.abs() < 9e15 {
+        Some((n as i64).into())
     } else {
-        Value::from(n)
-    }))
+        serde_json::Number::from_f64(n)
+    })
 }
 
 /// A run form's number input: valid (a number, or empty when it isn't required).
@@ -828,18 +836,17 @@ pub fn default_text(field: &Field) -> String {
 }
 
 /// A run form's values sent with run_task (one empty left out; a number read as one).
-/// Wire schema `RunTask.inputs` maps field names to arbitrary JSON values (bool/number/string).
-pub fn form_inputs(fields: &[Field], values: &[FormValue]) -> BTreeMap<String, Value> {
+pub fn form_inputs(fields: &[Field], values: &[FormValue]) -> BTreeMap<String, TaskValue> {
     let mut out = BTreeMap::new();
     for (f, v) in fields.iter().zip(values) {
         let value = match v {
-            FormValue::Bool(b) => Some(Value::Bool(*b)),
-            FormValue::Choice(c) => Some(Value::String(c.clone())),
+            FormValue::Bool(b) => Some(TaskValue::Bool(*b)),
+            FormValue::Choice(c) => Some(TaskValue::Text(c.clone())),
             FormValue::Text(t) if f.kind == "number" => match number_of(t) {
-                Ok(n) => n,
-                Err(()) => Some(Value::String(t.clone())),
+                Ok(n) => n.map(TaskValue::Number),
+                Err(()) => Some(TaskValue::Text(t.clone())),
             },
-            FormValue::Text(t) => Some(Value::String(t.clone())),
+            FormValue::Text(t) => Some(TaskValue::Text(t.clone())),
         };
         if let Some(value) = value {
             out.insert(f.name.clone(), value);
@@ -1441,9 +1448,10 @@ impl TasksView {
     }
 
     /// The task run with its form filled.
-    /// `inputs` holds schema-open form JSON values matching `RunTask.inputs`.
-    pub fn run_with(&mut self, task: &Task, inputs: BTreeMap<String, Value>) -> Vec<Ask> {
+    pub fn run_with(&mut self, task: &Task, inputs: BTreeMap<String, TaskValue>) -> Vec<Ask> {
         let id = task.id.clone();
+        // (RunTask.inputs: the schema's any JSON, by field name)
+        let inputs: BTreeMap<String, Value> = inputs.iter().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect();
         self.ask(
             |session| {
                 TaskRequest::Run(RunTask {
@@ -1703,7 +1711,7 @@ mod tests {
 
     #[test]
     fn numbers() {
-        assert_eq!(number_of("12").unwrap(), Some(Value::from(12)));
+        assert_eq!(number_of("12").unwrap(), Some(12.into()));
         assert_eq!(number_of(" ").unwrap(), None);
         assert!(number_of("1_000").is_err());
         assert!(number_of("nan").is_err());
@@ -1715,7 +1723,7 @@ mod tests {
         assert!(!form_valid(&[f.clone()], &[FormValue::Text("x".into())]));
         assert_eq!(
             form_inputs(&[f], &[FormValue::Text("2.5".into())]),
-            BTreeMap::from([("n".into(), Value::from(2.5))])
+            BTreeMap::from([("n".into(), TaskValue::Number(serde_json::Number::from_f64(2.5).unwrap()))])
         );
     }
 

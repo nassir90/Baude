@@ -154,6 +154,7 @@ struct CallInputFields {
 }
 
 impl CallInputFields {
+    // (input: a tool's own arguments, free form; only the fields named above are read)
     fn from_value(input: &Value) -> Self {
         serde_json::from_value(input.clone()).unwrap_or_default()
     }
@@ -594,11 +595,13 @@ impl Drop for Session {
     }
 }
 
+/// A tool call relayed from the MCP server Claude Code runs to this process's socket.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct RelayAsk {
     #[serde(default)]
     name: String,
-    /// Arbitrary JSON arguments for an MCP tool call.
+    /// The call's arguments, passed on unread from Claude Code's MCP request (decoded where they're served:
+    /// `arguments_of`).
     #[serde(default)]
     arguments: Value,
     #[allow(dead_code)]
@@ -625,7 +628,7 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
                 }
                 let asked: RelayAsk = serde_json::from_str(&line).unwrap_or_default();
                 let answer = match signal.upgrade() {
-                    Some(s) => s.tool(&asked.name, &asked.arguments),
+                    Some(s) => s.tool(&asked.name, &line),
                     None => ToolReply::Error {
                         error: "Signal is gone".into(),
                     },
@@ -667,7 +670,7 @@ pub fn serve(signal: Weak<Signal>) -> Option<PathBuf> {
                     return;
                 }
                 let answer = match signal.upgrade() {
-                    Some(s) => s.tool(&asked.name, &asked.arguments),
+                    Some(s) => s.tool(&asked.name, &line),
                     None => ToolReply::Error {
                         error: "Signal is gone".into(),
                     },
@@ -701,10 +704,18 @@ fn relay_call(socket: &Path, payload: &RelayAsk) -> Option<String> {
     Some(back)
 }
 
+/// A JSON-RPC id: a number or a string, sent back as it came.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum RpcId {
+    Num(i64),
+    Text(String),
+}
+
 #[derive(Deserialize)]
 struct McpRpcIn {
-    /// JSON-RPC 2.0 request id (string, number, or null).
-    id: Option<Value>,
+    /// JSON-RPC 2.0 request id (none: a notification).
+    id: Option<RpcId>,
     #[serde(default)]
     method: String,
     #[serde(default)]
@@ -717,7 +728,7 @@ struct McpRpcParams {
     protocol_version: Option<String>,
     #[serde(default)]
     name: String,
-    /// Arbitrary JSON arguments for an MCP tool call.
+    /// A tool call's arguments, passed on unread to this process's socket (RelayAsk's).
     #[serde(default)]
     arguments: Value,
 }
@@ -764,8 +775,7 @@ enum McpResult {
 #[derive(Serialize)]
 struct McpRpcOut {
     jsonrpc: &'static str,
-    /// JSON-RPC 2.0 request id (string, number, or null).
-    id: Value,
+    id: RpcId,
     result: McpResult,
 }
 
@@ -1273,11 +1283,12 @@ impl Signal {
         }
     }
 
-    /// One of the reader's tools answered (Signal._job_tool).
-    pub fn tool(self: &Arc<Self>, name: &str, args: &Value) -> ToolReply {
+    /// One of the reader's tools answered (Signal._job_tool): its call as relayed (a RelayAsk's line), its arguments
+    /// decoded as that tool takes them.
+    pub fn tool(self: &Arc<Self>, name: &str, relayed: &str) -> ToolReply {
         match name {
             "known" => {
-                let parsed: KnownArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+                let parsed: KnownArgs = arguments_of(relayed);
                 let names: Vec<String> = parsed.names.into_iter().take(60).collect();
                 self.with(|st| {
                     let number: BTreeMap<&str, usize> = st
@@ -1331,7 +1342,7 @@ impl Signal {
                 })
             }
             "lookup" => {
-                let parsed: LookupArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+                let parsed: LookupArgs = arguments_of(relayed);
                 let name = names::key(parsed.name.trim_matches('`'));
                 if name.is_empty() {
                     return ToolReply::Error {
@@ -1369,7 +1380,7 @@ impl Signal {
                 })
             }
             "kube" => {
-                let parsed: KubeArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+                let parsed: KubeArgs = arguments_of(relayed);
                 let want = parsed.name.as_str();
                 let mut repo = super::resolve::Repo::new(&self.folder);
                 let r = repo.kube(want);
@@ -1387,7 +1398,7 @@ impl Signal {
             "schema" => ToolReply::Error {
                 error: "no live databases here".into(),
             },
-            "decide" => self.decide(args),
+            "decide" => self.decide(arguments_of(relayed)),
             other => ToolReply::Error {
                 error: format!("no tool {other}"),
             },
@@ -1395,8 +1406,7 @@ impl Signal {
     }
 
     /// The reader's decisions, checked one by one, kept for their reply (_tool_decide).
-    fn decide(self: &Arc<Self>, args: &Value) -> ToolReply {
-        let parsed: DecideArgs = serde_json::from_value(args.clone()).unwrap_or_default();
+    fn decide(self: &Arc<Self>, parsed: DecideArgs) -> ToolReply {
         let (mut kept, mut rejected, mut rows) = (0, Vec::new(), Vec::new());
         let replies: Vec<(String, String)> = self.with(|st| st.reader.replies.clone());
         for (i, d) in parsed.decisions.into_iter().enumerate() {
@@ -1970,6 +1980,16 @@ struct LookupArgs {
 struct KubeArgs {
     #[serde(default)]
     name: String,
+}
+
+/// A relayed call's arguments, as T (its tool's own; T's Default if they aren't that).
+fn arguments_of<T: serde::de::DeserializeOwned + Default>(relayed: &str) -> T {
+    #[derive(Deserialize)]
+    struct Called<T> {
+        #[serde(default = "Option::default")]
+        arguments: Option<T>,
+    }
+    serde_json::from_str::<Called<T>>(relayed).ok().and_then(|c| c.arguments).unwrap_or_default()
 }
 
 #[derive(Default, Deserialize)]

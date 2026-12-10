@@ -32,6 +32,7 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    // (input: the tool's own arguments, free form; only its command is read)
     fn new(id: &str, name: &str, input: &Value) -> Self {
         let command = input
             .as_object()
@@ -436,7 +437,7 @@ pub fn tool_label(name: &str) -> String {
 }
 
 /// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
-/// without a description gets nothing.
+/// without a description gets nothing. (input: the tool's own arguments, free form; only those named are read)
 pub fn summarize_tool(input: &Value) -> String {
     let Some(obj) = input.as_object() else {
         return String::new();

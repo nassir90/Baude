@@ -172,6 +172,7 @@ impl Client {
             op: StartOp::Value,
             req: None,
             trace: None,
+            browser_profile: None,
             prompt: Some(prompt.to_owned()),
             cwd: cwd.map(str::to_owned),
             model: options.model.clone().map(Some),

@@ -455,9 +455,8 @@ pub struct ControlRequest {
     pub url_pattern: Option<String>,
     #[serde(default, deserialize_with = "de_truthy")]
     pub fit: bool,
-    /// Arbitrary JSON value for a `form_input` control request (string, bool, or number).
     #[serde(default)]
-    pub value: Option<Value>,
+    pub value: Option<FieldValue>,
     #[serde(default)]
     pub cookies: Vec<Cookie>,
     // prompt answer fields
@@ -613,6 +612,42 @@ pub struct ScrollWhere {
     pub inner: bool,
 }
 
+/// A field's value, as form_input sets it and a field has it: its text, a checkbox's state, or a number.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FieldValue {
+    Checked(bool),
+    Number(serde_json::Number),
+    Text(String),
+}
+
+/// One of a page's console lines (CONSOLE_JS's).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConsoleEntry {
+    #[serde(default)]
+    pub level: String,
+    #[serde(default)]
+    pub text: String,
+    /// When, in milliseconds since the epoch.
+    #[serde(default)]
+    pub at: Option<f64>,
+}
+
+/// One of a page's requests, as the network op reads its performance entries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetworkEntry {
+    #[serde(default)]
+    pub url: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub status: Option<i64>,
+    #[serde(default)]
+    pub ms: Option<f64>,
+    #[serde(default)]
+    pub bytes: Option<i64>,
+}
+
 /// Tab-scoped reply: flattens `TabInfo` with the op's optional payload fields.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TabReply {
@@ -638,24 +673,24 @@ pub struct TabReply {
     pub data: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
-    /// Raw JS result list returned by `em.find` in the page script.
+    /// The elements em.find found, a line each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub found: Option<Value>,
+    pub found: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Arbitrary JS value returned by `javascript_tool` evaluation.
+    /// What javascript_tool's code returned: any JS value (free form, the page's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clicked: Option<[f64; 2]>,
-    /// Raw JS descriptor of an element covering the click target (`em.centre`).
+    /// The element covering the click target, as em.centre says it (its line).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub covered_by: Option<Value>,
+    pub covered_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dragged: Option<usize>,
-    /// Arbitrary JSON field value returned by `form_input` / `type` (string or bool).
+    /// A field's value after form_input or type: its text, or a checkbox's state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<Value>,
+    pub value: Option<FieldValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -664,22 +699,22 @@ pub struct TabReply {
     pub scrolled: Option<ScrollWhere>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
-    /// Raw JS diff payload returned by `em.changes` after scrolling.
+    /// What came into view, as em.changes says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_view: Option<Value>,
+    pub in_view: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited: Option<f64>,
-    /// Raw JS console log entries read from `emission.console`.
+    /// The page's console, as CONSOLE_JS keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub console: Option<Value>,
-    /// Raw JS performance entries read from `performance.getEntriesByType`.
+    pub console: Option<Vec<ConsoleEntry>>,
+    /// The page's requests, as the network op reads them from its performance entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requests: Option<Value>,
+    pub requests: Option<Vec<NetworkEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<SizeReply>,
-    /// Raw JS diff payload returned by `em.changes` after an action.
+    /// What changed on screen after an action, as em.changes says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changed: Option<Value>,
+    pub changed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -741,7 +776,7 @@ impl ControlReply {
         matches!(self, Self::Error(_))
     }
 
-    pub fn set_changed(&mut self, changed: Value) {
+    pub fn set_changed(&mut self, changed: String) {
         if let Self::Tab(tab) = self {
             tab.changed = Some(changed);
         }

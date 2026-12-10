@@ -2237,7 +2237,7 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
 }
 
 /// A scene's dialog, page or menu opened over the window once it's settled (--open): settings[:subscriptions|
-/// dependencies|telemetry|access], inbox, changelog, mesh, health, feedback, menu, bot-settings:<chat>, chat-access:<chat>,
+/// dependencies|telemetry|access], inbox, find:<words>, changelog, mesh, health, feedback, menu, bot-settings:<chat>, chat-access:<chat>,
 /// waiting-for, add-subscription, quit.
 pub fn open_scene(shell: &Rc<Shell>, what: &str) {
     SCENE.with(|s| s.set(Some(std::time::Instant::now())));
@@ -2253,6 +2253,7 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::settings::open(&shell, arg.as_deref());
             }
             "inbox" => shell.show_main("inbox"),
+            "find" => shell.chat.find.open_with(&shell, arg.as_deref().unwrap_or_default()),
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),
             "health" => shell.open_health(),

@@ -70,6 +70,8 @@ impl TranscriptItem {
 }
 
 struct BoundRow {
+    /// Its block's index in the whole chat (find's shading).
+    index: usize,
     slot: glib::WeakRef<gtk::Box>,
     clamp: glib::WeakRef<adw::Clamp>,
     block: Arc<ChatBlock>,
@@ -98,7 +100,12 @@ pub struct TranscriptView {
     full_width: Rc<Cell<bool>>,
     disclosed: Disclosed,
     bound: Rc<RefCell<Vec<BoundRow>>>,
+    /// What find looks for and its current match (block, nth in it), shaded in the rows drawn.
+    find: Finding,
 }
+
+/// Find's words and its current match, as the transcript shades them.
+type Finding = Rc<RefCell<Option<(String, Option<(usize, usize)>)>>>;
 
 fn clamp_sizes(full: bool) -> (i32, i32) {
     if full {
@@ -115,6 +122,7 @@ impl TranscriptView {
         let full_width = Rc::new(Cell::new(false));
         let disclosed: Disclosed = Rc::default();
         let bound: Rc<RefCell<Vec<BoundRow>>> = Rc::default();
+        let find: Finding = Rc::default();
 
         let factory = gtk::SignalListItemFactory::new();
         {
@@ -145,6 +153,7 @@ impl TranscriptView {
             let full_width = Rc::clone(&full_width);
             let disclosed = Rc::clone(&disclosed);
             let bound = Rc::clone(&bound);
+            let find = Rc::clone(&find);
             factory.connect_bind(move |_, obj| {
                 let Some(list_item) = obj.downcast_ref::<gtk::ListItem>() else {
                     return;
@@ -170,9 +179,14 @@ impl TranscriptView {
                 let linked_text = linked(&block);
                 let widget = render_linked_with(&block, linked_text.as_deref(), &disclosed);
                 slot.append(&widget);
+                let index = item.index() as usize;
+                if let Some((query, current)) = find.borrow().as_ref() {
+                    shade(slot.upcast_ref(), query, current.filter(|(b, _)| *b == index).map(|(_, n)| n));
+                }
                 let mut rows = bound.borrow_mut();
                 rows.retain(|r| r.slot.upgrade().is_some_and(|s| s != slot));
                 rows.push(BoundRow {
+                    index,
                     slot: slot.downgrade(),
                     clamp: clamp.downgrade(),
                     block,
@@ -215,6 +229,53 @@ impl TranscriptView {
             full_width,
             disclosed,
             bound,
+            find,
+        }
+    }
+
+    /// The line of what's selected in the chat drawn, if anything is (find's words as it's opened).
+    pub fn selected_line(&self) -> Option<String> {
+        for row in self.bound.borrow().iter() {
+            let Some(slot) = row.slot.upgrade() else { continue };
+            let mut stack: Vec<gtk::Widget> = vec![slot.upcast()];
+            while let Some(w) = stack.pop() {
+                if let Some(label) = w.downcast_ref::<gtk::Label>()
+                    && let Some((a, b)) = label.selection_bounds()
+                    && a != b
+                {
+                    let text: String = label.text().chars().skip(a.min(b) as usize).take((a - b).unsigned_abs() as usize).collect();
+                    return text.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned());
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    child = c.next_sibling();
+                    stack.push(c);
+                }
+            }
+        }
+        None
+    }
+
+    /// The whole chat's blocks, as find looks in them.
+    pub fn blocks(&self) -> Vec<Arc<ChatBlock>> {
+        self.all_blocks.borrow().clone()
+    }
+
+    /// What find looks for (None: nothing, its shading taken off) and its current match: shaded in every row drawn,
+    /// and in each as it's drawn.
+    pub fn set_find(&self, found: Option<(String, Option<(usize, usize)>)>) {
+        *self.find.borrow_mut() = found.clone();
+        for row in self.bound.borrow().iter() {
+            if let Some(slot) = row.slot.upgrade() {
+                match &found {
+                    Some((query, current)) => shade(
+                        slot.upcast_ref(),
+                        query,
+                        current.filter(|(b, _)| *b == row.index).map(|(_, n)| n),
+                    ),
+                    None => shade(slot.upcast_ref(), "", None),
+                }
+            }
         }
     }
 
@@ -881,4 +942,47 @@ fn disclosure(
         }
         reveal.set_reveal_child(on);
     });
+}
+
+/// Find's shading in a block's widgets (chatfind.ChatFind.shade): each label's occurrences of query, any case, on a
+/// light accent; the current one (current: its nth in the block) stronger. An empty query takes the shading off.
+fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
+    let mut nth = 0;
+    let mut labels = Vec::new();
+    let mut stack = vec![widget.clone()];
+    while let Some(w) = stack.pop() {
+        if let Some(label) = w.downcast_ref::<gtk::Label>() {
+            labels.push(label.clone());
+        }
+        let mut child = w.last_child();
+        while let Some(c) = child {
+            child = c.prev_sibling();
+            stack.push(c);
+        }
+    }
+    for label in labels {
+        let found = client_core::find::occurrences(&label.text(), query);
+        if found.is_empty() {
+            if label.attributes().is_some() && label.widget_name() == "found" {
+                label.set_attributes(None);
+                label.set_widget_name("");
+            }
+            continue;
+        }
+        let attrs = gtk::pango::AttrList::new();
+        for (start, end) in found {
+            let strong = current == Some(nth);
+            nth += 1;
+            let mut bg = gtk::pango::AttrColor::new_background(0xf5 * 257, 0xc2 * 257, 0x11 * 257);
+            bg.set_start_index(start as u32);
+            bg.set_end_index(end as u32);
+            attrs.insert(bg);
+            let mut alpha = gtk::pango::AttrInt::new_background_alpha(if strong { 65535 } else { 26000 });
+            alpha.set_start_index(start as u32);
+            alpha.set_end_index(end as u32);
+            attrs.insert(alpha);
+        }
+        label.set_attributes(Some(&attrs));
+        label.set_widget_name("found");
+    }
 }

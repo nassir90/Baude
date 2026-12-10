@@ -211,9 +211,6 @@ struct Shell {
     history: Rc<ChatHistory>,
     /// The chat history is of; for one read from disk, the file's (modified, length) when read.
     history_key: Option<HostItem>,
-    /// The working dots at the bottom left, and the clock that moves them (client_core::dots).
-    dots: client_core::dots::Dots,
-    dots_clock: client_core::dots::DotsClock,
     disk_stamp: Option<(std::time::SystemTime, u64)>,
     /// This machine's Claude Code chats on disk (disk::list), read again every few seconds.
     disk: Rc<Vec<Session>>,
@@ -325,29 +322,6 @@ impl Shell {
             }
         })
         .detach();
-        // (the working dots: moved each step while the agent's at it, and set as the turn goes)
-        cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(client_core::dots::STEP)
-                    .await;
-                let gone = weak
-                    .update(cx, |this, cx| {
-                        let item = this.view.selected_chat.clone();
-                        let clock = &mut this.dots_clock;
-                        let dots = this.network.read(|app| clock.read(app, item.as_ref()));
-                        if dots != this.dots {
-                            this.dots = dots;
-                            cx.notify();
-                        }
-                    })
-                    .is_err();
-                if gone {
-                    break;
-                }
-            }
-        })
-        .detach();
         let mut changes = network.changes();
         cx.spawn(async move |weak, cx| {
             while changes.changed().await.is_ok() {
@@ -387,8 +361,6 @@ impl Shell {
             frame: Frame::default(),
             history: Rc::new(ChatHistory::default()),
             history_key: None,
-            dots: client_core::dots::Dots::None,
-            dots_clock: Default::default(),
             disk_stamp: None,
             disk: Rc::new(disk::list()),
             window: window.window_handle(),

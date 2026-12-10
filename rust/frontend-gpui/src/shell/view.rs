@@ -1565,41 +1565,6 @@ impl Shell {
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
-            // (the working dots: all three laid out, so what's after them doesn't move)
-            .when(self.dots != client_core::dots::Dots::None, |el| {
-                let dots = self.dots;
-                let (shown, color) = match dots {
-                    client_core::dots::Dots::Working(n) => (usize::from(n), theme.foreground),
-                    client_core::dots::Dots::Asking => (1, theme.warning),
-                    _ => (3, theme.muted_foreground),
-                };
-                let tip = match dots {
-                    client_core::dots::Dots::Working(_) => say("common.working", &[]),
-                    client_core::dots::Dots::Asking => say("status_bar.needs_you", &[]),
-                    client_core::dots::Dots::Quiet(seconds) => {
-                        say("status_bar.quiet", &[("seconds", seconds.into())])
-                    }
-                    client_core::dots::Dots::None => String::new(),
-                };
-                el.child(
-                    div()
-                        .id("working-dots")
-                        .flex()
-                        .text_color(color)
-                        .children((0..3).map(|i| {
-                            div().when(i >= shown, |d| d.invisible()).child(
-                                if matches!(dots, client_core::dots::Dots::Asking) {
-                                    "●"
-                                } else {
-                                    "•"
-                                },
-                            )
-                        }))
-                        .tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-                        }),
-                )
-            })
             .child(chip(host))
             .child(div().flex_1().min_w_0().truncate().child(cwd))
             // (what runs in the background, the panel a click away: update_tasks_indicator)
@@ -1856,15 +1821,7 @@ pub(super) fn transcript_item(
                             )
                         })
                         .child(pill(input_label))
-                        .when(tool.output.is_some(), |el| el.child(pill("meta.output")))
-                        // (running: a spinner till its output comes, or its turn's over: history::ToolCall::running)
-                        .when(tool.running(), |el| {
-                            el.child(
-                                gpui_component::spinner::Spinner::new()
-                                    .small()
-                                    .color(theme.muted_foreground),
-                            )
-                        }),
+                        .when(tool.output.is_some(), |el| el.child(pill("meta.output"))),
                 );
             if disclosed.contains(&(index, input_label)) {
                 card = card.child(code_box(&tool.body, metrics, &theme));

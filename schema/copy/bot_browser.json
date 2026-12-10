@@ -18,8 +18,6 @@
     "connecting": "Connecting…",
     "asks_for_files": "The page asks for files to upload",
     "cant_connect": "Can't connect to the browser.",
-    "couldnt_do": ".input {$op :string} .match $op click {{Couldn't click.}} close_tab {{Couldn't close the tab.}} drag {{Couldn't drag.}} hover {{Couldn't hover.}} key {{Couldn't press the key.}} navigate {{Couldn't open the page.}} new_tab {{Couldn't open a tab.}} scroll {{Couldn't scroll.}} select_tab {{Couldn't switch tabs.}} type {{Couldn't type.}} answer_prompt {{Couldn't answer.}} * {{Couldn't do that.}}",
-    "not_started": "Not started",
-    "not_started_tip": "It starts when an agent uses it, or when you open an address"
+    "couldnt_do": ".input {$op :string} .match $op click {{Couldn't click.}} close_tab {{Couldn't close the tab.}} drag {{Couldn't drag.}} hover {{Couldn't hover.}} key {{Couldn't press the key.}} navigate {{Couldn't open the page.}} new_tab {{Couldn't open a tab.}} scroll {{Couldn't scroll.}} select_tab {{Couldn't switch tabs.}} type {{Couldn't type.}} answer_prompt {{Couldn't answer.}} * {{Couldn't do that.}}"
   }
 }

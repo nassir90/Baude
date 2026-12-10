@@ -633,21 +633,60 @@ impl View {
             Copy::file_manager(),
             Box::new(move || core::launch(&p, true)),
         ));
-        for (label, action) in items {
-            let button = gtk::Button::builder()
-                .label(&label)
-                .css_classes(["flat"])
-                .build();
-            if let Some(l) = button.child().and_downcast::<gtk::Label>() {
-                l.set_xalign(0.);
+        // (each item a key of its own, shown at its end as a native menu's shortcut, pressed alone to pick it:
+        // BaudeInternal#626)
+        let keys = client_core::menu_keys::menu_keys(&items.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>());
+        let actions: Rc<Vec<(Option<char>, gtk::Button)>> = Rc::new(
+            items
+                .into_iter()
+                .zip(keys)
+                .map(|((label, action), key)| {
+                    let line = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+                    line.append(
+                        &gtk::Label::builder()
+                            .label(client_core::menu_keys::mnemonic(&label, key))
+                            .use_underline(true)
+                            .xalign(0.)
+                            .hexpand(true)
+                            .build(),
+                    );
+                    if let Some((k, _)) = key {
+                        line.append(
+                            &gtk::Label::builder()
+                                .label(k.to_uppercase().to_string())
+                                .css_classes(["dim-label", "accelerator"])
+                                .build(),
+                        );
+                    }
+                    let button = gtk::Button::builder().child(&line).css_classes(["flat"]).build();
+                    let pop2 = pop.clone();
+                    button.connect_clicked(move |_| {
+                        pop2.popdown();
+                        action();
+                    });
+                    column.append(&button);
+                    (key.map(|(k, _)| k), button)
+                })
+                .collect(),
+        );
+        let keyed = gtk::EventControllerKey::new();
+        let picks = Rc::clone(&actions);
+        keyed.connect_key_pressed(move |_, key, _, mods| {
+            if mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::META_MASK) {
+                return glib::Propagation::Proceed;
             }
-            let pop2 = pop.clone();
-            button.connect_clicked(move |_| {
-                pop2.popdown();
-                action();
-            });
-            column.append(&button);
-        }
+            let Some(c) = key.to_unicode().map(|c| c.to_lowercase().next().unwrap_or(c)) else {
+                return glib::Propagation::Proceed;
+            };
+            match picks.iter().find(|(k, _)| *k == Some(c)) {
+                Some((_, button)) => {
+                    button.emit_clicked();
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        pop.add_controller(keyed);
         pop.set_child(Some(&column));
         pop.set_parent(exp);
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));

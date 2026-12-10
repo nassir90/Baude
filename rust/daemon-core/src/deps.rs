@@ -339,6 +339,18 @@ pub(crate) fn info(key: &str) -> wire::Dep {
         group: Some(d.group.clone()),
         check: Some(d.of.is_some()),
         ready: Some(ready),
+        // (where it was found, so Settings and Meta can say which binary it is: BaudeInternal#633)
+        // (found some other way, a command that succeeds: the program its which way names, wherever it is)
+        path: Some(
+            there
+                .then(|| {
+                    program(key).or_else(|| {
+                        detect(d).iter().find_map(|w| w.which.as_deref().and_then(which))
+                    })
+                })
+                .flatten()
+                .map(|p| p.to_string_lossy().into_owned()),
+        ),
     }
 }
 

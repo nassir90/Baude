@@ -1776,8 +1776,52 @@ fn pages_arrow_click(button: &gtk::Button, f: impl Fn() + 'static) {
 }
 
 /// A menu popped up where a row was right-clicked.
+/// menu again, each item with a key of its own (client_core::menu_keys): pressed alone while it's open it picks
+/// that item, and it's shown at the item's end as a native menu shows a shortcut (BaudeInternal#626). Its sections'
+/// items share the menu's keys.
+fn keyed(menu: &gio::Menu) -> gio::Menu {
+    use gio::prelude::*;
+    // (every item's label, sections' too, in order: the keys are picked over them all)
+    fn labels(model: &gio::MenuModel, out: &mut Vec<String>) {
+        for i in 0..model.n_items() {
+            if let Some(section) = model.item_link(i, gio::MENU_LINK_SECTION) {
+                labels(&section, out);
+            } else if let Some(label) = model
+                .item_attribute_value(i, gio::MENU_ATTRIBUTE_LABEL, Some(glib::VariantTy::STRING))
+                .and_then(|v| v.get::<String>())
+            {
+                out.push(label);
+            }
+        }
+    }
+    fn rebuilt(model: &gio::MenuModel, keys: &mut std::vec::IntoIter<Option<(char, usize)>>) -> gio::Menu {
+        let out = gio::Menu::new();
+        for i in 0..model.n_items() {
+            let item = gio::MenuItem::from_model(model, i);
+            if let Some(section) = model.item_link(i, gio::MENU_LINK_SECTION) {
+                item.set_section(Some(&rebuilt(&section, keys)));
+            } else if let Some(label) = model
+                .item_attribute_value(i, gio::MENU_ATTRIBUTE_LABEL, Some(glib::VariantTy::STRING))
+                .and_then(|v| v.get::<String>())
+            {
+                let key = keys.next().flatten();
+                item.set_label(Some(&client_core::menu_keys::mnemonic(&label, key)));
+                if let Some((k, _)) = key {
+                    item.set_attribute_value("accel", Some(&k.to_string().to_variant()));
+                }
+            }
+            out.append_item(&item);
+        }
+        out
+    }
+    let mut all = Vec::new();
+    labels(menu.upcast_ref(), &mut all);
+    let keys = client_core::menu_keys::menu_keys(&all.iter().map(String::as_str).collect::<Vec<_>>());
+    rebuilt(menu.upcast_ref(), &mut keys.into_iter())
+}
+
 fn popup_menu(menu: &gio::Menu, on: &impl IsA<gtk::Widget>, x: f64, y: f64) {
-    let pop = gtk::PopoverMenu::from_model(Some(menu));
+    let pop = gtk::PopoverMenu::from_model(Some(&keyed(menu)));
     pop.set_has_arrow(false);
     pop.set_parent(on);
     pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));

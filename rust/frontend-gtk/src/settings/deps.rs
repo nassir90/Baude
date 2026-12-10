@@ -201,6 +201,12 @@ pub fn dep_row(
     let row = adw::ActionRow::builder()
         .title(glib::markup_escape_text(name).as_str())
         .build();
+    // (where it was found: selectable, to copy)
+    if let Some(path) = deps_page::dep_path(dep) {
+        row.set_subtitle(glib::markup_escape_text(&path).as_str());
+        row.set_subtitle_selectable(true);
+        row.add_css_class("dep-path");
+    }
     match deps_page::dep_end(dep) {
         DepEnd::Said(text) => row.add_suffix(
             &gtk::Label::builder()

@@ -1647,7 +1647,8 @@ pub(super) fn dep_row(
         ],
         DepEnd::Nothing => vec![],
     };
-    kit::action_row(name, None, vec![], suffix, look).into_any_element()
+    // (where it was found, under its name: BaudeInternal#633)
+    kit::action_row(name, deps_page::dep_path(dep).map(Into::into), vec![], suffix, look).into_any_element()
 }
 
 /// A card's usage: cells two (or one) to a line, headings, notes; or one line said.

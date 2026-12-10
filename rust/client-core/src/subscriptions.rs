@@ -1744,6 +1744,7 @@ mod tests {
                 group: None,
                 check: None,
                 ready: None,
+                path: None,
             },
         );
         let mut last_usage = BTreeMap::new();

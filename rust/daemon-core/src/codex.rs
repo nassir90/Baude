@@ -39,6 +39,12 @@ static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-
 // ::git-stage{cwd="…"}: its title said in italics, one with none left out, BaudeInternal#511)
 static DIRECTIVE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*::([a-z][\w-]*)\{([^\n]*)\}[ \t]*$\n?").unwrap());
+// (a file Codex's model cites inline for Codex's own app to draw as a chip: :codex-file-citation{path="…" purpose="…"},
+// said as the path in code, which the apps draw as a chip and Signal opens: BaudeInternal#652)
+static CITATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":codex-file-citation\{([^}\n]*)\}").unwrap());
+static CITATION_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\bpath="((?:[^"\\]|\\.)*)""#).unwrap());
 static DIRECTIVE_TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\btitle="((?:[^"\\]|\\.)*)""#).unwrap());
 static NOT_SUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
@@ -410,11 +416,12 @@ struct RateLimitsParams {
 
 /// text with Codex's directives (DIRECTIVE) said as their titles, in italics, on their lines, else left out.
 pub(crate) fn directives(text: &str) -> String {
+    let text = citations(text);
     if !text.contains("::") {
-        return text.to_owned();
+        return text;
     }
     DIRECTIVE
-        .replace_all(text, |m: &regex::Captures| {
+        .replace_all(&text, |m: &regex::Captures| {
             let Some(title) = DIRECTIVE_TITLE.captures(&m[2]) else {
                 return String::new();
             };
@@ -424,6 +431,35 @@ pub(crate) fn directives(text: &str) -> String {
             } else {
                 format!("*{words}*\n")
             }
+        })
+        .into_owned()
+}
+
+/// Where in line a citation starts that isn't closed yet (or the start of one may be what ends it).
+fn citation_begun(line: &str) -> Option<usize> {
+    const OPEN: &str = ":codex-file-citation{";
+    let at = line.rfind(':')?;
+    let tail = &line[at..];
+    let open = if tail.starts_with(OPEN) {
+        !tail.contains('}')
+    } else {
+        OPEN.starts_with(tail)
+    };
+    open.then_some(at)
+}
+
+/// text with each file Codex's model cites (CITATION) said as its path, in code; one with no path left out.
+fn citations(text: &str) -> String {
+    if !text.contains(":codex-file-citation{") {
+        return text.to_owned();
+    }
+    CITATION
+        .replace_all(text, |m: &regex::Captures| {
+            CITATION_PATH
+                .captures(&m[1])
+                .map(|path| path[1].replace("\\\"", "\"").replace('`', ""))
+                .filter(|path| !path.is_empty())
+                .map_or_else(String::new, |path| format!("`{path}`"))
         })
         .into_owned()
 }
@@ -2928,6 +2964,11 @@ impl CodexWire {
                 self.held
                     .insert(item_id.to_owned(), text[start..].to_owned());
                 text.truncate(start);
+            } else if let Some(at) = citation_begun(&text[start..]) {
+                // (a citation not yet closed: held till it is, so it's never seen half drawn)
+                let at = start + at;
+                self.held.insert(item_id.to_owned(), text[at..].to_owned());
+                text.truncate(at);
             }
         }
         let text = directives(&text);
@@ -3624,6 +3665,14 @@ mod tests {
             .map(directives),
             ["ok", "a\n*Done \"it\" \\*now\\**\nb", "no :: here", ""]
         );
+        assert_eq!(
+            directives("Wrote :codex-file-citation{path=\"/p/out/a.pdf\" purpose=\"output\"} and :codex-file-citation{purpose=\"x\"}."),
+            "Wrote `/p/out/a.pdf` and ."
+        );
+        assert_eq!(citation_begun("see :codex-file-cit"), Some(4));
+        assert_eq!(citation_begun("see :codex-file-citation{path=\"/a"), Some(4));
+        assert_eq!(citation_begun("see :codex-file-citation{path=\"/a\"} ok"), None);
+        assert_eq!(citation_begun("a: b"), None);
         let notices = [
             ("2026-11-28T13:37:40Z ERROR codex_core::x: error=boom", None),
             (r#"{"level":"error","target":"t","fields":{"a":1,"b":"x"}}"#, None),

@@ -125,7 +125,12 @@ impl Render for Shell {
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
-        let body = self.chat(&skin, metrics, window, cx);
+        // (the Inbox in the chat's place while it's open)
+        let body = if self.view.inbox_open {
+            div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
+        } else {
+            self.chat(&skin, metrics, window, cx)
+        };
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width)
             - if self.sidebar { SIDEBAR_WIDTH } else { 0. }
@@ -863,6 +868,7 @@ impl Shell {
                 menu_for(Menu::Groups),
                 false,
             ));
+        let inbox_count = self.network.read(client_core::inbox::waiting_count);
         let head = column()
             .gap(px(2.))
             .p(px(6.))
@@ -897,6 +903,19 @@ impl Shell {
                         menu_for(Menu::Host),
                         true,
                     )),
+            )
+            .child(
+                nav_row(
+                    "inbox",
+                    "adwaita/mail-unread-symbolic.svg",
+                    say("inbox.title", &[]),
+                )
+                .when(inbox_count > 0, |el| {
+                    el.child(div().flex_1()).child(div().text_color(dim).child(inbox_count.to_string()))
+                })
+                .when(self.view.inbox_open, |el| el.bg(gpui::black().opacity(0.1)))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.show_inbox(cx))),
             )
             .child(
                 nav_row(

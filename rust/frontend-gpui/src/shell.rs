@@ -39,6 +39,7 @@ mod app_dialogs;
 mod area;
 mod capture;
 mod find;
+mod inbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
@@ -342,6 +343,8 @@ struct Shell {
     dots_ticking: std::cell::Cell<bool>,
     /// Find in the chat, while its bar's open.
     find: Option<find::Find>,
+    /// What's typed into the Inbox's asks.
+    inbox_inputs: inbox::InboxInputs,
 }
 
 impl Shell {
@@ -482,6 +485,7 @@ impl Shell {
             dots: Default::default(),
             dots_ticking: Default::default(),
             find: None,
+            inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)

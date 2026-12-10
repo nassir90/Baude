@@ -2678,6 +2678,7 @@ impl Shell {
                     self.find_look(&words, cx);
                 }
             }
+            "inbox" => self.show_inbox(cx),
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),

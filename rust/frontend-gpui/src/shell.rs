@@ -707,6 +707,7 @@ impl Shell {
         // (as windowproc.take_up sends it: the chat's own model, effort and mode as its header shows them, this
         // process's environment without the session it may run inside, and in no group, as Baude's own chats are)
         let start = client_core::wire::types::Start {
+            browser_profile: None,
             op: client_core::wire::types::StartOp::Value,
             req: None,
             trace: None,

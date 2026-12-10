@@ -15,8 +15,11 @@ use std::{
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-// Arbitrary JS REPL results, iframe path arrays, and PAGE_JS payloads.
+// (what javascript_tool's code returns: any JS value, the page's own)
 use serde_json::Value;
+
+/// What a script's answer is when it's only run for what it does.
+type Ignored = serde::de::IgnoredAny;
 use sha1::{Digest, Sha1};
 
 use super::{
@@ -25,7 +28,7 @@ use super::{
         EM_REF, FRAME_LISTED, FRAME_NOTE, FRAME_PAGE, FRAME_REF, FRAME_RUN, NO_OFFSET, Offset,
         PAGE_JS, REPL_RUN, RIGHT_CLICK_JS, another_site, frame_parts, repl_bodies, within,
     },
-    protocol::{
+    protocol::{ConsoleEntry, FieldValue, NetworkEntry,
         AddCookiesReply, AnswerPromptReply, CloseTabReply, ControlReply, ControlRequest, Cookie,
         DownloadInfo, ErrorReply, HoveredReply, PromptAnswer, PromptInfo, PromptsReply,
         ScrollWhere, ScrolledQuickReply, SitesReply, SizeReply, TabInfo, TabReply, TabsReply,
@@ -98,8 +101,8 @@ pub trait Web {
     /// code run in a frame from another site, by its path from the top: engines that can.
     fn run_js_in_frame(
         &self,
-        // Raw JS frame path steps returned by `FRAME_RUN` in the page script.
-        _path: Vec<Value>,
+        // (the frames' indexes, from the top: FRAME_RUN's path)
+        _path: Vec<u32>,
         _code: String,
         _page: bool,
     ) -> Option<Fut<Result<String, String>>> {
@@ -200,9 +203,9 @@ struct FrameCross {
     frame: String,
     #[serde(default)]
     origin: String,
-    /// Raw JS frame path items forwarded to `Web::run_js_in_frame`.
+    /// The frames' indexes, from the top (forwarded to `Web::run_js_in_frame`).
     #[serde(default)]
-    path: Vec<Value>,
+    path: Vec<u32>,
     #[serde(default)]
     off: Vec<f64>,
     #[serde(rename = "ref", default)]
@@ -211,25 +214,25 @@ struct FrameCross {
     rest: Vec<String>,
 }
 
+/// What FRAME_RUN answers: the frame from another site it stopped at (cross), the frames' path to run the page's
+/// own code in (at), or what the body gave (in, as T) and where its frame is (off).
 #[derive(Deserialize)]
-struct FrameEnvelope {
+#[serde(bound = "T: Deserialize<'de>")]
+struct FrameEnvelope<T> {
     #[serde(rename = "\u{2063}cross", default)]
     cross: Option<FrameCross>,
-    /// Raw JS frame path array returned by `FRAME_RUN` when running in page world.
     #[serde(rename = "\u{2063}at", default)]
-    at: Option<Value>,
-    /// Arbitrary JS value returned by the script body evaluated inside the frame.
-    #[serde(rename = "\u{2063}in", default)]
-    value: Value,
+    at: Option<Vec<u32>>,
+    #[serde(rename = "\u{2063}in", default = "Option::default")]
+    value: Option<T>,
     #[serde(default)]
     off: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
 struct FindResult {
-    /// Raw JS match list returned by `em.find`.
     #[serde(default)]
-    found: Value,
+    found: Vec<String>,
     #[serde(default)]
     partly: bool,
 }
@@ -256,9 +259,9 @@ struct CentreResult {
     x: f64,
     #[serde(default)]
     y: f64,
-    /// Raw JS descriptor of an element covering the target point (`em.centre`).
+    /// The element covering the target point, as em.centre says it (its line).
     #[serde(default)]
-    covered: Option<Value>,
+    covered: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -292,9 +295,9 @@ struct ReplThrew {
 
 #[derive(Default, Deserialize)]
 struct ScrollSnap {
-    /// Opaque JS snapshot handle returned by `em.snap()` and passed back to `em.changes()`.
+    /// em.snap()'s id, said back to em.changes().
     #[serde(default)]
-    sid: Value,
+    sid: String,
     #[serde(default)]
     x: f64,
     #[serde(default)]
@@ -305,9 +308,9 @@ struct ScrollSnap {
 struct ScrollDone {
     #[serde(rename = "where")]
     place: ScrollWhere,
-    /// Raw JS diff payload returned by `em.changes()`.
+    /// What came into view, as em.changes() says it.
     #[serde(default)]
-    came: Value,
+    came: String,
 }
 
 #[derive(Serialize)]
@@ -475,21 +478,21 @@ impl<B: Browser + 'static> Control<B> {
         let (_, t) = self.tab(msg)?;
         let frame = frame_parts(msg.ref_id.as_deref(), msg.frame.as_deref())?;
         let sid = self
-            .js(&t, "return em.snap()", frame.clone(), false)
+            .js::<Option<String>>(&t, "return em.snap()", frame.clone(), false)
             .await
             .ok()
-            .map(|(v, _)| v);
+            .and_then(|(v, _)| v);
         let mut reply = self.op(op, msg).await?;
-        let Some(sid) = sid.filter(|s| !s.is_null()) else {
+        let Some(sid) = sid else {
             return Ok(reply);
         };
         if reply.is_error() || !t.alive() {
             return Ok(reply);
         }
         if let Ok((changed, _)) = self
-            .js(
+            .js::<String>(
                 &t,
-                &format!("return await em.changes({sid}, {CAME_LINES}, {CAME_CHARS})"),
+                &format!("return await em.changes({}, {CAME_LINES}, {CAME_CHARS})", js_lit(&sid)),
                 frame,
                 false,
             )
@@ -502,63 +505,48 @@ impl<B: Browser + 'static> Control<B> {
 
     // ---- scripts
 
-    /// body run in t's page (Emission's world, or the page's own): what it returned (arbitrary JS value),
-    /// and where the frame it ran in is on the page.
-    async fn js(
-        &self,
-        t: &Rc<B::Web>,
-        body: &str,
-        frame: Option<Vec<String>>,
-        page: bool,
-    ) -> Result<(Value, Offset), String> {
-        match frame {
-            Some(parts) => self.framed(t, body, page, parts).await,
-            None => {
-                let code = if page {
-                    body.to_string()
-                } else {
-                    format!("{PAGE_JS}{body}")
-                };
-                Ok((self.run_in(t, None, code, page).await?, NO_OFFSET))
-            }
-        }
-    }
-
-    async fn js_as<T: DeserializeOwned>(
+    /// body run in t's page (Emission's world, or the page's own): what it returned, as T, and where the frame it
+    /// ran in is on the page.
+    async fn js<T: DeserializeOwned>(
         &self,
         t: &Rc<B::Web>,
         body: &str,
         frame: Option<Vec<String>>,
         page: bool,
     ) -> Result<(T, Offset), String> {
-        let (v, off) = self.js(t, body, frame, page).await?;
-        let parsed = serde_json::from_value(v).map_err(|e| e.to_string())?;
-        Ok((parsed, off))
+        match frame {
+            Some(parts) => self.framed(t, body, page, parts).await,
+            None => {
+                let code = if page { body.to_string() } else { format!("{PAGE_JS}{body}") };
+                let text = self.run_in(t, None, code, page).await?;
+                Ok((decoded(&text)?, NO_OFFSET))
+            }
+        }
     }
 
-    fn framed<'a>(
+    fn framed<'a, T: DeserializeOwned + 'a>(
         &'a self,
         t: &'a Rc<B::Web>,
         body: &'a str,
         page: bool,
         parts: Vec<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<(Value, Offset), String>> + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(T, Offset), String>> + 'a>> {
         Box::pin(self.framed_measuring(t, body, page, parts, false))
     }
 
     /// Where a frame from another site was gone through, where the frame is is asked again after (what was run may
     /// have scrolled the page): measuring, that.
-    async fn framed_measuring(
+    async fn framed_measuring<T: DeserializeOwned>(
         &self,
         t: &Rc<B::Web>,
         body: &str,
         page: bool,
         parts: Vec<String>,
         measuring: bool,
-    ) -> Result<(Value, Offset), String> {
+    ) -> Result<(T, Offset), String> {
         let asked = parts.clone();
-        // Raw JS frame path steps forwarded to `Web::run_js_in_frame`.
-        let mut path: Vec<Value> = Vec::new();
+        // (the frames' indexes from the top, forwarded to `Web::run_js_in_frame`)
+        let mut path: Vec<u32> = Vec::new();
         let mut off = NO_OFFSET;
         let mut root = String::new();
         let mut parts = parts;
@@ -571,24 +559,15 @@ impl<B: Browser + 'static> Control<B> {
                 .replace("__PATHONLY__", if page { "true" } else { "false" })
                 .replace("__PAGE__", &PAGE_JS.replace(EM_REF, FRAME_REF))
                 .replace("__BODY__", if page { "" } else { body });
-            let v = self
-                .run_in(
-                    t,
-                    in_frame.then(|| path.clone()),
-                    format!("{page_js}{code}"),
-                    false,
-                )
-                .await?;
-            let env: FrameEnvelope = serde_json::from_value(v).unwrap_or(FrameEnvelope {
+            let text = self.run_in(t, in_frame.then(|| path.clone()), format!("{page_js}{code}"), false).await?;
+            let env: FrameEnvelope<T> = serde_json::from_str(&text).unwrap_or(FrameEnvelope {
                 cross: None,
                 at: None,
-                value: Value::Null,
+                value: None,
                 off: None,
             });
             if let Some(c) = env.cross {
-                if t.run_js_in_frame(Vec::new(), String::new(), false)
-                    .is_none()
-                {
+                if t.run_js_in_frame(Vec::new(), String::new(), false).is_none() {
                     return Err(format!(
                         "frame {} is {}: this system's browser can't reach into another site's frame",
                         c.frame,
@@ -606,22 +585,18 @@ impl<B: Browser + 'static> Control<B> {
                 continue;
             }
             if page {
-                let at = env
-                    .at
-                    .map(|a| a.to_string())
-                    .unwrap_or_else(|| "[]".into());
-                let code = FRAME_PAGE
-                    .replace("__PATH__", &at)
-                    .replace("__BODY__", body);
-                return Ok((
-                    self.run_in(t, in_frame.then(|| path.clone()), code, true)
-                        .await?,
-                    off,
-                ));
+                let at = js_lit(&env.at.unwrap_or_default());
+                let code = FRAME_PAGE.replace("__PATH__", &at).replace("__BODY__", body);
+                let text = self.run_in(t, in_frame.then(|| path.clone()), code, true).await?;
+                return Ok((decoded(&text)?, off));
             }
-            let value = env.value;
+            // (what the body gave: as T, a body that gave nothing as JSON's null would be)
+            let value = match env.value {
+                Some(v) => v,
+                None => decoded("null")?,
+            };
             if in_frame && !measuring {
-                let (_, off) =
+                let (_, off): (serde::de::IgnoredAny, Offset) =
                     Box::pin(self.framed_measuring(t, "return null", false, asked, true)).await?;
                 return Ok((value, off));
             }
@@ -633,23 +608,19 @@ impl<B: Browser + 'static> Control<B> {
         }
     }
 
-    /// code run (in a frame from another site, by path, if given): what it gave, parsed as arbitrary JS JSON.
+    /// code run (in a frame from another site, by path, if given): what it gave, as JSON text.
     async fn run_in(
         &self,
         t: &Rc<B::Web>,
-        // Raw JS frame path steps forwarded to `Web::run_js_in_frame`.
-        frame: Option<Vec<Value>>,
+        // (the frames' indexes from the top)
+        frame: Option<Vec<u32>>,
         code: String,
         page: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<String, String> {
         if !t.alive() {
             return Err("the tab has closed: tabs_context lists the open ones".into());
         }
-        let has_dialog = self
-            .win
-            .prompts(None)
-            .into_iter()
-            .any(|p| p.is_script_dialog());
+        let has_dialog = self.win.prompts(None).into_iter().any(|p| p.is_script_dialog());
         if has_dialog {
             return Err("the page is waiting on its prompt, and runs nothing till it's answered (answer_prompt)".into());
         }
@@ -660,13 +631,10 @@ impl<B: Browser + 'static> Control<B> {
             None => t.run_js(code, page),
         };
         let timeout = self.win.sleep(Duration::from_secs(JS_S));
-        let got = match futures_util::future::select(run, timeout).await {
+        match futures_util::future::select(run, timeout).await {
             futures_util::future::Either::Left((got, _)) => got,
-            futures_util::future::Either::Right(_) => {
-                Err(format!("the script hadn't finished after {JS_S} s"))
-            }
-        }?;
-        Ok(serde_json::from_str(&got).unwrap_or(Value::String(got)))
+            futures_util::future::Either::Right(_) => Err(format!("the script hadn't finished after {JS_S} s")),
+        }
     }
 
     /// The tab described (with extra fields applied) once its page has loaded, LOAD_S at most, after a moment to start.
@@ -772,7 +740,7 @@ impl<B: Browser + 'static> Control<B> {
                 let limit = msg.limit.unwrap_or(10);
                 let frame = frame_parts(msg.ref_id.as_deref(), msg.frame.as_deref())?;
                 let (got, _) = self
-                    .js_as::<FindResult>(
+                    .js::<FindResult>(
                         &t,
                         &format!("return em.find({}, {limit})", js_lit(&query)),
                         frame,
@@ -793,7 +761,7 @@ impl<B: Browser + 'static> Control<B> {
                 if frame.is_none()
                     && let Some(pdf) = t.pdf_text(cap)
                 {
-                    let (text, _) = self.js_as::<Option<String>>(&t, &pdf, None, true).await?;
+                    let (text, _) = self.js::<Option<String>>(&t, &pdf, None, true).await?;
                     let mut reply = self.tab_reply(&id, &t);
                     reply.text = Some(text.unwrap_or_default());
                     return Ok(ControlReply::Tab(Box::new(reply)));
@@ -804,7 +772,7 @@ impl<B: Browser + 'static> Control<B> {
                      ' more characters)' : t"
                 );
                 let (text, _) = self
-                    .js_as::<Option<String>>(&t, &body, frame, false)
+                    .js::<Option<String>>(&t, &body, frame, false)
                     .await?;
                 let mut reply = self.tab_reply(&id, &t);
                 reply.text = Some(text.unwrap_or_default());
@@ -853,7 +821,7 @@ impl<B: Browser + 'static> Control<B> {
                      || '', handled}}",
                     js_lit(&(if cut { "cut" } else { "copy" }))
                 );
-                let (r, _) = self.js_as::<CopyResult>(&t, &body, None, false).await?;
+                let (r, _) = self.js::<CopyResult>(&t, &body, None, false).await?;
                 let mut reply = self.tab_reply(&id, &t);
                 reply.text = Some(r.text);
                 reply.handled = Some(r.handled);
@@ -870,7 +838,7 @@ impl<B: Browser + 'static> Control<B> {
                      em.setValue(el, el.value.slice(0, el.selectionStart) + text + el.value.slice(el.selectionEnd));return true",
                     js_lit(&text)
                 );
-                let (ok, _) = self.js_as::<Option<bool>>(&t, &body, None, false).await?;
+                let (ok, _) = self.js::<Option<bool>>(&t, &body, None, false).await?;
                 let mut reply = self.tab_reply(&id, &t);
                 reply.pasted = Some(ok.unwrap_or(false));
                 Ok(ControlReply::Tab(Box::new(reply)))
@@ -890,7 +858,7 @@ impl<B: Browser + 'static> Control<B> {
                     msg.limit.unwrap_or(100).max(1),
                     msg.clear
                 );
-                let (got, _) = self.js(&t, &body, None, true).await?;
+                let (got, _) = self.js::<Vec<ConsoleEntry>>(&t, &body, None, true).await?;
                 let mut reply = self.tab_reply(&id, &t);
                 reply.console = Some(got);
                 Ok(ControlReply::Tab(Box::new(reply)))
@@ -907,7 +875,7 @@ impl<B: Browser + 'static> Control<B> {
                     msg.limit.unwrap_or(100).max(1),
                     msg.clear
                 );
-                let (got, _) = self.js(&t, &body, None, false).await?;
+                let (got, _) = self.js::<Vec<NetworkEntry>>(&t, &body, None, false).await?;
                 let mut reply = self.tab_reply(&id, &t);
                 reply.requests = Some(got);
                 Ok(ControlReply::Tab(Box::new(reply)))
@@ -926,12 +894,12 @@ impl<B: Browser + 'static> Control<B> {
                     ));
                 }
                 let (now, _) = self
-                    .js_as::<ViewportWh>(&t, "return {w: innerWidth, h: innerHeight}", None, false)
+                    .js::<ViewportWh>(&t, "return {w: innerWidth, h: innerHeight}", None, false)
                     .await?;
                 self.win.resize(w, h, (now.w as i64, now.h as i64));
                 self.win.sleep(Duration::from_millis(500)).await;
                 let (size, _) = self
-                    .js_as::<SizeReply>(
+                    .js::<SizeReply>(
                         &t,
                         "return {width: innerWidth, height: innerHeight}",
                         None,
@@ -965,7 +933,7 @@ impl<B: Browser + 'static> Control<B> {
                     js_lit(&r)
                 );
                 let frame = frame_parts(Some(r), msg.frame.as_deref())?;
-                let (value, _) = self.js(&t, &body, frame, false).await?;
+                let (value, _) = self.js::<FieldValue>(&t, &body, frame, false).await?;
                 let mut reply = self.tab_reply(&id, &t);
                 reply.value = Some(value);
                 Ok(ControlReply::Tab(Box::new(reply)))
@@ -1015,11 +983,11 @@ impl<B: Browser + 'static> Control<B> {
         id: &str,
         t: &Rc<B::Web>,
         msg: &ControlRequest,
-    ) -> Result<(f64, f64, Option<Value>), String> {
+    ) -> Result<(f64, f64, Option<String>), String> {
         if let Some(r) = msg.ref_id.as_deref() {
             let frame = frame_parts(Some(r), msg.frame.as_deref())?;
             let (c, off) = self
-                .js_as::<CentreResult>(
+                .js::<CentreResult>(
                     t,
                     &format!("return await em.centre(em.get({}))", js_lit(&r)),
                     frame,
@@ -1029,7 +997,7 @@ impl<B: Browser + 'static> Control<B> {
             return Ok((
                 off.0 + off.2 * c.x,
                 off.1 + off.3 * c.y,
-                c.covered.filter(|v| !v.is_null()),
+                c.covered,
             ));
         }
         if let (Some(x), Some(y)) = (msg.x, msg.y) {
@@ -1041,7 +1009,7 @@ impl<B: Browser + 'static> Control<B> {
 
     async fn picture(&self, t: &Rc<B::Web>) -> Result<(Picture, (f64, f64)), String> {
         let (view, _) = self
-            .js_as::<ViewportWh>(t, "return {w: innerWidth, h: innerHeight}", None, false)
+            .js::<ViewportWh>(t, "return {w: innerWidth, h: innerHeight}", None, false)
             .await?;
         self.win.sleep(Duration::from_millis(120)).await;
         let pic = t
@@ -1196,7 +1164,7 @@ impl<B: Browser + 'static> Control<B> {
         let max = msg.max_chars.unwrap_or(30000);
         let frame = frame_parts(r, msg.frame.as_deref())?;
         let (got, _) = self
-            .js_as::<ReadPageResult>(
+            .js::<ReadPageResult>(
                 &t,
                 &format!("return em.read({root}, {all}, {max}, {near})"),
                 frame,
@@ -1256,7 +1224,8 @@ impl<B: Browser + 'static> Control<B> {
         let frame = frame_parts(msg.ref_id.as_deref(), msg.frame.as_deref())?;
         let Some(text) = msg.text.as_deref() else {
             let code = msg.code.as_deref().unwrap_or("");
-            let (value, _) = self.js(&t, code, frame, true).await?;
+            // (what the code returned: any JS value, the page's own)
+            let (value, _) = self.js::<Value>(&t, code, frame, true).await?;
             let mut reply = self.tab_reply(&id, &t);
             reply.result = Some(value);
             return Ok(ControlReply::Tab(Box::new(reply)));
@@ -1269,8 +1238,9 @@ impl<B: Browser + 'static> Control<B> {
             js_lit(&bodies)
         );
         let (got, _) = self
-            .js_as::<ReplCheckResult>(&t, &check, None, false)
+            .js::<ReplCheckResult>(&t, &check, None, false)
             .await?;
+        // (what a REPL body returned: any JS value, the page's own)
         let ran = |value: Value| -> Res {
             if let Ok(threw) = serde_json::from_value::<ReplThrew>(value.clone()) {
                 return Err(threw.threw);
@@ -1281,14 +1251,14 @@ impl<B: Browser + 'static> Control<B> {
         };
         if let Some(at) = got.at {
             let (v, _) = self
-                .js(&t, &REPL_RUN.replace("BODY", &bodies[at]), frame, true)
+                .js::<Value>(&t, &REPL_RUN.replace("BODY", &bodies[at]), frame, true)
                 .await?;
             return ran(v);
         }
         if got.unchecked {
             for (i, body) in bodies.iter().enumerate() {
                 match self
-                    .js(&t, &REPL_RUN.replace("BODY", body), frame.clone(), true)
+                    .js::<Value>(&t, &REPL_RUN.replace("BODY", body), frame.clone(), true)
                     .await
                 {
                     Ok((v, _)) => return ran(v),
@@ -1319,7 +1289,7 @@ impl<B: Browser + 'static> Control<B> {
                 js_lit(&y),
                 js_lit(&mods)
             );
-            self.js(&t, &body, None, false).await?;
+            self.js::<Ignored>(&t, &body, None, false).await?;
         } else {
             let button = if msg.button.as_deref() == Some("middle") {
                 "middle"
@@ -1340,7 +1310,7 @@ impl<B: Browser + 'static> Control<B> {
                 "const el = document.elementFromPoint({x}, {y});const f = el && el.closest('input, textarea, select, \
                  [contenteditable], button, a[href], [tabindex]'); if (f && f.focus) f.focus(); return true"
             );
-            let _ = self.js(&t, &body, None, false).await;
+            let _ = self.js::<Ignored>(&t, &body, None, false).await;
         }
         let k = if msg.css { 1.0 } else { self.scale(&id) };
         self.settle(
@@ -1370,7 +1340,7 @@ impl<B: Browser + 'static> Control<B> {
                 js_lit(&msg.query)
             )
         };
-        self.js(&t, &aim, frame.clone(), false).await?;
+        self.js::<Ignored>(&t, &aim, frame.clone(), false).await?;
         for ch in text.chars() {
             if !t.type_char(ch) {
                 let body = format!(
@@ -1379,18 +1349,17 @@ impl<B: Browser + 'static> Control<B> {
                      }}return true",
                     js_lit(&ch.to_string())
                 );
-                self.js(&t, &body, frame.clone(), false).await?;
+                self.js::<Ignored>(&t, &body, frame.clone(), false).await?;
             }
             self.win.sleep(TYPE_GAP).await;
         }
         let back = "const el = em.typed;if (!el || !el.isConnected) return null;const v = 'value' in el ? \
                     String(el.value) : el.textContent;return v.length > 2000 ? v.slice(0, 2000) + '…' : v";
-        let (value, _) = self.js(&t, back, frame, false).await?;
+        let (value, _) = self.js::<Option<String>>(&t, back, frame, false).await?;
         let mut reply = self.tab_reply(&id, &t);
-        if value.is_null() {
-            reply.note = Some("the field's gone (the page changed)".into());
-        } else {
-            reply.value = Some(value);
+        match value {
+            None => reply.note = Some("the field's gone (the page changed)".into()),
+            Some(v) => reply.value = Some(FieldValue::Text(v)),
         }
         Ok(ControlReply::Tab(Box::new(reply)))
     }
@@ -1484,7 +1453,7 @@ impl<B: Browser + 'static> Control<B> {
                     "{}s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});return true",
                     under(x, y)
                 );
-                let _ = self.js(&t, &body, None, true).await;
+                let _ = self.js::<Ignored>(&t, &body, None, true).await;
             }
             return Ok(ControlReply::ScrolledQuick(ScrolledQuickReply {
                 scrolled: [dx, dy],
@@ -1492,7 +1461,7 @@ impl<B: Browser + 'static> Control<B> {
         }
         let frame = frame_parts(msg.ref_id.as_deref(), msg.frame.as_deref())?;
         let (c, mut off) = self
-            .js_as::<ScrollSnap>(
+            .js::<ScrollSnap>(
                 &t,
                 "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}",
                 frame.clone(),
@@ -1501,7 +1470,7 @@ impl<B: Browser + 'static> Control<B> {
             .await?;
         let (x, y) = if msg.ref_id.is_some() || msg.x.is_some() {
             let (x, y, _) = self.point(&id, &t, msg).await?;
-            let (_, now) = self.js(&t, "return null", frame.clone(), false).await?;
+            let (_, now) = self.js::<Ignored>(&t, "return null", frame.clone(), false).await?;
             off = now;
             (x, y)
         } else {
@@ -1512,7 +1481,7 @@ impl<B: Browser + 'static> Control<B> {
             (x - off.0) / if off.2 == 0.0 { 1.0 } else { off.2 },
             (y - off.1) / if off.3 == 0.0 { 1.0 } else { off.3 },
         );
-        self.js(
+        self.js::<Ignored>(
             &t,
             &format!("{}return inner", under(fx, fy)),
             frame.clone(),
@@ -1530,9 +1499,10 @@ impl<B: Browser + 'static> Control<B> {
         let body = format!(
             "{}{extra}await em.sleep(120);const came = await em.changes({sid}, {CAME_LINES}, {CAME_CHARS}, true);return \
              {{where: {{x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}}, came}}",
-            under(fx, fy)
+            under(fx, fy),
+            sid = js_lit(&sid)
         );
-        let (got, _) = self.js_as::<ScrollDone>(&t, &body, frame, false).await?;
+        let (got, _) = self.js::<ScrollDone>(&t, &body, frame, false).await?;
         let mut reply = self.tab_reply(&id, &t);
         reply.scrolled = Some(got.place);
         reply.by = Some(how.into());
@@ -1568,7 +1538,7 @@ impl<B: Browser + 'static> Control<B> {
         let frame = frame_parts(msg.ref_id.as_deref(), msg.frame.as_deref())?;
         loop {
             if let Ok((met, _)) = self
-                .js_as::<WaitMet>(&t, &format!("return em.met({want_js})"), frame.clone(), false)
+                .js::<WaitMet>(&t, &format!("return em.met({want_js})"), frame.clone(), false)
                 .await
             {
                 let shown = match met {
@@ -1620,6 +1590,14 @@ pub fn sites_of(cookies: &[Cookie]) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// What a page gave, as T: its JSON (or, text that isn't JSON, that text as a JSON string).
+fn decoded<T: DeserializeOwned>(text: &str) -> Result<T, String> {
+    serde_json::from_str(text).or_else(|_| {
+        let quoted = serde_json::to_string(text).map_err(|e| e.to_string())?;
+        serde_json::from_str(&quoted).map_err(|e| e.to_string())
+    })
 }
 
 #[cfg(test)]

@@ -274,6 +274,7 @@ pub async fn start(
         op: StartOp::Value,
         req: None,
         trace: None,
+        browser_profile: None,
         prompt: Some(String::new()),
         cwd: chat.is_none().then(|| cwd.unwrap_or("~").to_owned()),
         model: model.map(|m| Some(m.to_owned())),

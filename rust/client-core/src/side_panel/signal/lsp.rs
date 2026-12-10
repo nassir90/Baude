@@ -20,7 +20,6 @@ use lsp_types::{
 };
 use serde::{Deserialize, Serialize};
 // JSON-RPC 2.0 params and result payloads are arbitrary JSON per LSP spec.
-use serde_json::Value;
 
 use super::{
     Signal,
@@ -239,14 +238,31 @@ enum RpcId {
     Str(String),
 }
 
+/// One of a language server's messages: its id and method (its params, or a reply's result, are decoded from its
+/// body as the method, or the request it answers, says they are).
 #[derive(Deserialize)]
 struct RpcIncoming {
     id: Option<RpcId>,
     method: Option<String>,
-    /// JSON-RPC 2.0 arbitrary method params (typed per method below).
-    params: Option<Value>,
-    /// JSON-RPC 2.0 arbitrary reply payload (decoded by each caller into its typed response).
-    result: Option<Value>,
+}
+
+/// A message's params (as T), or a reply's result (as T): their Default if they aren't that.
+fn params_of<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> T {
+    #[derive(Deserialize)]
+    struct Params<T> {
+        #[serde(default = "Option::default")]
+        params: Option<T>,
+    }
+    serde_json::from_slice::<Params<T>>(body).ok().and_then(|p| p.params).unwrap_or_default()
+}
+
+fn result_of<T: serde::de::DeserializeOwned>(body: &[u8]) -> Option<T> {
+    #[derive(Deserialize)]
+    struct Answered<T> {
+        #[serde(default = "Option::default")]
+        result: Option<T>,
+    }
+    serde_json::from_slice::<Answered<T>>(body).ok().and_then(|a| a.result)
 }
 
 #[derive(Serialize)]
@@ -381,8 +397,8 @@ enum DefResponse {
 
 #[derive(Default)]
 struct Inbox {
-    /// JSON-RPC 2.0 reply payloads buffered by request id until decoded by the caller.
-    replies: HashMap<i64, Value>,
+    /// Replies' bodies, by request id, till the caller decodes their result as it wants it.
+    replies: HashMap<i64, Vec<u8>>,
     progress: BTreeSet<String>,
     closed: bool,
 }
@@ -472,10 +488,7 @@ impl Server {
                         // (pyright's analysis as Python's Signal set it: no type checking, open files only)
                         if let Some(w) = &answers {
                             if method == "workspace/configuration" {
-                                let cfg: ConfigParams = msg
-                                    .params
-                                    .and_then(|p| serde_json::from_value(p).ok())
-                                    .unwrap_or_default();
+                                let cfg: ConfigParams = params_of(&body);
                                 let items: Vec<Option<ConfigSectionReply>> = cfg
                                     .items
                                     .iter()
@@ -514,17 +527,11 @@ impl Server {
                         }
                     }
                     (Some(RpcId::Int(n)), None) => {
-                        lock.lock()
-                            .unwrap()
-                            .replies
-                            .insert(n, msg.result.unwrap_or(Value::Null));
+                        lock.lock().unwrap().replies.insert(n, body.clone());
                         ready.notify_all();
                     }
                     (None, Some("$/progress")) => {
-                        let p: ProgressParams = msg
-                            .params
-                            .and_then(|v| serde_json::from_value(v).ok())
-                            .unwrap_or_default();
+                        let p: ProgressParams = params_of(&body);
                         let token = match p.token {
                             Some(RpcId::Int(n)) => n.to_string(),
                             Some(RpcId::Str(s)) => serde_json::to_string(&s).unwrap_or(s),
@@ -561,7 +568,7 @@ impl Server {
             }]),
             ..Default::default()
         };
-        server.request_raw("initialize", &init, Duration::from_secs(30))?;
+        server.request::<_, serde::de::IgnoredAny>("initialize", &init, Duration::from_secs(30))?;
         server.notify_typed("initialized", &InitializedParams {});
         Some(server)
     }
@@ -577,7 +584,13 @@ impl Server {
         );
     }
 
-    fn request_raw<P: Serialize>(&self, method: &str, params: &P, timeout: Duration) -> Option<Value> {
+    /// method asked, and its reply waited for, till timeout: None if none came; else its result, if it's a T.
+    fn request<P: Serialize, T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+        timeout: Duration,
+    ) -> Option<Option<T>> {
         let id = {
             let mut n = self.next.lock().unwrap();
             *n += 1;
@@ -597,8 +610,8 @@ impl Server {
         let end = Instant::now() + timeout;
         let mut inbox = lock.lock().unwrap();
         loop {
-            if let Some(v) = inbox.replies.remove(&id) {
-                return Some(v);
+            if let Some(body) = inbox.replies.remove(&id) {
+                return Some(result_of(&body));
             }
             if inbox.closed || Instant::now() >= end {
                 return None;
@@ -649,12 +662,12 @@ impl Server {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let Some(result) =
-            self.request_raw("textDocument/documentSymbol", &params, Duration::from_secs(20))
+        let Some(items) = self
+            .request::<_, Vec<DocSymbol>>("textDocument/documentSymbol", &params, Duration::from_secs(20))
+            .flatten()
         else {
             return Vec::new();
         };
-        let items: Vec<DocSymbol> = serde_json::from_value(result).unwrap_or_default();
         let mut out = Vec::new();
         fn walk(
             items: &[DocSymbol],
@@ -700,8 +713,8 @@ impl Server {
             partial_result_params: Default::default(),
         };
         let ask = || -> Vec<WorkspaceSymbolItem> {
-            self.request_raw("workspace/symbol", &params, Duration::from_secs(20))
-                .and_then(|v| serde_json::from_value(v).ok())
+            self.request::<_, Vec<WorkspaceSymbolItem>>("workspace/symbol", &params, Duration::from_secs(20))
+                .flatten()
                 .unwrap_or_default()
         };
         let mut items = ask();
@@ -740,13 +753,10 @@ impl Server {
             work_done_progress_params: Default::default(),
             partial_result_params: Default::default(),
         };
-        let Some(result) = self.request_raw(method, &params, Duration::from_secs(20)) else {
-            return Vec::new();
-        };
-        let items = match serde_json::from_value::<DefResponse>(result) {
-            Ok(DefResponse::Many(a)) => a,
-            Ok(DefResponse::One(x)) => vec![x],
-            Err(_) => Vec::new(),
+        let items = match self.request::<_, DefResponse>(method, &params, Duration::from_secs(20)).flatten() {
+            Some(DefResponse::Many(a)) => a,
+            Some(DefResponse::One(x)) => vec![x],
+            None => Vec::new(),
         };
         items
             .into_iter()

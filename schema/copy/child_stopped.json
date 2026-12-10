@@ -1,0 +1,8 @@
+{
+  "description": "What a chat's host tells it, as a message from a chat it started, when that chat stopped as its subscription can't carry it on: used up (a usage limit refused its turn) or disabled (BaudeInternal#658).",
+  "messages": {
+    "limit": "{$chat} stopped: a usage limit of its subscription refused its turn.",
+    "limit_until": "{$chat} stopped: a usage limit of its subscription refused its turn, till {$time}.",
+    "disabled": "{$chat} stopped: its subscription was disabled, so nothing is sent to it till it's enabled or it's moved to another."
+  }
+}

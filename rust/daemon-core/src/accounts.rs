@@ -1750,6 +1750,7 @@ pub(crate) fn account_kept(server: &mut Server, program: &str, profile: &str) {
 pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
     crate::hostresume::forget();
     let dir = server.dir.clone();
+    let mut stopped = Vec::new();
     for s in server.sessions.values_mut() {
         if subscription(&s.meta).as_deref() != Some(key) {
             continue;
@@ -1766,7 +1767,13 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
                 "baude-server: {}: its subscription's disabled: its agent stopped",
                 s.session_id()
             );
+            if s.meta.spawned_by.is_some() {
+                stopped.push((s.session_id().to_owned(), s.title(), s.meta.spawned_by.clone()));
+            }
         }
+    }
+    for (sid, title, parent) in stopped {
+        tell_parent(server, &sid, title, parent.as_deref(), ChildStopped::Disabled);
     }
     server.dirty = true;
 }
@@ -1980,8 +1987,11 @@ pub(crate) fn claude_message(
             return true;
         }
         (Some("_limit_reset"), _) => {
-            if let Some(reset) = msg["reset"].as_f64() {
-                server.setup.limit_resets.insert(sid, reset);
+            if let Some(reset) = msg["reset"].as_f64()
+                && server.setup.limit_resets.insert(sid.clone(), reset) != Some(reset)
+            {
+                let parent = session.meta.spawned_by.clone();
+                tell_parent(server, &sid, session.title(), parent.as_deref(), ChildStopped::Limit(Some(reset)));
             }
             return true;
         }
@@ -2050,8 +2060,11 @@ pub(crate) fn claude_message(
     {
         let _ = store::remember_claude_session(cli, &profile);
     }
-    if let Some(reset) = claude_limit(said) {
-        server.setup.limit_resets.insert(sid.clone(), reset);
+    if let Some(reset) = claude_limit(said)
+        && server.setup.limit_resets.insert(sid.clone(), reset) != Some(reset)
+    {
+        let parent = session.meta.spawned_by.clone();
+        tell_parent(server, &sid, session.title(), parent.as_deref(), ChildStopped::Limit(Some(reset)));
     }
     if msg["type"] == "rate_limit_event" {
         let key = store::usage_key("claude", &profile);
@@ -2109,6 +2122,47 @@ fn limit_reached(
     {
         crate::hostresume::drop_resume(server, session);
     }
+}
+
+/// Why a chat another started stopped: a usage limit refused its turn (till when, if it's said), or its subscription
+/// was disabled.
+pub(crate) enum ChildStopped {
+    Limit(Option<f64>),
+    Disabled,
+}
+
+/// A chat another started (spawned_by, on this host) stopped as its subscription can't carry it on: the chat that
+/// started it told, as a message from it between its turns, which chat and why (BaudeInternal#658). One kept at a
+/// time per chat.
+pub(crate) fn tell_parent(server: &mut Server, sid: &str, title: Option<String>, parent: Option<&str>, why: ChildStopped) {
+    let Some(parent) = parent.filter(|p| *p != sid && server.sessions.contains_key(*p)) else {
+        return;
+    };
+    let title = title.unwrap_or_else(|| wording::say("common.untitled", &[]));
+    let chat = || ("chat", title.as_str().into());
+    let text = match why {
+        ChildStopped::Limit(Some(at)) => {
+            let z = crate::platform::local_zoned(at as i64);
+            let today = crate::platform::local_zoned(crate::state::now() as i64).date() == z.date();
+            let time = if today {
+                format!("{:02}:{:02}", z.hour(), z.minute())
+            } else {
+                format!("{} {:02}:{:02}", z.date(), z.hour(), z.minute())
+            };
+            wording::say("child_stopped.limit_until", &[chat(), ("time", time.into())])
+        }
+        ChildStopped::Limit(None) => wording::say("child_stopped.limit", &[chat()]),
+        ChildStopped::Disabled => wording::say("child_stopped.disabled", &[chat()]),
+    };
+    let sender = wire::StoredSender {
+        kind: wire::StoredSenderKind::Chat,
+        name: Some(title.clone()),
+        host: Some(server.id().to_owned()),
+        host_name: Some(server.name().to_owned()),
+        session: Some(sid.to_owned()),
+        ..Default::default()
+    };
+    crate::reports::add(server, parent, &text, sender, Some(format!("child-stopped:{sid}")));
 }
 
 /// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.

@@ -20,7 +20,10 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite},
     process::{Child, Command},
 };
-use tokio_util::codec::{Framed, LinesCodec};
+use tokio_util::{
+    bytes::BytesMut,
+    codec::{Decoder, Encoder, Framed, LinesCodec, LinesCodecError},
+};
 
 use super::{Diagnostics, Opened};
 use crate::{
@@ -30,6 +33,38 @@ use crate::{
 
 // Transcript replies can carry a 64 MiB JSONL line, plus one final read and base64 expansion.
 const MAX_LINE: usize = 128 * 1024 * 1024;
+/// The most room the read buffer keeps once it's empty.
+const KEEP: usize = 64 * 1024;
+
+/// The host's lines, its read buffer's room given back once it's read out, past KEEP. A host's session list is a
+/// line of a megabyte or more, sent whole on each change, and the buffer grew to hold several of them at once and
+/// kept that room for as long as the app ran (BaudeInternal#646).
+struct Lines(LinesCodec);
+
+impl Decoder for Lines {
+    type Item = String;
+    type Error = LinesCodecError;
+
+    fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<String>, LinesCodecError> {
+        let line = self.0.decode(buf)?;
+        if buf.is_empty() && buf.capacity() > KEEP {
+            *buf = BytesMut::new();
+        }
+        Ok(line)
+    }
+
+    fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<String>, LinesCodecError> {
+        self.0.decode_eof(buf)
+    }
+}
+
+impl Encoder<String> for Lines {
+    type Error = LinesCodecError;
+
+    fn encode(&mut self, line: String, buf: &mut BytesMut) -> Result<(), LinesCodecError> {
+        self.0.encode(line, buf)
+    }
+}
 
 trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
@@ -69,7 +104,7 @@ pub(super) async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
             }
         })
     });
-    let framed = Framed::new(transport, LinesCodec::new_with_max_length(MAX_LINE));
+    let framed = Framed::new(transport, Lines(LinesCodec::new_with_max_length(MAX_LINE)));
     let channel = SinkExt::<String>::sink_map_err(framed, |error| Error::Frame(error.to_string()))
         .map_err(|error| Error::Frame(error.to_string()));
     Ok(Opened {

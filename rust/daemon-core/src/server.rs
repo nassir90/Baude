@@ -156,6 +156,17 @@ pub struct Options {
     pub auto_update: bool,
     /// --follow-checkout: only the checkout's HEAD followed, as something else moves it (no fetch).
     pub follow_checkout: bool,
+    /// --mesh: in the mesh though its --state isn't this user's own (Options.isolated).
+    pub mesh: bool,
+}
+
+impl Options {
+    /// A host on a state folder other than this user's own (a sandbox's or a test's `--state`) is in no mesh unless
+    /// started with --mesh: it would otherwise join the real one as a new member (the app links every host it was
+    /// given by hand to the host it's on), and stay pinned on every member once it's gone.
+    pub fn isolated(&self) -> bool {
+        !self.mesh && !crate::state::same_dir(&self.state, &state_home())
+    }
 }
 
 impl Default for Options {
@@ -169,6 +180,7 @@ impl Default for Options {
             exit: Duration::from_secs(4 * 3600),
             auto_update: false,
             follow_checkout: false,
+            mesh: false,
         }
     }
 }
@@ -1584,7 +1596,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let local = Arc::new(crate::ownwatch::ServerLock::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         setup: crate::hostsetup::Setup::default(),
-        mesh: Mesh::load(&options.state)?,
+        mesh: Mesh::load(&options.state, options.isolated())?,
         access: Access::load(&options.state),
         sessions,
         inbox,

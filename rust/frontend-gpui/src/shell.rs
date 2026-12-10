@@ -16,6 +16,7 @@ use client_core::{
     desktop::{self, SidebarGroup},
     disk,
     history::ChatHistory,
+    host_filter,
     models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
@@ -247,21 +248,17 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
     }
 }
 
-/// One host as the window lists it.
-struct HostRow {
-    key: String,
-    label: String,
-    /// How the link to it is, when that's worth saying (not while it's connected).
-    link: Option<String>,
-    alive: bool,
-    local: bool,
-}
 
 /// What the window shows of the network, read out of it whenever it or the window's choices change.
 #[derive(Default)]
 struct Frame {
     groups: Vec<SidebarGroup>,
-    hosts: Vec<HostRow>,
+    /// The Hosts filter's (host_filter::host_list's WithChats).
+    hosts: Vec<client_core::host_filter::HostChoice>,
+    /// New session's picker (host_filter::host_list's Reached).
+    new_hosts: Vec<client_core::host_filter::HostChoice>,
+    /// Each host's name and how its link is, when that's worth saying: the health menu's lines.
+    host_lines: Vec<String>,
     all_groups: Vec<String>,
     local: Option<String>,
     current: Option<Session>,
@@ -578,7 +575,7 @@ impl Shell {
                 id: folder,
             });
             let mut problems = Vec::new();
-            let hosts = state
+            let host_lines = state
                 .hosts
                 .remotes
                 .values()
@@ -613,12 +610,9 @@ impl Shell {
                             problems.push(format!("{label}: {text}"));
                         }
                     }
-                    HostRow {
-                        key: remote.key.clone(),
-                        label,
-                        link,
-                        alive: remote.alive(),
-                        local: remote.is_local(),
+                    match link {
+                        Some(link) => format!("{label}: {link}"),
+                        None => label,
                     }
                 })
                 .collect();
@@ -629,7 +623,9 @@ impl Shell {
                 .or(local.as_deref());
             let frame = Frame {
                 groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
-                hosts,
+                hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
+                new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
+                host_lines,
                 all_groups: state.hosts.groups(),
                 models: ModelChoices::offered(state, preferred),
                 local,

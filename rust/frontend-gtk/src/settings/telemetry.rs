@@ -108,17 +108,7 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
 pub fn picked_host(shell: &Rc<Shell>) -> HostChoice {
     let hosts = shell.network.read(client_core::host_filter::hosts_here);
     let here = shell.here();
-    let key = shell
-        .sidebar
-        .new_host()
-        .filter(|k| Some(k) != here.as_ref());
-    key.and_then(|k| hosts.iter().find(|h| h.key == k).cloned())
-        .or_else(|| hosts.first().cloned())
-        .unwrap_or(HostChoice {
-            key: "local".into(),
-            remote: here.unwrap_or_default(),
-            name: client_core::host_filter::this_machine(),
-        })
+    client_core::host_filter::chosen(&hosts, shell.sidebar.new_host().as_deref(), here.as_deref())
 }
 
 impl Page {

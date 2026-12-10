@@ -156,3 +156,42 @@ fn a_socket_in_a_shared_folder_is_refused() {
 fn baude_wire_version() -> i64 {
     daemon_core::wire::constants::VERSION as i64
 }
+
+/// A host on a state folder of its own, with no --socket, serves on a socket in that folder (never this user's own)
+/// and is in no mesh: a link is refused, so a test host can't join the real mesh.
+#[cfg(unix)]
+#[test]
+fn a_host_on_its_own_state_is_in_no_mesh() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join("state");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_baude-daemon"))
+        .args(["serve", "--name", "test", "--state"])
+        .arg(&state)
+        .env("HOME", home.path())
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_STATE_HOME", home.path().join("state-home"))
+        .env("BAUDE_RUNTIME_DIR", home.path().join("run"))
+        .env("BAUDE_SSH", "false")
+        .env("PATH", "/usr/bin:/bin")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut banner = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut banner).unwrap();
+    let daemon = Daemon { child, _home: home };
+    let banner: Value = serde_json::from_str(&banner).unwrap();
+    let socket = state.join("host.sock");
+    assert_eq!(banner["socket"], json!(socket));
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    ask(&mut stream, &mut reader, r#"{"op":"hello","client":"test","req":1}"#);
+    let link = ask(
+        &mut stream,
+        &mut reader,
+        r#"{"op":"link","where":{"via":"ssh","dest":"me@far"},"req":2}"#,
+    );
+    assert!(link["error"].as_str().is_some_and(|e| e.contains("--mesh")), "{link}");
+    drop(daemon);
+}

@@ -358,6 +358,11 @@ pub(crate) fn expand(path: &str) -> PathBuf {
     }
 }
 
+/// Are a and b the same folder (each as `real` spells it: a missing one too)?
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    real(a) == real(b)
+}
+
 pub(crate) fn real(path: &Path) -> PathBuf {
     let base = env::current_dir().unwrap_or_default();
     let absolute = if path.is_absolute() {

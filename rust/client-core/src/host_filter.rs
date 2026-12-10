@@ -17,6 +17,8 @@ pub struct HostChoice {
     /// The Network's key for its connection (this machine's own host process's for "local").
     pub remote: String,
     pub name: String,
+    /// Reached now (this machine's own host process asleep is still listed, and isn't).
+    pub alive: bool,
 }
 
 impl HostChoice {
@@ -39,26 +41,50 @@ pub fn this_machine() -> String {
     say("senders.local", &[])
 }
 
-/// The hosts there are to pick: this machine's first, then each other one reached now (phones left out).
-pub fn hosts_here(app: &AppState) -> Vec<HostChoice> {
+/// Which hosts a list holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// Those to do something on: this machine's, and each other one reached now.
+    Reached,
+    /// Those whose chats the sidebar lists: the reached, and one out of reach that still has chats listed (marked
+    /// not alive), so its rows can be filtered.
+    WithChats,
+}
+
+/// The one list of hosts every picker and filter shows (New session's, a Terminal's, the sidebar's Hosts filter,
+/// the Settings pages' filters, the Browser's): this machine's first, then the others by name; phones (no host
+/// process to pick) and hosts gone (out of reach, nothing of theirs listed) left out.
+pub fn host_list(app: &AppState, listed: Listed) -> Vec<HostChoice> {
     let mut out = vec![];
     if let Some(here) = app.hosts.remotes.values().find(|r| r.mine()) {
         out.push(HostChoice {
             key: "local".into(),
             remote: here.key.clone(),
             name: this_machine(),
+            alive: here.alive(),
         });
     }
-    for remote in app.hosts.remotes.values() {
-        if remote.alive() && !remote.mine() && !remote.phone() {
-            out.push(HostChoice {
-                key: remote.key.clone(),
-                remote: remote.key.clone(),
-                name: remote.label().unwrap_or(&remote.key).to_owned(),
-            });
-        }
-    }
+    let mut others: Vec<HostChoice> = app
+        .hosts
+        .remotes
+        .values()
+        .filter(|r| !r.mine() && !r.phone())
+        .filter(|r| r.alive() || listed == Listed::WithChats && !r.chats.is_empty())
+        .map(|r| HostChoice {
+            key: r.key.clone(),
+            remote: r.key.clone(),
+            name: r.label().unwrap_or(&r.key).to_owned(),
+            alive: r.alive(),
+        })
+        .collect();
+    others.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.key.cmp(&b.key)));
+    out.extend(others);
     out
+}
+
+/// The hosts there are to pick (host_list's Reached).
+pub fn hosts_here(app: &AppState) -> Vec<HostChoice> {
+    host_list(app, Listed::Reached)
 }
 
 /// The host pages whose filter settings.json keeps: Subscriptions', Dependencies' and Access's.
@@ -128,6 +154,23 @@ pub fn default_key(new_host: Option<&str>, here: Option<&str>) -> String {
         Some(key) if Some(key) != here => key.to_owned(),
         _ => "local".into(),
     }
+}
+
+/// The host picked beside New session (new_host) among hosts: it, else this machine's (the first), else this
+/// machine's with no connection yet.
+pub fn chosen(hosts: &[HostChoice], new_host: Option<&str>, here: Option<&str>) -> HostChoice {
+    let key = default_key(new_host, here);
+    hosts
+        .iter()
+        .find(|h| h.key == key)
+        .or(hosts.first())
+        .cloned()
+        .unwrap_or_else(|| HostChoice {
+            key: "local".into(),
+            remote: here.unwrap_or_default().to_owned(),
+            name: this_machine(),
+            alive: false,
+        })
 }
 
 /// The pick kept under setting (None kept: default_key alone, or every host with every_first).
@@ -227,6 +270,7 @@ mod tests {
                 key: k.into(),
                 remote: k.into(),
                 name: k.to_uppercase(),
+                alive: true,
             })
             .collect()
     }
@@ -244,5 +288,45 @@ mod tests {
         let two = Picked::Keys(vec!["local".into(), "a".into()]);
         assert_eq!(click_pick(&hosts, &two, "b", true), Picked::All);
         assert_eq!(menu_order(&hosts, &two).1, Some(2));
+    }
+
+    fn remote(key: &str, alias: &str, via: crate::wire::types::WhereVia, alive: bool, chats: usize) -> crate::hosts::Remote {
+        let address = crate::wire::types::Where { via, ..Default::default() };
+        let mut r = crate::hosts::Remote::new(0, key.into(), address, crate::hosts::FoundBy::Local);
+        r.alias = Some(alias.into());
+        if alive {
+            r.state.link = crate::state::LinkState::Connected;
+        }
+        r.chats = (0..chats)
+            .map(|i| crate::wire::types::Session { id: format!("c{i}"), ..Default::default() })
+            .collect();
+        r
+    }
+
+    /// One list for every picker: this machine first, then by name; gone hosts out, and those out of reach with
+    /// chats only where the sidebar's filter asks for them.
+    #[test]
+    fn the_one_host_list() {
+        use crate::wire::types::WhereVia::{Local, Mesh, Ssh};
+        let mut app = AppState::default();
+        for r in [
+            remote("z", "zeta", Ssh, true, 0),
+            remote("here", "Mac", Local, false, 0),
+            remote("a", "Alpha", Mesh, true, 0),
+            remote("ghost", "Ghost", Mesh, false, 0),
+            remote("old", "beta", Ssh, false, 2),
+        ] {
+            app.hosts.remotes.insert(r.key.clone(), r);
+        }
+        let names = |listed| host_list(&app, listed).into_iter().map(|h| h.name).collect::<Vec<_>>();
+        let here = this_machine();
+        assert_eq!(names(Listed::Reached), [here.as_str(), "Alpha", "zeta"]);
+        assert_eq!(names(Listed::WithChats), [here.as_str(), "Alpha", "beta", "zeta"]);
+        let reached = hosts_here(&app);
+        assert_eq!(reached[0].key, "local");
+        assert_eq!(reached[0].remote, "here");
+        assert_eq!(chosen(&reached, Some("a"), Some("here")).name, "Alpha");
+        assert_eq!(chosen(&reached, Some("here"), Some("here")).key, "local");
+        assert_eq!(chosen(&reached, Some("ghost"), Some("here")).key, "local");
     }
 }

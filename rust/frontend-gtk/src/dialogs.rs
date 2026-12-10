@@ -2250,6 +2250,8 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),
             "health" => shell.open_health(),
+            "menu-hosts" => shell.sidebar.open_hosts(true),
+            "menu-new-host" => shell.sidebar.open_hosts(false),
             "feedback" => open_feedback(&shell),
             "capture" => {
                 CAPTURE_BAR.with(|b| {

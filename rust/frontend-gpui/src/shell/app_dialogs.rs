@@ -1201,6 +1201,7 @@ impl Shell {
             key: host_key.clone(),
             remote: host_key.clone(),
             name: String::new(),
+            alive: true,
         };
         let mut lines = kit::column().gap(px(4.)).child(
             div()
@@ -2688,6 +2689,10 @@ impl Shell {
             }
             "menu" => {
                 self.menu = Some(super::Menu::Main);
+                cx.notify();
+            }
+            "menu-hosts" | "menu-new-host" => {
+                self.menu = Some(if what == "menu-new-host" { super::Menu::Host } else { super::Menu::Hosts });
                 cx.notify();
             }
             "bot-settings" => {

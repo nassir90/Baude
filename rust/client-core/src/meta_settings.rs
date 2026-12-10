@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 
 use crate::{
     copy::say,
-    host_filter::this_machine,
     state::{AppState, Settings},
 };
 
@@ -69,19 +68,11 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
             })
             .collect();
     }
-    let mut hosts: Vec<_> = app
-        .hosts
-        .remotes
-        .values()
-        .filter(|r| r.alive() && !r.phone())
-        .collect();
-    hosts.sort_by_key(|r| !r.mine());
-    for host in hosts {
-        let name = if host.mine() {
-            this_machine()
-        } else {
-            host.label().unwrap_or(&host.key).to_owned()
-        };
+    let hosts = crate::host_filter::host_list(app, crate::host_filter::Listed::Reached)
+        .into_iter()
+        .filter(|h| h.alive)
+        .filter_map(|h| Some((app.hosts.remotes.get(&h.remote)?, h.name)));
+    for (host, name) in hosts {
         let Some(info) = host.info.as_ref() else {
             continue;
         };

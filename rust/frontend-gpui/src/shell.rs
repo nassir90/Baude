@@ -247,6 +247,8 @@ struct Shell {
     /// The theme's own primary colour (System's accent), before an accent's drawn over it.
     theme_primary: Option<gpui::Hsla>,
     pending_theme: Option<Theme>,
+    /// The scene of a theme Settings picked, started once the window's at hand (None inside: none drawn).
+    pending_scene: Option<Option<PathBuf>>,
     capture_pending: bool,
     /// ☰'s rows, made by render for the menu to draw.
     main_entries: std::cell::RefCell<Option<Vec<gpui::AnyElement>>>,
@@ -386,6 +388,7 @@ impl Shell {
             applied_theme: None,
             theme_primary: None,
             pending_theme: None,
+            pending_scene: None,
             capture_pending: false,
             main_entries: Default::default(),
             scene_path: None,

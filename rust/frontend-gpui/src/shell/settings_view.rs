@@ -89,23 +89,17 @@ impl Shell {
         }
         let theme = self.area.settings.theme().map(str::to_owned);
         if theme != self.applied_theme {
-            self.applied_theme = theme.clone();
-            let path = theme
-                .and_then(|n| prefs::themes_folder().map(|f| f.join(n)))
-                .filter(|p| p.exists());
-            let loaded = match path {
-                Some(p) => baude_theme::Theme::load_directory(
-                    &p,
-                    client_core::wire::constants::VERSION as i64,
-                ),
-                None => baude_theme::Theme::from_files("Default", None, None),
-            };
-            if let (Ok(package), Some(handle)) = (loaded, Some(self.window)) {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ = (window, cx);
-                });
-                self.pending_theme = Some(package);
+            self.applied_theme = theme;
+            // (an installed theme is a folder holding its package, or the folder unpacked: BaudeInternal#1043)
+            let path = client_core::themes::picked_in(&self.area.settings);
+            match super::load_theme(path.as_deref()) {
+                Ok(package) => {
+                    self.pending_theme = Some(package);
+                    self.pending_scene = Some(path);
+                }
+                Err(error) => self.failure = Some(error.to_string()),
             }
+            cx.notify();
         }
     }
 

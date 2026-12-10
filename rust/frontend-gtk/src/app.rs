@@ -13,7 +13,7 @@ use std::{
 };
 
 use client_core::{
-    chat::{ChatAsked, ChatOptions, ChatSetting, context_count, effort_label, permission_modes},
+    chat::{ChatAsked, ChatOptions, ChatSetting, effort_label, permission_modes},
     connection::Error,
     copy::say,
     desktop,
@@ -1053,13 +1053,12 @@ impl Shell {
                 cache.remove(0);
             }
         }
-        self.chat.cost.set_text(&say(
-            "status_bar.cost",
-            &[(
-                "cost",
-                format!("{:.4}", history.cost.unwrap_or(0.0)).into(),
-            )],
-        ));
+        let model = self
+            .network
+            .read(|app| item.as_ref().and_then(|i| app.session(i)).and_then(|s| s.model.clone().flatten()));
+        self.chat
+            .cost
+            .set_text(&client_core::chat::cost_text(history.cost, model.as_deref()));
         *self.history.borrow_mut() = (item, history);
         *self.parts.borrow_mut() = Arc::clone(&blocks);
         self.chat
@@ -1206,7 +1205,12 @@ impl Shell {
             )
         });
         let busy = chat.as_ref().is_some_and(busy);
-        let context = usage.as_ref().and_then(context_count);
+        // (its model's: the chat's, else what the new chat's picked)
+        let model = chat
+            .as_ref()
+            .and_then(|c| c.model.clone().flatten())
+            .or_else(|| self.options.borrow().model.clone());
+        let context = client_core::chat::context_shown(usage.as_ref(), model.as_deref());
         let path = chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
@@ -1219,7 +1223,7 @@ impl Shell {
             &name,
             &home,
             mine,
-            context.as_ref().map(|(c, f)| (c, f.to_bits())),
+            (&context.0, context.1.to_bits(), &context.2),
             &commands,
             self.pending.get(),
         );
@@ -1243,9 +1247,12 @@ impl Shell {
         self.chat
             .send
             .set_sensitive(busy || (!self.pending.get() && host.is_some()));
-        let (count, fill) = context.unwrap_or_else(|| (say("context_usage.nothing", &[]), 0.0));
+        let (count, fill, tip) = context;
         self.chat.context_count.set_text(&count);
         self.chat.context_bar.set_value(fill);
+        // (the share used and what the tokens are, or the model's window till its session says: P239-1, P286-1)
+        self.chat.context_count.set_tooltip_text(Some(&tip));
+        self.chat.context_bar.set_tooltip_text(Some(&tip));
         self.chat.tasks.set_visible(commands.is_some());
         let (said, tip) = commands.unwrap_or_default();
         self.chat.tasks_label.set_text(&said);

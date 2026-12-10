@@ -1521,24 +1521,18 @@ impl Shell {
         let context = self
             .current()
             .and_then(|chat| chat.context.clone().flatten());
-        let used = context
-            .as_ref()
-            .and_then(|c| c.total_tokens.as_ref().and_then(Option::as_ref))
-            .and_then(client_core::wire::Integer::as_i64)
-            .map(|n| n as f64);
-        let max = context
-            .as_ref()
-            .and_then(|c| c.max_tokens.as_ref().and_then(Option::as_ref))
-            .and_then(client_core::wire::Integer::as_i64)
-            .map(|n| n as f64)
-            .unwrap_or(200_000.);
-        // (as the Python meter: a dash until the chat has said how much of its context it's used)
-        let meter_text = match used {
-            Some(used) => format!("{} / {}", tokens(used), tokens(max)),
-            None => "—".to_owned(),
-        };
-        let fraction = used.map(|u| (u / max).clamp(0., 1.) as f32).unwrap_or(0.);
+        // (as GTK's, from client-core: the count, the share used, and the tooltip; the model's window till the
+        // session says: P239-1, P286-1)
+        let model = self
+            .current()
+            .and_then(|chat| chat.model.clone().flatten())
+            .or_else(|| self.draft_options.model.clone());
+        let (meter_text, fraction, meter_tip) =
+            client_core::chat::context_shown(context.as_ref(), model.as_deref());
+        let fraction = fraction as f32;
         let meter = div()
+            .id("context-meter")
+            .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
             .relative()
             .w(px(110.))
             .h(px(15.))
@@ -1593,7 +1587,7 @@ impl Shell {
             .when_some(self.failure.clone(), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })
-            .child(format!("${cost:.4}"))
+            .child(client_core::chat::cost_text(Some(cost), model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty();
         inside = inside
@@ -1661,14 +1655,6 @@ fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
     }
     let progress = ((width - lower) / (4. * amplitude)).clamp(0., 1.);
     lower + amplitude * (1. - (1. - progress).powi(3))
-}
-
-fn tokens(count: f64) -> String {
-    if count >= 1000. {
-        format!("{}k", (count / 1000.).round() as i64)
-    } else {
-        format!("{count:.0}")
-    }
 }
 
 fn filter_label(label: &str, count: usize) -> String {

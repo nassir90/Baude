@@ -1823,11 +1823,9 @@ fn to_model(host: &Host, server: &mut Server, aid: &str, model: &str, effort: Op
     }
     let name = server
         .models
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|m| m["value"] == model)
-        .and_then(|m| m["displayName"].as_str())
+        .iter()
+        .find(|m| m.value == model)
+        .and_then(|m| m.display_name.as_deref())
         .unwrap_or(model)
         .to_owned();
     mut_ask(server, aid).proposal = Some(wire::InboxProposal {

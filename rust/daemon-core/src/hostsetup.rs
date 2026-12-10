@@ -620,7 +620,7 @@ pub(crate) fn spawn_adapter(
                 // (the host's MCP servers, as claude's; what it tells a chat as it starts: not given claude yet either)
                 servers: tools.as_ref().and_then(|t| {
                     crate::codex::servers(
-                        &crate::codex::server_specs(&t.config["mcpServers"]),
+                        &t.servers,
                         session.meta.mode.as_deref().unwrap_or("default"),
                         &crate::agenttools::ASKED,
                     )
@@ -658,7 +658,7 @@ pub(crate) fn spawn_adapter(
                 home: None,
                 servers: tools
                     .as_ref()
-                    .map(|t| crate::antigravity::mcp_servers(&crate::codex::server_specs(&t.config["mcpServers"])))
+                    .map(|t| crate::antigravity::mcp_servers(&t.servers))
                     .unwrap_or_default(),
                 allowed_tools: tools.map(|t| t.rules).unwrap_or_default(),
             };

@@ -152,8 +152,8 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
         "antigravity" => {
             crate::antigravity::exe().is_some()
                 && (model == Some("antigravity/default") || {
-                    let listed = crate::antigravity::models(None);
-                    listed.is_empty() || listed.iter().any(|m| model.is_some_and(|model| m["value"] == model))
+                    let listed = crate::antigravity::catalog(None);
+                    listed.is_empty() || listed.iter().any(|m| model == Some(m.value.as_str()))
                 })
         }
         // (server.py's: one Ollama or an endpoint serves, with pi here; one of this machine's providers' models, or
@@ -163,7 +163,7 @@ pub(crate) fn can_run(server: &Server, model: Option<&str>) -> bool {
 }
 
 fn listed(server: &Server, model: &str) -> bool {
-    server.models.as_array().is_some_and(|models| models.iter().any(|m| m["value"] == model))
+    server.models.iter().any(|m| m.value == model)
 }
 
 /// Whether a model's program takes a message mid-turn (Python's PROGRAMS' steers).
@@ -242,7 +242,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     let mode_given = s.mode.clone().flatten().filter(|m| !m.is_empty());
     let title = s.title.clone().flatten().filter(|t| !t.is_empty());
     let effort = s.effort.clone().flatten().filter(|e| !e.is_empty());
-    let group = s.group.clone().flatten().or_else(|| server.identity["group"].as_str().map(str::to_owned));
+    let group = s.group.clone().flatten().or_else(|| server.identity.group.clone());
     let env = s.env.as_ref().map(environment).unwrap_or_default();
     if let Some(adopt) = &s.adopt {
         if !crate::state::is_id(adopt) {
@@ -1603,7 +1603,7 @@ fn input(
                         .is_none_or(|proc| !proc.initializing)
                 }) {
                     let mut result = kept.clone();
-                    result["models"] = server.models.clone();
+                    result["models"] = json!(server.models);
                     result["current_permission_mode"] = json!(session.meta.mode);
                     server.send(
                         conn,
@@ -1643,9 +1643,9 @@ fn input(
             }
             if program(session.meta.model.as_deref()) == "codex" {
                 // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
-                let catalog = crate::codex::models(Some(&crate::accounts::profile(&session.meta)));
+                let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
                 let model = session.meta.model.as_deref().filter(|s| !s.is_empty()).unwrap_or_default().to_owned();
-                session.meta.effort = crate::codex::effort(
+                session.meta.effort = crate::codex::effort_of(
                     &catalog,
                     &model,
                     session.meta.effort.as_deref().filter(|s| !s.is_empty()).map(str::to_owned)
@@ -1747,21 +1747,17 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                                     init[field] = value.clone();
                                 }
                             }
-                            server.identity["init"] = json!(init);
+                            server.identity.init = init.as_object().map(|o| o.clone().into_iter().collect());
                         }
-                        if let Some(models) = given["models"].as_array().filter(|m| !m.is_empty()) {
-                            server.identity["claude_models"] = json!(models);
-                            let mut models = models.clone();
+                        let said: Vec<crate::server::ClaudeModel> =
+                            crate::given::read_as(&given["models"]).map(|crate::given::Each(m)| m).unwrap_or_default();
+                        if !said.is_empty() {
+                            server.identity.claude_models = Some(said.clone());
+                            let mut models = said;
                             models.extend(
-                                server
-                                    .models
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter(|m| program(m["value"].as_str()) != "claude")
-                                    .cloned(),
+                                server.models.iter().filter(|m| program(Some(&m.value)) != "claude").cloned(),
                             );
-                            server.models = json!(models);
+                            server.models = models;
                         }
                         let _ =
                             write_json_indented(&server.dir.join("server.json"), &server.identity);
@@ -1832,24 +1828,12 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             } else {
                 if kind == "system" && msg["subtype"] == "init" {
                     // The MCP servers it has, by their names: info's tool_names.
-                    let mut named: BTreeSet<String> = server.identity["mcp_servers"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|n| n.as_str().map(str::to_owned))
-                        .collect();
-                    named.extend(
-                        msg["mcp_servers"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|m| text(&m["name"]).map(str::to_owned)),
-                    );
-                    let named = json!(named);
-                    if named != server.identity["mcp_servers"]
-                        && !(named == json!([]) && server.identity["mcp_servers"].is_null())
-                    {
-                        server.identity["mcp_servers"] = named;
+                    let had = server.identity.mcp_servers.clone();
+                    let mut named: BTreeSet<String> = had.iter().flatten().cloned().collect();
+                    named.extend(said.mcp_servers.iter().filter_map(|m| m.name.clone()));
+                    let named: Vec<String> = named.into_iter().collect();
+                    if had.as_ref() != Some(&named) && !(named.is_empty() && had.is_none()) {
+                        server.identity.mcp_servers = Some(named);
                         let _ =
                             write_json_indented(&server.dir.join("server.json"), &server.identity);
                         server.info_dirty = true;

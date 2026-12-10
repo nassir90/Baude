@@ -1100,7 +1100,7 @@ struct LimitsEvent {
     rate_limits: Option<Loose<RateLimits>>,
 }
 
-/// A rate-limits snapshot, as the App Server has it (accounts and hostresume read it as JSON).
+/// A rate-limits snapshot, as the App Server has it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RateLimits {
@@ -1156,14 +1156,53 @@ impl RateLimits {
             .is_some_and(|r| !r.is_empty())
     }
 
-    /// Whether its subscription's used up (accounts.codex_exhausted's, which reads it as JSON).
-    fn exhausted(&self) -> bool {
-        baude_accounts::codex_exhausted(&json!(self))
+    /// Its primary and secondary windows, each with how much is used (one that doesn't say: none).
+    fn windows(&self) -> impl Iterator<Item = (&'static str, &RateWindow)> {
+        [("primary", &self.primary), ("secondary", &self.secondary)]
+            .into_iter()
+            .filter_map(|(which, w)| Some((which, w.as_ref()?)))
     }
 
-    /// When its used-up windows reset (hostresume.codex_reset's, which reads it as JSON).
-    fn reset(&self) -> Option<f64> {
-        crate::hostresume::codex_reset(&json!(self))
+    /// Its windows as limits: (name, percent used, when it resets).
+    pub(crate) fn limits(&self) -> Vec<baude_accounts::Limit> {
+        self.windows()
+            .filter_map(|(which, w)| {
+                let used = w.used_percent.as_ref()?.as_f64()?;
+                let minutes = w.window_duration_mins.map_or(Value::Null, Value::from);
+                Some((baude_accounts::codex_window_key(&minutes, which), used, w.resets()))
+            })
+            .collect()
+    }
+
+    /// Whether its subscription's used up (accounts.codex_exhausted's).
+    fn exhausted(&self) -> bool {
+        self.codex()
+            && (self.reached()
+                || self.spend_control_reached == Some(true)
+                || self.credits.as_ref().is_some_and(|c| c.spend_control_reached == Some(true))
+                || baude_accounts::limits_exhausted(&self.limits(), "codex", None))
+    }
+
+    /// When its used-up windows reset (those full, else any): the latest (hostresume.codex_reset's).
+    pub(crate) fn reset(&self) -> Option<f64> {
+        let full: Vec<&RateWindow> = self
+            .windows()
+            .map(|(_, w)| w)
+            .filter(|w| w.used_percent.as_ref().and_then(Number::as_f64).unwrap_or(0.0) >= 100.0)
+            .collect();
+        let pick: Vec<&RateWindow> = if full.is_empty() { self.windows().map(|(_, w)| w).collect() } else { full };
+        pick.iter().filter_map(|w| w.resets()).reduce(f64::max)
+    }
+}
+
+impl RateWindow {
+    /// When it resets: an ISO time, or seconds or milliseconds since 1970.
+    fn resets(&self) -> Option<f64> {
+        let said = match self.resets_at.as_ref()? {
+            ResetAt::Number(n) => Value::Number(n.clone()),
+            ResetAt::Text(t) => Value::String(t.clone()),
+        };
+        baude_accounts::reset_time(&said)
     }
 }
 
@@ -1493,14 +1532,6 @@ fn default_choice() -> Choice {
     }
 }
 
-/// The catalog as effort()'s callers hand it (JSON: sessions.rs, another session's file), as its choices.
-fn catalog_of(catalog: &[Value]) -> Vec<Choice> {
-    catalog
-        .iter()
-        .filter_map(|c| serde_json::from_value(c.clone()).ok())
-        .collect()
-}
-
 /// The visible Codex catalog as Baude's model picker has it.
 fn choices(entries: &[ModelEntry]) -> Vec<Choice> {
     let mut choices: Vec<Choice> = vec![];
@@ -1600,12 +1631,6 @@ fn title(word: &str) -> String {
     out
 }
 
-/// The selected model's own effort default where a prior setting doesn't apply (catalog: as models() hands it out).
-pub(crate) fn effort(catalog: &[Value], value: &str, effort: Option<String>) -> Option<String> {
-    // (the catalog as sessions.rs has it, JSON: another session's file, typed when it is)
-    effort_of(&catalog_of(catalog), value, effort)
-}
-
 /// The selected model's own effort default where a prior setting doesn't apply.
 pub(crate) fn effort_of(catalog: &[Choice], value: &str, effort: Option<String>) -> Option<String> {
     let Some(choice) = catalog
@@ -1667,12 +1692,6 @@ pub(crate) fn start(host: &crate::server::Host) {
 
 /// Codex's models for an account (None: the one selected), as last listed; looked for again on a thread of its own
 /// once that's due (a minute after a failure, five after a listing). None without codex.
-pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
-    // (as server.rs's hello and sessions.rs's checks take it, JSON: another session's files, typed when they are)
-    catalog(profile).iter().map(|c| json!(c)).collect()
-}
-
-/// Codex's models for an account (None: the one selected), as last listed (models()'s, typed).
 pub(crate) fn catalog(profile: Option<&str>) -> Vec<Choice> {
     let Some(exe) = exe() else { return vec![] };
     let profile = profile.map_or_else(|| baude_accounts::selected("codex"), str::to_owned);
@@ -2058,17 +2077,8 @@ struct Bearer {
 /// A ChatGPT plan's Codex quota, read directly, without starting an agent or waiting for a turn. Codex owns its
 /// rotating OAuth credentials: on an expired access token its App Server refreshes them and gives that reading.
 /// API-key accounts have no ChatGPT subscription quota (None).
-pub(crate) fn rate_limits(
-    exe: Option<&Path>,
-    profile: &str,
-    timeout: Duration,
-) -> Result<Option<Value>, LimitsError> {
-    // (as providers.rs takes it, to accounts' codex_limits, JSON: another session's file, typed when it is)
-    read_limits(exe, profile, timeout).map(|r| r.map(|r| json!(r)))
-}
-
-/// A ChatGPT plan's Codex quota (rate_limits's, typed).
-fn read_limits(
+/// A ChatGPT plan's Codex quota.
+pub(crate) fn read_limits(
     exe: Option<&Path>,
     profile: &str,
     timeout: Duration,
@@ -2294,12 +2304,6 @@ pub(crate) struct McpServerSpec {
     pub env: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-}
-
-/// agent_tools's servers ({name: spec}), as its config (JSON, as sessions.rs and proxied.rs take it) has them.
-pub(crate) fn server_specs(servers: &Value) -> BTreeMap<String, McpServerSpec> {
-    // (agent_tools's config: JSON as yet, its other readers another session's files)
-    serde_json::from_value(servers.clone()).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -3551,6 +3555,11 @@ fn completed_error(turn: &Turn) -> (Option<String>, String) {
 mod tests {
     use super::*;
 
+    /// A catalog as JSON lists it, as its choices.
+    fn catalog_of(catalog: &[Value]) -> Vec<Choice> {
+        catalog.iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect()
+    }
+
     /// model/list's entries as the catalog has them, as models() hands it out.
     fn listed(entries: &[Value]) -> Vec<Value> {
         let entries: Vec<ModelEntry> = entries
@@ -3697,7 +3706,7 @@ mod tests {
             recover_empty: true,
             profile: "p".into(),
             servers: servers(
-                &server_specs(&json!({"mesh": {"command": "m", "args": []}, "chat": {"url": "u"}})),
+                &serde_json::from_value(json!({"mesh": {"command": "m", "args": []}, "chat": {"url": "u"}})).unwrap(),
                 "default",
                 &["run"],
             ),

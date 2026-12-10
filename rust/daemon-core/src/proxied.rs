@@ -46,7 +46,7 @@ pub(crate) struct Start {
     member: String,
     cwd: PathBuf,
     env: HashMap<String, String>,
-    servers: BTreeMap<String, Value>,
+    servers: BTreeMap<String, crate::codex::McpServerSpec>,
     host_tools: Vec<String>,
     ask_for: Value,
     pi: Option<String>,
@@ -68,15 +68,14 @@ pub(crate) fn start(
         .map(PathBuf::from)
         .filter(|c| c.is_dir())
         .unwrap_or_else(home);
-    let mut servers: BTreeMap<String, Value> = tools
+    let mut servers: BTreeMap<String, crate::codex::McpServerSpec> = tools
         .as_ref()
-        .and_then(|t| t.config["mcpServers"].as_object())
+        .map(|t| &t.servers)
         .into_iter()
         .flatten()
         .filter(|(n, s)| {
-            s.is_object()
-                && crate::state::truthy(&s["command"])
-                && crate::state::id(&json!(n)).is_some()
+            s.command.as_deref().is_some_and(|c| !c.is_empty())
+                && crate::state::is_id(n)
                 && n.as_str() != crate::tools::host::NAME
         })
         .map(|(n, s)| (n.clone(), s.clone()))
@@ -85,7 +84,17 @@ pub(crate) fn start(
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("baude-daemon"));
     servers.insert(
         crate::tools::host::NAME.into(),
-        json!({"command": exe, "args": ["tools", "--cwd", cwd, "--only", host_tools.join(",")]}),
+        crate::codex::McpServerSpec {
+            command: Some(exe.to_string_lossy().into_owned()),
+            args: Some(vec![
+                "tools".into(),
+                "--cwd".into(),
+                cwd.to_string_lossy().into_owned(),
+                "--only".into(),
+                host_tools.join(","),
+            ]),
+            ..Default::default()
+        },
     );
     let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty())
         .unwrap_or(session.session_id())
@@ -503,15 +512,8 @@ impl Run {
             return;
         };
         let name = name.as_str().unwrap().to_owned();
-        let command = server["command"]
-            .as_str()
-            .map_or_else(|| server["command"].to_string(), str::to_owned);
-        let args: Vec<String> = server["args"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|a| a.as_str().map_or_else(|| a.to_string(), str::to_owned))
-            .collect();
+        let command = server.command.clone().unwrap_or_default();
+        let args = server.args.clone().unwrap_or_default();
         let mut cmd = Command::new(&command);
         cmd.args(&args)
             .current_dir(&self.start.cwd)
@@ -521,9 +523,7 @@ impl Run {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        for (k, v) in server["env"].as_object().into_iter().flatten() {
-            cmd.env(k, v.as_str().map_or_else(|| v.to_string(), str::to_owned));
-        }
+        cmd.envs(server.env.iter().flatten());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {

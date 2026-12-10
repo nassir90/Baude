@@ -347,6 +347,11 @@ impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
     }
 }
 
+/// A list another program gave, each of its items that's a T (the rest left out; not a list: none).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(bound = "T: DeserializeOwned")]
+pub(crate) struct Each<T>(#[serde(deserialize_with = "each")] pub Vec<T>);
+
 /// Bytes of JSON another program wrote, read as T (through a JSON value first, so numbers read as T's own: an
 /// untagged enum's included).
 pub(crate) fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {

@@ -41,9 +41,9 @@ pub(crate) fn codex_usage(
     profile: &str,
 ) -> Result<Option<Vec<baude_accounts::Limit>>, baude_accounts::Error> {
     let exe = crate::codex::exe();
-    match crate::codex::rate_limits(exe.as_deref(), profile, std::time::Duration::from_secs(20)) {
+    match crate::codex::read_limits(exe.as_deref(), profile, std::time::Duration::from_secs(20)) {
         Ok(Some(snapshot)) => {
-            let limits = baude_accounts::codex_limits(&snapshot);
+            let limits = snapshot.limits();
             Ok((!limits.is_empty()).then_some(limits))
         }
         Ok(None) => Ok(None),

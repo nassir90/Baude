@@ -47,6 +47,7 @@ pub mod markdown_page;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mesh_versions;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod menu_keys;
 pub mod meta_settings;
 pub mod models;
 pub mod network;

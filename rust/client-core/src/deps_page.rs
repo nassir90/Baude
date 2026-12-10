@@ -62,6 +62,15 @@ pub fn dep_end(dep: &Dep) -> DepEnd {
     DepEnd::Nothing
 }
 
+/// Where a dependency was found (a program's or library's file), shown under its name (BaudeInternal#633).
+pub fn dep_path(dep: &Dep) -> Option<String> {
+    dep.path
+        .as_ref()
+        .and_then(Option::as_deref)
+        .filter(|p| dep.present && !p.is_empty())
+        .map(str::to_owned)
+}
+
 /// Copy's toast: what to do next (the app's own: then Restart).
 pub fn copied(dep: &Dep) -> String {
     say(

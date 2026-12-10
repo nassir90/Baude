@@ -671,14 +671,14 @@ impl Pane {
         }
     }
 
-    /// Not started, as it'd only be a blank page (#484): said quietly, the address there to type in (which starts
-    /// it), looked at again every IDLE_S while it's shown.
+    /// Not started, as it'd only be a blank page (#484): nothing said (BaudeInternal#624), the address there to
+    /// type in (which starts it), looked at again every IDLE_S while it's shown.
     fn show_idle(&mut self) {
         self.frame = None;
         self.said = None;
         self.body = Body::Status {
-            title: say("bot_browser.not_started", &[]),
-            text: say("bot_browser.not_started_tip", &[]),
+            title: String::new(),
+            text: String::new(),
         };
         self.idle = true;
         self.later(Timer::Idle, Duration::from_secs(IDLE_S));

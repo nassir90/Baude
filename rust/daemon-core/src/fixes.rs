@@ -102,6 +102,7 @@ pub(crate) fn gh_dep() -> wire::Dep {
         group: Some(Some("deps.git_github".into())),
         check: Some(false),
         ready: Some(None),
+        path: Some(None),
     }
 }
 

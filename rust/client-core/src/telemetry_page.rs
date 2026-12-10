@@ -1627,6 +1627,7 @@ impl Telemetry {
                     group: None,
                     check: None,
                     ready: None,
+                    path: None,
                 })
             });
         self.show_profiling();

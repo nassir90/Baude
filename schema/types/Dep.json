@@ -47,6 +47,10 @@
       "type": "boolean",
       "description": "It's a check of an installed program (kubeconfig, GitHub Account): it has no page of its own."
     },
+    "path": {
+      "type": ["string", "null"],
+      "description": "Where it was found, a program's or a library's file (its env var's, which's or its glob's), as its host found it; null when it isn't there or isn't a file found (a check, a typelib, a module)."
+    },
     "ready": {
       "type": [
         "string",

@@ -29,6 +29,8 @@ pub struct ToolCall {
     pub body: String,
     pub output: Option<String>,
     pub failed: bool,
+    /// Its turn ended with no output for it (a result came, or a message after it): it isn't running.
+    pub ended: bool,
 }
 
 impl ToolCall {
@@ -48,7 +50,13 @@ impl ToolCall {
             input: input.clone(),
             output: None,
             failed: false,
+            ended: false,
         }
+    }
+
+    /// Whether it's still running: no output yet, and its turn not over.
+    pub fn running(&self) -> bool {
+        self.output.is_none() && !self.ended
     }
 
     pub fn is_shell(&self) -> bool {
@@ -165,6 +173,12 @@ pub struct ChatHistory {
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
     /// is drawn again whole when this changes.
     pub rebuilds: u64,
+    /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
+    /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
+    said: Vec<String>,
+    /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
+    /// it drew of the blocks before draws these again.
+    pub touched: BTreeSet<usize>,
 }
 
 impl ChatHistory {
@@ -182,6 +196,7 @@ impl ChatHistory {
     /// Takes in what came since it was last updated: false if nothing did. Read again from the start when the
     /// transcript was replaced or an earlier page came.
     pub fn update(&mut self, transcript: &Transcript) -> bool {
+        self.touched.clear();
         let replaced = self.pages.iter().any(|(offset, next)| {
             transcript
                 .chunks
@@ -249,6 +264,24 @@ impl ChatHistory {
     /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
     /// older than what's streaming in, so they don't end it).
     fn take(&mut self, row: TranscriptRow, live: bool) {
+        if row.kind == "_said" {
+            let text = match row.message.and_then(|m| m.content) {
+                Some(RowContent::Text(text)) => text,
+                Some(RowContent::Blocks(blocks)) => blocks
+                    .iter()
+                    .filter_map(|b| b.text.as_deref())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => String::new(),
+            };
+            let uuid = row.uuid.unwrap_or_default();
+            if text.trim().is_empty() || !self.seen.insert(uuid.clone()) {
+                return;
+            }
+            self.said.push(uuid);
+            self.blocks.push(ChatBlock::User(text));
+            return;
+        }
         if row.kind == "stream_event" {
             if let Some(event) = row.event {
                 stream(&mut self.stream, event);
@@ -262,6 +295,15 @@ impl ChatHistory {
             .uuid
             .as_deref()
             .or_else(|| row.message.as_ref().and_then(|m| m.id.as_deref()));
+        // (a message already shown as it was said: the transcript's copy, by its uuid, left out)
+        if let Some(at) = self
+            .said
+            .iter()
+            .position(|uuid| row.uuid.as_deref() == Some(uuid.as_str()))
+        {
+            self.said.remove(at);
+            return;
+        }
         if id.is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return;
         }
@@ -269,6 +311,19 @@ impl ChatHistory {
             self.cost = Some(cost);
         }
         let role = row.kind.as_str();
+        // (a turn's end, or the user's next message: its calls still without output aren't running any more)
+        let prompt = role == "user"
+            && row
+                .message
+                .as_ref()
+                .and_then(|m| m.content.as_ref())
+                .is_some_and(|c| match c {
+                    RowContent::Text(text) => !text.is_empty(),
+                    RowContent::Blocks(blocks) => blocks.iter().any(|b| b.kind == "text"),
+                });
+        if role == "result" || prompt {
+            self.end_open();
+        }
         if !matches!(role, "assistant" | "user") {
             return;
         }
@@ -291,6 +346,18 @@ impl ChatHistory {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// The calls still without output, ended (their turn's over).
+    fn end_open(&mut self) {
+        for index in std::mem::take(&mut self.tools).into_values() {
+            if let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(index)
+                && tool.output.is_none()
+            {
+                tool.ended = true;
+                self.touched.insert(index);
             }
         }
     }
@@ -331,6 +398,7 @@ impl ChatHistory {
                 {
                     tool.output = Some(content_text(block.content.as_ref()));
                     tool.failed = block.is_error == Some(true);
+                    self.touched.insert(*index);
                 }
             }
             _ => {}
@@ -512,9 +580,9 @@ mod tests {
         let second = page(next, &[result]);
         transcript.size = second.next;
         transcript.chunks.insert(next, second);
-        transcript
-            .live
-            .push(val(r#"{"type":"stream_event","event":{"type":"message_start"}}"#));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+        ));
         transcript.live.push(val(
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#,
         ));
@@ -542,6 +610,64 @@ mod tests {
         history.update(&transcript);
         assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so done"));
         assert_eq!(history.blocks.len(), 3);
+    }
+
+    #[test]
+    fn a_message_sent_shows_at_once_and_once() {
+        let mut transcript = Transcript::default();
+        transcript.live.push(val(
+            r#"{"type":"_said","uuid":"u1","message":{"role":"user","content":"hello"}}"#,
+        ));
+        let mut history = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks, vec![ChatBlock::User("hello".into())]);
+        // (the transcript's copy, as claude writes it with the uuid it was sent with: left out)
+        let first = page(
+            0,
+            &[r#"{"type":"user","uuid":"u1","message":{"content":"hello"}}"#],
+        );
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        transcript.live.push(val(
+            r#"{"type":"assistant","uuid":"a","message":{"content":"hi"}}"#,
+        ));
+        history.update(&transcript);
+        assert_eq!(
+            history.blocks,
+            vec![
+                ChatBlock::User("hello".into()),
+                ChatBlock::Reply("hi".into())
+            ]
+        );
+        // (read again whole: the same)
+        assert_eq!(ChatHistory::read(&transcript).blocks, history.blocks);
+    }
+
+    #[test]
+    fn a_call_left_without_output_stops_running_as_its_turn_ends() {
+        let mut transcript = Transcript::default();
+        transcript.live.push(val(
+            r#"{"type":"assistant","uuid":"t","message":{"content":[{"type":"tool_use","id":"x","name":"Bash","input":{"command":"ls"}}]}}"#,
+        ));
+        let mut history = ChatHistory::read(&transcript);
+        assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if tool.running()));
+        transcript.live.push(val(
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#,
+        ));
+        history.update(&transcript);
+        assert!(
+            matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running() && tool.output.is_none())
+        );
+        // (in a persisted transcript, with no result: the next message ends it)
+        let rows = [
+            r#"{"type":"assistant","uuid":"t2","message":{"content":[{"type":"tool_use","id":"y","name":"Bash","input":{}}]}}"#,
+            r#"{"type":"user","uuid":"p","message":{"content":"next"}}"#,
+        ];
+        let mut transcript = Transcript::default();
+        let first = page(0, &rows);
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        let history = ChatHistory::read(&transcript);
+        assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running()));
     }
 
     #[test]
@@ -573,9 +699,9 @@ mod tests {
     #[test]
     fn a_page_doesnt_end_the_reply_streaming_in() {
         let mut transcript = Transcript::default();
-        transcript
-            .live
-            .push(val(r#"{"type":"stream_event","event":{"type":"message_start"}}"#));
+        transcript.live.push(val(
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+        ));
         transcript.live.push(val(
             r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"hm"}}}"#,
         ));
@@ -631,13 +757,69 @@ mod tests {
             summarize_tool(&val(r#"{"command":"ls","description":"List"}"#)),
             "List"
         );
-        assert_eq!(
-            summarize_tool(&val(r#"{"file_path":"/a/b"}"#)),
-            "/a/b"
-        );
+        assert_eq!(summarize_tool(&val(r#"{"file_path":"/a/b"}"#)), "/a/b");
         assert_eq!(
             tool_label("mcp__chat_tools__ask_user"),
             "Chat Tools / Ask user"
         );
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn a_turns_calls_are_told_changed_as_their_output_comes_and_their_turn_ends() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let turn = |k: &str| -> Vec<String> {
+            vec![
+                format!(r#"{{"type":"system","subtype":"init","uuid":"i{k}"}}"#),
+                format!(
+                    r#"{{"type":"stream_event","event":{{"type":"message_start","message":{{"id":"m1{k}"}}}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"stream_event","event":{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"t1{k}","name":"mcp__emission__navigate","input":{{}}}}}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"assistant","uuid":"a{k}","message":{{"id":"m1{k}","content":[{{"type":"tool_use","id":"t1{k}","name":"Bash","input":{{"command":"sleep"}}}},{{"type":"tool_use","id":"t2{k}","name":"mcp__multiplex__read","input":{{}}}}]}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"user","uuid":"r{k}","message":{{"content":[{{"type":"tool_result","tool_use_id":"t1{k}","content":[{{"type":"text","text":"ok"}}]}}]}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"assistant","uuid":"d{k}","message":{{"id":"m2{k}","content":[{{"type":"text","text":"Done here."}}]}}}}"#
+                ),
+                format!(
+                    r#"{{"type":"result","uuid":"e{k}","subtype":"success","result":"Done here."}}"#
+                ),
+            ]
+        };
+        let mut transcript = Transcript::default();
+        transcript.live.push(v(
+            r#"{"type":"_said","uuid":"s2","message":{"role":"user","content":"second"}}"#,
+        ));
+        let mut history = ChatHistory::read(&transcript);
+        let mut touched = BTreeSet::new();
+        for row in turn("2") {
+            transcript.live.push(v(&row));
+            history.update(&transcript);
+            touched.extend(history.touched.iter().copied());
+        }
+        // (the calls changed in place: their output came, their turn ended: told, for a view to draw them again)
+        assert!(touched.contains(&1) && touched.contains(&2), "{touched:?}");
+        let tools: Vec<_> = history
+            .blocks
+            .iter()
+            .filter_map(|b| {
+                if let ChatBlock::Tool(t) = b {
+                    Some((t.id.clone(), t.output.clone(), t.running()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(tools.iter().all(|t| !t.2), "{tools:?}");
+        assert_eq!(tools[0].1.as_deref(), Some("ok"));
     }
 }

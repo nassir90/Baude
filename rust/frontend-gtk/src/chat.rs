@@ -453,8 +453,7 @@ impl TranscriptView {
         }
         let pos = (index - self.window_start.get()) as u32;
         drop(all);
-        self.list
-            .scroll_to(pos, gtk::ListScrollFlags::NONE, None);
+        self.list.scroll_to(pos, gtk::ListScrollFlags::NONE, None);
         true
     }
 }
@@ -478,7 +477,11 @@ pub fn render_linked(block: &ChatBlock, linked: Option<&str>) -> gtk::Widget {
     render_linked_with(block, linked, &empty)
 }
 
-fn render_linked_with(block: &ChatBlock, linked: Option<&str>, disclosed: &Disclosed) -> gtk::Widget {
+fn render_linked_with(
+    block: &ChatBlock,
+    linked: Option<&str>,
+    disclosed: &Disclosed,
+) -> gtk::Widget {
     match block {
         ChatBlock::User(text) => {
             let bubble = markdown(text);
@@ -890,7 +893,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             disclosed,
             move || code_block("", &text).upcast(),
         );
-    } else {
+    } else if tool.running() {
         let spinner = gtk::Spinner::builder()
             .spinning(true)
             .width_request(16)

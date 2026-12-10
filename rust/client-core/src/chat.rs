@@ -305,13 +305,14 @@ impl Client {
         Ok(())
     }
 
-    /// What's typed, sent to the chat with what's attached (images and PDFs, as content blocks after its text).
+    /// What's typed, sent to the chat with what's attached (images and PDFs, as content blocks after its text): the
+    /// uuid it was sent with.
     pub async fn send_chat_with(
         &self,
         session: &str,
         content: &str,
         attachments: &[crate::inboxask::Attachment],
-    ) -> Result<(), Error> {
+    ) -> Result<String, Error> {
         if attachments.is_empty() {
             return self.send_chat(session, content).await;
         }
@@ -324,42 +325,42 @@ impl Client {
                 .iter()
                 .map(|a| OutgoingBlock::Attachment(a.typed_block())),
         );
+        let uuid = Uuid::new_v4().to_string();
         self.send_agent_msg(
             session,
             &UserEnvelope {
                 kind: "user",
-                uuid: Uuid::new_v4().to_string(),
+                uuid: uuid.clone(),
                 message: UserMessage {
                     role: "user",
                     content: blocks,
                 },
             },
         )
-        .await
+        .await?;
+        Ok(uuid)
     }
 
-    /// What's typed, sent to the chat.
-    pub async fn send_chat(&self, session: &str, content: &str) -> Result<(), Error> {
+    /// What's typed, sent to the chat: the uuid it was sent with.
+    pub async fn send_chat(&self, session: &str, content: &str) -> Result<String, Error> {
+        let uuid = Uuid::new_v4().to_string();
         self.send_agent_msg(
             session,
             &UserEnvelope {
                 kind: "user",
-                uuid: Uuid::new_v4().to_string(),
+                uuid: uuid.clone(),
                 message: UserMessage {
                     role: "user",
                     content,
                 },
             },
         )
-        .await
+        .await?;
+        Ok(uuid)
     }
 
     /// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
-    pub async fn control(
-        &self,
-        session: &str,
-        request: &ControlRequest,
-    ) -> Result<String, Error> {
+    pub async fn control(&self, session: &str, request: &ControlRequest) -> Result<String, Error> {
         let request_id = Uuid::new_v4().to_string();
         self.send_agent_msg(
             session,

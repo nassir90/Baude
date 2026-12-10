@@ -214,6 +214,8 @@ pub struct Shell {
     initial_session: RefCell<Option<String>>,
     pending: Cell<bool>,
     was_busy: Cell<bool>,
+    /// The working dots over time: when the open chat's agent last said something (client_core::dots).
+    dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
@@ -443,6 +445,7 @@ impl Shell {
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
             was_busy: Cell::new(false),
+            dots: RefCell::default(),
             drafts: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             parts: RefCell::new(Arc::new(Vec::new())),
@@ -573,6 +576,15 @@ impl Shell {
 
     /// Every change to the hosts heard, and the window drawn again where what it shows changed.
     fn watch(self: &Rc<Self>) {
+        // (the working dots: moved each step while the agent's at it, and set as the turn goes)
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(client_core::dots::STEP, move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            shell.refresh_dots();
+            glib::ControlFlow::Continue
+        });
         let mut changes = self.network.changes();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -1120,7 +1132,8 @@ impl Shell {
             return;
         }
         // Avoid spawning duplicate background parses for the exact same (item, stamp).
-        if !reset && *self.in_flight_parse.borrow() == Some((Some(item_key.clone()), Some(stamp_val)))
+        if !reset
+            && *self.in_flight_parse.borrow() == Some((Some(item_key.clone()), Some(stamp_val)))
         {
             return;
         }
@@ -1168,13 +1181,20 @@ impl Shell {
             history.update(&snapshot);
             // Reuse existing Arc<ChatBlock> handles for unchanged prefix blocks so ListView skips rebinding them.
             let reuse = if history.rebuilds == rebuilds_before {
-                settled_before.min(prev_blocks.len()).min(history.blocks.len())
+                settled_before
+                    .min(prev_blocks.len())
+                    .min(history.blocks.len())
             } else {
                 0
             };
             let mut blocks = Vec::with_capacity(history.blocks.len());
-            for b in &prev_blocks[..reuse] {
-                blocks.push(Arc::clone(b));
+            // (but those it changed in place: a call's output come, its turn over)
+            for (at, b) in prev_blocks[..reuse].iter().enumerate() {
+                blocks.push(if history.touched.contains(&at) {
+                    Arc::new(history.blocks[at].clone())
+                } else {
+                    Arc::clone(b)
+                });
             }
             for b in &history.blocks[reuse..] {
                 blocks.push(Arc::new(b.clone()));
@@ -1195,6 +1215,37 @@ impl Shell {
             *shell.in_flight_parse.borrow_mut() = None;
             shell.apply_parsed_transcript(Some(item_key), Some(stamp_val), history, blocks, reset);
         });
+    }
+
+    /// The working dots as the open chat's turn is (client_core::dots: windowproc.sync_dots).
+    fn refresh_dots(&self) {
+        let item = self.view.borrow().selected_chat.clone();
+        let dots = self
+            .network
+            .read(|app| self.dots.borrow_mut().read(app, item.as_ref()));
+        if !self.changed("dots", format!("{dots:?}")) {
+            return;
+        }
+        let label = &self.chat.dots;
+        label.set_visible(dots != client_core::dots::Dots::None);
+        label.set_markup(&dots.markup());
+        for class in ["dots-asking", "dots-quiet"] {
+            label.remove_css_class(class);
+        }
+        if let Some(class) = dots.class() {
+            label.add_css_class(class);
+        }
+        label.set_tooltip_text(
+            match dots {
+                client_core::dots::Dots::Working(_) => Some(say("common.working", &[])),
+                client_core::dots::Dots::Asking => Some(say("status_bar.needs_you", &[])),
+                client_core::dots::Dots::Quiet(seconds) => {
+                    Some(say("status_bar.quiet", &[("seconds", seconds.into())]))
+                }
+                client_core::dots::Dots::None => None,
+            }
+            .as_deref(),
+        );
     }
 
     fn refresh_status(self: &Rc<Self>) {
@@ -1255,8 +1306,7 @@ impl Shell {
         self.chat
             .status
             .set_text(&desktop::pretty_path(&path, home.as_deref()));
-        self.chat.dots.set_visible(busy);
-        self.chat.dots.set_text("•••");
+        self.refresh_dots();
         set_send_button(&self.chat.send, busy);
         self.chat
             .send
@@ -1453,7 +1503,8 @@ impl Shell {
             let mut offset = have_offset;
             // Local host fast-path: read raw bytes directly off-thread instead of base64-streaming megabytes over socket.
             if let Some(path) = local_path
-                && let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&path)).await
+                && let Ok(Ok(bytes)) =
+                    tokio::task::spawn_blocking(move || std::fs::read(&path)).await
                 && !bytes.is_empty()
             {
                 offset = bytes.len() as u64;
@@ -1522,11 +1573,14 @@ impl Shell {
         let origin = source.clone();
         let message = text.clone();
         let target = host.clone();
+        let network = self.network.clone();
         self.pending.set(true);
         self.refresh_status();
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
-                client.send_chat(&item.id, &message).await?;
+                let uuid = client.send_chat(&item.id, &message).await?;
+                // (shown at once, as the host tells this chat's other windows, till its transcript has it)
+                network.said(&item.host, &item.id, &uuid, &message);
                 Ok(None)
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
@@ -1703,7 +1757,12 @@ impl Shell {
             }
             // (a scene's message typed and sent, send:TEXT; then the shot taken once the chat's settled after it, or
             // wait:MS has passed)
-            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("send:")).filter(|_| !sent) {
+            if let Some(text) = shell
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("send:"))
+                .filter(|_| !sent)
+            {
                 shell.chat.input.buffer().set_text(text);
                 shell.send();
                 sent = true;
@@ -1711,7 +1770,10 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
-            let wait = shell.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok());
+            let wait = shell
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok());
             if let (Some(wait), Some(at)) = (wait, sent_at.or(Some(start)))
                 && at.elapsed() < Duration::from_millis(wait)
             {

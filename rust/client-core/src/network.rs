@@ -234,6 +234,20 @@ impl Network {
         }
     }
 
+    /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the
+    /// chat's transcript has it.
+    pub fn said(&self, host: &str, session: &str, uuid: &str, text: &str) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let entry = remote.transcripts.entry(session.to_owned()).or_default();
+            entry
+                .live
+                .push(serde_json::json!({"type": "_said", "uuid": uuid,
+                "message": {"role": "user", "content": text}}));
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// The mesh's members, as this machine's host process has them. Empty with none, or no host process here.
     pub fn members(&self) -> Vec<Member> {
         self.read(|state| {

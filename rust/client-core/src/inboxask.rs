@@ -332,7 +332,7 @@ impl Client {
             })
             .await?;
         match (reply.deliver, to) {
-            (Some(deliver), Some(to)) => to.send_chat(&bot.session, &deliver).await,
+            (Some(deliver), Some(to)) => to.send_chat(&bot.session, &deliver).await.map(drop),
             _ => Ok(()),
         }
     }

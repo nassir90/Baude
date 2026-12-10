@@ -997,9 +997,11 @@ impl Signal {
                     content: &text,
                 },
             };
-            serde_json::to_string(&msg)
-                .ok()
-                .is_some_and(|encoded| writeln!(s.stdin, "{encoded}").and_then(|_| s.stdin.flush()).is_ok())
+            serde_json::to_string(&msg).ok().is_some_and(|encoded| {
+                writeln!(s.stdin, "{encoded}")
+                    .and_then(|_| s.stdin.flush())
+                    .is_ok()
+            })
         });
         if !sent {
             *session = None;
@@ -1215,8 +1217,7 @@ impl Signal {
                     || matches!(name.as_str(), "Read" | "Grep" | "Glob" | "LS")
                     || (name == "Bash" && bash_ok(fields.command.as_deref().unwrap_or("")));
                 let inp_str = inp.to_string();
-                let kubeconfig =
-                    inp_str.contains("kube/config") || inp_str.contains("kubeconfig");
+                let kubeconfig = inp_str.contains("kube/config") || inp_str.contains("kubeconfig");
                 if ok && !name.starts_with("mcp__signal__") && kubeconfig {
                     self.respond(
                         &rid,
@@ -1230,10 +1231,7 @@ impl Signal {
                         )))
                     });
                 } else if ok {
-                    self.respond(
-                        &rid,
-                        PermissionResponse::Allow { updated_input: inp },
-                    );
+                    self.respond(&rid, PermissionResponse::Allow { updated_input: inp });
                 } else {
                     self.respond(
                         &rid,
@@ -1697,6 +1695,7 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                                 description: what,
                                 output,
                                 failed,
+                                ended: false,
                             }));
                         }
                         AssistantBlock::Text(_) => {}
@@ -1704,11 +1703,7 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                 }
             }
             EntryContent::Glossary { rows, rejected } => {
-                let of = |v: &str| {
-                    rows.iter()
-                        .filter(|r| r.verdict == v)
-                        .collect::<Vec<_>>()
-                };
+                let of = |v: &str| rows.iter().filter(|r| r.verdict == v).collect::<Vec<_>>();
                 let mut parts = Vec::new();
                 let links = of("link");
                 if !links.is_empty() {
@@ -1986,7 +1981,10 @@ fn arguments_of<T: serde::de::DeserializeOwned + Default>(relayed: &str) -> T {
         #[serde(default = "Option::default")]
         arguments: Option<T>,
     }
-    serde_json::from_str::<Called<T>>(relayed).ok().and_then(|c| c.arguments).unwrap_or_default()
+    serde_json::from_str::<Called<T>>(relayed)
+        .ok()
+        .and_then(|c| c.arguments)
+        .unwrap_or_default()
 }
 
 #[derive(Default, Deserialize)]

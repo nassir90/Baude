@@ -2244,6 +2244,7 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             "inbox" => shell.show_main("inbox"),
             "find" => shell.chat.find.open_with(&shell, arg.as_deref().unwrap_or_default()),
             "changelog" => changelog(&shell, None),
+            "inbox" => shell.show_main("inbox"),
             "mesh" => mesh(&shell),
             "health" => shell.open_health(),
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the

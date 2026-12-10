@@ -138,6 +138,9 @@ pub struct Look {
     /// control, card and composer corner radii.
     pub shapes: BTreeMap<String, f32>,
     pub backdrop: Option<Backdrop>,
+    /// The skin dresses something (surfaces, cards, the address bar or the tabs): one that doesn't is of the window's
+    /// chrome only (scrollbars), its theme.css drawing the rest (themeskin.DRESSES).
+    pub drawn: bool,
 }
 
 impl Look {
@@ -217,6 +220,10 @@ impl Theme {
             return look;
         };
         let sk = &skin.properties;
+        look.drawn = crate::skin::DRESSES.iter().any(|k| {
+            sk.get(*k)
+                .is_some_and(|v| !v.is_null())
+        });
         let color = |value: &Value, fallback: &str| {
             value
                 .as_str()

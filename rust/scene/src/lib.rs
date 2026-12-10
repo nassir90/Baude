@@ -6,6 +6,7 @@
 //! There's no window: a headless context (EGL on Linux, CGL on macOS) draws into framebuffer objects, and each frame
 //! is read back as an image. A [`SceneRenderer`] owns its context and must stay on the thread that made it.
 
+pub mod backdrop;
 mod context;
 mod gl;
 mod glb;

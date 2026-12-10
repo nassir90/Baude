@@ -1,5 +1,6 @@
 //! The look: Baude's stylesheet (theming.py's CSS, its tokens put in) at the app's priority, and a theme package's
-//! colours and CSS over it at the user's, light or dark as the style manager is (themelook.apply).
+//! colours and CSS over it at the user's, light or dark as the style manager is (themelook.apply), the picked theme
+//! options' CSS after its theme.css, and its skin over that (skin.rs, themeskin.apply).
 
 use std::{cell::RefCell, path::Path, rc::Rc};
 
@@ -13,6 +14,10 @@ pub struct Style {
     theme: Rc<RefCell<Theme>>,
     provider: gtk::CssProvider,
     manager: adw::StyleManager,
+    /// Where the theme drawn came from (its package, or its installed folder).
+    path: RefCell<Option<std::path::PathBuf>>,
+    /// settings.json's theme_options: {theme name: {option id: choice id}}.
+    options: Rc<RefCell<serde_json::Value>>,
 }
 
 impl Style {
@@ -44,10 +49,16 @@ impl Style {
             theme: Rc::new(RefCell::new(Theme::from_files("Default", None, None)?)),
             provider,
             manager,
+            options: Rc::default(),
+            path: RefCell::default(),
         };
-        let (theme, provider) = (Rc::clone(&style.theme), style.provider.clone());
+        let (theme, provider, options) = (
+            Rc::clone(&style.theme),
+            style.provider.clone(),
+            Rc::clone(&style.options),
+        );
         style.manager.connect_dark_notify(move |manager| {
-            apply(&theme.borrow(), &provider, manager.is_dark())
+            apply(&theme.borrow(), &provider, manager.is_dark(), &options.borrow())
         });
         style.load(path)?;
         Ok(style)
@@ -69,16 +80,49 @@ impl Style {
             Some(path) => Theme::load(path, VERSION)?,
             None => Theme::from_files("Default", None, None)?,
         };
-        apply(&theme, &self.provider, self.manager.is_dark());
+        apply(
+            &theme,
+            &self.provider,
+            self.manager.is_dark(),
+            &self.options.borrow(),
+        );
+        *self.path.borrow_mut() = path.map(Path::to_owned);
+        crate::skin::apply(&theme);
         *self.theme.borrow_mut() = theme;
         crate::scene::apply(path);
         Ok(())
     }
+
+    /// settings.json's theme_options as it's read: the theme's picked choices drawn if they changed.
+    pub fn set_options(&self, options: serde_json::Value) {
+        if *self.options.borrow() == options {
+            return;
+        }
+        *self.options.borrow_mut() = options;
+        apply(
+            &self.theme.borrow(),
+            &self.provider,
+            self.manager.is_dark(),
+            &self.options.borrow(),
+        );
+    }
+
+    /// Where the theme drawn came from: None for Default.
+    pub fn path(&self) -> Option<std::path::PathBuf> {
+        self.path.borrow().clone()
+    }
+
+    /// The theme drawn.
+    pub fn theme(&self) -> std::cell::Ref<'_, Theme> {
+        self.theme.borrow()
+    }
 }
 
-fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool) {
-    let skin = crate::skin::css(theme);
-    provider.load_from_string(
-        &(theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light }) + "\n" + &skin),
-    );
+fn apply(theme: &Theme, provider: &gtk::CssProvider, dark: bool, options: &serde_json::Value) {
+    let mut css = theme.gtk_stylesheet(if dark { Mode::Dark } else { Mode::Light });
+    css.push_str(&theme.option_css(options.get(&theme.name).unwrap_or(&serde_json::Value::Null)));
+    // (a window of one inside's skin: skin::css; Baude's own window's is skin::apply's, on its own provider)
+    css.push('\n');
+    css.push_str(&crate::skin::css(theme));
+    provider.load_from_string(&css);
 }

@@ -7,6 +7,8 @@ publish.workspace = true
 
 [features]
 presents = ["dep:image", "dep:resvg"]
+# The pictures a skin draws (stamps, labels, holes, perforations, a Bot card's decorations), for the desktop frontends.
+pictures = ["presents"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }

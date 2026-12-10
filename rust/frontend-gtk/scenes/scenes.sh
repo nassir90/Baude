@@ -145,6 +145,21 @@ if [ "${SCENES:-}" = settings ]; then
     done
     exit 0
 fi
+if [ "${SCENES:-}" = themes ]; then
+    # (a theme's skin and scene: the main window with the sidebar and the side panel's shelf, the empty chat over the
+    # scene, the Inbox, and a dialog over it all: BaudeInternal#608)
+    for package in "" "${packages[@]}"; do
+        name=default
+        if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi
+        for mode in ${MODES:-light dark}; do
+            shot chat "$name" "$mode" --session "$(id login)" --panel
+            shot empty "$name" "$mode"
+            shot inbox "$name" "$mode" --open inbox
+            shot settings "$name" "$mode" --session "$(id login)" --open settings
+        done
+    done
+    exit 0
+fi
 package=
 for mode in light dark; do
     shot chat default "$mode" --session "$(id login)" --panel

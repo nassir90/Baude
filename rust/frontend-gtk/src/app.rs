@@ -126,7 +126,10 @@ pub fn run() -> ExitCode {
     let result = Rc::new(Cell::new(ExitCode::SUCCESS));
     app.connect_activate({
         let result = Rc::clone(&result);
-        move |app| match Shell::new(app, &launch) {
+        move |app| match {
+            crate::widgets::pointer_cursors();
+            Shell::new(app, &launch)
+        } {
             Ok(shell) => {
                 shell.watch();
                 if launch.check {
@@ -995,6 +998,7 @@ impl Shell {
             let row = gtk::ListBoxRow::builder()
                 .child(&line)
                 .css_classes(["model-row"])
+                .cursor(&gtk::gdk::Cursor::from_name("pointer", None).expect("a named cursor"))
                 .build();
             list.append(&row);
             let weak = Rc::downgrade(self);
@@ -1734,6 +1738,8 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
+        let mut churned = false;
+        let mut churn_until = None::<std::time::Instant>;
         glib::timeout_add_local(Duration::from_millis(100), move || {
             let Some(shell) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -1770,6 +1776,23 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            if let Some(text) = shell
+                .scene
+                .iter()
+                .find_map(|s| s.strip_prefix("type:"))
+                .filter(|_| !sent)
+            {
+                let buffer = shell.chat.input.buffer();
+                buffer.set_text(&text.replace("\\n", "\n"));
+                // (the cursor at its end, in sight, as typing leaves it)
+                buffer.place_cursor(&buffer.end_iter());
+                shell.chat.input.scroll_mark_onscreen(&buffer.get_insert());
+                shell.chat.input.grab_focus();
+                sent = true;
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
             let wait = shell
                 .scene
                 .iter()
@@ -1783,7 +1806,85 @@ impl Shell {
                 let adjustment = shell.chat.scroller.vadjustment();
                 adjustment.set_value((adjustment.upper() - adjustment.page_size()) * fraction);
                 scrolled = true;
+                // (a scene's jitter: where the chat's scrolled to, every 50 ms for 6 s, as it settles: BaudeInternal#639)
+                // (jitter:STEP: scrolled STEP px a frame, as a wheel does, for 3 s first; the value asked for logged too)
+                if let Some(step) = shell.scene.iter().find_map(|s| {
+                    s.strip_prefix("jitter").map(|n| n.trim_start_matches(':').parse::<f64>().unwrap_or(0.0))
+                }) {
+                    let (adjustment, at) = (adjustment.clone(), std::time::Instant::now());
+                    glib::timeout_add_local(Duration::from_millis(16), move || {
+                        let mut asked = adjustment.value();
+                        if at.elapsed() < Duration::from_secs(3) && step != 0.0 {
+                            asked += step;
+                            adjustment.set_value(asked);
+                        }
+                        eprintln!(
+                            "jitter {} {:.1} {:.1} {:.1}",
+                            at.elapsed().as_millis(),
+                            adjustment.value(),
+                            adjustment.upper(),
+                            asked
+                        );
+                        if at.elapsed() < Duration::from_secs(7) {
+                            glib::ControlFlow::Continue
+                        } else {
+                            glib::ControlFlow::Break
+                        }
+                    });
+                    churn_until = Some(std::time::Instant::now() + Duration::from_millis(7500));
+                    return glib::ControlFlow::Continue;
+                }
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
+            // (a scene's churn:SECONDS: the chat scrolled end to end and back, a step a frame, for that long, this
+            // process's RSS said every 5 s: BaudeInternal#646)
+            // (rss:SECONDS: only the RSS said, the chat left where it is)
+            let still = shell.scene.iter().any(|s| s.starts_with("rss:"));
+            if let Some(secs) = shell.scene.iter().find_map(|s| {
+                s.strip_prefix("churn:").or_else(|| s.strip_prefix("rss:"))?.parse::<u64>().ok()
+            }) && !churned
+            {
+                churned = true;
+                let (adjustment, at, mut said) = (shell.chat.scroller.vadjustment(), std::time::Instant::now(), 0);
+                let mut down = false;
+                glib::timeout_add_local(Duration::from_millis(16), move || {
+                    let step = if still { 0.0 } else { adjustment.page_size() * 0.5 };
+                    let next = adjustment.value() + if down { step } else { -step };
+                    adjustment.set_value(next);
+                    if still {
+                    } else if adjustment.value() <= 0.0 || adjustment.value() >= adjustment.upper() - adjustment.page_size() - 1.0 {
+                        down = !down;
+                    }
+                    let elapsed = at.elapsed().as_secs();
+                    if elapsed >= said {
+                        let rss = std::process::Command::new("ps")
+                            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                            .output()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                            .unwrap_or_default();
+                        // (with GOBJECT_DEBUG=instance-count: how many of each kind of object are alive)
+                        let counts: Vec<String> = [
+                            "GtkLabel", "GtkBox", "GtkTextView", "GtkTextBuffer", "PangoLayout", "AdwClamp",
+                            "BaudeTranscriptItem", "GtkImage", "GtkButton", "GdkTexture", "GtkListItem",
+                        ]
+                        .iter()
+                        .filter_map(|name| {
+                            let ty = glib::Type::from_name(*name)?;
+                            // SAFETY: a registered type's count, as GObject keeps it.
+                            let n = unsafe { glib::gobject_ffi::g_type_get_instance_count(glib::translate::IntoGlib::into_glib(ty)) };
+                            Some(format!("{name}={n}"))
+                        })
+                        .collect();
+                        eprintln!("rss {elapsed} {rss} {}", counts.join(" "));
+                        said += 5;
+                    }
+                    if elapsed < secs { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                });
+                churn_until = Some(std::time::Instant::now() + Duration::from_secs(secs + 1));
+                return glib::ControlFlow::Continue;
+            }
+            if churn_until.is_some_and(|until| std::time::Instant::now() < until) {
                 return glib::ControlFlow::Continue;
             }
             // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
@@ -1813,6 +1914,16 @@ impl Shell {
                 window.close();
                 app.quit();
                 return glib::ControlFlow::Break;
+            }
+            // (a scene's survey of the cursors the clickable and typeable widgets show: BaudeInternal#639)
+            if std::env::var_os("BAUDE_DEBUG_INPUT").is_some() {
+                let a = shell.chat.input.vadjustment().unwrap();
+                eprintln!("INPUT value {} upper {} page {} height {} parent {}", a.value(), a.upper(), a.page_size(), shell.chat.input.height(), shell.chat.input.parent().unwrap().height());
+            }
+            if shell.scene.iter().any(|s| s == "cursors") {
+                for (kind, count) in crate::widgets::cursor_survey(window.upcast_ref()) {
+                    eprintln!("cursor {kind} {count}");
+                }
             }
             let shot = gtk::Snapshot::new();
             gtk::WidgetPaintable::new(Some(window)).snapshot(
@@ -1938,9 +2049,13 @@ fn chat_pane() -> ChatPane {
     #[allow(non_snake_case)]
     let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
     let transcript = chat::TranscriptView::new();
-    // ListView implements GtkScrollable directly — never wrap it in a Viewport or virtualisation is disabled.
-    let scroller = gtk::ScrolledWindow::builder()
+    // (not scrolled to what takes the focus: a click in a reply would move the conversation)
+    let viewport = gtk::Viewport::builder()
         .child(&transcript.list)
+        .scroll_to_focus(false)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&viewport)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
@@ -1998,6 +2113,25 @@ fn chat_pane() -> ChatPane {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::External)
         .build();
+    // (the box grows a line after its text has scrolled for it, and GTK leaves its page the line it was: once it's
+    // grown to hold all its text, scrolled back to its top, or what it now has room for stays cut off at its top, a
+    // gap under it, BaudeInternal#639; looked at for a few frames after each change, not every frame)
+    input.buffer().connect_changed({
+        let input = input.clone();
+        move |_| {
+            let frames = std::cell::Cell::new(0);
+            input.add_tick_callback(move |input, _| {
+                if let Some(adj) = input.vadjustment()
+                    && f64::from(input.height()) >= adj.upper()
+                    && adj.value() > 0.0
+                {
+                    adj.set_value(0.0);
+                }
+                frames.set(frames.get() + 1);
+                if frames.get() < 4 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+            });
+        }
+    });
     let head = column(0);
     head.add_css_class("composer-head");
     let body = column(0);

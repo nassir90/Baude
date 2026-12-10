@@ -220,6 +220,7 @@ impl View {
         // (a click on the line, not its buttons: opened or closed under it)
         let click = gtk::GestureClick::new();
         let head = row.head.clone();
+        head.set_cursor_from_name(Some("pointer"));
         click.connect_released(move |_, n, x, y| {
             if n != 1 {
                 return;

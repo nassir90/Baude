@@ -10,9 +10,9 @@
 //! the apps (Baude's, Record's) still profile and send theirs, kept as Python keeps them.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, PoisonError, Weak},
     time::{Duration, Instant},
@@ -1549,14 +1549,6 @@ rolled!(
     wire::TelemetryMemory => roll_memory
 );
 
-/// The rows of a day file's lines, each that's one (a line that isn't is passed over).
-fn parsed<T: Row>(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<T> {
-    lines
-        .into_iter()
-        .filter_map(|l| serde_json::from_str::<T>(l.as_ref()).ok())
-        .collect()
-}
-
 /// Rows as a day file's lines.
 fn lines_of<T: Row>(rows: &[T]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1569,52 +1561,112 @@ fn lines_of<T: Row>(rows: &[T]) -> Vec<u8> {
     out
 }
 
-/// A day file of samples, counts or snapshots rolled up to a row each span seconds, unless it is already.
+/// How many rows are rolled up at a time: a day file's never held whole (BaudeInternal#646).
+const ROLL_CHUNK: usize = 256;
+
+/// A day file of samples, counts or snapshots rolled up to a row each span seconds, unless it is already: read and
+/// rolled ROLL_CHUNK rows at a time into a file beside it, put in its place once it's whole. (A span's rows cut by
+/// a chunk's end come out as two rows of it, which every reader adds up.)
 fn roll_file<T: Rolled>(path: &Path, span: i64) -> std::io::Result<()> {
-    let rows: Vec<T> = parsed(fs::read_to_string(path)?.lines());
-    if rows.is_empty() || rows.iter().all(|r| r.span() >= span as f64) {
+    let mut needed = false;
+    each_row::<T>(path, f64::NEG_INFINITY, f64::INFINITY, |r| needed |= r.span() < span as f64);
+    if !needed {
         return Ok(());
     }
-    crate::state::write_atomic(path, &lines_of(&T::roll(&rows, span)))
+    let rolling = path.with_extension("jsonl.rolling");
+    let mut out = BufWriter::new(fs::File::create(&rolling)?);
+    let mut chunk: Vec<T> = Vec::with_capacity(ROLL_CHUNK);
+    let mut written: std::io::Result<()> = Ok(());
+    let mut flush = |chunk: &mut Vec<T>, out: &mut BufWriter<fs::File>| {
+        if written.is_ok() && !chunk.is_empty() {
+            written = out.write_all(&lines_of(&T::roll(chunk, span)));
+        }
+        chunk.clear();
+    };
+    each_row::<T>(path, f64::NEG_INFINITY, f64::INFINITY, |r| {
+        chunk.push(r);
+        if chunk.len() >= ROLL_CHUNK {
+            flush(&mut chunk, &mut out);
+        }
+    });
+    flush(&mut chunk, &mut out);
+    written?;
+    out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    fs::rename(&rolling, path)
 }
 
-/// A row's time, all of it a day file's tail is read for.
+/// A row's time, all of a line that's read to see whether it's in the range asked.
 #[derive(Deserialize)]
 struct At {
     at: Option<f64>,
 }
 
-/// A file of rows in time order, its lines from the first at start or later (and a few before), read from its end
-/// back only as far as that.
-fn tail_since(path: &Path, start: f64) -> std::io::Result<Vec<String>> {
-    let mut file = fs::File::open(path)?;
-    let end = file.seek(SeekFrom::End(0))?;
-    let (mut at, mut block, mut buf) = (end, 1u64 << 16, Vec::new());
-    while at > 0 {
-        at = end.saturating_sub(block);
-        block *= 2;
-        file.seek(SeekFrom::Start(at))?;
-        buf.clear();
-        (&mut file).take(end - at).read_to_end(&mut buf)?;
-        let parts: Vec<&[u8]> = buf.splitn(3, |&b| b == b'\n').collect();
-        let first = if at > 0 && parts.len() > 1 {
-            parts[1]
-        } else {
-            parts[0]
-        };
-        match serde_json::from_slice::<At>(first) {
-            Ok(row) if row.at.unwrap_or(start) < start => break,
+/// Each row of a day file whose time is from start to end, to each, read a line at a time: a file's never held
+/// whole, and a row out of the range isn't read past its time (a day's counts were 150 MB, read whole into rows
+/// for every look at the Telemetry page and every roll-up: the host grew to 5 GB, BaudeInternal#646).
+fn each_row<T: Row>(path: &Path, start: f64, end: f64, mut each: impl FnMut(T)) {
+    let Ok(file) = fs::File::open(path) else { return };
+    let mut reader = BufReader::with_capacity(1 << 16, file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
             Ok(_) => {}
-            Err(_) => continue,
+        }
+        if let Ok(At { at: Some(at) }) = serde_json::from_slice::<At>(&line)
+            && !(start <= at && at <= end)
+        {
+            continue;
+        }
+        if let Ok(row) = serde_json::from_slice::<T>(&line)
+            && start <= row.at()
+            && row.at() <= end
+        {
+            each(row);
         }
     }
-    let text = String::from_utf8_lossy(&buf);
-    let lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
-    Ok(if at > 0 {
-        lines.into_iter().skip(1).collect()
-    } else {
-        lines
-    })
+}
+
+/// Counts from start to end, rolled up to an hour a row as they're read (ROLL_CHUNK rows at a time), for what
+/// adds them up (counted): never every row of the days asked held at once.
+fn counters_rolled(dir: &Path, start: f64, end: f64) -> Vec<wire::TelemetryCounters> {
+    let mut out: Vec<wire::TelemetryCounters> = Vec::new();
+    let mut chunk: Vec<wire::TelemetryCounters> = Vec::with_capacity(ROLL_CHUNK);
+    let take = |chunk: &mut Vec<wire::TelemetryCounters>, out: &mut Vec<wire::TelemetryCounters>| {
+        out.extend(roll_counts(chunk, 3600));
+        chunk.clear();
+        if out.len() > ROLL_CHUNK {
+            *out = roll_counts(out, 3600);
+        }
+    };
+    for path in day_paths(dir, "counters", start, end) {
+        each_row::<wire::TelemetryCounters>(&path, start, end, |r| {
+            chunk.push(r);
+            if chunk.len() >= ROLL_CHUNK {
+                take(&mut chunk, &mut out);
+            }
+        });
+    }
+    take(&mut chunk, &mut out);
+    out
+}
+
+/// The day files of a kind from start's day to end's, as far back as it's kept.
+fn day_paths(dir: &Path, kind: &str, start: f64, end: f64) -> Vec<PathBuf> {
+    let mut day = local_date(start.max(0.0));
+    let last = local_date(end);
+    let keep = kept_days(kind);
+    if (last - day).get_days() > keep {
+        day = last.checked_sub(jiff::Span::new().days(keep)).unwrap_or(day);
+    }
+    let mut out = Vec::new();
+    while day <= last {
+        out.push(dir.join(kind).join(format!("{day}.jsonl")));
+        let Ok(next) = day.tomorrow() else { break };
+        day = next;
+    }
+    out
 }
 
 /// errors.json: the errors kept, the latest ERRORS_KEPT.
@@ -1915,10 +1967,7 @@ impl Telemetry {
 
     /// Each process's picks again from the last day's counts (while line profiling's on): whether they changed.
     fn aim(&self, now: f64) -> bool {
-        let rows = counted(
-            &self.rows::<wire::TelemetryCounters>("counters", now - SINCE_S, now, 0),
-            &[],
-        );
+        let rows = counted(&counters_rolled(&self.dir, now - SINCE_S, now), &[]);
         let from = number(round(now - SINCE_S, 3));
         let to = number(round(now, 3));
         let picked: Vec<(String, Vec<wire::TelemetryPick>)> = PROFILED
@@ -2514,6 +2563,10 @@ impl Telemetry {
                     3600
                 } else if age > MINUTE_AFTER_DAYS && kind == "metrics" {
                     60
+                } else if age > MINUTE_AFTER_DAYS {
+                    // (a day's counts, a row a minute of every function counted, an hour a row once it's past:
+                    // Baude's own were 150 MB a day, BaudeInternal#646)
+                    3600
                 } else {
                     0
                 };
@@ -2729,37 +2782,19 @@ impl Telemetry {
     // ---- read back
 
     /// kind's rows from start to end, the earliest first, the latest limit of them.
+    /// A kind's rows from start to end, the latest limit of them (all: 0), read a line at a time (each_row).
     fn rows<T: Row>(&self, kind: &str, start: f64, end: f64, limit: usize) -> Vec<T> {
-        let mut out: Vec<T> = Vec::new();
-        let mut day = local_date(start.max(0.0));
-        let last = local_date(end);
-        let keep = kept_days(kind);
-        if (last - day).get_days() > keep {
-            day = last
-                .checked_sub(jiff::Span::new().days(keep))
-                .unwrap_or(day);
+        let mut out: VecDeque<T> = VecDeque::new();
+        for path in day_paths(&self.dir, kind, start, end) {
+            each_row::<T>(&path, start, end, |r| {
+                out.push_back(r);
+                if limit > 0 && out.len() > limit {
+                    out.pop_front();
+                }
+            });
         }
-        while day <= last {
-            let path = self.dir.join(kind).join(format!("{day}.jsonl"));
-            let lines: Vec<String> = if kind == "metrics" || kind == "memory" {
-                tail_since(&path, start).unwrap_or_default()
-            } else {
-                fs::read_to_string(&path)
-                    .map(|t| t.split_inclusive('\n').map(str::to_owned).collect())
-                    .unwrap_or_default()
-            };
-            out.extend(
-                parsed::<T>(lines)
-                    .into_iter()
-                    .filter(|r| start <= r.at() && r.at() <= end),
-            );
-            let Ok(next) = day.tomorrow() else { break };
-            day = next;
-        }
+        let mut out: Vec<T> = out.into();
         out.sort_by(|a, b| a.at().total_cmp(&b.at()));
-        if limit > 0 && out.len() > limit {
-            out.drain(..out.len() - limit);
-        }
         out
     }
 
@@ -2843,7 +2878,7 @@ impl Telemetry {
         };
         reply.events = asked(What::Events).then(|| {
             latest(
-                self.rows("events", start, end, 0),
+                self.rows("events", start, end, limit + 1),
                 limit,
                 Cut::Events,
                 &mut cut_short,
@@ -2851,7 +2886,7 @@ impl Telemetry {
         });
         reply.links = asked(What::Links).then(|| {
             latest(
-                self.rows("links", start, end, 0),
+                self.rows("links", start, end, limit + 1),
                 limit,
                 Cut::Links,
                 &mut cut_short,
@@ -2859,7 +2894,7 @@ impl Telemetry {
         });
         reply.metrics = asked(What::Metrics).then(|| {
             latest(
-                self.rows("metrics", start, end, 0),
+                self.rows("metrics", start, end, limit + 1),
                 limit,
                 Cut::Metrics,
                 &mut cut_short,
@@ -2867,7 +2902,7 @@ impl Telemetry {
         });
         reply.profiles = asked(What::Profiles).then(|| {
             latest(
-                self.rows("profiles", start, end, 0),
+                self.rows("profiles", start, end, limit + 1),
                 limit,
                 Cut::Profiles,
                 &mut cut_short,
@@ -2875,7 +2910,7 @@ impl Telemetry {
         });
         reply.counters = asked(What::Counters).then(|| {
             latest(
-                self.rows("counters", start, end, 0),
+                self.rows("counters", start, end, limit + 1),
                 limit,
                 Cut::Counters,
                 &mut cut_short,
@@ -2883,7 +2918,7 @@ impl Telemetry {
         });
         reply.memory = asked(What::Memory).then(|| {
             latest(
-                self.rows("memory", start, end, 0),
+                self.rows("memory", start, end, limit + 1),
                 limit,
                 Cut::Memory,
                 &mut cut_short,
@@ -2905,7 +2940,7 @@ impl Telemetry {
         }
         reply.counted = asked(What::Counted).then(|| {
             let rows = counted(
-                &self.rows("counters", start, end, 0),
+                &counters_rolled(&self.dir, start, end),
                 &self.legacy(start, end),
             );
             first(rows, limit, Cut::Counted, &mut cut_short)

@@ -898,7 +898,7 @@ impl Render for EmissionView {
                                             .size(px(14.))
                                             .text_color(ink),
                                     )
-                                    .on_click(move |_, _, cx| {
+                                    .cursor_pointer().on_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         m2.close_tab(&id2);
                                     }),
@@ -969,7 +969,7 @@ impl Render for EmissionView {
                                     )),
                             )
                         })
-                        .on_click(move |_, _, cx| {
+                        .cursor_pointer().on_click(move |_, _, cx| {
                             if let Some(t) = m.current() {
                                 t.web.load(&url);
                             }

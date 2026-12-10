@@ -137,7 +137,7 @@ impl Render for Shell {
                 .id("dismiss-menu")
                 .absolute()
                 .inset_0()
-                .on_click(cx.listener(|this, _, _, cx| {
+                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                     this.menu = None;
                     cx.notify();
                 }))
@@ -662,7 +662,7 @@ impl Shell {
                                     ink_of(&model_look),
                                 )),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_menu(Menu::Model, cx);
                             if this.menu == Some(Menu::Model) {
                                 this.model_search.update(cx, |input, cx| {
@@ -690,7 +690,7 @@ impl Shell {
                         has_efforts,
                     )
                     .tooltip(say("chat_header.effort_tip", &[]))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         if has_efforts {
                             this.toggle_menu(Menu::Effort, cx)
                         }
@@ -868,7 +868,7 @@ impl Shell {
                             say("sidebar.new_session", &[]),
                         )
                         .flex_1()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
                             this.start(cwd, None, cx)
                         })),
@@ -900,7 +900,7 @@ impl Shell {
                     gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
                         .build(window, cx)
                 })
-                .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
+                .cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
             )
             .child(
                 div().pt(px(4.)).child(
@@ -1223,7 +1223,7 @@ impl Shell {
                         _ => self.view.sidebar_groups.contains(&key),
                     };
                     entries = entries.child(
-                        menu_button(SharedString::from(key.clone()), label, picked).on_click(
+                        menu_button(SharedString::from(key.clone()), label, picked).cursor_pointer().on_click(
                             cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 let modifiers = event.modifiers();
                                 let additive =
@@ -1276,7 +1276,7 @@ impl Shell {
                                 say(label_key, &[]),
                                 picked,
                             )
-                            .on_click(cx.listener(
+                            .cursor_pointer().on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.view.sidebar_grouping = mode;
                                     this.save_setting(|s| s.sidebar_group = Some(mode));
@@ -1350,7 +1350,7 @@ impl Shell {
                 }
                 for (id, label, picked, setting) in options {
                     entries =
-                        entries.child(menu_button(SharedString::from(id), label, picked).on_click(
+                        entries.child(menu_button(SharedString::from(id), label, picked).cursor_pointer().on_click(
                             cx.listener(move |this, _, _, cx| this.setting(setting.clone(), cx)),
                         ));
                 }

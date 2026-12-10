@@ -571,7 +571,7 @@ impl Render for WindowView {
                                 .justify_center()
                                 .hover(|el| el.bg(ink.opacity(0.1)))
                                 .child(gpui_kit::Icon::new(IconName::Close).size(px(14.)).text_color(ink))
-                                .on_click(move |_, _, cx| {
+                                .cursor_pointer().on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     close_app.update(cx, |this, cx| this.close_tab(&closing, cx));
                                 }),

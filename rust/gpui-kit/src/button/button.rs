@@ -455,13 +455,12 @@ impl RenderOnce for Button {
                         .tab_stop(self.tab_stop),
                 )
             })
-            .cursor_default()
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .cursor_default()
-            .when(self.variant.is_link(), |this| this.cursor_pointer())
+            // (a pointer over what can be pressed, as the desktop's own buttons: BaudeInternal#639)
+            .map(|this| if self.disabled { this.cursor_default() } else { this.cursor_pointer() })
             .when(cx.theme().shadow && normal_style.shadow, |this| {
                 this.shadow_xs()
             })

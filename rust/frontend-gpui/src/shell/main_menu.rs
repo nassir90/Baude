@@ -279,7 +279,7 @@ impl Shell {
                         false,
                         look,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
                         this.area.drop = None;
                         this.open_view(action, Some(key.clone()), window, cx);

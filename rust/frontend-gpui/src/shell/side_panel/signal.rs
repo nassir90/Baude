@@ -1210,7 +1210,7 @@ fn names_popover_of(
                 "links/db.svg",
                 "Show it in its database's schema diagram".into(),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 with(|w| w.pop = None);
                 open_schema(this, &name, at, cx);
             })),
@@ -1237,7 +1237,7 @@ fn names_popover_of(
                 "baude/baude-open-symbolic.svg",
                 say("common.open", &[]),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 with(|w| w.pop = None);
                 show_ref(this, &surface_b, cx);
             })),
@@ -1309,7 +1309,7 @@ fn names_popover_of(
                                     .join(" · "),
                             ),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
                         open_place(this, &s, index, was);
                         cx.notify();
@@ -1748,7 +1748,7 @@ pub fn render(
                             ),
                     )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         this.side.signal.card = Some(surface.clone());
                         cx.notify();
                     })),

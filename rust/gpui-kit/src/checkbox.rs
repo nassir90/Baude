@@ -215,7 +215,7 @@ impl RenderOnce for Checkbox {
             self.base
                 .id(self.id.clone())
                 .when(!self.disabled, |this| {
-                    this.track_focus(
+                    this.cursor_pointer().track_focus(
                         &focus_handle
                             .tab_stop(self.tab_stop)
                             .tab_index(self.tab_index),

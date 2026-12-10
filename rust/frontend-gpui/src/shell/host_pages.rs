@@ -53,7 +53,7 @@ impl Shell {
         let open = self.area.drop.as_deref() == Some(id.as_str());
         let open_id: String = id.clone();
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                 this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
                     None
                 } else {
@@ -88,7 +88,7 @@ impl Shell {
                         on,
                         look,
                     )
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         let m = ev.modifiers();
                         let additive = m.shift || m.control || m.platform;
                         let keep = host_filter::click(
@@ -425,7 +425,7 @@ impl Shell {
                             item.check == Some(true),
                             look,
                         )
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                             this.area.drop = None;
                             this.card_action(&c, action, window, cx);
                         }))
@@ -988,7 +988,7 @@ impl Shell {
                 let sw = kit::switch(SharedString::from(format!("tsw-{key}")), now, look).when(
                     *sensitive,
                     |s| {
-                        s.on_click(cx.listener(move |this, _, _, cx| {
+                        s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                             this.telemetry_read(tp::set_msg(k, !now), cx)
                         }))
                     },
@@ -1427,7 +1427,7 @@ impl Shell {
         }
         let (h, r) = (host.key.clone(), rule.to_owned());
         let editable = state.editable;
-        field = field.on_click(cx.listener(move |this, _, _, cx| {
+        field = field.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             if editable {
                 this.area.access_typing = Some((h.clone(), r.clone()));
                 cx.notify();
@@ -1467,7 +1467,7 @@ impl Shell {
                         false,
                         look,
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(input) = this.area.access_text.clone() {
                             input.update(cx, |s, cx| s.set_value("", window, cx));
                         }

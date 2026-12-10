@@ -377,7 +377,7 @@ impl Shell {
         let end: Vec<AnyElement> = update_all
             .then(|| {
                 kit::suggested("update-all", say("mesh_versions.update_all", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                         if let Some((_, machines)) = this.network.read(mesh_versions::machines) {
                             for m in machines.iter().filter(|m| m.can_update()) {
                                 this.mesh_update(m, cx);
@@ -492,7 +492,7 @@ impl Shell {
         let (k, e) = (key.clone(), entry.clone());
         let responses = vec![
             kit::response("rename-cancel", say("common.cancel", &[]), Response::Plain)
-                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
             kit::response("rename-ok", say("common.rename", &[]), Response::Suggested)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -633,7 +633,7 @@ impl Shell {
                 say("hosts.force_restart", &[]),
                 Response::Destructive,
             )
-            .on_click(cx.listener(respond(Some(true))))
+            .cursor_pointer().on_click(cx.listener(respond(Some(true))))
             .into_any_element(),
             kit::response(
                 "wait-restart",
@@ -1225,7 +1225,7 @@ impl Shell {
                 say("common.close", &[]),
                 Response::Plain,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                 this.area.access_typing = None;
                 this.close_overlay(cx);
             }))
@@ -1265,7 +1265,7 @@ impl Shell {
         });
         let host_name = picked.as_ref().map(|h| h.name.clone()).unwrap_or_default();
         let open = self.area.drop.as_deref() == Some("add-host");
-        let face = kit::drop_face("add-host-face", host_name, None, look).on_click(cx.listener(
+        let face = kit::drop_face("add-host-face", host_name, None, look).cursor_pointer().on_click(cx.listener(
             |this, _, _, cx| {
                 this.area.drop = if this.area.drop.as_deref() == Some("add-host") {
                     None
@@ -1550,7 +1550,7 @@ impl Shell {
                 kit::suggested("form-submit", button)
                     .tab_index(3)
                     .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.form_submit(i, cx))),
+                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.form_submit(i, cx))),
             );
         }
         let responses = vec![
@@ -1655,7 +1655,7 @@ impl Shell {
                             .child(device.clone()),
                     )
                     .child(
-                        kit::suggested("copy-code", say("common.copy", &[])).on_click(cx.listener(
+                        kit::suggested("copy-code", say("common.copy", &[])).cursor_pointer().on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(d.clone()));
                                 this.toast(say("subscriptions.code_copied", &[]), cx);
@@ -1923,7 +1923,7 @@ impl Shell {
                     c.label,
                     c.kind,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.alert_answered(i, answer, cx)))
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.alert_answered(i, answer, cx)))
                 .into_any_element()
             })
             .collect();
@@ -2049,7 +2049,7 @@ impl Shell {
                     say("common.remove", &[]),
                     Response::Destructive,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
+                .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.group_saved(true, cx)))
                 .into_any_element(),
             );
         }
@@ -2148,7 +2148,7 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .child("×")
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
                                 cx.stop_propagation();
                                 DRAFT.with(|d| {
                                     let mut d = d.borrow_mut();

@@ -884,7 +884,7 @@ impl DocsPane {
                         let el = div()
                             .id(("kept", line))
                             .cursor_text()
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                                 if std::mem::take(&mut this.link_clicked) {
                                     return;
                                 }
@@ -943,7 +943,7 @@ impl DocsPane {
                             .flex_1()
                             .min_h(px(40.))
                             .cursor_text()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                                 this.want_edit = Some((weak_end, end_len));
                                 cx.notify();
                             })),

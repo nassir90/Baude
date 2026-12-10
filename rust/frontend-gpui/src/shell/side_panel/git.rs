@@ -960,7 +960,7 @@ fn picker(
                         .id("git-branch-backdrop")
                         .w(viewport.width)
                         .h(viewport.height)
-                        .on_click(cx.listener(|shell, _, _, cx| {
+                        .cursor_pointer().on_click(cx.listener(|shell, _, _, cx| {
                             close_menu(shell, cx);
                             cx.notify();
                         })),
@@ -1318,7 +1318,7 @@ fn card_page(
                     say("git.open_diff_tip", &[]),
                     theme,
                 )
-                .on_click(cx.listener(move |shell, _, _, cx| {
+                .cursor_pointer().on_click(cx.listener(move |shell, _, _, cx| {
                     let asks = shell.side.git.view.open_diff(&sha, None);
                     send(shell, asks, cx);
                     cx.notify();

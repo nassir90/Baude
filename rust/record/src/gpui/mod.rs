@@ -1004,7 +1004,7 @@ impl Record {
                         .when(now - s.mtime < 180.0, |el| {
                             el.child(div().text_xs().text_color(cx.theme().success).child("live"))
                         })
-                        .on_click(move |_, window, cx| {
+                        .cursor_pointer().on_click(move |_, window, cx| {
                             let path = path.to_string_lossy().into_owned();
                             let _ = me.update(cx, |this, cx| this.open_chat(&path, true, cx));
                             window.close_dialog(cx);
@@ -1495,7 +1495,7 @@ impl Record {
                     el.text_color(theme.muted_foreground).italic()
                 })
                 .child(div().truncate().child(short_page(&name).to_string()))
-                .on_click(move |_, window, cx| {
+                .cursor_pointer().on_click(move |_, window, cx| {
                     m.update(cx, |this, cx| this.open_note(&open, true, window, cx))
                 })
                 .context_menu(move |menu, _, _| {
@@ -1551,7 +1551,7 @@ impl Record {
                 .when(picked, |el| el.bg(theme.foreground.opacity(0.1)))
                 .hover(|el| el.bg(theme.foreground.opacity(0.06)))
                 .child(div().truncate().child(n.full_name()))
-                .on_click(move |_, window, cx| {
+                .cursor_pointer().on_click(move |_, window, cx| {
                     m.update(cx, |this, cx| this.show(Some(&id), window, cx))
                 })
                 .context_menu(move |menu, _, _| {
@@ -1657,7 +1657,7 @@ impl Record {
                                 .justify_center()
                                 .hover(|el| el.bg(ink.opacity(0.1)))
                                 .child(gpui_kit::Icon::new(IconName::Close).size(px(14.)))
-                                .on_click(move |_, _, cx| {
+                                .cursor_pointer().on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     close.update(cx, |this, cx| this.close_tab(i, cx));
                                 }),
@@ -1734,7 +1734,7 @@ impl Record {
                             )
                             .selectable(true),
                         )
-                        .on_click(move |_, window, cx| {
+                        .cursor_pointer().on_click(move |_, window, cx| {
                             editor.update(cx, |this, cx| {
                                 if let Some(Tab::Note(n)) = this.tabs.get_mut(this.selected) {
                                     n.editing = true;

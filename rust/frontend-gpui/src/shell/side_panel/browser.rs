@@ -530,7 +530,7 @@ impl Render for BrowserPane {
             say("browser.back", &[]),
         )
         .disabled(!drives)
-        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
+        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
         let fwd = flat_icon(
             "b-fwd",
             "adwaita/go-next-symbolic.svg",
@@ -572,7 +572,7 @@ impl Render for BrowserPane {
             say("browser.new_tab", &[]),
         )
         .disabled(!drives)
-        .on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
+        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
         let lock = flat_icon(
             "b-ro",
             "adwaita/changes-prevent-symbolic.svg",
@@ -604,7 +604,7 @@ impl Render for BrowserPane {
                         .rounded(px(4.))
                         .hover(|s| s.bg(theme.accent))
                         .child(name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                             this.host_menu = false;
                             this.act(|p| p.pick_host(i), cx);
                         })),
@@ -633,7 +633,7 @@ impl Render for BrowserPane {
                 (if out { core::PUT_BACK } else { core::MOVE_OUT }).to_owned(),
             )
             .selected(out)
-            .on_click(cx.listener(move |this, _, window, cx| this.disembody(!out, window, cx)))
+            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.disembody(!out, window, cx)))
         });
         let bar = if self.window_mode {
             row()
@@ -1037,7 +1037,7 @@ impl Render for BrowserPane {
                                         .child(domain(&offer.url)),
                                 )
                             })
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                                 this.offers.clear();
                                 this.pane.submit_address(&url);
                                 window.focus(&this.focus, cx);

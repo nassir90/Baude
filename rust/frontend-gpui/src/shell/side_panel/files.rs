@@ -586,7 +586,7 @@ fn tree_view(
                     })
                     .build(window, cx)
                 })
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     let state = &mut this.side.files;
                     state.menu = None;
                     state.now.selected = Some(p1.clone());
@@ -856,7 +856,7 @@ pub fn lightbox(
             .items_center()
             .justify_center()
             .gap(px(8.))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
                 this.side.files.lightbox = None;
                 cx.notify();
             }))

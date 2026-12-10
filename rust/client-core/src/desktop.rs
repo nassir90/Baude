@@ -40,6 +40,8 @@ pub struct SidebarRow {
     pub dot: Dot,
     /// Its host isn't connected: its row says so.
     pub dead: bool,
+    /// The open chat, begun but not yet a chat its host lists (a draft): "New session", first in its folder.
+    pub unsaved: bool,
     /// Its subscription is disabled, so nothing's sent to it: its row shows a muted zzz (BaudeInternal#625).
     pub asleep: bool,
 }
@@ -250,11 +252,25 @@ pub fn sidebar_groups_at(
             .unwrap_or_default()
             .iter()
             .filter(|chat| !remote.chats.iter().any(|listed| listed.id == chat.id));
+        // (a new chat not written in yet: left out, but the open one once it's begun, typed into or sent, as
+        // "New session" first in its folder before its host has it as a chat: sessionsidebar's unsaved row)
+        let begun = |chat: &Session| {
+            view.selected_chat.as_ref().is_some_and(|s| s.host == *key && s.id == chat.id)
+                && (remote
+                    .chat_drafts
+                    .get(&chat.id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|d| !d.text.trim().is_empty())
+                    || matches!(
+                        chat.state,
+                        Some(crate::wire::types::SessionState::Working | crate::wire::types::SessionState::Waiting)
+                    ))
+        };
         for chat in remote
             .chats
             .iter()
             .chain(on_disk)
-            .filter(|chat| chat.draft != Some(true))
+            .filter(|chat| chat.draft != Some(true) || begun(chat))
         {
             entries.push(Entry {
                 host: key.as_str(),
@@ -311,6 +327,7 @@ pub fn sidebar_groups_at(
         depth,
         dot: Dot::of(entry.chat, entry.dead),
         dead: entry.dead,
+        unsaved: entry.chat.draft == Some(true),
         asleep: !entry.dead && entry.chat.account_disabled == Some(true),
     };
 
@@ -447,6 +464,7 @@ pub fn sidebar_groups_at(
             trees.last_mut().unwrap().push(row);
         }
         let tree_rank = |tree: &[SidebarRow]| match grouping {
+            _ if tree[0].unsaved => f64::INFINITY,
             SidebarGrouping::Created => made_at(&tree[0].chat),
             SidebarGrouping::Folder | SidebarGrouping::Updated => tree
                 .iter()
@@ -617,6 +635,58 @@ mod tests {
         assert_eq!(created[0].rows[0].chat.id, "older");
         assert_eq!(created[1].rows[0].chat.id, "parent");
         assert_eq!(created[1].rows[1].chat.id, "child");
+    }
+
+    #[test]
+    fn the_open_new_chat_is_listed_first_once_its_begun() {
+        let mut app = AppState::default();
+        let now = 1_700_000_000.0;
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let old = Session {
+            id: "old".into(),
+            title: Some(Some("Old".into())),
+            cwd: Some(Some("/proj/a".into())),
+            said: num(now - 100.0),
+            ..Default::default()
+        };
+        let draft = Session {
+            id: "draft".into(),
+            cwd: Some(Some("/proj/a".into())),
+            draft: Some(true),
+            created: num(now - 5000.0),
+            ..Default::default()
+        };
+        let mut remote = crate::hosts::Remote::new(
+            0,
+            "local".into(),
+            crate::wire::types::Where::default(),
+            crate::hosts::FoundBy::Local,
+        );
+        remote.chats = vec![old, draft];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState {
+            selected_chat: Some(HostItem { host: "local".into(), id: "draft".into() }),
+            ..Default::default()
+        };
+        let ids = |view: &ViewState, app: &AppState| -> Vec<String> {
+            sidebar_groups_at(app, view, None, &[], now)
+                .iter()
+                .flat_map(|g| g.rows.iter().map(|r| r.chat.id.clone()))
+                .collect()
+        };
+        // (blank: not listed)
+        assert_eq!(ids(&view, &app), ["old"]);
+        // (typed into: listed, first in its folder, as New session)
+        let typed: crate::wire::types::ChatDraft =
+            serde_json::from_value(serde_json::json!({"text": "fix the", "rev": 1})).unwrap();
+        app.hosts.remotes.get_mut("local").unwrap().chat_drafts.insert("draft".into(), Some(typed));
+        assert_eq!(ids(&view, &app), ["draft", "old"]);
+        let groups = sidebar_groups_at(&app, &view, None, &[], now);
+        assert!(groups[0].rows[0].unsaved);
+        assert_eq!(chat_title(&groups[0].rows[0].chat), say("sidebar.new_session", &[]));
+        // (another chat open: the draft's left out again)
+        view.selected_chat = Some(HostItem { host: "local".into(), id: "old".into() });
+        assert_eq!(ids(&view, &app), ["old"]);
     }
 }
 

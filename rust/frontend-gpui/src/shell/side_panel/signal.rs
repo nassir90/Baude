@@ -23,7 +23,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
@@ -498,7 +498,7 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         div().absolute().top_full().right_0().mt(px(4.)).child(
             deferred(
                 anchored()
-                    .anchor(gpui::Corner::TopRight)
+                    .anchor(gpui::Anchor::TopRight)
                     .snap_to_window_with_margin(px(8.))
                     .child(body),
             )
@@ -918,6 +918,7 @@ fn paragraph(
                     let _ = window.paint_svg(
                         bounds,
                         link_icon(icon).into(),
+                        None,
                         gpui::TransformationMatrix::unit(),
                         ink,
                         cx,
@@ -1456,7 +1457,7 @@ fn lookup_popover(
             row()
                 .gap(px(6.))
                 .when(state.busy, |el| {
-                    el.child(gpui_component::spinner::Spinner::new().small())
+                    el.child(gpui_kit::spinner::Spinner::new().small())
                 })
                 .child(
                     div()
@@ -1631,7 +1632,7 @@ pub fn render(
             row()
                 .gap(px(8.))
                 .when(on && signal.busy(), |el| {
-                    el.child(gpui_component::spinner::Spinner::new().small())
+                    el.child(gpui_kit::spinner::Spinner::new().small())
                 })
                 .child(
                     div()
@@ -1834,7 +1835,7 @@ fn reader_page(
                 )
                 .into_any_element(),
             core::reader::Item::Reply(text) => {
-                gpui_component::text::TextView::markdown(("reader-reply", i), text, window, cx)
+                gpui_kit::text::TextView::markdown(("reader-reply", i), text, window, cx)
                     .selectable(true)
                     .into_any_element()
             }

@@ -27,7 +27,7 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task,
     Window, div, img, prelude::FluentBuilder, px, relative,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 use super::{
     Shell,
@@ -484,7 +484,7 @@ impl Shell {
         let at = -f32::from(handle.offset().x);
         let start = f32::from(item.left() - view.left());
         let stop = f32::from(item.right() - view.left());
-        let end = f32::from(handle.max_offset().width);
+        let end = f32::from(handle.max_offset().x);
         if let Some(to) = core::page_in_view(
             at as f64,
             f32::from(view.size.width) as f64,

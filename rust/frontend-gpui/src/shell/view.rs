@@ -13,12 +13,12 @@ use client_core::{
     wire::types::SessionState,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
+    AnyElement, App, ClickEvent, Context, Anchor, Div, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, IconName, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
@@ -241,9 +241,9 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div
             deferred(
                 anchored()
                     .anchor(if right {
-                        Corner::TopRight
+                        Anchor::TopRight
                     } else {
-                        Corner::TopLeft
+                        Anchor::TopLeft
                     })
                     .snap_to_window_with_margin(px(8.))
                     // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
@@ -534,7 +534,7 @@ impl Shell {
         ]);
         let button_ink = sidebar_look.rest.color.map(hsla).unwrap_or(ink);
         // (GTK's button: 24px tall inside 5px padding; an icon's square, a label's padded 10px)
-        let clear = gpui_component::button::ButtonCustomVariant::new(cx)
+        let clear = gpui_kit::button::ButtonCustomVariant::new(cx)
             .color(gpui::transparent_black())
             .hover(gpui::transparent_black())
             .active(gpui::transparent_black())
@@ -584,7 +584,7 @@ impl Shell {
                 icon_button("sidebar-toggle-button")
                     .tooltip(say("window.sidebar_tip", &[]))
                     .child(
-                        gpui_component::Icon::new(IconName::PanelLeft)
+                        gpui_kit::Icon::new(IconName::PanelLeft)
                             .text_color(ink_of(&sidebar_look)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -722,7 +722,7 @@ impl Shell {
                         say("side_panel.toggle_tip", &[])
                     ))
                     .child(
-                        gpui_component::Icon::new(IconName::PanelRight)
+                        gpui_kit::Icon::new(IconName::PanelRight)
                             .text_color(ink_of(&panel_look)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -738,7 +738,7 @@ impl Shell {
                     icon_button("main-menu-button")
                         .tooltip(say("window.menu_tip", &[]))
                         .child(
-                            gpui_component::Icon::new(IconName::Menu)
+                            gpui_kit::Icon::new(IconName::Menu)
                                 .text_color(ink_of(&menu_look)),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
@@ -897,7 +897,7 @@ impl Shell {
                     say("feedback.open_folder", &[]),
                 )
                 .tooltip(|window, cx| {
-                    gpui_component::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
+                    gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
                         .build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
@@ -960,7 +960,7 @@ impl Shell {
                 )
                 .when(group.start_in.is_some(), |el| {
                     el.child(
-                        gpui_component::Icon::new(IconName::Plus)
+                        gpui_kit::Icon::new(IconName::Plus)
                             .size_4()
                             .text_color(folder_ink.unwrap_or(theme.foreground)),
                     )
@@ -1108,7 +1108,7 @@ impl Shell {
                                 .id(SharedString::from(format!("asleep:{}:{}", chat.host, chat.id)))
                                 .child(tinted("baude/baude-sleeping-symbolic.svg", dim))
                                 .tooltip(|window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(say(
+                                    gpui_kit::tooltip::Tooltip::new(say(
                                         "sidebar.subscription_disabled",
                                         &[],
                                     ))
@@ -1707,7 +1707,7 @@ pub(super) fn transcript_item(
         style.is_dark = dark;
         if dark {
             style.highlight_theme =
-                gpui_component::highlighter::HighlightTheme::default_dark().clone();
+                gpui_kit::highlighter::HighlightTheme::default_dark().clone();
         }
         let mut refinement = gpui::StyleRefinement::default();
         refinement.background = Some(code_bg.into());
@@ -1844,7 +1844,7 @@ pub(super) fn transcript_item(
         .into_any_element()
 }
 
-fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
+fn code_box(text: &str, metrics: Metrics, theme: &gpui_kit::Theme) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("code:{:x}", fxhash(text))))
         .max_h(px(320.))

@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 use super::{
     super::{

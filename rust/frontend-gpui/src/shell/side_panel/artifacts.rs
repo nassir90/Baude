@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     tooltip::Tooltip,

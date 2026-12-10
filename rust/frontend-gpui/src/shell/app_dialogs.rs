@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px,
 };
-use gpui_component::{Disableable, input::Input};
+use gpui_kit::{Disableable, input::Input};
 
 use super::{
     Shell,
@@ -71,7 +71,7 @@ impl Shell {
         }
         // (a dialog opened with nothing focused: focus put in it, so its keys reach it)
         if !self.area.overlays.is_empty() && window.focused(cx).is_none() {
-            window.focus(&self.overlay_focus);
+            window.focus(&self.overlay_focus, cx);
         }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
@@ -114,20 +114,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let step = |window: &mut Window| {
+        let step = |window: &mut Window, cx: &mut Context<Self>| {
             if forward {
-                window.focus_next()
+                window.focus_next(cx)
             } else {
-                window.focus_prev()
+                window.focus_prev(cx)
             }
         };
         if self.area.overlays.is_empty() {
-            step(window);
+            step(window, cx);
             return;
         }
         // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
         for _ in 0..512 {
-            step(window);
+            step(window, cx);
             if self.overlay_focus.contains_focused(window, cx)
                 && !self.overlay_focus.is_focused(window)
             {
@@ -135,7 +135,7 @@ impl Shell {
                 return;
             }
         }
-        window.focus(&self.overlay_focus);
+        window.focus(&self.overlay_focus, cx);
     }
 
     fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -1585,7 +1585,7 @@ impl Shell {
     fn card_view(
         &mut self,
         card: &SignInCard,
-        code: &gpui::Entity<gpui_component::input::InputState>,
+        code: &gpui::Entity<gpui_kit::input::InputState>,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2077,7 +2077,7 @@ impl Shell {
         // (markdown formatted as it's typed, kept as markdown: the note's box as the chat's)
         let text = draft.text.clone();
         let note = cx.new(|cx| {
-            let mut state = gpui_component::input::InputState::new(window, cx)
+            let mut state = gpui_kit::input::InputState::new(window, cx)
                 .code_editor("markdown")
                 .line_number(false)
                 .soft_wrap(true)

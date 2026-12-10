@@ -33,7 +33,7 @@ use gpui::{
     StrikethroughStyle, Styled, StyledText, Subscription, Task, UnderlineStyle, Window, anchored,
     deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
@@ -407,7 +407,7 @@ impl DocsPane {
             let col = col.min(text.len());
             let character = text[..col].chars().count() as u32;
             state.set_cursor_position(
-                gpui_component::input::Position { line: 0, character },
+                gpui_kit::input::Position { line: 0, character },
                 window,
                 cx,
             );
@@ -993,7 +993,7 @@ impl DocsPane {
                     }
                 }))
                 .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(say(
+                    gpui_kit::tooltip::Tooltip::new(say(
                         if accept {
                             "bot_memory.accept_visible"
                         } else {
@@ -1215,7 +1215,7 @@ impl Render for DocsPane {
                     }
                     crumb = crumb.child(deferred(
                         anchored()
-                            .anchor(gpui::Corner::TopLeft)
+                            .anchor(gpui::Anchor::TopLeft)
                             .offset(point(px(0.), px(30.)))
                             .child(list),
                     ));

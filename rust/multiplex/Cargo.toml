@@ -14,8 +14,8 @@ path = "src/main.rs"
 # The gtk-rs frontend (terminals drawn by VTE), the GPUI one (alacritty_terminal's grid, drawn by GPUI), or both:
 # `multiplex --frontend gpui` picks one when both are built.
 gtk = ["dep:gtk4", "dep:libadwaita", "dep:vte4", "dep:frontend-gtk", "frontend-gtk/gtk"]
-runtime-shaders = ["gpui", "gpui/runtime_shaders"]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec", "dep:baude-scene", "dep:futures-util"]
+runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
+gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec", "dep:baude-scene", "dep:futures-util"]
 
 [dependencies]
 baude-scene = { workspace = true, optional = true }
@@ -29,7 +29,8 @@ libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 vte4 = { version = "0.10", optional = true, features = ["v0_76"] }
 frontend-gtk = { path = "../frontend-gtk", optional = true }
 gpui = { workspace = true, optional = true }
-gpui-component = { workspace = true, optional = true }
+gpui-kit = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
 alacritty_terminal = { version = "0.26", optional = true }
 frontend-gpui = { path = "../frontend-gpui", optional = true }
 image = { version = "0.25", default-features = false, optional = true }

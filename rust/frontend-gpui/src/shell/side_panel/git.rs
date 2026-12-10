@@ -27,7 +27,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, TextLayout, Window, anchored, canvas, deferred,
     div, point, prelude::FluentBuilder, px, size,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip,
 };
 
@@ -471,6 +471,7 @@ fn paint_patches(
             let _ = window.paint_svg(
                 logo,
                 "links/merge.svg".into(),
+                None,
                 gpui::TransformationMatrix::unit(),
                 c,
                 cx,
@@ -699,7 +700,7 @@ fn list_page(
                 .child(
                     flat("git-every")
                         .icon(
-                            gpui_component::Icon::empty()
+                            gpui_kit::Icon::empty()
                                 .path("adwaita/view-list-bullet-symbolic.svg"),
                         )
                         .selected(every)
@@ -714,7 +715,7 @@ fn list_page(
         .child(
             flat("git-refresh")
                 .when(!fetching, |b| {
-                    b.icon(gpui_component::Icon::empty().path("adwaita/view-refresh-symbolic.svg"))
+                    b.icon(gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg"))
                 })
                 .when(fetching, |b| b.loading(true))
                 .tooltip(say("git.fetch_tip", &[]))
@@ -1121,7 +1122,7 @@ fn log(
             line = line.child(
                 div().flex().items_center().child(
                     flat(SharedString::from(format!("git-merge-{i}")))
-                        .icon(gpui_component::Icon::empty().path(path))
+                        .icon(gpui_kit::Icon::empty().path(path))
                         .tooltip(tip)
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             cx.stop_propagation();
@@ -1501,7 +1502,7 @@ fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<Shell>) -> An
             el.child(div().font_family(theme.mono_font_family.clone()).child(fix))
         })
         .child(
-            gpui_component::button::Button::new("git-again")
+            gpui_kit::button::Button::new("git-again")
                 .label(say("common.try_again", &[]))
                 .on_click(cx.listener(|shell, _, _, cx| {
                     let asks = shell.side.git.view.load(false, None);

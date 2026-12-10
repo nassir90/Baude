@@ -18,7 +18,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
+use gpui_kit::{ActiveTheme, Disableable, Selectable, Sizable, tooltip::Tooltip};
 
 use super::{
     super::{
@@ -663,7 +663,7 @@ fn gallery_view(
                 for (i, e) in folders.into_iter().enumerate() {
                     let path = e.path.clone();
                     flow = flow.child(
-                        gpui_component::button::Button::new(SharedString::from(format!(
+                        gpui_kit::button::Button::new(SharedString::from(format!(
                             "gfolder:{i}"
                         )))
                         .outline()

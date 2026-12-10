@@ -20,7 +20,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder,
     px,
 };
-use gpui_component::input::Input;
+use gpui_kit::input::Input;
 
 use super::{
     Shell,
@@ -381,7 +381,7 @@ impl Shell {
         let bars = card.lines.as_ref().map(|lines| {
             div()
                 .w(px(subs::LEDGER_W as f32))
-                .flex_shrink()
+                .flex_shrink(1.)
                 .when(card.stale, |d| d.opacity(subs::stale_opacity() as f32))
                 .child(limit_grid(lines, 2, look))
         });

@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, Icon, IconName};
+use gpui_kit::{ActiveTheme, Icon, IconName};
 
 pub const HEIGHT: f32 = 46.;
 

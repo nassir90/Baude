@@ -23,7 +23,7 @@ use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, Render, Subscription, Window,
     WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
 };
-use gpui_component::{ActiveTheme, IconName, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
+use gpui_kit::{ActiveTheme, IconName, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
 use term::{Emitted, Terminal};
 
 use crate::Launch;
@@ -44,8 +44,8 @@ pub fn run(launch: Launch) -> ExitCode {
         }
     };
     THEMED.store(launch.theme.is_some(), Ordering::Relaxed);
-    Application::new().with_assets(Assets).run(move |cx: &mut App| {
-        gpui_component::init(cx);
+    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+        gpui_kit::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> =
             client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
         if let Err(error) = cx.text_system().add_fonts(fonts) {
@@ -161,7 +161,7 @@ impl Multiplex {
             let (w, h) = size_asked.map(|(w, h)| (w as f32, h as f32)).unwrap_or((900., 580.));
             let bounds = match size_asked {
                 Some(_) => Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) },
-                None => cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx)).ok()?,
+                None => cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx)),
             };
             let view_app = app.clone();
             let window = cx
@@ -173,12 +173,13 @@ impl Multiplex {
                         app_id: Some(crate::APP_ID.into()),
                         ..Default::default()
                     },
-                    |window, cx| {
+                    move |window, cx| {
                         window.set_window_title("Multiplex");
                         let view = cx.new(|_| WindowView { app: view_app.clone() });
                         cx.new(|cx| Root::new(view, window, cx))
                     },
                 )
+                .await
                 .ok()?;
             let closing = app.downgrade();
             let _ = window.update(cx, |_, window, cx| {
@@ -202,7 +203,7 @@ impl Multiplex {
                 .ok()?;
             let _ = window.update(cx, |_, window, cx| {
                 if let Some(term) = current {
-                    term.read(cx).focus(window);
+                    { let handle = term.read(cx).focus_handle(); window.focus(&handle, cx) };
                 }
                 window.activate_window();
             });
@@ -280,7 +281,7 @@ impl Multiplex {
         let focus = term.clone();
         if let Some(window) = window {
             let _ = window.update(cx, |_, window, cx| {
-                focus.read(cx).focus(window);
+                { let handle = focus.read(cx).focus_handle(); window.focus(&handle, cx) };
                 if show {
                     window.activate_window();
                 }
@@ -305,7 +306,7 @@ impl Multiplex {
             return;
         }
         if let (Some(window), Some(current)) = (self.window, self.terms.get(self.selected).cloned()) {
-            let _ = window.update(cx, |_, window, cx| current.read(cx).focus(window));
+            let _ = window.update(cx, |_, window, cx| { let handle = current.read(cx).focus_handle(); window.focus(&handle, cx) });
         }
         cx.notify();
     }
@@ -321,7 +322,7 @@ impl Multiplex {
     fn pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(term) = self.terms.get(at) {
             self.selected = at;
-            term.read(cx).focus(window);
+            { let handle = term.read(cx).focus_handle(); window.focus(&handle, cx) };
             cx.notify();
         }
     }
@@ -331,7 +332,7 @@ impl Multiplex {
         self.selected = at;
         let (Some(window), Some(term)) = (self.window, self.terms.get(at).cloned()) else { return cx.notify() };
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| term.read(cx).focus(window));
+            let _ = window.update(cx, |_, window, cx| { let handle = term.read(cx).focus_handle(); window.focus(&handle, cx) });
         });
         cx.notify();
     }
@@ -510,7 +511,7 @@ impl Render for WindowView {
         let app_entity = self.app.clone();
         let new_tab = Button::new("new-tab")
             .ghost()
-            .icon(gpui_component::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
+            .icon(gpui_kit::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
             .tooltip(say("browser.new_tab", &[]))
             .on_click(move |_, _, cx| {
                 app_entity.update(cx, |this, cx| {
@@ -569,7 +570,7 @@ impl Render for WindowView {
                                 .items_center()
                                 .justify_center()
                                 .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_component::Icon::new(IconName::Close).size(px(14.)).text_color(ink))
+                                .child(gpui_kit::Icon::new(IconName::Close).size(px(14.)).text_color(ink))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     close_app.update(cx, |this, cx| this.close_tab(&closing, cx));

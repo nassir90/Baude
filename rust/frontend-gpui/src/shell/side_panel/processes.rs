@@ -18,7 +18,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
     prelude::FluentBuilder, px, rgb,
 };
-use gpui_component::{ActiveTheme, Theme};
+use gpui_kit::{ActiveTheme, Theme};
 
 use super::{
     super::{

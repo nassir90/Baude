@@ -40,7 +40,7 @@ use gpui::{
     StyledImage, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point,
     prelude::FluentBuilder, px, size,
 };
-use gpui_component::{
+use gpui_kit::{
     ActiveTheme, Disableable, IconName, Root, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
@@ -105,10 +105,10 @@ pub fn run(launch: Launch) -> ExitCode {
         use gtk3::prelude::GtkSettingsExt;
         settings.set_gtk_font_name(Some(&format!("{family} {}", px * 72. / 96.)));
     }
-    Application::new()
+    gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            gpui_component::init(cx);
+            gpui_kit::init(cx);
             #[cfg(target_os = "linux")]
             cx.spawn(async move |cx| {
                 loop {
@@ -165,7 +165,7 @@ pub fn run(launch: Launch) -> ExitCode {
             };
             let m = Rc::clone(&model);
             let c = Rc::clone(&control);
-            let handle = cx
+            let opening = cx
                 .open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -180,46 +180,52 @@ pub fn run(launch: Launch) -> ExitCode {
                         let view = cx.new(|cx| EmissionView::new(m, c, dress, window, cx));
                         cx.new(|cx| Root::new(view, window, cx))
                     },
-                )
-                .expect("open the Emission window");
-            *model.handle.borrow_mut() = Some(handle);
-            if lock_profile(&pid) {
-                listen(&model, &control, &pid, cx);
-                // (the tabs made once the app's running, outside any update: a page is set into the window through it)
-                let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
-                cx.spawn(async move |_| {
-                    let (urls, selected, _) = open_pages(&pid);
-                    for u in &urls {
-                        m.open_tab(Some(u));
-                    }
-                    if let Some(url) = &url {
-                        m.open_tab(Some(url));
-                    } else if let Some(id) = urls
-                        .get(selected)
-                        .and(m.tabs.borrow().get(selected).map(|t| t.id.clone()))
-                    {
-                        m.select(&id);
-                    } else if urls.is_empty() {
-                        m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
-                    }
-                    m.kept.set(true);
-                })
-                .detach();
-            }
-            let m = Rc::clone(&model);
+                );
+            // (the window opens as a task: the rest once it's open)
             cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(POLL_MS))
-                        .await;
-                    if m.done.get() || !m.tick(cx) {
-                        break;
+                let handle = opening.await.expect("open the Emission window");
+                cx.update(|cx| {
+                    *model.handle.borrow_mut() = Some(handle);
+                    if lock_profile(&pid) {
+                        listen(&model, &control, &pid, cx);
+                        // (the tabs made once the app's running, outside any update: a page is set into the window through it)
+                        let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
+                        cx.spawn(async move |_| {
+                            let (urls, selected, _) = open_pages(&pid);
+                            for u in &urls {
+                                m.open_tab(Some(u));
+                            }
+                            if let Some(url) = &url {
+                                m.open_tab(Some(url));
+                            } else if let Some(id) = urls
+                                .get(selected)
+                                .and(m.tabs.borrow().get(selected).map(|t| t.id.clone()))
+                            {
+                                m.select(&id);
+                            } else if urls.is_empty() {
+                                m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
+                            }
+                            m.kept.set(true);
+                        })
+                        .detach();
                     }
-                }
+                    let m = Rc::clone(&model);
+                    cx.spawn(async move |cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(POLL_MS))
+                                .await;
+                            if m.done.get() || !m.tick(cx) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    std::mem::forget(model);
+                    std::mem::forget(control);
+                });
             })
             .detach();
-            std::mem::forget(model);
-            std::mem::forget(control);
         });
     ExitCode::SUCCESS
 }
@@ -736,7 +742,7 @@ impl Render for EmissionView {
         let m = Rc::clone(&self.model);
         let back = Button::new("back")
             .ghost()
-            .icon(gpui_component::Icon::empty().path("adwaita/go-previous-symbolic.svg"))
+            .icon(gpui_kit::Icon::empty().path("adwaita/go-previous-symbolic.svg"))
             .tooltip(say("browser.back", &[]))
             .disabled(!st.can_back)
             .on_click(move |_, _, _| {
@@ -747,7 +753,7 @@ impl Render for EmissionView {
         let m = Rc::clone(&self.model);
         let fwd = Button::new("forward")
             .ghost()
-            .icon(gpui_component::Icon::empty().path("adwaita/go-next-symbolic.svg"))
+            .icon(gpui_kit::Icon::empty().path("adwaita/go-next-symbolic.svg"))
             .tooltip(say("browser.forward", &[]))
             .disabled(!st.can_forward)
             .on_click(move |_, _, _| {
@@ -760,9 +766,9 @@ impl Render for EmissionView {
         let reload = Button::new("reload")
             .ghost()
             .icon(if loading {
-                gpui_component::Icon::new(IconName::Close)
+                gpui_kit::Icon::new(IconName::Close)
             } else {
-                gpui_component::Icon::empty().path("adwaita/view-refresh-symbolic.svg")
+                gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg")
             })
             .tooltip(say("browser.reload", &[]))
             .on_click(move |_, _, _| {
@@ -777,7 +783,7 @@ impl Render for EmissionView {
         let m = Rc::clone(&self.model);
         let new_tab = Button::new("new-tab")
             .ghost()
-            .icon(gpui_component::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
+            .icon(gpui_kit::Icon::empty().path("adwaita/tab-new-symbolic.svg"))
             .tooltip(say("browser.new_tab_shortcut", &[]))
             .on_click(move |_, _, _| {
                 m.open_tab(Some(HOME_PAGE));
@@ -793,7 +799,7 @@ impl Render for EmissionView {
                     .gap_1()
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(profile.clone())
-                    .child(gpui_component::Icon::new(IconName::ChevronDown).size(px(14.))),
+                    .child(gpui_kit::Icon::new(IconName::ChevronDown).size(px(14.))),
             )
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
@@ -888,7 +894,7 @@ impl Render for EmissionView {
                                     .justify_center()
                                     .hover(|el| el.bg(ink.opacity(0.1)))
                                     .child(
-                                        gpui_component::Icon::new(IconName::Close)
+                                        gpui_kit::Icon::new(IconName::Close)
                                             .size(px(14.))
                                             .text_color(ink),
                                     )
@@ -1002,7 +1008,7 @@ impl Render for EmissionView {
                 };
                 if mine && !m.alt && !m.shift && ev.keystroke.key == "l" {
                     address.update(cx, |a, cx| a.focus(window, cx));
-                    window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+                    window.dispatch_action(Box::new(gpui_kit::input::SelectAll), cx);
                     cx.stop_propagation();
                 }
             })

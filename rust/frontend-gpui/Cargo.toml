@@ -12,8 +12,8 @@ identifier = "ie.mpts.baude.gpui"
 formats = ["app"]
 
 [features]
-gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image", "dep:gpui-component-assets", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark"]
-runtime-shaders = ["gpui", "gpui/runtime_shaders"]
+gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark"]
+runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 
 [dependencies]
 baude-theme.workspace = true
@@ -22,8 +22,8 @@ futures = { version = "0.3", optional = true }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 client-core.workspace = true
 gpui = { workspace = true, optional = true }
-gpui-component = { workspace = true, optional = true }
-gpui-component-assets = { version = "0.5.1", optional = true }
+gpui-kit = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 serde_json = { workspace = true, optional = true }

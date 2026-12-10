@@ -18,7 +18,7 @@ use client_core::{
     telemetry_page::Telemetry,
 };
 use gpui::{AppContext, Context, Entity, Window};
-use gpui_component::input::InputState;
+use gpui_kit::input::InputState;
 
 use super::Shell;
 
@@ -305,7 +305,7 @@ impl Shell {
         .detach();
         // (the code font Settings has, set up as the app starts: a change is the next start's)
         let font = super::dialogs_running_font();
-        gpui_component::Theme::global_mut(cx).mono_font_family = font.into();
+        gpui_kit::Theme::global_mut(cx).mono_font_family = font.into();
         feedback::keep_filing();
         self.tick_area(cx);
     }

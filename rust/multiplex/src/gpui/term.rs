@@ -31,7 +31,7 @@ use gpui::{
     RenderImage, ScrollWheelEvent, SharedString, TextRun, Window, canvas, div, fill, img, point, prelude::*, px, rgb,
     size,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 #[derive(Clone)]
 struct Listener(Arc<Mutex<Vec<TermEvent>>>);
@@ -368,8 +368,9 @@ impl Terminal {
         if self.status.is_some() { format!("{title} ({})", say("multiplex.ended", &[])) } else { title }
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus);
+    /// What takes the keys: focused, the terminal's typed into.
+    pub fn focus_handle(&self) -> gpui::FocusHandle {
+        self.focus.clone()
     }
 
     fn resize(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
@@ -482,7 +483,7 @@ impl Terminal {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         let (at, side) = self.grid_point(event.position);
         let kind = match event.click_count {
             2 => SelectionType::Semantic,
@@ -789,7 +790,7 @@ impl Render for Terminal {
                 for piece in pieces {
                     let shaped =
                         window.text_system().shape_line(SharedString::from(piece.text), font_size, &piece.runs, Some(cell_w));
-                    let _ = shaped.paint(at(piece.line, piece.col), cell_h, window, cx);
+                    let _ = shaped.paint(at(piece.line, piece.col), cell_h, gpui::TextAlign::Left, None, window, cx);
                 }
                 if show_cursor && focused && cursor_char != ' ' && cursor_char != '\0' {
                     let (line, col) = (cursor_at.0 as usize, cursor_at.1);
@@ -803,7 +804,7 @@ impl Render for Terminal {
                         strikethrough: None,
                     };
                     let shaped = window.text_system().shape_line(text, font_size, &[run], Some(cell_w));
-                    let _ = shaped.paint(at(line, col), cell_h, window, cx);
+                    let _ = shaped.paint(at(line, col), cell_h, gpui::TextAlign::Left, None, window, cx);
                 }
             },
         )

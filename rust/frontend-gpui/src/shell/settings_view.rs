@@ -15,7 +15,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
     prelude::FluentBuilder, px,
 };
-use gpui_component::ActiveTheme;
+use gpui_kit::ActiveTheme;
 
 use super::{
     Shell,
@@ -119,8 +119,8 @@ impl Shell {
                 };
                 if weak
                     .update(cx, |_, cx| {
-                        gpui_component::Theme::global_mut(cx).primary = mix;
-                        gpui_component::Theme::global_mut(cx).ring = mix;
+                        gpui_kit::Theme::global_mut(cx).primary = mix;
+                        gpui_kit::Theme::global_mut(cx).ring = mix;
                         cx.notify();
                     })
                     .is_err()

@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use gpui_component::{ActiveTheme, WindowExt, dialog::Dialog};
+use gpui_kit::{ActiveTheme, WindowExt, dialog::Dialog};
 
 pub const WIDTH: f32 = 300.;
 

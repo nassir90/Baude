@@ -26,7 +26,8 @@ use gpui::{
     PathPromptOptions, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions, point,
     px, size,
 };
-use gpui_component::{
+use gpui::TaskExt as _;
+use gpui_kit::{
     ActiveTheme, Root, ThemeMode, TitleBar,
     input::{InputEvent, InputState},
 };
@@ -125,10 +126,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })?
     };
-    Application::new()
+    gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
-            gpui_component::init(cx);
+            gpui_kit::init(cx);
             main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {
@@ -157,7 +158,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     cx.new(|cx| Root::new(shell, window, cx))
                 },
             )
-            .expect("open the Baude window");
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
     Ok(())

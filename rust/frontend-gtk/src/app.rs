@@ -518,9 +518,6 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             match key {
-                gdk::Key::Return | gdk::Key::KP_Enter if shell.chat.input.has_focus() => {
-                    shell.send()
-                }
                 gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
                 gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
                     shell.panel.toggle_panel(&shell)
@@ -531,6 +528,12 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        let weak = Rc::downgrade(&shell);
+        crate::widgets::on_submit(&shell.chat.input, move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.send();
+            }
+        });
         crate::dialogs::install(&shell);
         shell.refresh();
         Ok(shell)
@@ -2035,7 +2038,7 @@ fn set_send_button(send: &gtk::Button, busy: bool) {
         send.add_css_class("destructive-action");
     } else {
         send.set_icon_name("baude-return-symbolic");
-        send.set_tooltip_text(Some("Send (Ctrl+Enter)\nNew line: Enter"));
+        send.set_tooltip_text(Some(&say("composer.send", &[("key", client_core::keys::submit_key().into())])));
         send.remove_css_class("destructive-action");
     }
 }

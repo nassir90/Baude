@@ -1987,6 +1987,46 @@ impl Shell {
             if churn_until.is_some_and(|until| std::time::Instant::now() < until) {
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's reflow: the side panel opened and its split dragged across and back a step a frame for 4 s, each
+            // frame's time logged: how fast the chat's text wraps again, BaudeInternal#660)
+            let reflow = shell.scene.iter().find_map(|s| {
+                (s == "reflow").then_some(4.0).or_else(|| s.strip_prefix("reflow:")?.parse::<f64>().ok())
+            });
+            if let Some(secs) = reflow.filter(|_| !churned) {
+                churned = true;
+                shell.panel.show_panel(&shell, true, None);
+                eprintln!("reflow started");
+                let split = shell.panel.frame().split.clone();
+                let (at, last, times) = (std::time::Instant::now(), Cell::new(0i64), Rc::new(RefCell::new(Vec::new())));
+                let times_out = Rc::clone(&times);
+                shell.window.add_tick_callback(move |_, clock| {
+                    let now = clock.frame_time();
+                    if last.get() > 0 {
+                        times.borrow_mut().push((now - last.get()) as f64 / 1000.0);
+                    }
+                    last.set(now);
+                    let t = at.elapsed().as_secs_f64();
+                    let width = split.width();
+                    // (from 360 px of panel to 640 and back, over and over)
+                    let phase = (t * 1.5) % 2.0;
+                    let panel = 360.0 + 280.0 * if phase < 1.0 { phase } else { 2.0 - phase };
+                    split.set_position(width - panel as i32);
+                    if t < secs {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let mut ms = times_out.borrow().clone();
+                    ms.sort_by(f64::total_cmp);
+                    let pick = |q: f64| ms.get(((ms.len() as f64 - 1.0) * q) as usize).copied().unwrap_or(0.0);
+                    eprintln!(
+                        "reflow frames {} median {:.1} ms p95 {:.1} ms max {:.1} ms over 16 ms {} over 33 ms {}",
+                        ms.len(), pick(0.5), pick(0.95), pick(1.0),
+                        ms.iter().filter(|m| **m > 16.7).count(), ms.iter().filter(|m| **m > 33.4).count()
+                    );
+                    glib::ControlFlow::Break
+                });
+                churn_until = Some(std::time::Instant::now() + Duration::from_secs_f64(secs + 1.0));
+                return glib::ControlFlow::Continue;
+            }
             // (a scene's follow:TEXT: scrolled to the top, TEXT sent, then where the view is against its end every
             // 100 ms for 9 s, scrolled up 300 px by hand at 4 s: it should jump to the end on send, stay at it as the
             // reply streams, and stay where it's put once scrolled up)

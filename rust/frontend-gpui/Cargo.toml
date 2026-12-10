@@ -14,6 +14,9 @@ formats = ["app"]
 [features]
 gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
+# --snapshot PATH: the window's own frame read back into a PNG (gpui's render_to_image, behind its test-support),
+# for drawing pages to compare where there's no screen capture. Only for checking builds.
+snapshot = ["gpui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 baude-theme.workspace = true

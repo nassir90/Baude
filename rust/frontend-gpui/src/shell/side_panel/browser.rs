@@ -21,7 +21,7 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Render,
-    RenderImage, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledImage,
+    RenderImage, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, StyledImage,
     Window, WindowBounds, WindowOptions, canvas, div, img, point, prelude::FluentBuilder, px, size,
     svg,
 };
@@ -939,7 +939,7 @@ impl Render for BrowserPane {
                     .on_mouse_up(MouseButton::Left, cx.listener(release))
                     .on_mouse_up(MouseButton::Right, cx.listener(release))
                     .on_mouse_up(MouseButton::Middle, cx.listener(release))
-                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| {
+                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, _| {
                         let at = this.local(e.position);
                         this.pane.moved(at);
                         match e.delta {

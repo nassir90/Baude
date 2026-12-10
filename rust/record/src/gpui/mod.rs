@@ -33,7 +33,7 @@ use frontend_gpui::{
     theme as gpui_theme,
 };
 use gpui::{
-    App, AppContext, Application, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
+    App, AppContext, Bounds, ClickEvent, Context, Entity, Hsla, Render, SharedString,
     Subscription, Window, WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*,
     px, size,
 };

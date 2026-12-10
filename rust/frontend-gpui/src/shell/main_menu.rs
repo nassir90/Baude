@@ -31,8 +31,8 @@ actions!(
 /// The keys ☰'s items take.
 pub fn bind_keys(cx: &mut gpui::App) {
     cx.bind_keys([
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-.", SendFeedback, None),
+        KeyBinding::new(gpui_kit::secondary!(","), OpenSettings, None),
+        KeyBinding::new(gpui_kit::secondary!("."), SendFeedback, None),
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),

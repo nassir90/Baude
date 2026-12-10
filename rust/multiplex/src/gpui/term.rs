@@ -28,7 +28,7 @@ use client_core::{
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
-    RenderImage, ScrollWheelEvent, SharedString, TextRun, Window, canvas, div, fill, img, point, prelude::*, px, rgb,
+    RenderImage, ScrollEvent, SharedString, TextRun, Window, canvas, div, fill, img, point, prelude::*, px, rgb,
     size,
 };
 use gpui_kit::ActiveTheme;
@@ -519,7 +519,7 @@ impl Terminal {
         cx.notify();
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ch = f32::from(self.layout.get().cell.height).max(1.0);
         let lines = match event.delta {
             gpui::ScrollDelta::Lines(d) => d.y * 3.0,
@@ -827,7 +827,7 @@ impl Render for Terminal {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll_wheel(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(Self::scroll))
             .child(grid)
             .when_some(picture, |el, picture| {
                 el.child(

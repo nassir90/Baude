@@ -35,7 +35,7 @@ use client_core::{
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
-    App, AppContext, Application, AsyncApp, Bounds, Context, Entity, InteractiveElement,
+    App, AppContext, AsyncApp, Bounds, Context, Entity, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, point,
     prelude::FluentBuilder, px, size,

@@ -22,7 +22,7 @@ use client_core::{
     wire::{constants, types::Session},
 };
 use gpui::{
-    App, AppContext, Application, Bounds, Context, Entity, ListAlignment, ListState,
+    App, AppContext, Bounds, Context, Entity, ListAlignment, ListState,
     PathPromptOptions, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions, point,
     px, size,
 };
@@ -72,6 +72,9 @@ struct Launch {
     /// What the scenes ask of the side panel's pages.
     scene: Vec<String>,
     size: Option<(f32, f32)>,
+    /// Drawn once it's settled into this PNG, then quit (the snapshot feature: gpui's own frame read back, no
+    /// screen capture needed).
+    snapshot: Option<PathBuf>,
     /// A dialog, page or menu opened once the window's ready (scenes): settings[:page], changelog, mesh, menu…
     open: Option<String>,
 }
@@ -99,6 +102,7 @@ impl Launch {
                 }
                 "--scene" => result.scene.push(value("--scene")?),
                 "--open" => result.open = Some(value("--open")?),
+                "--snapshot" => result.snapshot = Some(value("--snapshot")?.into()),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -143,7 +147,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 None => Bounds::centered(None, size(px(width), px(height)), cx),
             };
-            cx.open_window(
+            let snapshot = launch.snapshot.clone();
+            let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitleBar::title_bar_options()),
@@ -157,11 +162,79 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
                     cx.new(|cx| Root::new(shell, window, cx))
                 },
-            )
-            .detach_and_log_err(cx);
+            );
+            match snapshot {
+                Some(path) => snapshot_once_settled(opening, path, cx),
+                None => opening.detach_and_log_err(cx),
+            }
             cx.activate(true);
         });
     Ok(())
+}
+
+/// --snapshot: the window drawn into path once it's settled (its ready file written: its chat shown, a scene's
+/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back (gpui's
+/// render_to_image, the snapshot feature).
+fn snapshot_once_settled(
+    opening: gpui::Task<gpui::Result<gpui::WindowHandle<Root>>>,
+    path: PathBuf,
+    cx: &mut App,
+) {
+    let ready = path.with_extension("ready");
+    let _ = std::fs::remove_file(&ready);
+    cx.spawn(async move |cx| {
+        let window = match opening.await {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("baude: the window: {error}");
+                return cx.update(|cx| cx.quit());
+            }
+        };
+        // (frames drawn here, a few a second: macOS stops drawing a window that's covered, and what the app does
+        // once a frame's drawn, its scene opened, would wait on that)
+        // (through the window, not its root view: drawing renders the root, which an update of it would hold)
+        let any: gpui::AnyWindowHandle = window.into();
+        let draw = |cx: &mut gpui::AsyncApp| {
+            let _ = cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx));
+        };
+        for _ in 0..240 {
+            draw(cx);
+            if ready.exists() {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+        }
+        let _ = std::fs::remove_file(&ready);
+        // (a frame more, for what the last change asked to be drawn)
+        cx.background_executor()
+            .timer(Duration::from_millis(500))
+            .await;
+        draw(cx);
+        let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
+        match drawn {
+            Ok(Ok(image)) => {
+                if let Err(error) = image.save(&path) {
+                    eprintln!("baude: {}: {error}", path.display());
+                }
+            }
+            Ok(Err(error)) => eprintln!("baude: the snapshot: {error}"),
+            Err(error) => eprintln!("baude: the window went: {error}"),
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+#[cfg(feature = "snapshot")]
+fn snapshot_image(window: &mut Window) -> gpui::Result<image::RgbaImage> {
+    window.render_to_image()
+}
+
+#[cfg(not(feature = "snapshot"))]
+fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
+    gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
 fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
@@ -383,7 +456,10 @@ impl Shell {
             scene_hovered: None,
             scene_down: false,
             start_draft,
-            ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
+            // (a snapshot waits on one of its own: its scene opened, the window settled)
+            ready_file: std::env::var_os("BAUDE_READY_FILE")
+                .map(PathBuf::from)
+                .or_else(|| launch.snapshot.as_ref().map(|p| p.with_extension("ready"))),
             area: area::Area::default(),
             applied_accent: None,
             applied_theme: None,

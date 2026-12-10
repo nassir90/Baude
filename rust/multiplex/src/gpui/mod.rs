@@ -20,7 +20,7 @@ use client_core::{
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
 use gpui::{
-    App, AppContext, Application, Bounds, Context, Entity, Render, Subscription, Window,
+    App, AppContext, Bounds, Context, Entity, Render, Subscription, Window,
     WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
 };
 use gpui_kit::{ActiveTheme, IconName, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};

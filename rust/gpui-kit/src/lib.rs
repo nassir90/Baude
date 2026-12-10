@@ -61,6 +61,19 @@ pub use window_border::{WindowBorder, window_border, window_paddings};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+/// A static key binding's keys with the platform's secondary modifier: ⌘ on macOS, Ctrl elsewhere. gpui 0.3's
+/// `KeyBinding::new` panics on `secondary-`, which it only resolves with the host OS (`KeyBinding::load`).
+#[macro_export]
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 /// Initialize the components.
 ///
 /// You must initialize the components at your application's entry point.

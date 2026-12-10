@@ -149,6 +149,7 @@ async fn run() -> io::Result<()> {
     }
     rolled_back(true)?;
     let mut options = Options::default();
+    let mut socket_given = false;
     while let Some(arg) = args.next() {
         let (flag, inline) = arg
             .split_once('=')
@@ -163,17 +164,21 @@ async fn run() -> io::Result<()> {
         };
         match flag {
             "--state" => options.state = PathBuf::from(value()?),
-            "--socket" => options.socket = PathBuf::from(value()?),
+            "--socket" => {
+                options.socket = PathBuf::from(value()?);
+                socket_given = true;
+            }
             "--name" => options.name = Some(value()?),
             "--group" => options.group = Some(value()?),
             "--idle-minutes" => options.idle = duration(&value()?, 60.0)?,
             "--exit-after-hours" => options.exit = duration(&value()?, 3600.0)?,
             "--auto-update" => options.auto_update = true,
             "--follow-checkout" => options.follow_checkout = true,
+            "--mesh" => options.mesh = true,
             "--no-menu-bar" | "--advertise" | "--no-advertise" => {}
             "--help" | "-h" => {
                 println!(
-                    "Usage: baude-daemon [serve|socket|connect|quit|install|uninstall|--version] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N]"
+                    "Usage: baude-daemon [serve|socket|connect|quit|install|uninstall|--version] [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N] [--mesh]\n  A --state other than this user's own runs in no mesh (--mesh links it), on a socket in that folder unless --socket says one."
                 );
                 return Ok(());
             }
@@ -184,6 +189,12 @@ async fn run() -> io::Result<()> {
                 ));
             }
         }
+    }
+    // (a host on its own --state with no --socket of its own: never on this user's socket, which it would take from
+    // the real host process, its apps then talking to it)
+    #[cfg(unix)]
+    if !socket_given && options.isolated() {
+        options.socket = options.state.join("host.sock");
     }
     if serve(options).await? {
         // (the binary an update built, else this one: daemon_core::restart_exe)

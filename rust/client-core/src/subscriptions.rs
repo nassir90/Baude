@@ -1730,6 +1730,7 @@ mod tests {
             key: "local".into(),
             remote: "here".into(),
             name: "local".into(),
+            alive: true,
         });
         let mut missing = BTreeMap::new();
         missing.insert(

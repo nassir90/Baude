@@ -465,21 +465,15 @@ impl Pane {
             self.hosts.clear();
             return;
         };
+        // (the Bot's home first, then the rest of the one host list)
         self.hosts = self.network.read(|app| {
-            let name = |key: &str| {
-                app.hosts
-                    .remotes
-                    .get(key)
-                    .and_then(|r| r.label().map(str::to_owned))
-                    .unwrap_or_else(|| key.to_owned())
-            };
-            let mut hosts = vec![(home.clone(), name(&home))];
-            for (key, remote) in &app.hosts.remotes {
-                if *key != home && remote.alive() && !remote.phone() {
-                    hosts.push((key.clone(), name(key)));
-                }
-            }
-            hosts
+            let listed = crate::host_filter::host_list(app, crate::host_filter::Listed::Reached);
+            let home_name = listed.iter().find(|h| h.remote == home).map(|h| h.name.clone()).unwrap_or_else(|| {
+                app.hosts.remotes.get(&home).and_then(|r| r.label().map(str::to_owned)).unwrap_or_else(|| home.clone())
+            });
+            std::iter::once((home.clone(), home_name))
+                .chain(listed.into_iter().filter(|h| h.remote != home).map(|h| (h.remote, h.name)))
+                .collect()
         });
     }
 

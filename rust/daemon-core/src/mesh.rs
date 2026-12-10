@@ -60,6 +60,11 @@ pub(crate) struct Mesh {
     proxy: Option<Option<crate::meshproxy::Proxy>>,
     /// Each member's waits for a link straight to it (Mesh.backoff_of), kept from one try at it to the next.
     backoffs: BTreeMap<String, crate::backoff::Backoff>,
+    /// A host on a state folder of its own (a sandbox's `--state`, without `--mesh`): in no mesh. Its saved links
+    /// aren't dialed, it links to nothing and no member joins it, so a test host never joins the real mesh.
+    pub isolated: bool,
+    /// When each pinned member was last reached (mesh-seen.json): a pin unseen for KEEP_FOUND_S is let go of.
+    seen: BTreeMap<String, f64>,
 }
 
 struct Link {
@@ -373,7 +378,7 @@ impl Outgoing {
 }
 
 impl Mesh {
-    pub fn load(dir: &Path) -> io::Result<Self> {
+    pub fn load(dir: &Path, isolated: bool) -> io::Result<Self> {
         let path = dir.join("mesh-key");
         let saved = fs::read_to_string(&path)
             .ok()
@@ -397,6 +402,14 @@ impl Mesh {
             .filter(|(member, _)| crate::state::is_id(member))
             .filter_map(|(member, key)| Some((member, valid_key(&key.0)?.to_owned())))
             .collect();
+        // (a pin with no time yet counts as seen now: kept KEEP_FOUND_S from here)
+        let at = now();
+        let mut seen: BTreeMap<String, f64> =
+            crate::state::read_kept::<BTreeMap<String, f64>>(&dir.join("mesh-seen.json")).unwrap_or_default();
+        seen.retain(|member, _| pins.contains_key(member));
+        for member in pins.keys() {
+            seen.entry(member.clone()).or_insert(at);
+        }
         let saved: LinksFile = fs::read(dir.join("links.json"))
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
@@ -406,6 +419,7 @@ impl Mesh {
         let configured = saved
             .links
             .into_iter()
+            .filter(|_| !isolated)
             .filter(|link| dialable(&link.where_))
             .map(|link| Outgoing::new(link.where_, link.id, link.name, link.active))
             .enumerate()
@@ -427,10 +441,12 @@ impl Mesh {
             lost: BTreeMap::new(),
             seq: timestamp(),
             links: BTreeMap::new(),
-            found: saved.found,
+            found: if isolated { Vec::new() } else { saved.found },
             refused: BTreeSet::new(),
             proxy: None,
             backoffs: BTreeMap::new(),
+            isolated,
+            seen,
         })
     }
 
@@ -535,7 +551,8 @@ impl Mesh {
 
     /// (Python's Mesh.reroute, once a minute) Records of members out of reach for an hour let go of; members linked
     /// to straight before kept while in reach (seen again, an hour at a time), let go of after KEEP_FOUND_S out of
-    /// it; and links straight to members no longer wanted told to look again.
+    /// it; and links straight to members no longer wanted told to look again. Pins of members gone for KEEP_FOUND_S forgotten
+    /// (forget_gone).
     fn reroute(server: &mut Server) {
         let local = server.id().to_owned();
         let mesh = &mut server.mesh;
@@ -559,6 +576,8 @@ impl Mesh {
         if old && let Err(issue) = mesh.save(&server.dir) {
             eprintln!("mesh: links.json: {issue}");
         }
+        let forgot = mesh.forget_gone(&server.dir, &routes, at);
+        old |= forgot;
         let mesh = &server.mesh;
         for (&token, out) in &mesh.configured {
             if out.direct && out.id.as_deref().filter(|m| crate::state::is_id(m)).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
@@ -599,7 +618,7 @@ impl Mesh {
 
     pub fn discover(host: &Host) {
         let mut server = host.lock().unwrap();
-        if server.stopped {
+        if server.stopped || server.mesh.isolated {
             return;
         }
         let local = server.id().to_owned();
@@ -748,6 +767,51 @@ impl Mesh {
         )
     }
 
+    /// Pinned members reached now marked seen (kept to the hour), and those not reached for KEEP_FOUND_S forgotten,
+    /// pin and all: a member that's gone (a test host, a machine wiped) isn't kept, and tried, for ever. A member a
+    /// link from here names is kept. Did it forget any?
+    fn forget_gone(&mut self, dir: &Path, routes: &BTreeMap<String, (usize, u64)>, at: f64) -> bool {
+        let mut moved = false;
+        for member in routes.keys() {
+            if self.pins.contains_key(member) {
+                let seen = self.seen.entry(member.clone()).or_insert(0.0);
+                if at - *seen > 3600.0 {
+                    *seen = at;
+                    moved = true;
+                }
+            }
+        }
+        let named: BTreeSet<&str> = self.configured.values().filter_map(|out| out.id.as_deref()).collect();
+        let gone: Vec<String> = self
+            .pins
+            .keys()
+            .filter(|member| {
+                !routes.contains_key(*member)
+                    && !named.contains(member.as_str())
+                    && at - self.seen.get(*member).copied().unwrap_or(at) > KEEP_FOUND_S
+            })
+            .cloned()
+            .collect();
+        for member in &gone {
+            self.pins.remove(member);
+            self.seen.remove(member);
+            self.records.remove(member);
+            self.lost.remove(member);
+            self.backoffs.remove(member);
+        }
+        if !gone.is_empty()
+            && let Err(issue) = write_json(&dir.join("mesh-pins.json"), &json!(self.pins))
+        {
+            eprintln!("mesh: mesh-pins.json: {issue}");
+        }
+        if (moved || !gone.is_empty())
+            && let Err(issue) = write_json(&dir.join("mesh-seen.json"), &json!(self.seen))
+        {
+            eprintln!("mesh: mesh-seen.json: {issue}");
+        }
+        !gone.is_empty()
+    }
+
     fn pin(&mut self, dir: &Path, peer: &wire::HostHello) -> io::Result<bool> {
         let Some(key) = peer.key.as_deref().and_then(valid_key) else {
             return Ok(true);
@@ -764,6 +828,8 @@ impl Mesh {
             self.pins.remove(member);
             return Err(issue);
         }
+        self.seen.insert(member.to_owned(), now());
+        let _ = write_json(&dir.join("mesh-seen.json"), &json!(self.seen));
         Ok(true)
     }
 
@@ -1128,6 +1194,9 @@ impl Mesh {
         };
         // (link's and unlink's where, as the request gives it: a place this host can dial, or none)
         let where_ = given_where.clone().filter(dialable);
+        if op == "link" && server.mesh.isolated {
+            return crate::server::failed(req, isolated_text(&dir)).into();
+        }
         if op == "link" {
             let Some(where_) = where_ else {
                 return crate::server::failed(
@@ -1202,6 +1271,8 @@ impl Mesh {
                     mesh.found
                         .retain(|r| !members.contains(&r.id));
                     mesh.pins.retain(|id, _| !members.contains(id));
+                    mesh.seen.retain(|id, _| !members.contains(id));
+                    let _ = write_json(&dir.join("mesh-seen.json"), &json!(mesh.seen));
                     let _ = write_json(&dir.join("mesh-pins.json"), &serde_json::to_value(&mesh.pins).unwrap_or_default());
                 }
                 "activate" | "deactivate" => {
@@ -1284,6 +1355,8 @@ impl Mesh {
                     let member = peer.id.as_str();
                     if member == server.id() {
                         Err("that's this host".into())
+                    } else if server.mesh.isolated {
+                        Err(isolated_text(&dir))
                     } else if server.mesh.inactive.contains(member) {
                         Err(format!("deactivated on {}", server.name()))
                     } else if straight && server.mesh.unlinked.contains(member) {
@@ -2427,6 +2500,14 @@ pub(crate) fn valid_dest(dest: &str) -> bool {
 }
 
 /// Whether where is a place a link can be made to from here: a socket's path, or an ssh destination.
+/// Why an isolated host (Mesh.isolated) links to nothing.
+fn isolated_text(dir: &Path) -> String {
+    format!(
+        "this host keeps its state in {} rather than this user's own, so it's in no mesh (start it with --mesh to link it)",
+        dir.display()
+    )
+}
+
 fn dialable(where_: &Where) -> bool {
     match where_.via {
         WhereVia::Unix => where_.path.is_some(),
@@ -2664,5 +2745,62 @@ mod kept_tests {
         assert_eq!(json!(links), was["links"]);
         assert_eq!(json!(file.found).as_array().map(Vec::len), was["found"].as_array().map(Vec::len));
         assert!(links.iter().all(|l| dialable(&l.where_)));
+    }
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::*;
+
+    const A: &str = "11111111-1111-4111-8111-111111111111";
+    const B: &str = "22222222-2222-4222-8222-222222222222";
+    const C: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn state() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let key = STANDARD.encode([7u8; 32]);
+        fs::write(dir.path().join("mesh-pins.json"), json!({A: key, B: key, C: key}).to_string()).unwrap();
+        fs::write(
+            dir.path().join("links.json"),
+            json!({"links":[{"where":{"via":"ssh","dest":"me@far"},"id":B,"name":"far"}],
+                   "found":[{"id":C,"name":"near","seen":now(),"names":["near"]}]})
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// A host on a state folder of its own keeps its pins but dials none of the links saved there.
+    #[test]
+    fn an_isolated_host_dials_no_saved_link() {
+        let dir = state();
+        let mesh = Mesh::load(dir.path(), true).unwrap();
+        assert!(mesh.isolated && mesh.configured.is_empty() && mesh.found.is_empty());
+        let mesh = Mesh::load(dir.path(), false).unwrap();
+        assert_eq!(mesh.configured.len(), 1);
+        assert_eq!(mesh.found.len(), 1);
+    }
+
+    /// A pin not reached for KEEP_FOUND_S is forgotten (and its time with it); one reached now, or named by a link
+    /// made from here, is kept.
+    #[test]
+    fn members_gone_a_week_are_forgotten() {
+        let dir = state();
+        let mut mesh = Mesh::load(dir.path(), false).unwrap();
+        let later = now() + KEEP_FOUND_S + 60.0;
+        let reached = BTreeMap::from([(C.to_owned(), (2, 0))]);
+        assert!(mesh.forget_gone(dir.path(), &reached, later));
+        assert_eq!(mesh.pins.keys().collect::<Vec<_>>(), [B, C]);
+        let kept: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(dir.path().join("mesh-pins.json")).unwrap()).unwrap();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [B, C]);
+        let seen: BTreeMap<String, f64> =
+            serde_json::from_slice(&fs::read(dir.path().join("mesh-seen.json")).unwrap()).unwrap();
+        assert_eq!(seen[C], later);
+        assert!(!seen.contains_key(A));
+        // (reloaded: the times kept, not taken as new)
+        let mut mesh = Mesh::load(dir.path(), false).unwrap();
+        assert!(mesh.forget_gone(dir.path(), &BTreeMap::new(), later + 2.0 * KEEP_FOUND_S));
+        assert_eq!(mesh.pins.keys().collect::<Vec<_>>(), [B]);
     }
 }

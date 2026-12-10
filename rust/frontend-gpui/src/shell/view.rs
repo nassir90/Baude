@@ -806,9 +806,8 @@ impl Shell {
         let dim = theme.muted_foreground;
         let host = self
             .host_for_new()
-            .and_then(|key| self.frame.hosts.iter().find(|h| h.key == key))
-            .filter(|h| !h.local)
-            .map(|h| h.label.clone())
+            .and_then(|key| self.frame.new_hosts.iter().find(|h| h.remote == key))
+            .map(|h| h.name.clone())
             .unwrap_or_else(|| say("senders.local", &[]));
         let mut menu = self
             .menu
@@ -1209,14 +1208,7 @@ impl Shell {
         match menu {
             Menu::Health => {
                 let lines: Vec<String> = if self.frame.problems.is_empty() {
-                    self.frame
-                        .hosts
-                        .iter()
-                        .map(|h| match &h.link {
-                            Some(link) => format!("{}: {link}", h.label),
-                            None => h.label.clone(),
-                        })
-                        .collect()
+                    self.frame.host_lines.clone()
                 } else {
                     self.frame.problems.clone()
                 };
@@ -1237,11 +1229,8 @@ impl Shell {
                         .map(|g| (g.clone(), g.clone()))
                         .collect()
                 } else {
-                    self.frame
-                        .hosts
-                        .iter()
-                        .map(|h| (h.key.clone(), h.label.clone()))
-                        .collect()
+                    let hosts = if menu == Menu::Host { &self.frame.new_hosts } else { &self.frame.hosts };
+                    hosts.iter().map(|h| (h.remote.clone(), h.name.clone())).collect()
                 };
                 for (key, label) in choices {
                     let picked = match menu {
@@ -1547,9 +1536,8 @@ impl Shell {
             .view
             .selected_chat
             .as_ref()
-            .and_then(|chat| self.frame.hosts.iter().find(|h| h.key == chat.host))
-            .filter(|h| !h.local)
-            .map(|h| h.label.clone())
+            .and_then(|chat| self.frame.hosts.iter().find(|h| h.remote == chat.host))
+            .map(|h| h.name.clone())
             .unwrap_or_else(|| say("senders.local", &[]));
         let cwd = self
             .current()

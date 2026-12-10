@@ -11,6 +11,7 @@ use std::{
 use client_core::{
     copy::say,
     desktop::{self, Dot, pick_filter},
+    host_filter,
     state::{HostItem, SidebarGrouping},
 };
 use gtk::{gdk, glib};
@@ -254,6 +255,15 @@ impl Sidebar {
         }
     }
 
+    /// The Hosts filter's menu, or New session's host picker, opened (the menu-hosts and menu-new-host scenes).
+    pub fn open_hosts(&self, filter: bool) {
+        if filter {
+            self.hosts_menu.popup();
+        } else {
+            self.new_host.emit_by_name::<()>("activate", &[]);
+        }
+    }
+
     pub fn new_host(&self) -> Option<String> {
         self.new_hosts
             .borrow()
@@ -284,30 +294,12 @@ impl Sidebar {
 
     /// New session's host picker: this machine first (local), then each host reached.
     fn fill_hosts(&self, shell: &Rc<Shell>) {
-        let hosts: Vec<(String, String)> = shell.network.read(|app| {
-            let mut hosts: Vec<(String, String, bool)> = app
-                .hosts
-                .remotes
-                .values()
-                .filter(|remote| remote.alive() || remote.mine())
-                .map(|remote| {
-                    let name = if remote.mine() {
-                        say("senders.local", &[])
-                    } else {
-                        remote.label().unwrap_or(&remote.key).to_owned()
-                    };
-                    (remote.key.clone(), name, remote.mine())
-                })
-                .collect();
-            hosts.sort_by(|a, b| {
-                b.2.cmp(&a.2)
-                    .then(a.1.to_lowercase().cmp(&b.1.to_lowercase()))
-            });
-            hosts
-                .into_iter()
-                .map(|(key, name, _)| (key, name))
-                .collect()
-        });
+        let hosts: Vec<(String, String)> = shell
+            .network
+            .read(|app| host_filter::host_list(app, host_filter::Listed::Reached))
+            .into_iter()
+            .map(|h| (h.remote, h.name))
+            .collect();
         let keys: Vec<String> = hosts.iter().map(|(key, _)| key.clone()).collect();
         if *self.new_hosts.borrow() == keys {
             return;
@@ -328,19 +320,9 @@ impl Sidebar {
     /// The Hosts and Groups filters: click picks one, Shift/Ctrl/⌘-click adds, none picked is all.
     fn fill_filters(&self, shell: &Rc<Shell>) {
         let (hosts, groups) = shell.network.read(|app| {
-            let hosts: Vec<(String, String, bool)> = app
-                .hosts
-                .remotes
-                .values()
-                .filter(|remote| remote.alive() || !remote.chats.is_empty())
-                .map(|remote| {
-                    let name = if remote.mine() {
-                        say("senders.local", &[])
-                    } else {
-                        remote.label().unwrap_or(&remote.key).to_owned()
-                    };
-                    (remote.key.clone(), name, remote.mine())
-                })
+            let hosts: Vec<(String, String, bool)> = host_filter::host_list(app, host_filter::Listed::WithChats)
+                .into_iter()
+                .map(|h| (h.remote.clone(), h.name.clone(), h.local()))
                 .collect();
             (hosts, app.hosts.groups())
         });

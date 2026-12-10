@@ -57,6 +57,9 @@ pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.2; done
 ids=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$here/fixture.json")
 id() { sed -E 's/.*"'"$1"'":"([^"]+)".*/\1/' <<<"$ids"; }
+# (SCENE_SETUP: a script sourced here, the host up and seeded, to add what a scene needs: more hosts, their
+# servers.json; a process it starts goes in pids to be stopped)
+[ -n "${SCENE_SETUP:-}" ] && source "$SCENE_SETUP"
 proj=$HOME/projects/sessions-proj
 size=1250x760
 

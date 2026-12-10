@@ -410,18 +410,8 @@ impl Shell {
     }
 
     pub(super) fn picked_host(&self) -> HostChoice {
-        let hosts = self.hosts_here();
-        let key = self.picked_host_key();
-        hosts
-            .iter()
-            .find(|h| h.key == key)
-            .or(hosts.first())
-            .cloned()
-            .unwrap_or(HostChoice {
-                key: "local".into(),
-                remote: String::new(),
-                name: host_filter::this_machine(),
-            })
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        host_filter::chosen(&self.hosts_here(), self.new_host.as_deref(), here.as_deref())
     }
 
     pub(super) fn client_for(&self, remote: &str) -> Option<Client> {

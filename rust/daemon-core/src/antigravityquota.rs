@@ -259,6 +259,7 @@ fn summary(port: u16, csrf: Option<&str>, secure: bool, force: bool, timeout: Du
 }
 
 /// The quota buckets a summary says, as [(key, percent used, resets)], in BUCKETS' order; None for none.
+/// (any JSON: Google's quota answer, read here)
 pub(crate) fn parse_buckets(body: &Value) -> Option<Vec<baude_accounts::Limit>> {
     let groups = body["groups"].as_array()?;
     let mut found: HashMap<&str, baude_accounts::Limit> = HashMap::new();

@@ -2794,6 +2794,7 @@ impl CodexWire {
     /// A job reading the plan's limits, where a failed turn's error says a usage limit stopped it and none's been read
     /// since it began (stopped_by_limit's fetch); else the reset's worked out now and None.
     // (a job answers as JSON: agent.rs's Io)
+    /// (Claude Code's stream-json as the host sends it: any JSON, the agent's own protocol)
     fn stopped_by_limit(&mut self, turn: &Turn) -> Option<Box<dyn FnOnce() -> Value + Send>> {
         let info = turn
             .error
@@ -3487,6 +3488,7 @@ impl Wire for CodexWire {
         self.notice(line, io);
     }
 
+    /// (Claude Code's stream-json as the host sends it: any JSON, the agent's own protocol)
     fn input(&mut self, msg: Value, io: &mut Io) {
         // (a head's message: what's not one of these is passed over)
         match serde_json::from_value::<HeadIn>(msg).unwrap_or(HeadIn::Other) {
@@ -3517,6 +3519,7 @@ impl Wire for CodexWire {
         }
     }
 
+    /// (Claude Code's stream-json as the host sends it: any JSON, the agent's own protocol)
     fn back(&mut self, back: Value, io: &mut Io) {
         let Some(turn) = self.completing.take() else {
             return;

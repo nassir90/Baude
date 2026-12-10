@@ -157,6 +157,7 @@ enum FrameIn {
 impl FrameIn {
     /// A line read off a link (any of the frames, till its op says which), as the frame its op says it is (None: one
     /// this version doesn't take).
+    /// (a line as another host sent it, any JSON: read here)
     fn read(line: &Value) -> Option<FrameIn> {
         #[derive(Deserialize)]
         struct Op {

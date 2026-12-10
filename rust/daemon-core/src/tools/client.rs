@@ -91,6 +91,7 @@ pub(crate) fn os_said(e: &std::io::Error, path: Option<&Path>) -> String {
 pub(crate) struct Line {
     pub head: Head,
     /// The message as it came: any of the wire's messages, read by its op with as_.
+    /// (a line of the host's, any op: any JSON, read by its op)
     raw: Value,
 }
 
@@ -106,6 +107,7 @@ pub(crate) struct Head {
 }
 
 impl Line {
+    /// (a line of the host's, any op: any JSON, read by its op)
     fn of(raw: Value) -> Option<Line> {
         let head = Head::deserialize(&raw).ok()?;
         Some(Line { head, raw })
@@ -150,6 +152,7 @@ pub(crate) fn said_of(e: &wire::Error) -> String {
 
 /// said_of for a reply held as JSON, by the host's own relays outside these tools (any reply: its error and detail
 /// read as they are, a non-string said as JSON).
+/// (a line of the host's, any op: any JSON, read by its op)
 pub(crate) fn said(reply: &Value) -> String {
     ["error", "detail"]
         .iter()
@@ -182,6 +185,7 @@ impl Channel {
 
     /// false once the other end's gone. Fields given as null that can't be are left out. msg is any message, as
     /// call_op's are made from what its agent gives; send_msg sends one of the wire's own.
+    /// (a line of the host's, any op: any JSON, read by its op)
     pub fn send(&self, msg: &Value) -> bool {
         let msg = unnulled(msg.clone());
         if let Some(bad) = baude_wire::unnull::check(&msg) {
@@ -310,6 +314,7 @@ impl Channel {
 
     /// false once the other end's gone. Fields given as null that can't be are left out. msg is any message, as
     /// call_op's are made from what its agent gives; send_msg sends one of the wire's own.
+    /// (a line of the host's, any op: any JSON, read by its op)
     pub fn send(&self, msg: &Value) -> bool {
         let msg = unnulled(msg.clone());
         if let Some(bad) = baude_wire::unnull::check(&msg) {

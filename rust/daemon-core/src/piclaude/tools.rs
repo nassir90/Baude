@@ -25,6 +25,7 @@ pub(crate) fn claude_tool(claude: &str) -> Option<&'static str> {
 }
 
 /// An object of the fields given, those that aren't null or missing.
+/// (a tool call's arguments: any JSON, each tool's own shape)
 fn some(pairs: &[(&str, Option<&Value>)]) -> Value {
     Value::Object(
         pairs
@@ -37,6 +38,7 @@ fn some(pairs: &[(&str, Option<&Value>)]) -> Value {
     )
 }
 
+/// (a tool call's arguments: any JSON, each tool's own shape)
 fn without_nulls(v: &Value) -> Value {
     match v {
         Value::Object(m) => Value::Object(
@@ -50,6 +52,7 @@ fn without_nulls(v: &Value) -> Value {
 }
 
 /// A pi tool call (name, arguments) as Claude's.
+/// (a tool call's arguments: any JSON, each tool's own shape)
 pub(crate) fn to_claude(name: &str, args: &Value) -> (String, Value) {
     let a = |k: &str| args.get(k);
     match name {
@@ -108,6 +111,7 @@ pub(crate) fn to_claude(name: &str, args: &Value) -> (String, Value) {
 }
 
 /// was, with what's in over: each of over's fields in place of was's.
+/// (a tool call's arguments: any JSON, each tool's own shape)
 fn merged(was: &Value, over: Value) -> Value {
     let mut out = was.as_object().cloned().unwrap_or_default();
     if let Value::Object(o) = over {
@@ -117,6 +121,7 @@ fn merged(was: &Value, over: Value) -> Value {
 }
 
 /// Baude's answer's input (Claude's shape, for Claude's tool name) as pi's, over what pi asked with (was).
+/// (a tool call's arguments: any JSON, each tool's own shape)
 pub(crate) fn from_claude(name: &str, input: Option<&Value>, was: &Value) -> Value {
     let empty = Value::Object(Map::new());
     let i = input.filter(|v| v.is_object()).unwrap_or(&empty);

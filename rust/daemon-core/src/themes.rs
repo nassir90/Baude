@@ -114,6 +114,7 @@ impl Offer {
 }
 
 /// A tokens.json as the resolver reads it, or what's wrong with it.
+/// (DTCG tokens: any JSON in the schema)
 fn resolver_of(tokens: &BTreeMap<String, Value>) -> Result<Resolver> {
     serde_json::from_value(Value::Object(tokens.clone().into_iter().collect())).map_err(|e| format!("tokens.json: {e}"))
 }
@@ -1062,6 +1063,7 @@ pub(crate) fn listing() -> Vec<wire::Theme> {
 }
 
 /// A theme written once its tokens are checked: what it had before ({css, tokens}, or None if new).
+/// (DTCG tokens: any JSON in the schema)
 pub(crate) fn save(
     name: &str,
     css: Option<&str>,

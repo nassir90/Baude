@@ -200,6 +200,7 @@ pub(crate) enum Arg {
 
 impl Arg {
     /// As text: a string as it is, a number as JSON writes it, a flag as true or false, nothing as null.
+    /// (any JSON: a copy argument as it was given)
     pub fn plain(&self) -> String {
         match self {
             Arg::Text(s) => s.clone(),
@@ -310,6 +311,7 @@ impl<T: Into<Arg>> From<Option<T>> for Arg {
 
 /// A JSON value as an argument (for messages said with what a module still holds as JSON).
 impl From<Value> for Arg {
+    /// (any JSON: a copy argument as it was given)
     fn from(v: Value) -> Self {
         match v {
             Value::String(s) => Arg::Text(s),
@@ -325,6 +327,7 @@ impl From<Value> for Arg {
 }
 
 /// A value as text: a string as it is, a number as JSON writes it.
+/// (any JSON: a copy argument as it was given)
 pub(crate) fn plain(value: &Value) -> String {
     crate::text::str_of(value)
 }
@@ -344,6 +347,7 @@ fn rank(function: Option<&str>, key: &str, value: &Arg) -> Option<u8> {
 }
 
 /// say_with for arguments held as JSON.
+/// (any JSON: a copy argument as it was given)
 pub(crate) fn say(key: &str, args: &[(&str, Value)]) -> String {
     let args: Vec<(&str, Arg)> = args.iter().map(|(n, v)| (*n, Arg::from(v))).collect();
     say_with(key, &args)

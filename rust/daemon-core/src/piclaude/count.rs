@@ -34,6 +34,7 @@ pub(crate) fn parts_chars(parts: &[Part]) -> i64 {
         .sum()
 }
 
+/// (any JSON: a tool call's input or result, counted as text)
 fn compact(v: &Option<serde_json::Value>) -> i64 {
     v.as_ref().map_or(4, |v| {
         serde_json::to_string(v).map_or(0, |s| s.chars().count() as i64)

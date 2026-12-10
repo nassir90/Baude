@@ -478,6 +478,7 @@ impl Server {
     }
 
     /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
+    /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
     fn listed_models(&self) -> Vec<BTreeMap<String, Value>> {
         let pair = |m: &ClaudeModel| {
             let display = m.display_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| m.value.clone());
@@ -832,6 +833,7 @@ fn needs(request: &Request) -> Option<&'static str> {
 }
 
 /// What a host answers a line that isn't a request it knows.
+/// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 fn not_a_request(message: &Value, not: &NotARequest) -> wire::Error {
     let (error, code) = match not {
         NotARequest::UnknownOp(_) => ("unsupported operation", ErrorCode::UnsupportedOperation),
@@ -840,6 +842,7 @@ fn not_a_request(message: &Value, not: &NotARequest) -> wire::Error {
     wire::Error { req: req_of(message), error: error.into(), code: Some(code), detail: Some(not.to_string()), ..Default::default() }
 }
 
+/// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 pub(crate) fn req_of(message: &Value) -> Option<Option<baude_wire::Integer>> {
     serde_json::from_value(message["req"].clone()).ok()
 }
@@ -954,10 +957,12 @@ fn restored(
     }
 }
 
+/// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
     dispatch_as(host, conn, msg, false)
 }
 
+/// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     if msg["op"] == "ping" {
         return Dispatch::Continue;
@@ -1462,6 +1467,7 @@ where
     }
 }
 
+/// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
     // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
     let message = &baude_wire::unnull::unnulled(message.clone());

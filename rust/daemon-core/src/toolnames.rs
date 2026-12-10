@@ -257,6 +257,7 @@ pub(crate) fn web_search(name: &str) -> Option<(String, Option<String>)> {
 }
 
 /// Whether a call's name is a sentence about it rather than a tool's name.
+/// (a tool call's input: any JSON, each tool's own shape)
 fn is_title(name: &str, inp: &Map<String, Value>) -> bool {
     !NAME.is_match(name)
         || !name.starts_with("mcp__")
@@ -288,6 +289,7 @@ fn step_status(s: &str) -> &'static str {
 }
 
 /// agy's update_steps list ([{status, title}]) as TodoWrite's todos, or None for anything else.
+/// (a tool call's input: any JSON, each tool's own shape)
 fn steps_todos(steps: &Value) -> Option<Value> {
     let steps = steps.as_array().filter(|s| !s.is_empty())?;
     if !steps.iter().all(|s| s["title"].is_string()) {
@@ -309,6 +311,7 @@ fn steps_todos(steps: &Value) -> Option<Value> {
 }
 
 /// (the tool Claude Code calls for it, its input in that tool's words) for an Antigravity tool's arguments, or None.
+/// (a tool call's input: any JSON, each tool's own shape)
 fn antigravity_input(inp: &Map<String, Value>, kind: Option<&str>) -> Option<(String, Value)> {
     if inp.len() == 1
         && inp.contains_key("steps")
@@ -353,6 +356,7 @@ fn antigravity_input(inp: &Map<String, Value>, kind: Option<&str>) -> Option<(St
 /// Canonical (name, input) for a tool call (Python's normalize_call): a call named by a title (titled: an ACP
 /// agent's always is; None: guessed) gets the name of the tool its arguments, else its ACP kind, say it is, the title
 /// kept as its description; an Antigravity web-search title becomes WebSearch. Any other call is unchanged.
+/// (a tool call's input: any JSON, each tool's own shape)
 pub(crate) fn normalize_call(
     name: &str,
     inp: &Value,
@@ -519,6 +523,7 @@ fn label(name: &str) -> String {
 }
 
 /// str(v or ""), as Python says a value it was given.
+/// (a tool call's input: any JSON, each tool's own shape)
 fn said_or_empty(v: Option<&Value>) -> String {
     v.filter(|v| crate::state::truthy(v))
         .map(crate::text::str_of)
@@ -527,6 +532,7 @@ fn said_or_empty(v: Option<&Value>) -> String {
 
 /// What a call of a tool was for, in a line: the file read or changed, the pattern, the command's first line, the
 /// page, the search; any other tool's arguments, joined.
+/// (a tool call's input: any JSON, each tool's own shape)
 fn call_summary(name: &str, inp: &Map<String, Value>) -> String {
     match name {
         "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
@@ -574,6 +580,7 @@ fn call_summary(name: &str, inp: &Map<String, Value>) -> String {
 
 /// A call of a tool in plain words, as Inbox Running says what a chat's doing (BaudeInternal#492): its own
 /// description if it has one (a command's), else its tool's name and what it was for.
+/// (a tool call's input: any JSON, each tool's own shape)
 pub(crate) fn doing(name: &str, inp: &Value) -> String {
     let (name, inp) = normalize_call(name, inp, None, None);
     let inp = inp.as_object().cloned().unwrap_or_default();

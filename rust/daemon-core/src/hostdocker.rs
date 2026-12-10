@@ -1033,6 +1033,7 @@ fn listed_reply((cols, rows): (Columns, Vec<wire::DockerRow>)) -> Table {
 
 // ---- inspect: docker's own JSON (another program's data, shown unread), as it is or as YAML
 
+/// (any JSON: docker inspect's own, shown as it is)
 fn scalar(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
@@ -1055,6 +1056,7 @@ fn scalar(v: &Value) -> String {
     }
 }
 
+/// (any JSON: docker inspect's own, shown as it is)
 fn empty_or_scalar(x: &Value) -> String {
     match x {
         Value::Object(m) if m.is_empty() => "{}".into(),
@@ -1063,11 +1065,13 @@ fn empty_or_scalar(x: &Value) -> String {
     }
 }
 
+/// (any JSON: docker inspect's own, shown as it is)
 fn filled(x: &Value) -> bool {
     matches!(x, Value::Object(m) if !m.is_empty()) || matches!(x, Value::Array(a) if !a.is_empty())
 }
 
 /// v (JSON's) as YAML, block style: what inspect's YAML is.
+/// (any JSON: docker inspect's own, shown as it is)
 fn yaml(v: &Value, indent: usize) -> String {
     let pad = "  ".repeat(indent);
     match v {

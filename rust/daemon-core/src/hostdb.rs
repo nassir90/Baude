@@ -1136,6 +1136,7 @@ fn select(server: &Server, database: &str, sql: &Option<String>, limit: i64) -> 
 }
 
 /// A row as the phone's table shows it (hostdb._text): null, JSON for an object or a list, else str().
+/// (any JSON: a database row's values, the database's own; the wire's row is any JSON in the schema)
 fn shown(row: &DbRow) -> BTreeMap<String, Value> {
     row.iter()
         .map(|(k, v)| {

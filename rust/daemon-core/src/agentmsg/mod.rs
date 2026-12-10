@@ -59,6 +59,13 @@ pub(crate) struct Said {
     /// An init's MCP servers: their names.
     #[serde(deserialize_with = "given::each")]
     pub mcp_servers: Vec<Named>,
+    /// A result's cost, turns and time, as it says them.
+    #[serde(deserialize_with = "given::lenient")]
+    pub total_cost_usd: Option<serde_json::Number>,
+    #[serde(deserialize_with = "given::lenient")]
+    pub num_turns: Option<baude_wire::Integer>,
+    #[serde(deserialize_with = "given::lenient")]
+    pub duration_ms: Option<serde_json::Number>,
     // (an adapter's notes for the host)
     #[serde(deserialize_with = "given::number")]
     pub reset: Option<f64>,

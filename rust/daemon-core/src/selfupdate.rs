@@ -332,7 +332,7 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::serve
             .map(|(id, _)| *id)
             .collect();
         for c in heads {
-            server.send_out(c, wire::AppsUpdate { to: commit.clone(), ..Default::default() });
+            server.send(c, wire::AppsUpdate { to: commit.clone(), ..Default::default() });
         }
         crate::server::send_on(&tx, wire::Updating { req, to: commit, restart: Some(state), ..Default::default() });
     });

@@ -1173,7 +1173,7 @@ pub(crate) fn fixes(host: &Host, conn: u64, f: &wire::Fixes, checkout: &Path) {
     let (host, f) = (host.clone(), f.clone());
     tokio::task::spawn_blocking(move || {
         let answer = fixes_answer(&w, &f);
-        host.lock().unwrap().send_out(conn, answer);
+        host.lock().unwrap().send(conn, answer);
     });
 }
 
@@ -1677,7 +1677,7 @@ pub(crate) fn feedback(host: &Host, conn: u64, f: &wire::Feedback, checkout: &Pa
             .into(),
             Fed::Failed(e) => crate::server::failed(req, e).into(),
         };
-        host.lock().unwrap().send_out(conn, answer);
+        host.lock().unwrap().send(conn, answer);
     });
 }
 

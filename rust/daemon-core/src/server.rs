@@ -14,6 +14,7 @@ use baude_wire::{
     types::{self as wire, ErrorCode},
     write_line,
 };
+use baude_wire::Outgoing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
@@ -307,26 +308,23 @@ impl Server {
     }
 
     /// One of the wire's replies or events sent to the connection conn.
-    pub fn send_out(&self, conn: u64, message: impl Into<baude_wire::Outgoing>) {
-        self.send(conn, message.into().to_json());
+    pub fn send(&self, conn: u64, message: impl Into<baude_wire::Outgoing>) {
+        self.send_raw(conn, message.into().to_json());
     }
 
-    pub fn send(&self, conn: u64, message: Value) {
+    /// A line sent to conn as it is: another host's, relayed (passed through unread).
+    pub fn send_raw(&self, conn: u64, line: Value) {
         if let Some(conn) = self.connections.get(&conn) {
-            let _ = conn.tx.send(message);
+            let _ = conn.tx.send(line);
         }
     }
 
-    pub fn session_event(
-        &self,
-        session: &Session,
-        message: Value,
-        live: bool,
-        except: Option<u64>,
-    ) {
+    /// An event of session's sent to those attached to it (live: those watching it live; but except).
+    pub fn session_event(&self, session: &Session, message: impl Into<baude_wire::Outgoing>, live: bool, except: Option<u64>) {
+        let line = message.into().to_json();
         for (&viewer, &is_live) in &session.viewers {
             if Some(viewer) != except && (!live || is_live) {
-                self.send(viewer, message.clone());
+                self.send_raw(viewer, line.clone());
             }
         }
     }
@@ -677,7 +675,7 @@ impl Server {
                         .collect();
                     self.send(
                         id,
-                        encode(wire::Sessions {
+                        Outgoing::from(wire::Sessions {
                             sessions: Some(visible),
                             server: Some(info.clone()),
                             ..Default::default()
@@ -686,7 +684,7 @@ impl Server {
                 } else if Some(&info) != self.last_info.as_ref() {
                     self.send(
                         id,
-                        encode(wire::Sessions {
+                        Outgoing::from(wire::Sessions {
                             server: Some(info.clone()),
                             ..Default::default()
                         }),
@@ -780,14 +778,14 @@ impl Server {
     }
 
     pub fn quitting(&self, left: usize, total: usize) {
-        let msg = encode(wire::Stopping {
+        let msg = wire::Stopping {
             left: Some((left as i64).into()),
             procs: Some((total as i64).into()),
             restart: Some(self.restart),
             ..Default::default()
-        });
+        };
         for conn in self.connections.values() {
-            let _ = conn.tx.send(msg.clone());
+            send_on(&conn.tx, msg.clone());
         }
     }
 }
@@ -834,19 +832,12 @@ fn needs(request: &Request) -> Option<&'static str> {
 }
 
 /// What a host answers a line that isn't a request it knows.
-fn not_a_request(message: &Value, not: &NotARequest) -> Value {
+fn not_a_request(message: &Value, not: &NotARequest) -> wire::Error {
     let (error, code) = match not {
         NotARequest::UnknownOp(_) => ("unsupported operation", ErrorCode::UnsupportedOperation),
         NotARequest::Invalid { .. } => ("invalid data type", ErrorCode::InvalidDataType),
     };
-    let refusal = wire::Error {
-        req: serde_json::from_value(message["req"].clone()).ok(),
-        error: error.into(),
-        code: Some(code),
-        detail: Some(not.to_string()),
-        ..Default::default()
-    };
-    serde_json::to_value(refusal).expect("a wire type encodes")
+    wire::Error { req: req_of(message), error: error.into(), code: Some(code), detail: Some(not.to_string()), ..Default::default() }
 }
 
 pub(crate) fn req_of(message: &Value) -> Option<Option<baude_wire::Integer>> {
@@ -884,40 +875,13 @@ pub(crate) fn denied(req: Req, capability: &str) -> wire::Error {
     }
 }
 
-pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
-    encode(wire::Error {
-        req: req_of(message),
-        error: detail.into(),
+/// A chat's agent's message, as its watchers are sent it (the agent's own: passed on unread).
+pub(crate) fn claude(session: &str, msg: &Value) -> wire::Claude {
+    wire::Claude {
+        session: session.to_owned(),
+        msg: msg.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()),
         ..Default::default()
-    })
-}
-
-pub(crate) fn refused(
-    message: &Value,
-    code: ErrorCode,
-    description: &str,
-    detail: impl Into<String>,
-) -> Value {
-    encode(wire::Error {
-        req: req_of(message),
-        error: description.into(),
-        code: Some(code),
-        detail: Some(detail.into()),
-        ..Default::default()
-    })
-}
-
-pub(crate) fn deny(message: &Value, capability: &str) -> Value {
-    let title = access::label(capability);
-    let denied = serde_json::from_value(Value::String(capability.to_owned())).ok();
-    encode(wire::Error {
-        req: req_of(message),
-        error: "access denied".into(),
-        code: Some(ErrorCode::AccessDenied),
-        detail: Some(title.into()),
-        denied,
-        ..Default::default()
-    })
+    }
 }
 
 enum Dispatch {
@@ -967,8 +931,7 @@ fn restored(
         Ok(Some(branch)) => {
             let sid = msg["session"].as_str().unwrap_or_default();
             eprintln!("baude-server: made {cwd} again, on {branch}, for {sid}");
-            let note =
-                json!({"op": "claude", "session": sid, "msg": crate::worktree::note(cwd, &branch)});
+            let note = claude(sid, &crate::worktree::note(cwd, &branch));
             let mut told: Vec<u64> = server.sessions.get(sid).map_or_else(Vec::new, |s| {
                 s.viewers
                     .iter()
@@ -985,7 +948,7 @@ fn restored(
             true
         }
         Err(gone) => {
-            server.send_out(conn, crate::worktree::refused(req_of(msg), &gone));
+            server.send(conn, crate::worktree::refused(req_of(msg), &gone));
             false
         }
     }
@@ -1022,7 +985,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             // A task's script: its run's Bot's from now on, judged as the Bot's own tools are.
             match crate::tasks::hello(&mut server, conn, task, req.clone()) {
                 Err(refusal) => {
-                    server.send_out(conn, refusal);
+                    server.send(conn, refusal);
                     return Dispatch::Continue;
                 }
                 Ok(started) => {
@@ -1073,13 +1036,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             _ => false,
         };
         if default {
-            server.send_out(conn, crate::emission::task_default(req_of(&msg)));
+            server.send(conn, crate::emission::task_default(req_of(&msg)));
             return Dispatch::Continue;
         }
     }
     let cap = needs(&request);
     if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
-        server.send(conn, deny(&msg, cap));
+        server.send(conn, denied(req_of(&msg), cap));
         return Dispatch::Continue;
     }
     // BaudeInternal#603's modules: accounts, providers, models, telemetry, themes, deps, updates (hostsetup.rs).
@@ -1093,7 +1056,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
     let result = match &request {
         Request::Join(j) if server.connections[&conn].origin.is_some() => {
             let _ = j;
-            Some(error(&msg, "no host given"))
+            Some(failed(req.clone(), "no host given").into())
         }
         Request::Join(j) => {
             server.remove_connection(conn, false);
@@ -1109,7 +1072,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
                 server.connections.get_mut(&conn).unwrap().head = Some((client.to_owned(), commit.map(str::to_owned)));
             }
-            Some(encode(wire::HelloReply {
+            Some(Outgoing::from(wire::HelloReply {
                 req,
                 server: Some(server.info()),
                 ..Default::default()
@@ -1132,20 +1095,20 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             // (the chats as last scanned: the look, every second, scans their transcripts off the lock)
             let listing = server.listing(archived);
             server.last_sessions = server.listing(true);
-            Some(encode(wire::Sessions {
+            Some(Outgoing::from(wire::Sessions {
                 req,
                 sessions: Some(server.listing_for(conn, &listing)),
                 server: Some(server.info()),
                 ..Default::default()
             }))
         }
-        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request).to_json()),
+        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request)),
         Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
             if server.health.seen(seen.kind) {
                 server.info_dirty = true;
             }
-            Some(encode(wire::Accepted {
+            Some(Outgoing::from(wire::Accepted {
                 req,
                 ..Default::default()
             }))
@@ -1158,7 +1121,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 server.restart_holds.insert(conn);
             }
             server.info_dirty = true;
-            Some(encode(wire::RestartPending {
+            Some(Outgoing::from(wire::RestartPending {
                 req,
                 restart: Some(server.restart_state()),
                 ..Default::default()
@@ -1187,7 +1150,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     .collect();
                 server.send(
                     conn,
-                    encode(wire::Busy {
+                    Outgoing::from(wire::Busy {
                         req,
                         sessions: Some(sessions),
                         commands: Some(commands),
@@ -1196,7 +1159,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 );
                 return Dispatch::Continue;
             }
-            server.send(conn, encode(wire::Quitting { req, ..Default::default() }));
+            server.send(conn, Outgoing::from(wire::Quitting { req, ..Default::default() }));
             server.halt(restart);
             return Dispatch::Stop;
         }
@@ -1204,12 +1167,12 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             drop(server);
             return {
                 let result = Mesh::change(host, &request);
-                host.lock().unwrap().send_out(conn, result);
+                host.lock().unwrap().send(conn, result);
                 Dispatch::Continue
             };
         }
-        Request::UsageAlertDismiss(d) => Some(baude_wire::Outgoing::from(crate::usagealerts::dismiss(&mut server, d, req.clone())).to_json()),
-        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked).map(|o| o.to_json()),
+        Request::UsageAlertDismiss(d) => Some(Outgoing::from(crate::usagealerts::dismiss(&mut server, d, req.clone()))),
+        Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
             let cap = if autofix.on.is_none() {
@@ -1218,9 +1181,9 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 "manage_write"
             };
             if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
-                Some(deny(&msg, cap))
+                Some(denied(req_of(&msg), cap).into())
             } else {
-                crate::autofix::op(host, &server, conn, autofix).map(|o| o.to_json())
+                crate::autofix::op(host, &server, conn, autofix)
             }
         }
         Request::Deciders(asked) => {
@@ -1248,15 +1211,15 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::shared::op(&mut server, conn, &request)
         }
         _ if crate::inbox::takes(&request) => {
-            crate::inbox::op(host, &mut server, conn, &request, req_of(&msg)).map(|o| o.to_json())
+            crate::inbox::op(host, &mut server, conn, &request, req_of(&msg))
         }
         Request::Terminal(_)
         | Request::TerminalIn(_)
         | Request::TerminalResize(_)
         | Request::TerminalClose(_)
-        | Request::Terminals(_) => crate::terminal::take(&mut server, conn, &request).map(|bad| error(&msg, bad)),
+        | Request::Terminals(_) => crate::terminal::take(&mut server, conn, &request).map(|bad| failed(req_of(&msg), bad).into()),
         Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
-            crate::emission::take(&mut server, conn, &request).map(|o| o.to_json())
+            crate::emission::take(&mut server, conn, &request)
         }
         Request::EmissionServe(s) => {
             crate::phones::serve(&mut server, conn, s);
@@ -1266,13 +1229,13 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::phones::answer(&mut server, conn, a);
             None
         }
-        Request::Multiplex(m) => multiplex(&mut server, conn, m).map(|o| o.to_json()),
+        Request::Multiplex(m) => multiplex(&mut server, conn, m),
         Request::TaskReport(_) | Request::TaskAsk(_) => {
-            crate::tasks::script_op(&mut server, conn, &request).map(|o| o.to_json())
+            crate::tasks::script_op(&mut server, conn, &request)
         }
-        Request::TaskOutput(o) => Some(crate::tasks::task_output(&server, conn, o).to_json()),
+        Request::TaskOutput(o) => Some(crate::tasks::task_output(&server, conn, o)),
         _ if crate::hostops::handles(&request) => {
-            crate::hostops::handle(host, &mut server, conn, &request, req_of(&msg)).map(|o| o.to_json())
+            crate::hostops::handle(host, &mut server, conn, &request, req_of(&msg))
         }
         _ => sessions::handle(&mut server, conn, &request, &msg),
     };
@@ -1303,7 +1266,7 @@ fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<
             Ok(result) => wire::MultiplexReply { req, result: Some(result), ..Default::default() }.into(),
             Err(e) => failed(req, e).into(),
         };
-        host.lock().unwrap().send_out(conn, answer);
+        host.lock().unwrap().send(conn, answer);
     });
     None
 }

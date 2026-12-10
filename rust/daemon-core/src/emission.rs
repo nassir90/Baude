@@ -787,7 +787,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
             if let Some(bot) = bot.clone().filter(|b| !own && server.phones.phone(&b.id).is_some()) {
                 tokio::spawn(async move {
                     let got = crate::phones::call(&host, &bot, &call_said).await;
-                    host.lock().unwrap().send_out(conn, answer(req, got));
+                    host.lock().unwrap().send(conn, answer(req, got));
                 });
                 return None;
             }
@@ -809,7 +809,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
-                host.lock().unwrap().send_out(conn, answer(req, got));
+                host.lock().unwrap().send(conn, answer(req, got));
             });
             None
         }
@@ -829,7 +829,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                     .into(),
                     Err(e) => failed(req, e).into(),
                 };
-                host.lock().unwrap().send_out(conn, answer);
+                host.lock().unwrap().send(conn, answer);
             });
             None
         }
@@ -875,7 +875,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
 /// state, a message each (emission_frame), till either end goes (emission_watch_end).
 async fn watch(host: Host, conn: u64, asked: wire::EmissionWatch, bot: Option<wire::BotRef>, launch: Launch) {
     let req = asked.req.clone();
-    let send = |m: Outgoing| host.lock().unwrap().send_out(conn, m);
+    let send = |m: Outgoing| host.lock().unwrap().send(conn, m);
     let end = |idle: Option<bool>| -> Outgoing {
         wire::EmissionWatchEnd {
             req: req.clone(),
@@ -958,7 +958,7 @@ async fn watch(host: Host, conn: u64, asked: wire::EmissionWatch, bot: Option<wi
                 return; // (its pane went while Emission was started)
             }
             server.emission.lines.insert(conn, tx);
-            server.send_out(conn, wire::EmissionWatching { req: req.clone(), ..Default::default() });
+            server.send(conn, wire::EmissionWatching { req: req.clone(), ..Default::default() });
         }
         let mut lines = BufReader::new(read);
         let mut buf = Vec::new();
@@ -987,7 +987,7 @@ async fn watch(host: Host, conn: u64, asked: wire::EmissionWatch, bot: Option<wi
                         if !server.connections.contains_key(&conn) {
                             break;
                         }
-                        server.send_out(conn, frame);
+                        server.send(conn, frame);
                     }
                     buf.clear();
                 }
@@ -1002,7 +1002,7 @@ async fn watch(host: Host, conn: u64, asked: wire::EmissionWatch, bot: Option<wi
         let _ = write.shutdown().await;
         let mut server = host.lock().unwrap();
         server.emission.lines.remove(&conn);
-        server.send_out(conn, end(None));
+        server.send(conn, end(None));
     }
 }
 

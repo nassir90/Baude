@@ -158,7 +158,7 @@ fn tell(server: &Server, session: &Session, message: &Value, said: &str, conn: u
     let sid = session.session_id();
     server.session_event(
         session,
-        json!({"op":"claude","session":sid,"msg":{"type":"_said","uuid":said,"message":message}}),
+        crate::server::claude(&sid, &json!({"type":"_said","uuid":said,"message":message})),
         true,
         Some(conn),
     );

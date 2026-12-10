@@ -232,7 +232,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
     let asked = match request {
         Request::Terminals(t) => {
             let listed = server.terminals.terms.iter().map(Terminal::info).collect();
-            server.send_out(conn, wire::TerminalsReply { req: t.req.clone(), terminals: Some(listed), ..Default::default() });
+            server.send(conn, wire::TerminalsReply { req: t.req.clone(), terminals: Some(listed), ..Default::default() });
             return None;
         }
         Request::Terminal(t) => t,
@@ -485,7 +485,7 @@ fn deliver(host: &Host, tid: &str, data: &[u8]) -> bool {
     let viewers: Vec<(u64, Req)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     let said = STANDARD.encode(data);
     for (conn, req) in viewers {
-        server.send_out(conn, wire::TerminalOut { req, data: Some(said.clone()), ..Default::default() });
+        server.send(conn, wire::TerminalOut { req, data: Some(said.clone()), ..Default::default() });
     }
     true
 }
@@ -608,7 +608,7 @@ async fn pump(
     term.status = Some(code);
     let viewers: Vec<(u64, Req)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
     for (conn, req) in &viewers {
-        server.send_out(*conn, ended(req.clone(), code));
+        server.send(*conn, ended(req.clone(), code));
     }
     if viewers.is_empty() {
         server.terminals.forget(&tid);
@@ -635,12 +635,12 @@ fn attach(server: &mut Server, conn: u64, tid: &str, req: Req) {
     let kept = unasked(&term.kept);
     let status = term.status;
     server.terminals.by_conn.insert(conn, tid.to_owned());
-    server.send_out(conn, opened);
+    server.send(conn, opened);
     if !kept.is_empty() {
-        server.send_out(conn, wire::TerminalOut { req: req.clone(), data: Some(STANDARD.encode(&kept)), ..Default::default() });
+        server.send(conn, wire::TerminalOut { req: req.clone(), data: Some(STANDARD.encode(&kept)), ..Default::default() });
     }
     if let Some(status) = status {
-        server.send_out(conn, ended(req, status));
+        server.send(conn, ended(req, status));
     }
 }
 

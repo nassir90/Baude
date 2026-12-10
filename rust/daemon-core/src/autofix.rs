@@ -594,7 +594,7 @@ fn note(server: &Server, session: &mut Session, said: &str) {
     }
     let sid = session.session_id().to_owned();
     for conn in session.viewers.keys() {
-        server.send(*conn, json!({"op": "claude", "session": sid, "msg": {"type": "system", "subtype": "informational", "content": said}}));
+        server.send(*conn, crate::server::claude(&sid, &json!({"type": "system", "subtype": "informational", "content": said})));
     }
 }
 
@@ -779,7 +779,7 @@ pub(crate) fn start(host: &Host) {
                 ready.into_iter().map(|(_, c, s, t)| (c, s, t)).collect()
             };
             for (conn, sid, said) in ready {
-                server.send(conn, json!({"op": "claude", "session": sid, "msg": {"type": "system", "subtype": "informational", "content": said}}));
+                server.send(conn, crate::server::claude(&sid, &json!({"type": "system", "subtype": "informational", "content": said})));
             }
             due(&host, &mut server);
         }
@@ -834,7 +834,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
                 }
             },
         };
-        server.send_out(conn, answer);
+        server.send(conn, answer);
     });
     None
 }

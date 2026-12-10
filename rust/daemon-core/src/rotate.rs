@@ -11,13 +11,12 @@ use std::{
     time::Instant,
 };
 
-use baude_wire::types as wire;
-use serde_json::Value;
+use baude_wire::{Outgoing, types as wire};
 
 use crate::{
-    server::{Server, req_of},
+    server::Server,
     sessions::program,
-    state::{Session, encode, now, session_file, truthy},
+    state::{Session, now, session_file},
     wording::{say, say_with},
 };
 
@@ -307,10 +306,10 @@ fn launch(model: &str, mode: Option<&str>, effort: Option<String>) -> (&'static 
 fn rotate_to(
     server: &mut Server,
     session: &mut Session,
-    model: &Value,
-    effort: &Value,
+    model: &str,
+    effort: Option<&str>,
 ) -> Result<Option<String>, Refused> {
-    let Some(name) = model.as_str().filter(|m| !str::trim(m).is_empty()) else {
+    let Some(name) = Some(model).filter(|m| !str::trim(m).is_empty()) else {
         return Err("model is a model's name".to_owned().into());
     };
     if !crate::sessions::can_run(server, Some(name)) {
@@ -331,11 +330,7 @@ fn rotate_to(
         None
     };
     let was = program(session.meta.model.as_deref());
-    let effort = effort
-        .as_str()
-        .filter(|e| !e.is_empty())
-        .map(str::to_owned)
-        .or_else(|| session.meta.effort.clone());
+    let effort = effort.filter(|e| !e.is_empty()).map(str::to_owned).or_else(|| session.meta.effort.clone());
     let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
     session.meta.model = Some(name.to_owned());
     session.meta.mode = Some(mode);
@@ -360,14 +355,15 @@ fn rotate_to(
 }
 
 /// rotate: its reply (rotated, with the Bot and its past thread as they're listed; or why it can't be).
-pub(crate) fn op(server: &mut Server, session: &mut Session, msg: &Value) -> Value {
-    let anyway = truthy(&msg["anyway"]);
-    let done = if truthy(&msg["demote"]) {
+pub(crate) fn op(server: &mut Server, session: &mut Session, asked: &wire::Rotate) -> Outgoing {
+    let req = asked.req.clone();
+    let anyway = asked.anyway.flatten() == Some(true);
+    let done = if asked.demote.flatten() == Some(true) {
         demote(server, session, anyway).map(Some)
-    } else if msg["model"].is_null() {
-        rotate(server, session, anyway).map(Some)
+    } else if let Some(model) = asked.model.clone().flatten() {
+        rotate_to(server, session, &model, asked.effort.clone().flatten().as_deref())
     } else {
-        rotate_to(server, session, &msg["model"], &msg["effort"])
+        rotate(server, session, anyway).map(Some)
     };
     match done {
         Ok(thread) => {
@@ -381,15 +377,15 @@ pub(crate) fn op(server: &mut Server, session: &mut Session, msg: &Value) -> Val
             let thread = thread
                 .and_then(|t| server.sessions.get(&t))
                 .map(|t| crate::bot::listing(server, &t));
-            encode(wire::Rotated {
-                req: req_of(msg),
+            Outgoing::from(wire::Rotated {
+                req,
                 session: crate::bot::listing(server, session),
                 thread: Some(thread),
                 ..Default::default()
             })
         }
-        Err(Refused::Plain(e)) => encode(wire::Error {
-            req: req_of(msg),
+        Err(Refused::Plain(e)) => Outgoing::from(wire::Error {
+            req,
             error: e,
             plain: Some(true),
             ..Default::default()
@@ -399,8 +395,8 @@ pub(crate) fn op(server: &mut Server, session: &mut Session, msg: &Value) -> Val
             if whats.is_empty() {
                 whats.push("?".into());
             }
-            encode(wire::Error {
-                req: req_of(msg),
+            Outgoing::from(wire::Error {
+                req,
                 error: say("host_errors.background_running", &[]),
                 plain: Some(true),
                 code: Some(wire::ErrorCode::BackgroundRunning),

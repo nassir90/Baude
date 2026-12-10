@@ -230,7 +230,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
             eb.total_cmp(&ea)
         });
         hits.truncate(limit);
-        host.lock().unwrap().send_out(conn, wire::SearchChatsReply { req, hits, ..Default::default() });
+        host.lock().unwrap().send(conn, wire::SearchChatsReply { req, hits, ..Default::default() });
     });
     None
 }

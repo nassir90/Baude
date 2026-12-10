@@ -142,7 +142,7 @@ fn tell(server: &mut Server, sid: &str, login: Option<wire::ChatLogin>) {
             login: Some(shown(server, conn, login.as_ref())),
             ..Default::default()
         };
-        server.send_out(conn, told);
+        server.send(conn, told);
     }
 }
 

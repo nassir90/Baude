@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::{
     server::{Host, Server},
-    state::{encode, number, truthy},
+    state::{number, truthy},
     wording::{say, say_with},
 };
 
@@ -598,7 +598,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::Deciders
     let deciders = server.deciders.clone();
     let (host, asked) = (host.clone(), asked.clone());
     tokio::task::spawn_blocking(move || {
-        let answer = encode(deciders_run(&host, &deciders, &asked));
+        let answer = deciders_run(&host, &deciders, &asked);
         host.lock().unwrap().send(conn, answer);
     });
 }
@@ -613,7 +613,7 @@ pub(crate) fn decide(host: &Host, conn: u64, asked: &wire::Decide) {
             Ok(decided) => wire::Decided { req: asked.req.clone(), ..decided }.into(),
             Err(refusal) => crate::server::failed(asked.req.clone(), refusal).into(),
         };
-        host.lock().unwrap().send_out(conn, answer);
+        host.lock().unwrap().send(conn, answer);
     });
 }
 

@@ -642,7 +642,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
                     server.notes.edits_seen = seen;
                     server.info_dirty = true;
                 }
-                server.send_out(conn, answer);
+                server.send(conn, answer);
             }
         });
     }

@@ -2875,7 +2875,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
             .into(),
             Err(e) => crate::server::failed(req, e).into(),
         };
-        host.lock().unwrap().send_out(conn, answer);
+        host.lock().unwrap().send(conn, answer);
     });
     None
 }

@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 use crate::{
     forms,
     server::{Host, Server, denied},
-    state::{encode, now, number, truthy},
+    state::{now, number, truthy},
     wording::{say, say_with},
 };
 
@@ -869,11 +869,7 @@ fn tell_ask(server: &Server, ask: &KeptAsk, removed: bool) {
         let writes = server.allowed(conn, "manage_write", session);
         server.send(
             conn,
-            encode(wire::InboxChanged {
-                ask: ask.shown(writes),
-                removed: removed.then_some(Some(true)),
-                ..Default::default()
-            }),
+            wire::InboxChanged { ask: ask.shown(writes), removed: removed.then_some(Some(true)), ..Default::default() },
         );
     }
 }
@@ -1208,7 +1204,7 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, ru
             crate::tasks::run_waiting(&mut server, &rid, false);
         }
         let answer = answered_reply(req, &aid, server.inbox.get(&aid), None);
-        server.send_out(conn, answer);
+        server.send(conn, answer);
     });
     None
 }
@@ -1843,8 +1839,18 @@ fn to_model(host: &Host, server: &mut Server, aid: &str, model: &str, effort: Op
     let key = uuid::Uuid::new_v4().simple().to_string();
     server.inbox.proposing.insert(key.clone(), aid.to_owned());
     let title: String = title(&ask).chars().take(60).collect();
-    let start = json!({"op": "start", "prompt": prompt, "model": model, "effort": effort, "ephemeral": true,
-                       "mode": "default", "ask_timeout": 1, "ask_default": "deny", "start_key": key, "title": title});
+    let start = wire::Start {
+        prompt: Some(prompt),
+        model: Some(Some(model.to_owned())),
+        effort: Some(effort),
+        ephemeral: Some(true),
+        mode: Some(Some("default".into())),
+        ask_timeout: Some(1.into()),
+        ask_default: Some(wire::StartAskDefault::Deny),
+        start_key: Some(key.clone()),
+        title: Some(Some(title)),
+        ..Default::default()
+    };
     let host = host.clone();
     let owned = aid.to_owned();
     tokio::spawn(async move {
@@ -2223,12 +2229,7 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
                 mut_ask(server, &aid).draft = Some(kept.clone());
                 server.inbox.save();
                 let session = server.sessions.get(&server.inbox.get(&aid).unwrap().session);
-                let changed = Outgoing::from(wire::DraftChanged {
-                    ask: Some(aid.clone()),
-                    draft: kept,
-                    ..Default::default()
-                })
-                .to_json();
+                let changed = wire::DraftChanged { ask: Some(aid.clone()), draft: kept, ..Default::default() };
                 for (&other, c) in &server.connections {
                     if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
                         server.send(other, changed.clone());
@@ -2322,7 +2323,7 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, r
         } else if server.inbox.get(&aid).is_some_and(|a| a.tell) {
             server.inbox.woken = true;
         }
-        server.send_out(conn, out);
+        server.send(conn, out);
     });
     None
 }

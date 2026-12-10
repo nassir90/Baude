@@ -94,7 +94,7 @@ pub(crate) type Free = BTreeMap<String, Value>;
 pub(crate) fn serve(server: &mut Server, conn: u64, s: &wire::EmissionServe) {
     let req = s.req.clone();
     let Some(bot) = s.bot.clone().filter(|b| !b.is_empty()) else {
-        server.send_out(conn, crate::server::failed(req, "emission_serve needs a Bot's id"));
+        server.send(conn, crate::server::failed(req, "emission_serve needs a Bot's id"));
         return;
     };
     if s.on != Some(true) {
@@ -118,7 +118,7 @@ pub(crate) fn serve(server: &mut Server, conn: u64, s: &wire::EmissionServe) {
             server.phones.listed();
             server.dirty = true;
         }
-        server.send_out(conn, wire::EmissionServing { req, bot: Some(bot), on: Some(false), ..Default::default() });
+        server.send(conn, wire::EmissionServing { req, bot: Some(bot), on: Some(false), ..Default::default() });
         return;
     }
     if !server
@@ -126,15 +126,15 @@ pub(crate) fn serve(server: &mut Server, conn: u64, s: &wire::EmissionServe) {
         .get(&bot)
         .is_some_and(|s| s.meta.bot.is_some())
     {
-        server.send_out(conn, crate::server::failed(req, say("host_errors.no_such_bot", &[])));
+        server.send(conn, crate::server::failed(req, say("host_errors.no_such_bot", &[])));
         return;
     }
-    server.send_out(conn, wire::EmissionServing { req, bot: Some(bot.clone()), on: Some(true), ..Default::default() });
+    server.send(conn, wire::EmissionServing { req, bot: Some(bot.clone()), on: Some(true), ..Default::default() });
     note(server, (bot.clone(), None, Vec::new(), String::new()));
     let was = server.phones.serving.insert(bot.clone(), conn);
     if let Some(was) = was.filter(|w| *w != conn) {
         server.phones.fail(was, Some(&bot));
-        server.send_out(
+        server.send(
             was,
             wire::EmissionUnserved { bot: Some(bot), why: Some(say("host_errors.another_phone", &[])), ..Default::default() },
         );
@@ -155,7 +155,7 @@ pub(crate) async fn call(host: &Host, bot: &wire::BotRef, call: &Free) -> Result
         let rid = format!("{}-{}", server.phones.prefix, server.phones.ids);
         let (tx, rx) = oneshot::channel();
         server.phones.waiting.insert(rid.clone(), (conn, bid.clone(), tx));
-        server.send_out(
+        server.send(
             conn,
             wire::EmissionCall {
                 id: Some(rid.clone()),

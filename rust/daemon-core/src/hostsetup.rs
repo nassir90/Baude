@@ -6,61 +6,63 @@
 use baude_wire::types as wire;
 use serde_json::Value;
 
-use crate::{
-    server::{Host, Sender, Server, deny, req_of},
-    state::encode,
-};
+use baude_wire::{Outgoing, Request};
 
-/// The access rule op is checked for, as Python's access.OPS has it for these modules' ops.
-fn rule(msg: &Value) -> Option<&'static str> {
-    let what = msg["what"].as_str();
-    Some(match msg["op"].as_str()? {
-        "trust_folder" => "shell",
-        "catalogue" => "manage_read",
-        "infer" => "providers",
-        "files" => "model_files",
-        "agent" => "spawn",
-        "accounts" if matches!(what, Some("list" | "usage")) => "subscriptions_read",
-        "accounts" | "login" | "login_code" => "subscriptions_write",
-        "telemetry_read" => "access_read",
-        "telemetry_set" | "theme_save" | "theme_remove" | "update" => "access_write",
-        "deciders" if matches!(what, Some("add" | "remove" | "test")) => "access_write",
+use crate::server::{Host, Req, Sender, Server, denied, failed};
+
+/// The access rule a request's checked for, as Python's access.OPS has it for these modules' ops.
+fn rule(request: &Request) -> Option<&'static str> {
+    Some(match request {
+        Request::TrustFolder(_) => "shell",
+        Request::Catalogue(_) => "manage_read",
+        Request::Infer(_) => "providers",
+        Request::Files(_) => "model_files",
+        Request::Agent(_) => "spawn",
+        Request::Accounts(a) if matches!(a.what, wire::AccountsWhat::List | wire::AccountsWhat::Usage) => {
+            "subscriptions_read"
+        }
+        Request::Accounts(_) | Request::Login(_) | Request::LoginCode(_) => "subscriptions_write",
+        Request::TelemetryRead(_) => "access_read",
+        Request::TelemetrySet(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) | Request::UpdateNow(_) => {
+            "access_write"
+        }
         _ => return None,
     })
 }
 
-/// Whether op is one of these modules'.
-fn takes(op: &str) -> bool {
+/// Whether a request is one of these modules'.
+fn takes(request: &Request) -> bool {
     matches!(
-        op,
-        "themes"
-            | "theme_file"
-            | "theme_save"
-            | "theme_remove"
-            | "deps"
-            | "accounts"
-            | "login"
-            | "login_code"
-            | "trust_folder"
-            | "telemetry"
-            | "catalogue"
-            | "telemetry_set"
-            | "telemetry_read"
-            | "agent"
-            | "infer"
-            | "update"
+        request,
+        Request::Themes(_)
+            | Request::ThemeFile(_)
+            | Request::ThemeSave(_)
+            | Request::ThemeRemove(_)
+            | Request::Deps(_)
+            | Request::Accounts(_)
+            | Request::Login(_)
+            | Request::LoginCode(_)
+            | Request::TrustFolder(_)
+            | Request::Telemetry(_)
+            | Request::Catalogue(_)
+            | Request::TelemetrySet(_)
+            | Request::TelemetryRead(_)
+            | Request::Agent(_)
+            | Request::Infer(_)
+            | Request::UpdateNow(_)
     )
 }
 
-/// msg answered if it's one of these modules' ops: Some(the reply to send now, if any), None if it isn't one.
+/// A request answered if it's one of these modules': Some(the reply to send now, if any), None if it isn't one.
+/// (msg: the request as it came, for an agent run's program, which takes it as it is: agentproxy.rs)
 pub(crate) fn handle(
     host: &Host,
     server: &mut Server,
     conn: u64,
-    request: &baude_wire::Request,
+    request: &Request,
     msg: &Value,
-) -> Option<Option<Value>> {
-    let op = msg["op"].as_str()?;
+) -> Option<Option<Outgoing>> {
+    let op = request.op();
     // (an agent run here for this connection's caller: what it says to its program)
     if matches!(op, "in" | "close" | "kill" | "mcp" | "mcp_close")
         && crate::agentproxy::runs_on(server, conn)
@@ -69,51 +71,40 @@ pub(crate) fn handle(
         return Some(None);
     }
     // (a relay of an agent run's program: its line carried to the run's caller)
-    if op == "mcp_line" && crate::agentproxy::relay_line(server, conn, msg).is_some() {
+    if let Request::McpLine(line) = request
+        && crate::agentproxy::relay_line(server, conn, line).is_some()
+    {
         return Some(None);
     }
-    if !takes(op) {
+    if !takes(request) {
         return None;
     }
-    if let Some(cap) = rule(msg).filter(|cap| !server.allowed(conn, cap, None)) {
-        return Some(Some(deny(msg, cap)));
+    let req = Some(request.req().cloned());
+    if let Some(cap) = rule(request).filter(|cap| !server.allowed(conn, cap, None)) {
+        return Some(Some(denied(req, cap).into()));
     }
     let tx: Sender = server.connections[&conn].tx.clone();
-    Some(match op {
-        "deps" => {
+    Some(match request {
+        Request::Deps(_) => {
             // (on a blocking task of its own, as Ollama's asked and gh run)
-            later(tx, msg, |msg| {
-                Ok(crate::state::encode(baude_wire::types::DepsReply {
-                    req: serde_json::from_value(msg["req"].clone()).ok(),
-                    deps: Some(crate::deps::report()),
-                    ..Default::default()
-                }))
+            later(tx, req.clone(), move || {
+                Ok(wire::DepsReply { req, deps: Some(crate::deps::report()), ..Default::default() }.into())
             });
             None
         }
-        "trust_folder" => match request {
-            baude_wire::Request::TrustFolder(asked) => Some(crate::claudetrust::handle(server, asked).to_json()),
-            _ => None,
-        },
-        "accounts" => match request {
-            baude_wire::Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a).map(|o| o.to_json()),
-            _ => None,
-        },
-        "login" => match request {
-            baude_wire::Request::Login(asked) => crate::accounts::login(host, server, conn, asked).map(|o| o.to_json()),
-            _ => None,
-        },
-        "login_code" => match request {
-            baude_wire::Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked).map(|o| o.to_json()),
-            _ => None,
-        },
-        "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(request).to_json()),
-        "catalogue" => {
+        Request::TrustFolder(asked) => Some(crate::claudetrust::handle(server, asked)),
+        Request::Accounts(a) => crate::accounts::accounts(host, server, conn, a),
+        Request::Login(asked) => crate::accounts::login(host, server, conn, asked),
+        Request::LoginCode(asked) => crate::accounts::login_code(server, conn, asked),
+        Request::Themes(_) | Request::ThemeFile(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) => {
+            Some(crate::themes::handle(request))
+        }
+        Request::Catalogue(asked) => {
             // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
             if server.connections[&conn].origin.is_some()
-                && !crate::hostops::managed_folder(server, conn, msg["cwd"].as_str())
+                && !crate::hostops::managed_folder(server, conn, asked.cwd.as_deref())
             {
-                return Some(Some(deny(msg, "manage_read")));
+                return Some(Some(denied(req, "manage_read").into()));
             }
             let folders: Vec<std::path::PathBuf> = server
                 .sessions
@@ -127,79 +118,54 @@ pub(crate) fn handle(
                 server.allowed(conn, "kube_read", None),
                 server.allowed(conn, "databases", None),
             );
-            later(tx, msg, move |msg| {
-                let mut got = crate::catalogue::answer(
-                    msg["cwd"].as_str(),
-                    crate::state::truthy(&msg["wait"]),
-                    &folders,
-                    kube,
-                    dbs,
-                );
-                got.req = req_of(msg);
-                Ok(encode(got))
+            let asked = asked.clone();
+            later(tx, req.clone(), move || {
+                let mut got =
+                    crate::catalogue::answer(asked.cwd.as_deref(), asked.wait == Some(true), &folders, kube, dbs);
+                got.req = req;
+                Ok(got.into())
             });
             None
         }
-        "update" => {
+        Request::UpdateNow(_) => {
             // (☰ → Mesh's Update: on a thread of its own, as it fetches and builds)
-            crate::selfupdate::update(host, server, tx, req_of(msg));
+            crate::selfupdate::update(host, server, tx, req);
             None
         }
-        "agent" => {
+        Request::Agent(asked) => {
             let socket = server.setup.socket.clone();
-            Some(crate::agentproxy::start(host, server, conn, &socket, msg))
+            Some(crate::agentproxy::start(host, server, conn, &socket, asked))
         }
-        "infer" => {
-            if let baude_wire::Request::Infer(asked) = request {
-                crate::infer::infer(tx, server.name().to_owned(), asked.clone());
-            }
+        Request::Infer(asked) => {
+            crate::infer::infer(tx, server.name().to_owned(), asked.clone());
             None
         }
-        "telemetry" => {
+        Request::Telemetry(told) => {
             let telemetry = telemetry(server);
-            let baude_wire::Request::Telemetry(told) = request else {
-                return Some(None);
-            };
             Some(match telemetry.keep(told) {
                 Ok(changed) => {
                     server.info_dirty |= changed;
-                    crate::state::encode(baude_wire::types::TelemetryKept {
-                        req: Some(told.req.clone().flatten()),
-                        ..Default::default()
-                    })
+                    wire::TelemetryKept { req: Some(told.req.clone().flatten()), ..Default::default() }.into()
                 }
-                Err(e) => crate::server::error(msg, crate::state::os_text(&e, None)),
+                Err(e) => failed(req, crate::state::os_text(&e, None)).into(),
             })
         }
-        "telemetry_set" => {
+        Request::TelemetrySet(set) => {
             // (any head's, from anywhere in the mesh: on a blocking task of its own)
-            let baude_wire::Request::TelemetrySet(set) = request else {
-                return Some(None);
-            };
             let (telemetry, set) = (telemetry(server), set.clone());
-            later(tx, msg, move |_| {
+            later(tx, req, move || {
                 let state = telemetry.set(&set).map_err(|e| crate::state::os_text(&e, None))?;
-                Ok(encode(wire::TelemetrySetReply {
-                    req: Some(set.req.clone().flatten()),
-                    state,
-                    ..Default::default()
-                }))
+                Ok(wire::TelemetrySetReply { req: Some(set.req.clone().flatten()), state, ..Default::default() }.into())
             });
             None
         }
-        "telemetry_read" => {
-            let baude_wire::Request::TelemetryRead(read) = request else {
-                return Some(None);
-            };
+        Request::TelemetryRead(read) => {
             let (telemetry, read) = (telemetry(server), read.clone());
             let host_id = server.id().to_owned();
             let chats = local_chats(server);
-            later(tx, msg, move |_| {
+            later(tx, req, move || {
                 let reply = telemetry.read(&read, &host_id, || crate::providers::local_models(&chats));
-                Ok(encode(wire::TelemetryReadReply {
-                    req: Some(read.req.clone().flatten()),
-                    ..reply
-                }))
+                Ok(wire::TelemetryReadReply { req: Some(read.req.clone().flatten()), ..reply }.into())
             });
             None
         }
@@ -207,17 +173,11 @@ pub(crate) fn handle(
     })
 }
 
-/// answer(msg) sent on tx from a blocking task of its own, as Python answers on a thread; an error as Python's
-/// `except Exception` says it ("<its type>: <what>"), Err's text being that whole line.
-pub(crate) fn later(
-    tx: Sender,
-    msg: &Value,
-    answer: impl FnOnce(&Value) -> Result<Value, String> + Send + 'static,
-) {
-    let msg = msg.clone();
+/// answer() sent on tx from a blocking task of its own (Err: what went wrong, as the error to the request req).
+pub(crate) fn later(tx: Sender, req: Req, answer: impl FnOnce() -> Result<Outgoing, String> + Send + 'static) {
     tokio::task::spawn_blocking(move || {
-        let said = answer(&msg).unwrap_or_else(|e| crate::server::error(&msg, e));
-        let _ = tx.send(said);
+        let said = answer().unwrap_or_else(|e| failed(req, e).into());
+        crate::server::send_on(&tx, said);
     });
 }
 

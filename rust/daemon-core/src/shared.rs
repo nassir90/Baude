@@ -579,7 +579,7 @@ pub(crate) fn start(host: &Host) {
 }
 
 /// bot_docs and memory on this host's Shared notebook (session SESSION), answered as a Bot's docs are.
-pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<Value> {
+pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<baude_wire::Outgoing> {
     use baude_wire::{Request, types::BotDocsAction};
     let (write, req) = match request {
         Request::Memory(m) => (m.text.is_some() || m.seen.is_some(), m.req.clone()),
@@ -588,7 +588,7 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
     };
     let cap = if write { "manage_write" } else { "manage_read" };
     if !server.allowed(conn, cap, None) {
-        return Some(baude_wire::Outgoing::from(crate::server::denied(req, cap)).to_json());
+        return Some(crate::server::denied(req, cap).into());
     }
     let (meta, dir) = (owner(), server.dir.clone());
     if let Request::BotDocs(asked) = request {

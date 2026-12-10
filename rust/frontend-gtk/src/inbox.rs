@@ -504,7 +504,7 @@ fn chat_row(shell: &Rc<Shell>, row: &ChatRef, pending: bool, actions: &gtk::Size
             if let Some(shell) = weak.upgrade() {
                 let session = session.clone();
                 act(&shell, &host, note.clone(), move |c| async move {
-                    c.send_chat(&session, &say("cut_short.message", &[])).await
+                    c.send_chat(&session, &say("cut_short.message", &[])).await.map(drop)
                 });
             }
         });

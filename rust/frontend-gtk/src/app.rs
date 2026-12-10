@@ -1916,10 +1916,6 @@ impl Shell {
                 return glib::ControlFlow::Break;
             }
             // (a scene's survey of the cursors the clickable and typeable widgets show: BaudeInternal#639)
-            if std::env::var_os("BAUDE_DEBUG_INPUT").is_some() {
-                let a = shell.chat.input.vadjustment().unwrap();
-                eprintln!("INPUT value {} upper {} page {} height {} parent {}", a.value(), a.upper(), a.page_size(), shell.chat.input.height(), shell.chat.input.parent().unwrap().height());
-            }
             if shell.scene.iter().any(|s| s == "cursors") {
                 for (kind, count) in crate::widgets::cursor_survey(window.upcast_ref()) {
                     eprintln!("cursor {kind} {count}");

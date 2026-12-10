@@ -6,6 +6,8 @@ mod app;
 #[cfg(feature = "gtk")]
 pub mod chat;
 #[cfg(feature = "gtk")]
+mod follow;
+#[cfg(feature = "gtk")]
 mod dialogs;
 #[cfg(feature = "gtk")]
 mod docs_pane;

@@ -207,6 +207,7 @@ pub struct ChatPane {
     pub context_count: gtk::Label,
     /// Kept at the end as what's drawn grows (opened at its end, or followed there), till it's scrolled up.
     pub stick: Rc<Cell<bool>>,
+    pub follow: Rc<crate::follow::FollowEnd>,
     pub dots: gtk::Label,
     pub tasks: gtk::Button,
     pub tasks_label: gtk::Label,
@@ -1655,6 +1656,8 @@ impl Shell {
         }
         let source = self.view.borrow().selected_chat.clone();
         crate::dialogs::telemetry_turn_sent(self);
+        // (what's sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom)
+        self.chat.follow.to_end();
         let Some(host) = self.selection_host() else {
             return;
         };
@@ -1983,6 +1986,37 @@ impl Shell {
             if churn_until.is_some_and(|until| std::time::Instant::now() < until) {
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's follow:TEXT: scrolled to the top, TEXT sent, then where the view is against its end every
+            // 100 ms for 9 s, scrolled up 300 px by hand at 4 s: it should jump to the end on send, stay at it as the
+            // reply streams, and stay where it's put once scrolled up)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("follow:")).filter(|_| !churned) {
+                churned = true;
+                let adjustment = shell.chat.scroller.vadjustment();
+                adjustment.set_value(0.0);
+                shell.chat.input.buffer().set_text(text);
+                shell.send();
+                let (at, mut moved) = (std::time::Instant::now(), false);
+                let weak = Rc::downgrade(&shell);
+                glib::timeout_add_local(Duration::from_millis(100), move || {
+                    let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+                    let adj = shell.chat.scroller.vadjustment();
+                    if !moved && at.elapsed() >= Duration::from_secs(4) {
+                        moved = true;
+                        adj.set_value((adj.value() - 300.0).max(0.0));
+                    }
+                    eprintln!(
+                        "follow {} value {:.0} gap {:.0} upper {:.0} stick {}",
+                        at.elapsed().as_millis(),
+                        adj.value(),
+                        adj.upper() - adj.page_size() - adj.value(),
+                        adj.upper(),
+                        shell.chat.stick.get()
+                    );
+                    if at.elapsed() < Duration::from_secs(9) { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                });
+                churn_until = Some(std::time::Instant::now() + Duration::from_secs(10));
+                return glib::ControlFlow::Continue;
+            }
             // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
             let own = shell.scene.iter().any(|s| s == "browser-window");
             let browser = own.then(crate::side_panel::browser::window_shown).flatten();
@@ -2153,17 +2187,10 @@ fn chat_pane() -> ChatPane {
         .build();
     transcript.attach_scroller(&scroller);
     let stick = Rc::new(Cell::new(true));
+    // (kept at the end as it grows once read all the way down, left where it's scrolled up to: crate::follow)
+    let follow = crate::follow::FollowEnd::new(&scroller, Rc::clone(&stick));
     let adjustment = scroller.vadjustment();
-    adjustment.connect_upper_notify({
-        let stick = Rc::clone(&stick);
-        move |adj| {
-            if stick.get() {
-                adj.set_value((adj.upper() - adj.page_size()).max(0.0));
-            }
-        }
-    });
     adjustment.connect_page_size_notify({
-        let stick = Rc::clone(&stick);
         let transcript_root = transcript.list.clone();
         move |adj| {
             if adj.page_size() > 0.0 {
@@ -2172,14 +2199,7 @@ fn chat_pane() -> ChatPane {
                     adj.page_size() * 2.0 / 3.0,
                 );
             }
-            if stick.get() {
-                adj.set_value((adj.upper() - adj.page_size()).max(0.0));
-            }
         }
-    });
-    adjustment.connect_value_changed({
-        let stick = Rc::clone(&stick);
-        move |adj| stick.set(adj.upper() - adj.value() - adj.page_size() < 36.0)
     });
     let root = column(0);
     let find = crate::find::FindBar::new();
@@ -2344,6 +2364,7 @@ fn chat_pane() -> ChatPane {
         context_bar,
         context_count,
         stick,
+        follow,
         dots,
         tasks,
         tasks_label,

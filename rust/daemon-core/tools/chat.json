@@ -112,7 +112,7 @@
  },
  {
   "name": "reply_ask",
-  "description": "Answer, in one of this chat's asks' thread, what the person wrote under it, when they asked something (a clarification) and the proposal itself stays as it is: short text, no pictures, buttons or forms. The ask then waits on their press again. When their words change what's proposed, revise_ask instead. Only ever in reply to their words: never to start a thread.",
+  "description": "Answer, in one of this chat's asks' thread, what the person wrote under it: short text, no pictures or forms. The ask then waits on their press again. Its buttons stay as they were unless you give new ones: give them whenever your reply changes what's left to decide (done what was asked: buttons for what's next, or withdraw_ask if nothing is), so the buttons always fit the latest message. When their words change the proposal itself, revise_ask instead. Only ever in reply to their words: never to start a thread.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -123,6 +123,16 @@
     "text": {
      "type": "string",
      "description": "Your reply, in Markdown: short"
+    },
+    "buttons": {
+     "type": "array",
+     "description": "New buttons for the ask, replacing its own (a new version of it, the old under History): what may be pressed after this reply. Each a label, or {label, style?: primary|secondary|blue|teal|green|yellow|orange|red|pink|purple|slate, picture?: a picture's name, shown over its label}",
+     "items": {
+      "type": [
+       "object",
+       "string"
+      ]
+     }
     }
    },
    "required": [

@@ -24,7 +24,8 @@ actions!(
         SendFeedback,
         Maximise,
         DialogTab,
-        DialogTabBack
+        DialogTabBack,
+        OpenFind
     ]
 );
 
@@ -34,6 +35,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!(","), OpenSettings, None),
         KeyBinding::new(gpui_kit::secondary!("."), SendFeedback, None),
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
+        // (find in the chat: P271-1)
+        KeyBinding::new(gpui_kit::secondary!("f"), OpenFind, None),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
         KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),

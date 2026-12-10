@@ -210,6 +210,7 @@ impl Render for Shell {
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_open_find))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
@@ -227,6 +228,8 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
+                } else if ev.keystroke.key == "escape" && this.find.is_some() {
+                    this.find_close(cx);
                 } else if ev.keystroke.key == "enter"
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
@@ -1418,13 +1421,26 @@ impl Shell {
             self.list.reset(history.blocks.len());
         }
         let item_skin = Rc::clone(skin);
+        // (find's shading: the messages with a match, the current one's stronger)
+        let shades: std::collections::BTreeMap<usize, bool> = (0..history.blocks.len())
+            .filter_map(|i| self.find_shade(i).map(|c| (i, c)))
+            .collect();
+        let accent = theme.primary;
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = history.blocks.get(index) else {
                 return div().into_any_element();
             };
-            transcript_item(
+            let item = transcript_item(
                 &item_skin, block, index, &disclosed, &entity, metrics, dark, window, cx,
-            )
+            );
+            match shades.get(&index) {
+                None => item,
+                Some(current) => div()
+                    .rounded(px(8.))
+                    .bg(accent.opacity(if *current { 0.2 } else { 0.07 }))
+                    .child(item)
+                    .into_any_element(),
+            }
         })
         .flex_1()
         .min_h_0()
@@ -1669,7 +1685,14 @@ impl Shell {
                     .children(greeting)
                     .into_any_element()
             } else {
-                transcript.into_any_element()
+                // (find's bar over the chat, while it's open)
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(self.find_bar(cx))
+                    .child(transcript)
+                    .into_any_element()
             })
             .child(
                 column()

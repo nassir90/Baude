@@ -1,0 +1,130 @@
+//! Find in the chat (chatfind.ChatFind, ⌘F/Ctrl+F), as GTK's (frontend-gtk/src/find.rs): a bar over the chat with
+//! the words looked for, its count ("3 of 12", "No matches"), previous, next and ×; the matching's client-core's
+//! (find). GPUI's markdown can't shade words in it, so the messages that have a match are shaded, the current one's
+//! in the accent, and it's scrolled to. Enter steps on, wrapping; Esc or × closes it.
+
+use gpui::{
+    AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+};
+use gpui_kit::{
+    ActiveTheme,
+    input::{Input, InputEvent, InputState},
+};
+
+use client_core::{copy::say, find};
+
+use super::{Shell, main_menu::OpenFind};
+
+pub(super) struct Find {
+    input: Entity<InputState>,
+    matches: Vec<(usize, usize)>,
+    at: Option<usize>,
+    _changes: Subscription,
+}
+
+impl Shell {
+    pub(super) fn on_open_find(&mut self, _: &OpenFind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("find.placeholder", &[])));
+            let changes = cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
+                InputEvent::Change => {
+                    let words = input.read(cx).value().to_string();
+                    this.find_look(&words, cx);
+                }
+                InputEvent::PressEnter { .. } => this.find_step(true, cx),
+                _ => {}
+            });
+            self.find = Some(Find { input, matches: Vec::new(), at: None, _changes: changes });
+        }
+        if let Some(f) = &self.find {
+            let input = f.input.clone();
+            input.update(cx, |s, cx| s.focus(window, cx));
+            let words = input.read(cx).value().to_string();
+            self.find_look(&words, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn find_look(&mut self, words: &str, cx: &mut Context<Self>) {
+        let blocks: Vec<std::sync::Arc<client_core::history::ChatBlock>> =
+            self.history.blocks.iter().cloned().map(std::sync::Arc::new).collect();
+        if let Some(f) = &mut self.find {
+            f.matches = find::matches(&blocks, words);
+            f.at = f.matches.len().checked_sub(1);
+        }
+        self.find_show(cx);
+    }
+
+    pub(super) fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.find {
+            f.at = find::step(f.at, f.matches.len(), forward);
+        }
+        self.find_show(cx);
+    }
+
+    fn find_show(&mut self, cx: &mut Context<Self>) {
+        if let Some(block) = self.find_current() {
+            self.list.scroll_to_reveal_item(block);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn find_close(&mut self, cx: &mut Context<Self>) {
+        self.find = None;
+        cx.notify();
+    }
+
+    /// The bar's input, while it's open.
+    pub(super) fn find_input(&self) -> Option<Entity<InputState>> {
+        self.find.as_ref().map(|f| f.input.clone())
+    }
+
+    /// The block of the current match.
+    pub(super) fn find_current(&self) -> Option<usize> {
+        let f = self.find.as_ref()?;
+        f.matches.get(f.at?).map(|(b, _)| *b)
+    }
+
+    /// Whether a block has a match: Some(true) for the current one's.
+    pub(super) fn find_shade(&self, block: usize) -> Option<bool> {
+        let f = self.find.as_ref()?;
+        f.matches.iter().any(|(b, _)| *b == block).then(|| self.find_current() == Some(block))
+    }
+
+    /// The bar, while it's open.
+    pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let f = self.find.as_ref()?;
+        let theme = cx.theme().clone();
+        let words = f.input.read(cx).value().to_string();
+        let count = find::count(f.at, f.matches.len(), &words);
+        let button = |id: &'static str, glyph: &'static str, tip: String| {
+            div()
+                .id(id)
+                .px(px(6.))
+                .cursor_pointer()
+                .rounded(px(4.))
+                .hover(|s| s.bg(gpui::black().opacity(0.08)))
+                .child(glyph)
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .w_full()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().flex_1().child(Input::new(&f.input)))
+                .child(div().text_color(theme.muted_foreground).text_size(px(12.)).child(count))
+                .child(button("find-prev", "⌃", say("find.previous", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
+                .child(button("find-next", "⌄", say("find.next", &[])).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
+                .child(button("find-close", "×", say("common.close", &[])).on_click(cx.listener(|this, _, _, cx| this.find_close(cx))))
+                .when(f.matches.is_empty() && !words.trim().is_empty(), |el| el)
+                .into_any_element(),
+        )
+    }
+}

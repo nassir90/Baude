@@ -2670,6 +2670,14 @@ impl Shell {
             .unwrap_or_default();
         match what {
             "settings" => self.open_settings(arg.as_deref(), window, cx),
+            "find" => {
+                self.on_open_find(&super::main_menu::OpenFind, window, cx);
+                if let Some(input) = self.find_input() {
+                    let words = arg.clone().unwrap_or_default();
+                    input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
+                    self.find_look(&words, cx);
+                }
+            }
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),

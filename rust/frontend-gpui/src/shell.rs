@@ -38,6 +38,7 @@ use client_core::copy::say;
 mod app_dialogs;
 mod area;
 mod capture;
+mod find;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
@@ -339,6 +340,8 @@ struct Shell {
     /// The working dots over time (client_core::dots), and whether a redraw's asked for their next step.
     dots: std::cell::RefCell<client_core::dots::DotsClock>,
     dots_ticking: std::cell::Cell<bool>,
+    /// Find in the chat, while its bar's open.
+    find: Option<find::Find>,
 }
 
 impl Shell {
@@ -478,6 +481,7 @@ impl Shell {
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
             dots_ticking: Default::default(),
+            find: None,
             view: ViewState::default(),
         };
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)

@@ -173,10 +173,9 @@ impl Sidebar {
         let shown: Rc<RefCell<Vec<ShownRow>>> = Rc::default();
         let lines = gtk::DrawingArea::builder().can_target(false).build();
         {
-            let list_ref = list.clone();
             let shown_ref = Rc::clone(&shown);
             lines.set_draw_func(move |area, cr, _, _| {
-                draw_tree_lines(&list_ref, &shown_ref.borrow(), area, cr);
+                draw_tree_lines(&shown_ref.borrow(), area, cr);
             });
         }
         let list_overlay = gtk::Overlay::builder().child(&list).build();
@@ -763,7 +762,6 @@ pub(crate) fn status_dot(dot: Dot) -> gtk::Image {
 /// Hierarchy connector lines for nested sidebar rows (pickers.TreeList): one joined L-shaped line per parent,
 /// down from under the parent's anchor to its last visible child's middle, then a corner across to it.
 fn draw_tree_lines(
-    list: &gtk::ListBox,
     shown: &[ShownRow],
     area: &gtk::DrawingArea,
     cr: &gtk::cairo::Context,
@@ -803,7 +801,9 @@ fn draw_tree_lines(
         let (Some(p_anchor), Some(c_anchor)) = (&shown[parent_idx].2, &shown[child_idx].2) else {
             continue;
         };
-        let (Some(pb), Some(cb)) = (p_anchor.compute_bounds(list), c_anchor.compute_bounds(list))
+        // (where they are in the drawing area's own space, the lines' own: the list's is offset by its padding, and the
+        // corner met its row 6 px above its text's middle, BaudeInternal#659)
+        let (Some(pb), Some(cb)) = (p_anchor.compute_bounds(area), c_anchor.compute_bounds(area))
         else {
             continue;
         };

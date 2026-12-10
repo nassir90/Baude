@@ -2,6 +2,7 @@
 //! the web fuzz rig (BAUDE_CLAUDE). It speaks enough of stream-json: it answers `initialize` and the other control
 //! requests, and plays one scripted turn per user message:
 //! - FAKE_ANSWERS ({words in the message: the answer}) answers as a scene wants;
+//! - FAKE_CLAUDE_REJECTED says each turn's rate_limit_event rejected (a usage limit refused it);
 //! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile;
 //! - "QUESTION" asks AskUserQuestion;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
@@ -147,8 +148,10 @@ impl Fake {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0.42);
+        // (FAKE_CLAUDE_REJECTED: a usage limit refused the turn)
+        let status = if env::var_os("FAKE_CLAUDE_REJECTED").is_some() { "rejected" } else { "allowed" };
         json!({"type": "rate_limit_event", "rate_limit_info": {
-            "status": "allowed", "resetsAt": now + 3 * 3600, "rateLimitType": "five_hour", "utilization": used,
+            "status": status, "resetsAt": now + 3 * 3600, "rateLimitType": "five_hour", "utilization": used,
             "unifiedWindows": {"five_hour": {"utilization": used, "resetsAt": now + 3 * 3600, "status": "allowed"},
                                "seven_day": {"utilization": 0.17, "resetsAt": now + 4 * 86400, "status": "allowed"}},
             "overageStatus": if used >= 1.0 { "allowed" } else { "rejected" }, "isUsingOverage": used >= 1.0},

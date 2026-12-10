@@ -5,6 +5,8 @@
 //! - FAKE_CLAUDE_REJECTED says each turn's rate_limit_event rejected (a usage limit refused it);
 //! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile;
 //! - "QUESTION" asks AskUserQuestion;
+//! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
+//!   left running;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
 //!
 //! Every line it receives goes to FAKE_CLAUDE_LOG, after a START line. FAKE_CLAUDE_SESSION_IDS takes the id it's
@@ -625,6 +627,13 @@ fn main() {
             || msg["message"]["content"].to_string().contains("QUESTION")
         {
             fake.ask_question(turns);
+        } else if text.contains("BACKGROUND") {
+            // (a task left running in the background, as run_in_background or Monitor leaves one, the turn over)
+            let s = fake.session.clone();
+            fake.out(json!({"type": "system", "subtype": "task_started", "task_id": "bg1",
+                "description": "watch the build", "session_id": s}));
+            fake.say("Watching the build in the background.", &format!("answer{turns}"));
+            fake.result("watching");
         } else if text.contains("STEPS") {
             fake.steps(turns);
         } else {

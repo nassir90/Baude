@@ -14,7 +14,8 @@ use baude_wire::{
     types::{self as wire, ErrorCode},
     write_line,
 };
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
     sync::{mpsc, oneshot},
@@ -193,7 +194,7 @@ pub(crate) struct Connection {
 
 pub(crate) struct Server {
     pub dir: PathBuf,
-    pub identity: Value,
+    pub identity: Identity,
     pub host: String,
     pub commit: Option<String>,
     pub made: Option<i64>,
@@ -217,7 +218,8 @@ pub(crate) struct Server {
     restart_holds: BTreeSet<u64>,
     pub next: u64,
     pub checkout: PathBuf,
-    pub models: Value,
+    /// Claude's models, as claude last said them (its init's).
+    pub models: Vec<ClaudeModel>,
     pub inbox: crate::inbox::Inbox,
     pub shared: crate::shared::Shared,
     pub notes: crate::notes::Notes,
@@ -242,13 +244,66 @@ pub(crate) struct Server {
     last_info: Option<wire::Info>,
 }
 
+/// server.json: this host's id, name and group, and what its claude last said of itself (its init's commands and
+/// models, its MCP servers' names).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Identity {
+    #[serde(default, deserialize_with = "crate::given::string")]
+    pub id: Option<String>,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    pub group: Option<String>,
+    /// claude's init (its commands, models, output styles): claude's own, passed on to heads (Info.init) unread.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::lenient")]
+    pub init: Option<BTreeMap<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::lenient")]
+    pub claude_models: Option<Vec<ClaudeModel>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::given::lenient")]
+    pub mcp_servers: Option<Vec<String>>,
+    /// What another version wrote here that this one doesn't read, passed through unread.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// One of Claude's models, as claude says it: its value and name, and the rest of what it says of it (claude's own,
+/// passed on to heads unread).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ClaudeModel {
+    pub value: String,
+    #[serde(rename = "displayName", default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// (claude's own, passed through unread)
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// A model as the wire lists it whole (any JSON, in the schema).
+fn listed_whole(m: &impl Serialize) -> BTreeMap<String, Value> {
+    match serde_json::to_value(m) {
+        Ok(Value::Object(m)) => m.into_iter().collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// A model a chat can run, as its initialize lists it: Claude's, Codex's and Antigravity's catalogs', or one of this
+/// machine's providers'.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ModelOffer {
+    Claude(ClaudeModel),
+    Codex(crate::codex::Choice),
+    Antigravity(crate::antigravity::Choice),
+    Local(crate::models::ModelEntry),
+}
+
 impl Server {
     pub fn id(&self) -> &str {
-        self.identity["id"].as_str().expect("host ID")
+        self.identity.id.as_deref().expect("host ID")
     }
 
     pub fn name(&self) -> &str {
-        self.identity["name"].as_str().expect("host name")
+        self.identity.name.as_deref().expect("host name")
     }
 
     /// One of the wire's replies or events sent to the connection conn.
@@ -317,7 +372,7 @@ impl Server {
         wire::HostHello {
             id: self.id().to_owned(),
             name: Some(self.name().to_owned()),
-            group: self.identity["group"].as_str().map(str::to_owned),
+            group: self.identity.group.clone(),
             host: Some(self.host.clone()),
             version: Some(constants::VERSION.into()),
             bonjour: self.mesh.bonjour.clone(),
@@ -351,7 +406,10 @@ impl Server {
 
     /// What every head's told of this host (the wire's Info).
     pub fn info(&self) -> wire::Info {
-        let groups: BTreeSet<&str> = text(&self.identity["group"])
+        let groups: BTreeSet<&str> = self
+            .identity
+            .group
+            .as_deref()
             .into_iter()
             .chain(self.sessions.values().filter_map(|s| s.meta.group.as_deref()))
             .filter(|g| !g.is_empty())
@@ -370,15 +428,11 @@ impl Server {
             })
             .collect();
         let (telemetry, front) = crate::hostsetup::info(self);
-        let init = self
-            .identity
-            .get("init")
-            .and_then(Value::as_object)
-            .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        let init = self.identity.init.clone();
         wire::Info {
             id: self.id().to_owned(),
             name: Some(self.name().to_owned()),
-            group: self.identity["group"].as_str().map(str::to_owned),
+            group: self.identity.group.clone(),
             groups: Some(groups.into_iter().map(str::to_owned).collect()),
             version: Some(i64::from(constants::VERSION).into()),
             traces: Some(true),
@@ -406,52 +460,41 @@ impl Server {
             health: Some(self.health.state()),
             usage_alerts: Some(self.usage_alerts.items.clone()),
             tool_names: Some(crate::toolnames::table(
-                self.identity["mcp_servers"].as_array().into_iter().flatten().filter_map(Value::as_str),
+                self.identity.mcp_servers.iter().flatten().map(String::as_str),
             )),
         }
     }
 
     /// Every model it can run, as a chat's initialize lists them (Python's models()): Claude's, as claude last said
     /// them; Codex's catalog (codex.rs); this machine's providers' (providers.rs).
-    pub fn all_models(&self) -> Vec<Value> {
+    pub fn all_models(&self) -> Vec<ModelOffer> {
         self.models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| !matches!(sessions::program(m["value"].as_str()), "codex" | "antigravity"))
+            .iter()
+            .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .cloned()
-            .chain(crate::codex::models(None))
-            .chain(crate::antigravity::models(None))
-            .chain(
-                crate::providers::runnable()
-                    .into_iter()
-                    .map(|m| serde_json::to_value(m).unwrap_or(Value::Null)),
-            )
+            .map(ModelOffer::Claude)
+            .chain(crate::codex::catalog(None).into_iter().map(ModelOffer::Codex))
+            .chain(crate::antigravity::catalog(None).into_iter().map(ModelOffer::Antigravity))
+            .chain(crate::providers::runnable().into_iter().map(ModelOffer::Local))
             .collect()
     }
 
     /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
     fn listed_models(&self) -> Vec<BTreeMap<String, Value>> {
-        let pair = |m: &Value| {
-            let display = text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"]);
+        let pair = |m: &ClaudeModel| {
+            let display = m.display_name.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| m.value.clone());
             BTreeMap::from([
-                ("value".into(), m["value"].clone()),
-                ("displayName".into(), display.clone()),
+                ("value".into(), Value::String(m.value.clone())),
+                ("displayName".into(), Value::String(display)),
             ])
         };
-        let as_map = |v: Value| match v {
-            Value::Object(m) => m.into_iter().collect(),
-            _ => BTreeMap::new(),
-        };
         self.models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| !matches!(sessions::program(m["value"].as_str()), "codex" | "antigravity"))
+            .iter()
+            .filter(|m| !matches!(sessions::program(Some(&m.value)), "codex" | "antigravity"))
             .map(pair)
             // (Codex's and Antigravity's catalogs whole, as their agents list them: codex.rs, antigravity.rs)
-            .chain(crate::codex::models(None).into_iter().map(as_map))
-            .chain(crate::antigravity::models(None).into_iter().map(as_map))
+            .chain(crate::codex::catalog(None).iter().map(listed_whole))
+            .chain(crate::antigravity::catalog(None).iter().map(listed_whole))
             // (then this machine's providers' models: Apple's, MLX's, Ollama's, an endpoint's; providers.rs)
             .chain(
                 crate::providers::runnable()
@@ -1535,29 +1578,19 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
     tokio::task::spawn_blocking(crate::deps::look_for_programs);
     let me = options.state.join("server.json");
-    let mut identity = read_json(&me)
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    if id(&identity["id"]).is_none() {
-        identity["id"] = json!(new_id());
+    let mut identity: Identity =
+        std::fs::read(&me).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if !identity.id.as_deref().is_some_and(crate::state::is_id) {
+        identity.id = Some(new_id());
     }
-    identity["name"] = json!(
-        options
-            .name
-            .as_deref()
-            .filter(|x| !x.is_empty())
-            .or_else(|| text(&identity["name"]))
-            .unwrap_or_else(|| host.split('.').next().unwrap_or(&host))
-    );
-    identity["group"] = json!(
-        options
-            .group
-            .as_deref()
-            .filter(|x| !x.is_empty())
-            .or_else(|| text(&identity["group"]))
-            .unwrap_or_else(|| identity["name"].as_str().unwrap())
-    );
-    identity.as_object_mut().unwrap().shift_remove("advertise");
+    let given = |s: &Option<String>| s.clone().filter(|x| !x.is_empty());
+    let name = given(&options.name)
+        .or_else(|| given(&identity.name))
+        .unwrap_or_else(|| host.split('.').next().unwrap_or(&host).to_owned());
+    let group = given(&options.group).or_else(|| given(&identity.group)).unwrap_or_else(|| name.clone());
+    identity.name = Some(name);
+    identity.group = Some(group);
+    identity.rest.shift_remove("advertise");
     write_json_indented(&me, &identity)?;
     // (the checkout it's from: BAUDE_CHECKOUT, install.json's, else the one it was built in; a release built
     // elsewhere has none, and says the commit it was built from)
@@ -1572,10 +1605,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     };
     let commit = git(&["rev-parse", "HEAD"]).or_else(|| crate::install::COMMIT.map(str::to_owned));
     let made = git(&["show", "-s", "--format=%ct", "HEAD"]).and_then(|s| s.parse().ok());
-    let models = identity["claude_models"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let models = identity.claude_models.clone().unwrap_or_default();
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
     let endpoints = crate::platform::endpoints_path(&options.socket);
@@ -1602,7 +1632,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         commit,
         made,
         connections: BTreeMap::new(),
-        models: json!(models),
+        models,
         agents,
         next: 0,
         dirty: false,
@@ -1637,7 +1667,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         let server = local.lock().unwrap();
         println!(
             "{}",
-            json!({"socket":options.socket,"id":server.id(),"group":server.identity["group"]})
+            json!({"socket":options.socket,"id":server.id(),"group":server.identity.group})
         );
         io::stdout().flush()?;
     }

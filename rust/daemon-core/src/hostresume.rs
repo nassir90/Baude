@@ -5,7 +5,7 @@
 
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     server::{Host, Server},
@@ -101,23 +101,6 @@ pub(crate) fn said_reset(text: &str, at: Option<f64>) -> Option<f64> {
         }
     };
     Some(at.timestamp().as_microsecond() as f64 / 1e6)
-}
-
-/// When a Codex rate-limit snapshot's used-up windows reset (the latest; where none is at 100%, the latest of all).
-pub(crate) fn codex_reset(snapshot: &Value) -> Option<f64> {
-    let windows: Vec<&Value> = [&snapshot["primary"], &snapshot["secondary"]]
-        .into_iter()
-        .filter(|w| w.is_object())
-        .collect();
-    let full: Vec<&Value> = windows
-        .iter()
-        .copied()
-        .filter(|w| w["usedPercent"].as_f64().unwrap_or(0.0) >= 100.0)
-        .collect();
-    let pick = if full.is_empty() { windows } else { full };
-    pick.iter()
-        .filter_map(|w| store::reset_time(&w["resetsAt"]))
-        .reduce(f64::max)
 }
 
 fn family(key: &str, model: Option<&str>) -> Family {
@@ -496,9 +479,11 @@ mod tests {
         assert_eq!(said_reset("resets 25 (UTC)", Some(now)), None);
         assert_eq!(said_reset("resets 3pm (Nowhere/Here)", Some(now)), None);
         assert_eq!(
-            codex_reset(
-                &json!({"primary": {"usedPercent": 100, "resetsAt": 1765000500}, "secondary": {"usedPercent": 20, "resetsAt": 1765900000}})
-            ),
+            serde_json::from_value::<crate::codex::RateLimits>(
+                json!({"primary": {"usedPercent": 100, "resetsAt": 1765000500}, "secondary": {"usedPercent": 20, "resetsAt": 1765900000}})
+            )
+            .unwrap()
+            .reset(),
             Some(1765000500.0)
         );
     }

@@ -70,10 +70,7 @@ impl GhFailed {
     }
 }
 
-/// A list gh answers with, each item that's a T (the rest left out).
-#[derive(Deserialize)]
-#[serde(bound = "T: serde::de::DeserializeOwned")]
-struct Each<T>(#[serde(deserialize_with = "crate::given::each")] Vec<T>);
+use crate::given::Each;
 
 /// Who gh's signed in as (gh api user), as far as it's read.
 #[derive(Default, Deserialize)]

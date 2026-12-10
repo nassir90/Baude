@@ -1209,7 +1209,7 @@ enum Then {
 /// A head's request's id, as it sent it (if it did).
 type HeadId = Option<RpcId>;
 
-/// agent_tools's servers ({name: spec}, codex::server_specs's) as ACP's McpServerStdio list.
+/// agent_tools's servers ({name: spec}) as ACP's McpServerStdio list.
 pub(crate) fn mcp_servers(
     servers: &std::collections::BTreeMap<String, McpServerSpec>,
 ) -> Vec<McpServer> {
@@ -2383,13 +2383,7 @@ fn changed() {
 }
 
 /// An account's models (None: the one selected), as last found; looked for again on a thread of its own once due.
-pub(crate) fn models(profile: Option<&str>) -> Vec<Value> {
-    // (as server.rs's hello and sessions.rs's check take it, JSON: another session's files, typed when they are)
-    catalog(profile).iter().map(|c| json!(c)).collect()
-}
-
-/// An account's models (None: the one selected), as last found; looked for again on a thread of its own once due.
-fn catalog(profile: Option<&str>) -> Vec<Choice> {
+pub(crate) fn catalog(profile: Option<&str>) -> Vec<Choice> {
     let Some(exe) = exe() else {
         let mut c = CATALOGS.lock().unwrap();
         c.cli_authed = false;
@@ -2561,9 +2555,10 @@ mod tests {
                 instructions: Some("be brief".into()),
                 profile: String::new(),
                 home: Some("/tmp/agy-test-home".into()),
-                servers: mcp_servers(&crate::codex::server_specs(
-                    &json!({"t": {"command": "x", "args": ["a"], "env": {"K": "1"}}, "none": {}}),
-                )),
+                servers: mcp_servers(
+                    &serde_json::from_value(json!({"t": {"command": "x", "args": ["a"], "env": {"K": "1"}}, "none": {}}))
+                        .unwrap(),
+                ),
                 allowed_tools: vec![],
             },
             Some("/tmp/agy-test-home"),

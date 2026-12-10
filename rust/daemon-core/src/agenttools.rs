@@ -3,14 +3,17 @@
 //! its chats'; a Bot's terminals. Each is this binary, run as that tool server (tools/), on this host's socket.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
 use baude_wire::types::BotRef;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::{
+    codex::McpServerSpec,
     server::Server,
     state::Session,
 };
@@ -58,9 +61,40 @@ pub(crate) fn browser_as(server: &Server, session: &Session) -> BotRef {
 /// What claude's started with for them: --mcp-config, the rules (claude's --allowedTools, put first among the chat's
 /// own) and the --settings that asks about a new session; None for an agent that has none.
 pub(crate) struct Tools {
-    pub config: Value,
+    /// Its MCP servers, by name.
+    pub servers: BTreeMap<String, McpServerSpec>,
     pub rules: Vec<String>,
-    pub settings: Option<Value>,
+    pub settings: Option<Settings>,
+}
+
+/// claude's --settings for a chat: the tools it asks about.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Settings {
+    pub permissions: Permissions,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Permissions {
+    pub ask: Vec<String>,
+}
+
+/// claude's --mcp-config: its MCP servers.
+#[derive(Serialize)]
+struct McpConfig<'a> {
+    #[serde(rename = "mcpServers")]
+    mcp_servers: &'a BTreeMap<String, McpServerSpec>,
+}
+
+impl Tools {
+    /// claude's --mcp-config, as its argument.
+    pub fn config(&self) -> String {
+        serde_json::to_string(&McpConfig { mcp_servers: &self.servers }).unwrap_or_default()
+    }
+
+    /// claude's --settings, as its argument (if it has any).
+    pub fn settings_arg(&self) -> Option<String> {
+        self.settings.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default())
+    }
 }
 
 pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
@@ -71,19 +105,34 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
     let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();
     let socket = SOCKET.get()?.to_string_lossy().into_owned();
     let sid = session.session_id();
-    let mut servers = serde_json::Map::new();
-    servers.insert("chat".into(), json!({"command": exe, "args": ["chat-tools", "--socket", socket], "env": {"BAUDE_SESSION": sid}}));
+    let mut servers = BTreeMap::new();
+    let spec = |args: Vec<String>, env: BTreeMap<String, String>| McpServerSpec {
+        command: Some(exe.clone()),
+        args: Some(args),
+        env: Some(env),
+        url: None,
+    };
+    servers.insert(
+        "chat".to_owned(),
+        spec(
+            vec!["chat-tools".into(), "--socket".into(), socket.clone()],
+            BTreeMap::from([("BAUDE_SESSION".to_owned(), sid.to_owned())]),
+        ),
+    );
     let mut rules: Vec<String> = names(crate::tools::lists::CHAT)
         .iter()
         .map(|t| format!("mcp__chat__{t}"))
         .collect();
     let bot = crate::bot::bot_of(server, session);
     let server_of = |cmd: &str| {
-        let mut env = json!({"BAUDE_SESSION": sid, "BAUDE_BROWSER_AS": serde_json::to_string(&browser_as(server, session)).unwrap_or_default()});
+        let mut env = BTreeMap::from([
+            ("BAUDE_SESSION".to_owned(), sid.to_owned()),
+            ("BAUDE_BROWSER_AS".to_owned(), serde_json::to_string(&browser_as(server, session)).unwrap_or_default()),
+        ]);
         if let Some(bot) = &bot {
-            env["BAUDE_BOT_OF"] = json!(serde_json::to_string(bot).unwrap_or_default());
+            env.insert("BAUDE_BOT_OF".to_owned(), serde_json::to_string(bot).unwrap_or_default());
         }
-        json!({"command": exe, "args": [cmd, "--socket", socket], "env": env})
+        spec(vec![cmd.to_owned(), "--socket".into(), socket.clone()], env)
     };
     servers.insert("emission".into(), server_of("emission-tools"));
     let unattended = session.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty()) || session.meta.task_run.is_some();
@@ -115,10 +164,6 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         }
     }
     let settings = (program == "claude" && servers.contains_key("mesh") && !unattended)
-        .then(|| json!({"permissions": {"ask": ["mcp__mesh__start_session"]}}));
-    Some(Tools {
-        config: json!({"mcpServers": servers}),
-        rules,
-        settings,
-    })
+        .then(|| Settings { permissions: Permissions { ask: vec!["mcp__mesh__start_session".into()] } });
+    Some(Tools { servers, rules, settings })
 }

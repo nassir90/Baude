@@ -277,11 +277,9 @@ fn efforts<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>
 pub(crate) fn models_listed(server: &Server) -> Vec<(String, Option<String>)> {
     server
         .models
-        .as_array()
-        .into_iter()
-        .flatten()
+        .iter()
         .filter_map(|m| {
-            let m = ModelListed::deserialize(m).ok()?;
+            let m = ModelListed::deserialize(serde_json::to_value(m).ok()?).ok()?;
             Some((m.value?, m.host))
         })
         .collect()
@@ -291,8 +289,8 @@ pub(crate) fn models_listed(server: &Server) -> Vec<(String, Option<String>)> {
 fn models(server: &Server) -> Vec<Item> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for m in server.models.as_array().into_iter().flatten() {
-        let Some(m) = ModelListed::deserialize(m).ok() else {
+    for m in &server.models {
+        let Some(m) = serde_json::to_value(m).ok().and_then(|m| ModelListed::deserialize(m).ok()) else {
             continue;
         };
         let Some(v) = m.value.clone() else {

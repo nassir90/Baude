@@ -202,9 +202,9 @@ impl Agent {
             command.args(["--fast-mode", "on"]);
         }
         if let Some(tools) = &tools {
-            command.args(["--mcp-config", &crate::text::json_str(&tools.config)]);
-            if let Some(settings) = &tools.settings {
-                command.args(["--settings", &crate::text::json_str(settings)]);
+            command.args(["--mcp-config", &tools.config()]);
+            if let Some(settings) = tools.settings_arg() {
+                command.args(["--settings", &settings]);
             }
         }
         for (key, _) in env::vars_os() {
@@ -282,7 +282,7 @@ impl Agent {
                 command.args(["--append-system-prompt", told]);
             }
             if let Some(tools) = &tools {
-                command.args(["--mcp-config", &crate::text::json_str(&tools.config)]);
+                command.args(["--mcp-config", &tools.config()]);
             }
         }
         for (key, _) in env::vars_os() {

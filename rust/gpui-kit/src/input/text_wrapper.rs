@@ -487,6 +487,15 @@ impl LineLayout {
         cx: &mut App,
     ) {
         for (ix, line) in self.wrapped_lines.iter().enumerate() {
+            // (its runs' backgrounds first: a styled input's shaded code)
+            _ = line.paint_background(
+                pos + point(px(0.), ix * line_height),
+                line_height,
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
             _ = line.paint(
                 pos + point(px(0.), ix * line_height),
                 line_height,

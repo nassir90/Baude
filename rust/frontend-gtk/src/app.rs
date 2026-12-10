@@ -1635,7 +1635,8 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>) {
-        let text = self.draft();
+        // (its bullets "-" again: markdown_input)
+        let text = client_core::markdown_box::to_markdown(&self.draft());
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question
@@ -2216,6 +2217,7 @@ fn chat_pane() -> ChatPane {
         .accepts_tab(false)
         .css_classes(["zoomable"])
         .build();
+    crate::markdown_input::dress(&input);
     let input_scroll = gtk::ScrolledWindow::builder()
         .min_content_height(COMPOSER_BUTTON + 2 * COMPOSER_INSET)
         .max_content_height(220)

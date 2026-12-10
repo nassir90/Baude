@@ -35,7 +35,7 @@ const ACTIONS: f32 = 128.;
 #[derive(Default)]
 pub(super) struct InboxInputs {
     texts: BTreeMap<(String, usize), Entity<InputState>>,
-    writes: BTreeMap<String, Entity<InputState>>,
+    pub(super) writes: BTreeMap<String, Entity<InputState>>,
     picks: BTreeMap<(String, usize), FormValue>,
 }
 
@@ -182,7 +182,11 @@ impl Shell {
         let write = match self.inbox_inputs.writes.get(&id) {
             Some(w) => w.clone(),
             None => {
-                let w = cx.new(|cx| InputState::new(window, cx).placeholder(say("inbox.reply_tip", &[])));
+                let w = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(say("inbox.reply_tip", &[]))
+                        .styled(super::markdown_input::styler())
+                });
                 let (host, id4) = (ask.host.clone(), id.clone());
                 cx.subscribe_in(&w, window, move |this, input, event, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {

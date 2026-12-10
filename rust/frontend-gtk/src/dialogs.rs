@@ -1469,8 +1469,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     let sync = {
         let (note, save, attach) = (note.clone(), save.clone(), attach.clone());
         Rc::new(move || {
-            let b = note.buffer();
-            let text = b.text(&b.start_iter(), &b.end_iter(), true).to_string();
+            let text = crate::markdown_input::text(&note);
             DRAFT.with(|d| {
                 let mut d = d.borrow_mut();
                 d.text = text;
@@ -1559,11 +1558,8 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     }
     {
         let sync = Rc::clone(&sync);
-        note.buffer().connect_changed(move |b| {
-            markdown_tags(b);
-            sync();
-        });
-        markdown_tags(&note.buffer());
+        note.buffer().connect_changed(move |_| sync());
+        crate::markdown_input::dress(&note);
     }
     {
         let sync = Rc::clone(&sync);
@@ -2250,6 +2246,35 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),
             "health" => shell.open_health(),
+            // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
+            // feedback note)
+            "compose" => {
+                let sample = client_core::markdown_box::SAMPLE;
+                match arg.as_deref().unwrap_or("chat") {
+                    "side" => {
+                        crate::side_panel::side_questions::set_draft(&shell, sample);
+                        shell.panel.show_panel(&shell, true, Some(client_core::side_panel::Page::SideQuestions));
+                    }
+                    "inbox" => {
+                        shell.show_main("inbox");
+                        let weak = Rc::downgrade(&shell);
+                        glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                            let Some(shell) = weak.upgrade() else { return };
+                            if let Some(input) = shell.window.content().and_then(|c| text_view_in(&c, "ask-write")) {
+                                input.buffer().set_text(sample);
+                            }
+                        });
+                    }
+                    "feedback" => {
+                        DRAFT.with(|d| d.borrow_mut().text = sample.to_owned());
+                        open_feedback(&shell);
+                    }
+                    _ => {
+                        shell.chat.input.buffer().set_text(sample);
+                        shell.chat.input.grab_focus();
+                    }
+                }
+            }
             "menu-hosts" => shell.sidebar.open_hosts(true),
             "menu-new-host" => shell.sidebar.open_hosts(false),
             "feedback" => open_feedback(&shell),
@@ -2340,81 +2365,6 @@ pub fn telemetry_look(shell: &Rc<Shell>) {
     });
 }
 
-/// The note's markdown shown as it's typed (headings, quotes, list markers, bold, italic, code), the text kept as
-/// typed: the chat's box does the same (composerview's live formatting).
-fn markdown_tags(buffer: &gtk::TextBuffer) {
-    let table = buffer.tag_table();
-    let tag = |name: &str, setup: &dyn Fn(&gtk::TextTag)| {
-        table.lookup(name).unwrap_or_else(|| {
-            let t = gtk::TextTag::new(Some(name));
-            setup(&t);
-            table.add(&t);
-            t
-        })
-    };
-    let heading = tag("md-heading", &|t| {
-        t.set_weight(700);
-        t.set_scale(1.2);
-    });
-    let bold = tag("md-bold", &|t| t.set_weight(700));
-    let italic = tag("md-italic", &|t| t.set_style(gtk::pango::Style::Italic));
-    let code = tag("md-code", &|t| t.set_family(Some("monospace")));
-    let quote = tag("md-quote", &|t| {
-        t.set_foreground_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 1.0)));
-        t.set_left_margin(16);
-    });
-    let dim = tag("md-mark", &|t| {
-        t.set_foreground_rgba(Some(&gdk::RGBA::new(0.55, 0.55, 0.55, 1.0)))
-    });
-    let (start, end) = buffer.bounds();
-    for t in [&heading, &bold, &italic, &code, &quote, &dim] {
-        buffer.remove_tag(t, &start, &end);
-    }
-    let text = buffer.text(&start, &end, true).to_string();
-    let at = |byte: usize| buffer.iter_at_offset(text[..byte].chars().count() as i32);
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches('\n');
-        let trimmed = body.trim_start();
-        let indent = body.len() - trimmed.len();
-        if trimmed.starts_with('#') {
-            buffer.apply_tag(&heading, &at(offset), &at(offset + body.len()));
-        } else if trimmed.starts_with('>') {
-            buffer.apply_tag(&quote, &at(offset), &at(offset + body.len()));
-        } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-            buffer.apply_tag(&dim, &at(offset + indent), &at(offset + indent + 1));
-        }
-        offset += line.len();
-    }
-    let mut i = 0;
-    let bytes = text.as_bytes();
-    while i < bytes.len() {
-        let rest = &text[i..];
-        if let Some(r) = rest.strip_prefix("**")
-            && let Some(close) = r.find("**").filter(|c| !r[..*c].contains('\n') && *c > 0)
-        {
-            buffer.apply_tag(&bold, &at(i), &at(i + 2 + close + 2));
-            i += 4 + close;
-            continue;
-        }
-        if let Some(r) = rest.strip_prefix('`')
-            && let Some(close) = r.find('`').filter(|c| !r[..*c].contains('\n') && *c > 0)
-        {
-            buffer.apply_tag(&code, &at(i), &at(i + 1 + close + 1));
-            i += 2 + close;
-            continue;
-        }
-        if let Some(r) = rest.strip_prefix('*')
-            && let Some(close) = r.find('*').filter(|c| !r[..*c].contains('\n') && *c > 0)
-        {
-            buffer.apply_tag(&italic, &at(i), &at(i + 1 + close + 1));
-            i += 2 + close;
-            continue;
-        }
-        i += rest.chars().next().map_or(1, char::len_utf8);
-    }
-}
-
 /// Tab and Shift+Tab move through order and round again (widgets.dialog_tabs: a dialog's own order, not its
 /// widgets' place in it); the hidden and greyed skipped.
 pub fn tab_order(dialog: &impl IsA<gtk::Widget>, order: Vec<gtk::Widget>) {
@@ -2486,4 +2436,30 @@ pub fn telemetry_turn_sent(shell: &Rc<Shell>) {
         RECORDER.with(|r| r.borrow_mut().turn_sent(&chat));
         telemetry_look(shell);
     }
+}
+
+/// The first text view under a widget with css class, under root (the compose:inbox scene's reply box).
+fn text_view_in(root: &gtk::Widget, class: &str) -> Option<gtk::TextView> {
+    let mut stack = vec![root.clone()];
+    while let Some(w) = stack.pop() {
+        if w.has_css_class(class) {
+            let mut inner = vec![w.clone()];
+            while let Some(v) = inner.pop() {
+                if let Ok(view) = v.clone().downcast::<gtk::TextView>() {
+                    return Some(view);
+                }
+                let mut c = v.first_child();
+                while let Some(child) = c {
+                    c = child.next_sibling();
+                    inner.push(child);
+                }
+            }
+        }
+        let mut c = w.first_child();
+        while let Some(child) = c {
+            c = child.next_sibling();
+            stack.push(child);
+        }
+    }
+    None
 }

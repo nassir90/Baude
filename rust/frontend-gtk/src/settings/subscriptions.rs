@@ -11,7 +11,7 @@ use std::{
 use adw::prelude::*;
 use client_core::{
     copy::say,
-    host_filter::HostChoice,
+    host_filter::{HostChoice, HostsKey},
     subscriptions::{
         self as subs, AddWords, Card, CardAction, Group, Heading, HostSubs, Lines, SignIn,
         SignInCard, SignInEvent, Source, View,
@@ -119,7 +119,7 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
         listed_at: Cell::new(None),
     });
     let weak = Rc::downgrade(&this);
-    let filter = HostsFilter::new(shell, "subscription_hosts", move || {
+    let filter = HostsFilter::new(shell, HostsKey::Subscriptions, move || {
         if let Some(page) = weak.upgrade() {
             page.show_sections();
         }
@@ -135,11 +135,8 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
             if let Some(page) = weak.upgrade()
                 && let Some(shell) = page.shell.upgrade()
             {
-                save(
-                    &shell,
-                    "subscription_view",
-                    subs::set_view(&shell.settings.current(), view),
-                );
+                let kept = subs::set_view(&shell.settings.current(), view);
+                save(&shell, |s| s.subscription_view = Some(kept));
                 page.sync_buttons();
                 page.arrange();
             }
@@ -151,11 +148,8 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
             if let Some(page) = weak.upgrade()
                 && let Some(shell) = page.shell.upgrade()
             {
-                save(
-                    &shell,
-                    "subscription_sort",
-                    subs::set_sort(&shell.settings.current(), key),
-                );
+                let kept = subs::set_sort(&shell.settings.current(), key);
+                save(&shell, |s| s.subscription_sort = kept);
                 page.sync_buttons();
                 page.arrange();
             }

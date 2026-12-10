@@ -50,7 +50,6 @@ pub const DISEMBODIED: &str = "Currently disembodied";
 pub const HOST: &str = "Host";
 
 /// The settings key read-only is kept under, for each browser's id.
-const READ_ONLY_KEY: &str = "browser_read_only";
 
 /// The browsers out in windows of their own (this process's), by their id: the side panel's page says so instead.
 static OUT: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -108,7 +107,7 @@ pub fn whose_for(chat: &Session) -> Whose {
 pub fn read_only_held(id: &str) -> bool {
     Settings::load_default()
         .ok()
-        .and_then(|s| s.0.get(READ_ONLY_KEY)?.get(id)?.as_bool())
+        .and_then(|s| s.browser_read_only?.get(id).copied())
         .unwrap_or(false)
 }
 
@@ -119,22 +118,15 @@ fn keep_read_only(id: &str, on: bool) {
     let Ok(mut settings) = Settings::load(&path) else {
         return;
     };
-    // Settings is free-form settings.json shared across pages.
-    let mut held = settings
-        .0
-        .get(READ_ONLY_KEY)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    if held.get(id).and_then(Value::as_bool).unwrap_or(false) == on {
+    let held = settings.browser_read_only.get_or_insert_default();
+    if held.get(id).copied().unwrap_or(false) == on {
         return;
     }
     if on {
-        held.insert(id.to_owned(), Value::Bool(true));
+        held.insert(id.to_owned(), true);
     } else {
         held.remove(id);
     }
-    settings.0.insert(READ_ONLY_KEY.into(), Value::Object(held));
     let _ = settings.save(&path);
 }
 

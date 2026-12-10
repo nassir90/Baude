@@ -8,7 +8,7 @@ use adw::prelude::*;
 use client_core::{
     copy::say,
     deps_page::{self, DepEnd},
-    host_filter::HostChoice,
+    host_filter::{HostChoice, HostsKey},
     wire::types::{Decider, Deciders as DecidersReq, DecidersReply, DecidersReplyWhat, Dep, DepsReply},
 };
 use gtk::glib;
@@ -46,7 +46,7 @@ pub fn page(shell: &Rc<Shell>, _dialog: &adw::PreferencesDialog) -> adw::Prefere
         asked: RefCell::default(),
     });
     let weak = Rc::downgrade(&this);
-    let filter = HostsFilter::new(shell, "deps_hosts", move || {
+    let filter = HostsFilter::new(shell, HostsKey::Deps, move || {
         if let Some(page) = weak.upgrade() {
             page.show_hosts();
         }

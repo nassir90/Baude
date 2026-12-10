@@ -19,8 +19,6 @@ use client_core::{
 };
 use gpui::{AppContext, Context, Entity, Window};
 use gpui_component::input::InputState;
-// Free-form user/theme entries stored in settings.json.
-use serde_json::Value;
 
 use super::Shell;
 
@@ -385,9 +383,9 @@ impl Shell {
     }
 
     /// One change kept in settings.json.
-    pub(super) fn save_setting(&mut self, key: &str, value: Value) {
+    pub(super) fn save_setting(&mut self, change: impl FnOnce(&mut Settings)) {
         if let Some(file) = self.area.file.as_ref() {
-            if let Err(error) = file.update(client_core::prefs::change(key, value)) {
+            if let Err(error) = file.update(change) {
                 eprintln!("baude: settings.json: {error}");
             }
             self.area.settings = file.current();

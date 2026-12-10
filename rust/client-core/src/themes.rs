@@ -30,7 +30,7 @@ pub fn picked() -> Option<PathBuf> {
         return None;
     }
     let settings = Settings::load_default().ok()?;
-    let name = settings.0.get("theme")?.as_str()?;
+    let name = settings.theme.as_deref()?;
     if !is_name(name) {
         return None;
     }

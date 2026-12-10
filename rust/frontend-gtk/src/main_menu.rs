@@ -8,7 +8,7 @@ use client_core::{
     copy::say,
     host_filter,
     main_menu::{self, Action, Section, UsageRow, UsageTarget},
-    prefs::GeneralSettings,
+    prefs::{Flag, GeneralSettings},
     wire::types::AccountsReply,
 };
 use gtk::{gio, glib};
@@ -151,14 +151,14 @@ pub fn install(shell: &Rc<Shell>) {
         simple(action.name(), Box::new(move |s| open_view(s, action, None)));
     }
     // (the check items: settings.json's, so Settings' rows and other apps agree)
-    for (name, key) in [("fullwidth", "full_width"), ("codewrap", "code_wrap")] {
+    for (name, key) in [("fullwidth", Flag::FullWidth), ("codewrap", Flag::CodeWrap)] {
         let on = shell.settings.current().flag(key);
         let action = gio::SimpleAction::new_stateful(name, None, &on.to_variant());
         let weak = Rc::downgrade(shell);
         action.connect_change_state(move |a, value| {
             if let (Some(shell), Some(on)) = (weak.upgrade(), value.and_then(|v| v.get::<bool>())) {
                 a.set_state(&on.to_variant());
-                crate::settings::save(&shell, key, on.into());
+                crate::settings::save(&shell, |s| key.set(s, on));
             }
         });
         window.add_action(&action);

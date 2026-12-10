@@ -8,7 +8,7 @@ use client_core::{
     app_list,
     copy::say,
     meta_settings,
-    prefs::{self, GeneralSettings},
+    prefs::{self, Flag, GeneralSettings, Pick, Scale},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -16,8 +16,6 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::ActiveTheme;
-// Free-form user/theme preferences stored in settings.json.
-use serde_json::Value;
 
 use super::{
     Shell,
@@ -211,13 +209,13 @@ impl Shell {
         on: bool,
         enabled: bool,
         subtitle: Option<String>,
-        key: &'static str,
+        key: Flag,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).when(enabled, |s| {
             s.on_click(cx.listener(move |this, _, _, cx| {
-                this.save_setting(key, Value::Bool(!on));
+                this.save_setting(|s| key.set(s, !on));
                 cx.notify();
             }))
         });
@@ -242,7 +240,7 @@ impl Shell {
         title: String,
         subtitle: Option<String>,
         options: Vec<(String, Option<AnyElement>, bool, Option<String>)>,
-        key: &'static str,
+        key: Pick,
         extra: Vec<AnyElement>,
         enabled: bool,
         look: Look,
@@ -294,10 +292,8 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.area.drop = None;
-                        this.save_setting(
-                            key,
-                            value.clone().map_or(Value::Null, Value::String),
-                        );
+                        let value = value.clone();
+                        this.save_setting(|s| key.set(s, value));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -334,17 +330,17 @@ impl Shell {
         id: &'static str,
         title: String,
         value: f64,
-        key: &'static str,
+        key: Scale,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (face, down, up) = kit::spin(id, value, look);
         let minus = kit::round_button(down, "−").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(key, Value::from(prefs::step_scale(key, value, false)));
+            this.save_setting(|s| key.set(s, prefs::step_scale(key, value, false)));
             cx.notify();
         }));
         let plus = kit::round_button(up, "+").on_click(cx.listener(move |this, _, _, cx| {
-            this.save_setting(key, Value::from(prefs::step_scale(key, value, true)));
+            this.save_setting(|s| key.set(s, prefs::step_scale(key, value, true)));
             cx.notify();
         }));
         kit::action_row(
@@ -373,20 +369,20 @@ impl Shell {
             self.switch_row(
                 "full",
                 say("meta_settings.full_width", &[]),
-                s.flag("full_width"),
+                s.flag(Flag::FullWidth),
                 true,
                 None,
-                "full_width",
+                Flag::FullWidth,
                 look,
                 cx,
             ),
             self.switch_row(
                 "wrap",
                 say("code_view.wrap", &[]),
-                s.flag("code_wrap"),
+                s.flag(Flag::CodeWrap),
                 true,
                 None,
-                "code_wrap",
+                Flag::CodeWrap,
                 look,
                 cx,
             ),
@@ -413,7 +409,7 @@ impl Shell {
                     .iter()
                     .map(|f| (f.clone(), None, *f == font, Some(f.clone())))
                     .collect(),
-                "code_font",
+                Pick::CodeFont,
                 restart.into_iter().collect(),
                 true,
                 look,
@@ -443,7 +439,7 @@ impl Shell {
             say("shared_settings.accent_colour", &[]),
             None,
             accents,
-            "accent",
+            Pick::Accent,
             vec![],
             true,
             look,
@@ -468,7 +464,7 @@ impl Shell {
                         )
                     })
                     .collect(),
-                "theme",
+                Pick::Theme,
                 vec![],
                 true,
                 look,
@@ -500,7 +496,7 @@ impl Shell {
             can && s.auto_update(),
             can,
             Some(sub),
-            "auto_update",
+            Flag::AutoUpdate,
             look,
             cx,
         ));
@@ -510,7 +506,7 @@ impl Shell {
             s.notify(),
             true,
             None,
-            "notify",
+            Flag::Notify,
             look,
             cx,
         ));
@@ -523,16 +519,16 @@ impl Shell {
             self.spin_row(
                 "text",
                 say("meta_settings.text_scale", &[]),
-                s.scale("text_scale"),
-                "text_scale",
+                s.scale(Scale::Text),
+                Scale::Text,
                 look,
                 cx,
             ),
             self.spin_row(
                 "icon",
                 say("meta_settings.icon_scale", &[]),
-                s.scale("icon_scale"),
-                "icon_scale",
+                s.scale(Scale::Icon),
+                Scale::Icon,
                 look,
                 cx,
             ),
@@ -540,7 +536,7 @@ impl Shell {
                 "global",
                 say("meta_settings.global_scale", &[]),
                 s.zoom_default(),
-                "zoom_default",
+                Scale::Zoom,
                 look,
                 cx,
             ),
@@ -657,7 +653,8 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.area.drop = None;
-                        this.save_setting("meta_model", Value::String(value.clone()));
+                        let value = value.clone();
+                        this.save_setting(|s| s.meta_model = Some(value));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -709,7 +706,7 @@ impl Shell {
                 say("meta_settings.provider", &[]),
                 None,
                 options,
-                "meta_model",
+                Pick::MetaModel,
                 vec![],
                 count > 1,
                 look,
@@ -737,7 +734,7 @@ impl Shell {
             say("meta_settings.effort", &[]),
             meta_settings::effort_note(&s, &offered),
             options,
-            "meta_effort",
+            Pick::MetaEffort,
             vec![],
             !efforts.is_empty(),
             look,
@@ -750,7 +747,7 @@ impl Shell {
             takes && meta_settings::commands_on(&s),
             takes,
             meta_settings::commands_note(&s, &offered),
-            "meta_commands",
+            Flag::MetaCommands,
             look,
             cx,
         ));
@@ -760,7 +757,7 @@ impl Shell {
             meta_settings::code_mode(&s),
             true,
             None,
-            "meta_code_mode",
+            Flag::MetaCodeMode,
             look,
             cx,
         ));

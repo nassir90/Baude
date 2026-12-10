@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use client_core::{
     copy::say,
-    host_filter::{self, HostChoice, Picked},
+    host_filter::{self, HostChoice, HostsKey, Picked},
 };
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
@@ -14,13 +14,13 @@ use crate::app::Shell;
 
 pub struct HostsFilter {
     pub button: gtk::MenuButton,
-    setting: &'static str,
+    setting: HostsKey,
     shell: std::rc::Weak<Shell>,
 }
 
 impl HostsFilter {
     /// The filter for the pick kept under setting; changed() after each pick.
-    pub fn new(shell: &Rc<Shell>, setting: &'static str, changed: impl Fn() + 'static) -> Rc<Self> {
+    pub fn new(shell: &Rc<Shell>, setting: HostsKey, changed: impl Fn() + 'static) -> Rc<Self> {
         let button = gtk::MenuButton::builder()
             .valign(gtk::Align::Center)
             .tooltip_text(say("subscriptions.hosts", &[]))
@@ -156,7 +156,8 @@ impl HostsFilter {
                 );
                 let keep = host_filter::click(&filter.hosts(), &filter.picked(), &key, additive);
                 if let Some(shell) = filter.shell.upgrade() {
-                    super::save(&shell, filter.setting, keep);
+                    let setting = filter.setting;
+                    super::save(&shell, |s| setting.set(s, keep));
                 }
                 filter.sync_label();
                 changed();

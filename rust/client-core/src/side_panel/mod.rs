@@ -169,8 +169,6 @@ pub mod width {
     pub const OPEN_MOST: i32 = 460;
     /// Dragged on until it'd be this wide or less, it slides shut (PaneSlide.CLOSE_WITHIN).
     pub const SHUT: i32 = 24;
-    /// The settings key a dragged width is kept under.
-    pub const KEY: &str = "panel_width";
     /// A drag's width is saved this long after the rule stops moving (split_dragged).
     pub const SAVE_AFTER_MS: u64 = 400;
 

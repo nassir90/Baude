@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 // settings.json holds free-form user preferences (`meta_*` keys).
-use serde_json::Value;
 
 use crate::{
     copy::say,
@@ -37,9 +36,7 @@ pub struct MetaModel {
 /// models that take tools, this machine's first; Meta's own last if none of them has it.
 pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
     let mut out: Vec<MetaModel> = settings
-        .0
-        .get("claude_models")
-        .and_then(|v| serde_json::from_value::<Vec<crate::models::RawModel>>(v.clone()).ok())
+        .claude_models()
         .map(|listed| {
             listed
                 .into_iter()
@@ -143,9 +140,8 @@ pub fn listed(settings: &Settings, offered: &[MetaModel]) -> Vec<MetaModel> {
 /// Meta's model (settings.json's meta_model), else Haiku.
 pub fn model(settings: &Settings) -> String {
     settings
-        .0
-        .get("meta_model")
-        .and_then(Value::as_str)
+        .meta_model
+        .as_deref()
         .filter(|v| !v.is_empty())
         .unwrap_or(DEFAULT_MODEL)
         .to_owned()
@@ -179,7 +175,7 @@ pub fn efforts(settings: &Settings, offered: &[MetaModel]) -> Vec<String> {
 
 /// Meta's effort if its model takes it, else None (claude's default).
 pub fn effort(settings: &Settings, offered: &[MetaModel]) -> Option<String> {
-    let chosen = settings.0.get("meta_effort")?.as_str()?.to_owned();
+    let chosen = settings.meta_effort.clone()?;
     efforts(settings, offered)
         .contains(&chosen)
         .then_some(chosen)
@@ -196,12 +192,12 @@ pub fn effort_label(level: &str) -> String {
 }
 
 pub fn code_mode(settings: &Settings) -> bool {
-    settings.0.get("meta_code_mode").and_then(Value::as_bool) == Some(true)
+    settings.meta_code_mode == Some(true)
 }
 
 /// Run commands: on unless turned off.
 pub fn commands_on(settings: &Settings) -> bool {
-    settings.0.get("meta_commands") != Some(&Value::Bool(false))
+    settings.meta_commands != Some(false)
 }
 
 /// Whether Meta's model runs commands: Claude's, run by claude (others only read).

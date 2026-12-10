@@ -1259,11 +1259,7 @@ impl Shell {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.view.sidebar_grouping = mode;
-                                    // settings.json stores free-form user preferences (`sidebar_group`).
-                                    this.save_setting(
-                                        "sidebar_group",
-                                        serde_json::Value::String(mode.as_str().to_owned()),
-                                    );
+                                    this.save_setting(|s| s.sidebar_group = Some(mode));
                                     this.menu = None;
                                     this.refresh(cx);
                                 },

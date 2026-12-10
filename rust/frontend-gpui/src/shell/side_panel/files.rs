@@ -213,7 +213,7 @@ fn show_gallery(shell: &mut Shell, on: bool, folder: Option<String>, save: bool)
     let state = &mut shell.side.files;
     if save {
         // Free-form user preferences stored in settings.json.
-        core::set_setting(core::GALLERY_KEY, serde_json::Value::Bool(on));
+        core::keep_gallery(on);
     }
     state.now.gallery = if on {
         folder.or_else(|| state.now.root.clone())
@@ -275,7 +275,7 @@ pub fn render(
             .unwrap_or_default();
         if kept.root.is_none() {
             kept.root = Some(core::root_for_chat(&cwd));
-            if core::setting(core::GALLERY_KEY).and_then(|v| v.as_bool()) == Some(true) {
+            if core::gallery_on() {
                 kept.gallery = kept.root.clone();
             }
         }

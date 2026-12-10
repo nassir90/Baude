@@ -468,18 +468,171 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
     }
 }
 
-/// Open settings retain keys introduced by other Baude heads.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Settings(pub Map<String, Value>);
+/// One `settings.json` key: its field, typed, and its name in the file (the field's own).
+macro_rules! settings {
+    ($( $(#[doc = $doc:literal])* $field:ident: $ty:ty, )*) => {
+        /// settings.json, which Baude, Record and the Python apps share: the keys these apps read, each typed and
+        /// None while unset; every other key kept as it is.
+        #[derive(Clone, Debug, Default, PartialEq)]
+        pub struct Settings {
+            $( $(#[doc = $doc])* pub $field: Option<$ty>, )*
+            /// Other apps' keys (and one of ours in a shape it can't have), passed through unread.
+            pub rest: Map<String, Value>,
+        }
+
+        impl<'de> Deserialize<'de> for Settings {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let mut rest = Map::deserialize(deserializer)?;
+                for (old, new) in RENAMED {
+                    if let Some(value) = rest.get(old).cloned() {
+                        rest.entry(new).or_insert(value);
+                    }
+                }
+                Ok(Self { $( $field: taken(&mut rest, stringify!($field)), )* rest })
+            }
+        }
+
+        impl Serialize for Settings {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut all = self.rest.clone();
+                $(
+                    if let Some(value) = &self.$field {
+                        all.insert(stringify!($field).into(), serde_json::to_value(value).map_err(serde::ser::Error::custom)?);
+                    }
+                )*
+                all.serialize(serializer)
+            }
+        }
+    };
+}
+
+/// Keys the Python app had under older names (its Signal page was the Referencer), taken up under the new.
+const RENAMED: [(&str, &str); 10] = [
+    ("referencer", "signal"),
+    ("referencer_agent", "signal_reader"),
+    ("referencer_agent_model", "signal_model"),
+    ("referencer_agent_budget", "signal_budget"),
+    ("referencer_agent_context", "signal_context"),
+    ("referencer_agent_effort", "signal_effort"),
+    ("referencer_evidence", "signal_evidence"),
+    ("referencer_lsp", "signal_lsp"),
+    ("referencer_tool_schemas", "signal_tool_schemas"),
+    ("referencer_mcp_schemas", "signal_mcp_schemas"),
+];
+
+// (rest: settings.json's other keys, passed through unread; a key of ours whose value doesn't decode stays there)
+fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &str) -> Option<T> {
+    let typed = T::deserialize(rest.get(key)?).ok()?;
+    rest.remove(key);
+    Some(typed)
+}
+
+settings! {
+    /// Full-width text: the chat's column as wide as the window.
+    full_width: bool,
+    /// Code blocks wrap rather than scroll.
+    code_wrap: bool,
+    /// Notifications (on unless false).
+    notify: bool,
+    /// Restart on update (off unless true).
+    auto_update: bool,
+    /// The theme picked, by name.
+    theme: String,
+    /// The accent picked (one of prefs::ACCENTS; unset: System).
+    accent: String,
+    code_font: String,
+    text_scale: f64,
+    icon_scale: f64,
+    /// Global Scale: the chat zoom Ctrl+0 goes back to.
+    zoom_default: f64,
+    /// How the sidebar groups regular chats.
+    sidebar_group: SidebarGrouping,
+    /// The width the side panel was last dragged to.
+    panel_width: f64,
+    /// The Files page's gallery on.
+    files_gallery: bool,
+    /// Browsers kept read-only, by id.
+    browser_read_only: BTreeMap<String, bool>,
+    /// Chats kept read-only, by id.
+    read_only_sessions: Vec<String>,
+    /// Subscriptions' grouping.
+    subscription_view: crate::subscriptions::View,
+    /// Subscriptions' sort: a key, "-" before it descending.
+    subscription_sort: String,
+    /// The hosts each host page's filter picked.
+    subscription_hosts: crate::host_filter::HostsPick,
+    deps_hosts: crate::host_filter::HostsPick,
+    access_hosts: crate::host_filter::HostsPick,
+    /// Meta's model, effort and switches.
+    meta_model: String,
+    meta_effort: String,
+    meta_code_mode: bool,
+    meta_commands: bool,
+    /// Each chat's Signal switches (on, links), the most recently changed last.
+    signal_chats: SignalChats,
+    /// Signal's reader: its model and budget (dollars).
+    signal_model: String,
+    signal_budget: f64,
+    /// Signal's options row.
+    signal_reader: bool,
+    signal_lsp: bool,
+    signal_tool_schemas: bool,
+    /// The Tasks page's log wraps its lines.
+    task_log_wrap: bool,
+}
+
+/// One chat's Signal switches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatSwitches {
+    pub chat: String,
+    pub on: bool,
+    pub links: bool,
+}
+
+/// settings.json's `signal_chats`: one object, a chat's `[on, links]` under its id, in the order they were changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SignalChats(pub Vec<ChatSwitches>);
+
+impl Serialize for SignalChats {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for c in &self.0 {
+            map.serialize_entry(&c.chat, &(c.on, c.links))?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SignalChats {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Chats;
+        impl<'de> serde::de::Visitor<'de> for Chats {
+            type Value = SignalChats;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map of chat ids to [on, links]")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<SignalChats, A::Error> {
+                let mut out = Vec::new();
+                while let Some((chat, (on, links))) = map.next_entry::<String, (bool, bool)>()? {
+                    out.push(ChatSwitches { chat, on, links });
+                }
+                Ok(SignalChats(out))
+            }
+        }
+        deserializer.deserialize_map(Chats)
+    }
+}
 
 impl Settings {
+    /// The models claude lists (claude_models, which the Python app writes): read, and left as it wrote them.
+    pub fn claude_models(&self) -> Option<Vec<crate::models::RawModel>> {
+        Vec::deserialize(self.rest.get("claude_models")?).ok()
+    }
+
     /// Full-width text: the chat's column as wide as the window, not at most gap.chat-max.
     pub fn full_width(&self) -> bool {
-        self.0
-            .get("full_width")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        self.full_width.unwrap_or(false)
     }
 
     /// Where the Python desktop keeps settings.json, which Baude and Record share.
@@ -499,28 +652,11 @@ impl Settings {
     #[cfg(not(target_arch = "wasm32"))]
     /// Reads a settings file. An absent file means default settings.
     pub fn load(path: &Path) -> io::Result<Self> {
-        let mut settings: Self = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error),
-        };
-        for (old, new) in [
-            ("referencer", "signal"),
-            ("referencer_agent", "signal_reader"),
-            ("referencer_agent_model", "signal_model"),
-            ("referencer_agent_budget", "signal_budget"),
-            ("referencer_agent_context", "signal_context"),
-            ("referencer_agent_effort", "signal_effort"),
-            ("referencer_evidence", "signal_evidence"),
-            ("referencer_lsp", "signal_lsp"),
-            ("referencer_tool_schemas", "signal_tool_schemas"),
-            ("referencer_mcp_schemas", "signal_mcp_schemas"),
-        ] {
-            if let Some(value) = settings.0.get(old).cloned() {
-                settings.0.entry(new).or_insert(value);
-            }
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
         }
-        Ok(settings)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -530,7 +666,7 @@ impl Settings {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let mut fresh = self.clone();
         if !path.exists() {
-            fresh.0.entry("full_width").or_insert(Value::Bool(true));
+            fresh.full_width.get_or_insert(true);
         }
         let mut bytes = serde_json::to_vec_pretty(&fresh)?;
         bytes.push(b'\n');
@@ -602,12 +738,12 @@ impl SettingsFile {
 
     /// Keeps changes over the settings now on disk. A file made new has full-width text on. The settings in
     /// memory take the changes even if the disk can't be written.
-    pub fn update(&self, changes: Map<String, Value>) -> io::Result<()> {
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
         let mut settings = Settings::load(&self.path)?;
         if !self.path.exists() {
-            settings.0.insert("full_width".into(), Value::Bool(true));
+            settings.full_width = Some(true);
         }
-        settings.0.extend(changes);
+        change(&mut settings);
         self.current.send_replace(settings.clone());
         settings.save(&self.path)
     }
@@ -632,11 +768,7 @@ pub enum SidebarGrouping {
 
 impl SidebarGrouping {
     pub fn from_setting(settings: &Settings) -> Self {
-        match settings.0.get("sidebar_group").and_then(Value::as_str) {
-            Some("created") => Self::Created,
-            Some("updated" | "date") => Self::Updated,
-            _ => Self::Folder,
-        }
+        settings.sidebar_group.unwrap_or_default()
     }
 
     pub fn as_str(self) -> &'static str {
@@ -707,5 +839,30 @@ impl ViewState {
         }
         self.inbox_open = true;
         self.selected_ask = Some(ask);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_keep_other_apps_keys_and_shapes_they_dont_read() {
+        let text = r#"{"theme":"christmas","record_font":"Serif","text_scale":"big","sidebar_group":"date",
+            "referencer_lsp":false,"signal_chats":{"b":[true,false],"a":[false,true]},"claude_models":[{"value":"x","extra":1}]}"#;
+        let settings: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(settings.theme.as_deref(), Some("christmas"));
+        assert_eq!(settings.text_scale, None);
+        assert_eq!(settings.sidebar_group, Some(SidebarGrouping::Updated));
+        assert_eq!(settings.signal_lsp, Some(false));
+        let chats = &settings.signal_chats.as_ref().unwrap().0;
+        assert_eq!((chats[0].chat.as_str(), chats[0].on, chats[0].links), ("b", true, false));
+        assert_eq!(settings.claude_models().unwrap()[0].value, "x");
+        let again: Value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(again["record_font"], "Serif");
+        assert_eq!(again["text_scale"], "big");
+        assert_eq!(again["claude_models"][0]["extra"], 1);
+        assert_eq!(again["signal_chats"], serde_json::json!({"b": [true, false], "a": [false, true]}));
+        assert_eq!(serde_json::from_value::<Settings>(again).unwrap(), settings);
     }
 }

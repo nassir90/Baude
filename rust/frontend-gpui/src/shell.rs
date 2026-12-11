@@ -20,7 +20,7 @@ use client_core::{
     models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
-    wire::{constants, types::Session},
+    wire::{constants, types::{Session, SessionState}},
 };
 use gpui::{
     App, AppContext, Bounds, Context, Entity, ListAlignment, ListState,
@@ -249,6 +249,14 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
     }
 }
 
+
+/// What a window does to a chat's queue: a message queued at its end, one dropped (deleted, or taken back into the
+/// box to edit), or one sent now (the turn interrupted, it and those before it sent).
+enum QueueChange {
+    Add(String),
+    Drop(String),
+    SendNow(String),
+}
 
 /// What the window shows of the network, read out of it whenever it or the window's choices change.
 #[derive(Default)]
@@ -673,8 +681,13 @@ impl Shell {
                     offset_in_item: px(0.),
                 });
             } else if self.history.rebuilds != rebuilds {
-                // (read again from the start: every block may differ)
+                // (read again from the start: every block may differ; kept at its newest if it was there, or not laid
+                // out far enough yet to say: an older page read in as it opened didn't put it back at its top)
+                let at_end = self.list.is_scrolled_to_end() != Some(false);
                 self.list.reset(now);
+                if at_end {
+                    self.list.scroll_to_end();
+                }
             } else if grew {
                 // (the blocks streaming in again too: a reply grows in place)
                 let keep = settled.min(before).min(now);
@@ -1081,6 +1094,18 @@ impl Shell {
         if text.trim().is_empty() {
             return;
         }
+        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1)
+        if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty())
+            && self.current().is_some_and(|c| {
+                matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
+            })
+        {
+            let composer = self.composer.clone();
+            composer.update(cx, |input, cx| input.set_value("", window, cx));
+            self.drafts.remove(&chat);
+            self.queue_change(chat, QueueChange::Add(text.trim().to_owned()), cx);
+            return;
+        }
         self.telemetry_turn_sent(cx);
         match self
             .view
@@ -1098,6 +1123,35 @@ impl Shell {
 
     /// text sent to chat; the composer emptied once it's taken (if it still holds that text), else the draft
     /// kept for that chat dropped.
+    /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
+    fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        let network = self.network.clone();
+        let task = self.runtime.spawn(async move {
+            let queue = match &change {
+                QueueChange::Add(text) => client.queue_add(&chat.id, text).await?,
+                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await?,
+                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await?,
+            };
+            network.queue_now(&chat.host, &chat.id, queue);
+            Ok::<(), client_core::connection::Error>(())
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(Err(error)) => this.failure = Some(error.to_string()),
+                    Err(error) => this.failure = Some(error.to_string()),
+                    Ok(Ok(())) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn deliver(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&chat.host) else {
             return;

@@ -1454,6 +1454,82 @@ impl Shell {
         .min_h_0()
         .w_full()
         .pt(px(8.));
+        // (the messages queued while the agent works, under the conversation: grey, at the right as yours are; ✕, ↑
+        // and ⟳ beside one with the pointer on it: chatparts.QueuedTurn)
+        let queued_rows: Vec<AnyElement> = self
+            .view
+            .selected_chat
+            .clone()
+            .map(|chat| {
+                let turns = self.network.read(|app| client_core::queue::queued(app, &chat));
+                turns
+                    .into_iter()
+                    .map(|turn| {
+                        let group = SharedString::from(format!("queued-{}", turn.id));
+                        let dim = theme.foreground.opacity(0.6);
+                        let (c1, c2, c3) = (chat.clone(), chat.clone(), chat.clone());
+                        let (i1, i2, i3, text) = (turn.id.clone(), turn.id.clone(), turn.id.clone(), turn.text.clone());
+                        row()
+                            .group(group.clone())
+                            .w_full()
+                            .justify_end()
+                            .items_end()
+                            .gap(px(6.))
+                            .py(px(5.))
+                            .child(
+                                row()
+                                    .gap(px(2.))
+                                    .opacity(0.)
+                                    .group_hover(group.clone(), |s| s.opacity(1.))
+                                    .child(
+                                        flat(SharedString::from(format!("queued-drop-{i1}")))
+                                            .tooltip(say("chat_turns.queued_delete", &[]))
+                                            .child(tinted("adwaita/window-close-symbolic.svg", dim))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.queue_change(c1.clone(), super::QueueChange::Drop(i1.clone()), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        flat(SharedString::from(format!("queued-send-{i2}")))
+                                            .tooltip(say("chat_turns.queued_send_now", &[]))
+                                            .child(div().font_weight(FontWeight::BOLD).text_color(dim).child("↑"))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.queue_change(c2.clone(), super::QueueChange::SendNow(i2.clone()), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        flat(SharedString::from(format!("queued-edit-{i3}")))
+                                            .tooltip(say("chat_turns.queued_edit", &[]))
+                                            .child(tinted("adwaita/view-refresh-symbolic.svg", dim))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                // (put back in the box, after what's typed there)
+                                                let typed = this.composer.read(cx).value().to_string();
+                                                let put = if typed.trim().is_empty() {
+                                                    text.clone()
+                                                } else {
+                                                    format!("{typed}\n\n{text}")
+                                                };
+                                                let composer = this.composer.clone();
+                                                composer.update(cx, |input, cx| input.set_value(put, window, cx));
+                                                this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .max_w(relative(0.86))
+                                    .rounded(px(metrics.bubble))
+                                    .bg(theme.foreground.opacity(0.07))
+                                    .text_color(theme.foreground.opacity(0.55))
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .child(turn.text.clone()),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let working = self
             .current()
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
@@ -1699,6 +1775,9 @@ impl Shell {
                     .w_full()
                     .children(self.find_bar(cx))
                     .child(transcript)
+                    .when(!queued_rows.is_empty(), |el| {
+                        el.child(column().w_full().px(px(16.)).children(queued_rows))
+                    })
                     .into_any_element()
             })
             .child(

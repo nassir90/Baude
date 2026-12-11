@@ -1009,6 +1009,8 @@ impl Shell {
                 let active = self.view.selected_chat.as_ref() == Some(chat);
                 let title = desktop::chat_title(&chat_row.chat);
                 let is_bot = group.bots && chat_row.depth == 0;
+                // (a Bot under another Bot, one promoted from its chat: a chat's row, its line, its picture small)
+                let sub_bot = chat_row.depth > 0 && chat_row.chat.bot.as_ref().and_then(Option::as_ref).is_some();
                 let dot = match chat_row.dot {
                     Dot::Working => Some(dim),
                     Dot::Waiting => Some(theme.warning),
@@ -1030,7 +1032,7 @@ impl Shell {
                     }
                 }
                 let _ = n_rows;
-                let bot_pic = is_bot.then(|| {
+                let bot_pic = (is_bot || sub_bot).then(|| {
                     let stamp = chat_row
                         .chat
                         .bot
@@ -1103,15 +1105,17 @@ impl Shell {
                         }
                     }
                 }
-                if is_bot {
+                if is_bot || sub_bot {
+                    // (the theme's sizes: gap.avatar for a Bot, gap.sub-avatar for a sub-bot, a chat row's height)
+                    let size = if is_bot { 28. } else { 18. };
                     let avatar_el: AnyElement = match bot_pic.flatten() {
                         Some(picture) => img(picture)
-                            .size(px(28.))
+                            .size(px(size))
                             .rounded_full()
                             .object_fit(gpui::ObjectFit::Cover)
                             .flex_shrink_0()
                             .into_any_element(),
-                        None => super::prefs_kit::avatar(&title, 28.),
+                        None => super::prefs_kit::avatar(&title, size),
                     };
                     content = content.child(avatar_el);
                 }

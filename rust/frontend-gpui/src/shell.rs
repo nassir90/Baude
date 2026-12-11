@@ -714,9 +714,10 @@ impl Shell {
             .frame
             .groups
             .iter()
-            .filter(|g| g.bots)
-            .flat_map(|g| g.rows.iter())
-            .filter(|r| r.depth == 0)
+            .flat_map(|g| g.rows.iter().map(move |r| (g.bots, r)))
+            // (a Bot's row, and a sub-bot's: a Bot under another Bot, wherever it's nested)
+            .filter(|(bots, r)| *bots && r.depth == 0 || r.depth > 0)
+            .map(|(_, r)| r)
             .filter_map(|r| {
                 let stamp = r
                     .chat

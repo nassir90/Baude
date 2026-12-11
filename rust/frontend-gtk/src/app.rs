@@ -567,7 +567,10 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             match key {
-                gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
+                gdk::Key::n => {
+                    let cwd = shell.cwd.borrow().clone();
+                    shell.new_chat(cwd)
+                }
                 gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
                     shell.panel.toggle_panel(&shell)
                 }
@@ -1955,6 +1958,13 @@ impl Shell {
             {
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's New session pressed, as a click does: new-session; once, then the shot of what it opened)
+            if shell.scene.iter().any(|s| s == "new-session") && !sent {
+                shell.sidebar.new_btn.emit_clicked();
+                sent = true;
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
             // (a scene's message typed and sent, send:TEXT; then the shot taken once the chat's settled after it, or
             // wait:MS has passed)
             if let Some(text) = shell
@@ -2607,9 +2617,25 @@ pub fn clicked(button: &gtk::Button, shell: &Rc<Shell>, action: impl Fn(&Rc<Shel
     let weak = Rc::downgrade(shell);
     button.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
-            action(&shell);
+            survive(&shell, || action(&shell));
         }
     });
+}
+
+/// What a button does, run so that a bug in it (a panic) is said and logged rather than taking the app down: a panic
+/// in a GTK callback can't unwind into C, so it aborts the whole app (BaudeInternal#663).
+pub fn survive(shell: &Rc<Shell>, action: impl FnOnce()) {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(action)) {
+        let why = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a bug".into());
+        eprintln!("baude: a click failed: {why}");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shell.failed(format!("That didn't work (a bug): {why}"));
+        }));
+    }
 }
 
 /// A file's bytes from start to end (its end: None), read without the rest, and the file's size.

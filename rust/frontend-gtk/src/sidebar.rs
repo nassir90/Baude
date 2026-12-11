@@ -31,7 +31,7 @@ type BotPictureKey = (String, String, String);
 
 pub struct Sidebar {
     pub root: gtk::Box,
-    new_btn: gtk::Button,
+    pub(crate) new_btn: gtk::Button,
     new_host: gtk::DropDown,
     /// The new-session host picker's keys, in its list's order.
     new_hosts: RefCell<Vec<String>>,
@@ -223,7 +223,9 @@ impl Sidebar {
 
     pub fn connect(&self, shell: &Rc<Shell>) {
         clicked(&self.new_btn, shell, |shell| {
-            shell.new_chat(shell.cwd.borrow().clone())
+            // (the folder read and let go first: new_chat sets it, BaudeInternal#663)
+            let cwd = shell.cwd.borrow().clone();
+            shell.new_chat(cwd)
         });
         clicked(&self.folder_btn, shell, |shell| shell.choose_folder());
         clicked(&self.inbox_row, shell, |shell| shell.show_main("inbox"));

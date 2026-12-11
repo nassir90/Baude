@@ -12,7 +12,7 @@ identifier = "ie.mpts.baude.gtk"
 formats = ["app"]
 
 [features]
-gtk = ["baude-theme/presents", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera"]
+gtk = ["baude-theme/pictures", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera"]
 # Hot patching under `dx serve --hot-patch` (Dioxus's subsecond): an edit to the window's drawing code is patched into
 # the running app, which redraws. See rust/frontend-gtk/HOTPATCH.md.
 hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]
@@ -31,7 +31,7 @@ dioxus-devtools = { version = "0.7", optional = true }
 baude-scene = { workspace = true, optional = true }
 # Pango 1.56's add_font_file: a theme package's fonts given to the text drawn
 pango = { version = "0.22", features = ["v1_56"], optional = true }
-image = { version = "0.25", default-features = false, optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 etcetera = { version = "0.11", optional = true }
 
 [[test]]

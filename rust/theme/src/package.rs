@@ -35,6 +35,36 @@ pub struct Manifest {
     pub baude: WireCompatibility,
     #[serde(default)]
     pub credits: Vec<Value>,
+    /// Choices each person makes about how the theme draws (schema/types/ThemeOption.json).
+    #[serde(default)]
+    pub options: Vec<ThemeOption>,
+}
+
+/// One of a package's options (schema/types/ThemeOption.json): picked per person in settings.json's theme_options,
+/// its picked choice's CSS drawn after the theme's theme.css.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ThemeOption {
+    pub id: String,
+    pub title: Option<String>,
+    pub choices: Vec<ThemeChoice>,
+    pub default: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ThemeChoice {
+    pub id: String,
+    pub title: Option<String>,
+    pub css: Option<String>,
+}
+
+impl ThemeOption {
+    /// The choice drawn: the one picked if it's one of its choices, else its default, else its first.
+    pub fn choice(&self, picked: Option<&str>) -> &ThemeChoice {
+        let by = |id: Option<&str>| id.and_then(|id| self.choices.iter().find(|c| c.id == id));
+        by(picked)
+            .or_else(|| by(self.default.as_deref()))
+            .unwrap_or(&self.choices[0])
+    }
 }
 
 fn first_format() -> u32 {

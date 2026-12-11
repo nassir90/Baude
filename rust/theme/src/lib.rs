@@ -9,6 +9,9 @@ mod presentation;
 pub mod presents;
 #[cfg(feature = "presents")]
 pub use image;
+#[cfg(feature = "pictures")]
+pub mod pictures;
+pub mod skin;
 pub mod stylesheet;
 
 use std::path::Path;
@@ -17,7 +20,9 @@ pub use baude_tokens as tokens;
 pub use look::{
     Backdrop, Blob, Face, Foil, Glass, LEAF, Look, Orbs, Paper, Picture, Shelf, Working, pick,
 };
-pub use package::{Artwork, Font, Image, Manifest, Scene, Skin, ThreeSlice, WireCompatibility};
+pub use package::{
+    Artwork, Font, Image, Manifest, Scene, Skin, ThemeChoice, ThemeOption, ThreeSlice, WireCompatibility,
+};
 pub use palette::{Color, Palette, css_template};
 
 const MAX_TEXT: u64 = 256 * 1024;

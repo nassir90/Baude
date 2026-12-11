@@ -1,7 +1,8 @@
 //! A theme's 3D scene behind a window of one inside (Multiplex's, Emission's), as themescene.window puts it: the
 //! window's frame in an overlay with the scene under it, the frame and its bar see-through over it (skin.rs's
 //! scene_css, on `window.scene-on`), the inside (a terminal, a page) opaque over it. The scene is drawn by
-//! baude-scene on a thread of its own, where its GL context lives; each frame comes back as a texture. A window whose
+//! baude-scene's Backdrop on a thread of its own (the one Baude's window's scene and GPUI's are drawn on, main_scene.rs),
+//! where its GL context lives; each frame comes back as a texture. A window whose
 //! panes are on glass (Record's: themescene.hook's "glass") gives them instead: the scene's frosted under each, and its
 //! insides (.baude-inside) keep only as much of their colour as the skin's glass says.
 
@@ -9,25 +10,20 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
-    time::{Duration, Instant},
+    sync::mpsc::{self, TryRecvError},
+    time::Duration,
 };
 
-use baude_scene::{Pane, Rect, SceneRenderer, Shot};
+use baude_scene::{
+    Pane, Rect, Shot,
+    backdrop::{self, Event},
+};
 use client_core::wire::constants::VERSION;
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
 
 /// Frames at most this often (the snow and the lights move; nothing needs more).
 const FRAME: Duration = Duration::from_millis(33);
-
-#[derive(Clone, PartialEq)]
-struct View {
-    size: (u32, u32),
-    stage: Option<Rect>,
-    shot: Shot,
-    frost: Vec<Pane>,
-}
 
 /// The shot to frame and the panes on glass, as they are now.
 type Glass = Box<dyn Fn() -> (Shot, Vec<gtk::Widget>)>;
@@ -42,7 +38,7 @@ struct Hooked {
 
 struct Backdrop {
     picture: gtk::Picture,
-    views: Sender<View>,
+    scene: backdrop::Backdrop,
     tick: Option<glib::SourceId>,
 }
 
@@ -147,13 +143,16 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
     picture.insert_before(&host, host.child().as_ref());
     host.set_measure_overlay(&picture, false);
     win.add_css_class("scene-on");
-    let (views, wanted) = mpsc::channel();
-    let (frames_tx, frames) = mpsc::channel::<Result<image::RgbaImage, String>>();
+    let (frames_tx, frames) = mpsc::channel::<image::RgbaImage>();
     let path = path.to_path_buf();
-    std::thread::Builder::new()
-        .name("scene".into())
-        .spawn(move || run(&path, wanted, frames_tx))
-        .ok();
+    let scene = backdrop::Backdrop::start(
+        move || load(&path).ok_or_else(|| "its package couldn't be read".to_owned()),
+        move |event| match event {
+            Event::Frame(frame) => frames_tx.send(frame).is_ok(),
+            // (a window of one inside has no presents to pick)
+            Event::Hovered(_) | Event::Open(_) => true,
+        },
+    );
     let weak = Rc::downgrade(hooked);
     let tick = glib::timeout_add_local(FRAME, move || {
         let Some(hooked) = weak.upgrade() else {
@@ -163,17 +162,16 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
         let mut last = None;
         loop {
             match frames.try_recv() {
-                Ok(Ok(frame)) => last = Some(frame),
-                Ok(Err(why)) => {
-                    eprintln!("baude: the theme's scene couldn't be drawn: {why}");
+                Ok(frame) => last = Some(frame),
+                Err(TryRecvError::Empty) => break,
+                // (its thread ended: no scene could be drawn, said on stderr; the window drawn as it is without one)
+                Err(TryRecvError::Disconnected) => {
                     if let Some(b) = hooked.borrow_mut().backdrop.as_mut() {
                         b.tick = None;
                     }
                     detach(&hooked);
                     return glib::ControlFlow::Break;
                 }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return glib::ControlFlow::Break,
             }
         }
         if let (Some(frame), Some(b)) = (last, hooked.borrow().backdrop.as_ref()) {
@@ -192,7 +190,7 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
     });
     hooked.borrow_mut().backdrop = Some(Backdrop {
         picture,
-        views,
+        scene,
         tick: Some(tick),
     });
     follow(hooked);
@@ -200,8 +198,8 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
 
 /// The size and the stage (the inside's area, where the shot's framed) sent to the scene's thread.
 fn follow(hooked: &Rc<RefCell<Hooked>>) {
-    let h = hooked.borrow();
-    let (Some(b), Some(host)) = (h.backdrop.as_ref(), h.host.upgrade()) else {
+    let mut h = hooked.borrow_mut();
+    let Some(host) = h.host.upgrade() else {
         return;
     };
     let (w, ht) = (host.width().max(1) as u32, host.height().max(1) as u32);
@@ -230,12 +228,9 @@ fn follow(hooked: &Rc<RefCell<Hooked>>) {
             radius: 0.,
         })
         .collect();
-    let _ = b.views.send(View {
-        size: (w, ht),
-        stage,
-        shot,
-        frost,
-    });
+    if let Some(b) = h.backdrop.as_mut() {
+        b.scene.show(backdrop::View { size: (w, ht), stage, shot, frost, items: Vec::new() });
+    }
 }
 
 fn detach(hooked: &Rc<RefCell<Hooked>>) {
@@ -251,51 +246,5 @@ fn detach(hooked: &Rc<RefCell<Hooked>>) {
     }
     if let Some(host) = h.host.upgrade() {
         host.remove_overlay(&b.picture);
-    }
-}
-
-fn run(path: &Path, views: Receiver<View>, frames: Sender<Result<image::RgbaImage, String>>) {
-    let Some(theme) = load(path) else { return };
-    let mut scene = match SceneRenderer::new(&theme) {
-        Ok(Some(scene)) => scene,
-        Ok(None) => return,
-        Err(error) => {
-            let _ = frames.send(Err(error.to_string()));
-            return;
-        }
-    };
-    drop(theme);
-    let started = Instant::now();
-    let Ok(mut view) = views.recv() else { return };
-    loop {
-        loop {
-            match views.try_recv() {
-                Ok(next) => view = next,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        }
-        scene.set_stage(view.stage);
-        scene.set_frost(view.frost.clone());
-        let begun = Instant::now();
-        match scene.render(
-            view.size.0,
-            view.size.1,
-            started.elapsed().as_secs_f64(),
-            view.shot,
-        ) {
-            Ok(frame) => {
-                if frames.send(Ok(frame)).is_err() {
-                    return;
-                }
-            }
-            Err(error) => {
-                let _ = frames.send(Err(error.to_string()));
-                return;
-            }
-        }
-        if let Some(rest) = FRAME.checked_sub(begun.elapsed()) {
-            std::thread::sleep(rest);
-        }
     }
 }

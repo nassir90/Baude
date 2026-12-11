@@ -134,6 +134,8 @@ impl InboxPage {
         card.add_css_class("ask-card");
         margins(&card, 16, 12);
         let frame = gtk::Box::builder().css_classes(["card"]).build();
+        // (on its Bot's card under a skin that puts asks on cards: themeskin.dress_ask)
+        crate::skin::dress_ask(&frame, &crate::skin::ask_key(&ask.ask));
         frame.append(&card);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = gtk::Label::builder()

@@ -534,7 +534,7 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
 
 /// Someone's picture set into the page (shaded_picture): their initials on Adw.Avatar's colour, a shade over it
 /// darker to its rim, clipped round.
-fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
+pub(in crate::shell) fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
     let (top, bottom, ink) = text::avatar_colors(name);
     let shade = || {
         div()

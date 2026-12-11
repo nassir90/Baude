@@ -577,7 +577,7 @@ impl Shell {
                 .into_iter()
                 .map(|b| {
                     let prefix = match &b.bot {
-                        Some((_, _, name)) => kit::avatar(name, 20., look).into_any_element(),
+                        Some((_, _, name)) => kit::avatar(name, 20.),
                         None => kit::icon(kit::icon_path(b.icon), 16.)
                             .text_color(if b.waiting { look.warning } else { look.fg })
                             .into_any_element(),
@@ -1069,7 +1069,6 @@ impl Shell {
                     typed.clone()
                 },
                 64.,
-                look,
             )
             .into_any_element(),
         };

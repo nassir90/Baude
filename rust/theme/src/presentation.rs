@@ -41,6 +41,38 @@ impl Theme {
         css
     }
 
+    /// The package's options (its manifest's), each with at least one choice.
+    pub fn options(&self) -> Vec<&crate::ThemeOption> {
+        self.manifest
+            .iter()
+            .flat_map(|m| m.options.iter())
+            .filter(|o| !o.choices.is_empty())
+            .collect()
+    }
+
+    /// The picked choices' CSS (picked: settings.json's theme_options for this theme, {option id: choice id}), each
+    /// after the last, for after the theme's theme.css (themes.option_css).
+    pub fn option_css(&self, picked: &std::collections::BTreeMap<String, String>) -> String {
+        let Some(artwork) = self.artwork() else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for option in self.options() {
+            let choice = option.choice(picked.get(&option.id).map(String::as_str));
+            if let Some(text) = choice
+                .css
+                .as_deref()
+                .and_then(|path| artwork.asset(path))
+                .filter(|bytes| bytes.len() as u64 <= crate::MAX_TEXT)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            {
+                out.push('\n');
+                out.push_str(text);
+            }
+        }
+        out
+    }
+
     /// A gpui-component ThemeSet document. Deserialize it in the GPUI frontend.
     pub fn gpui_theme_set(&self) -> Value {
         let artwork = self.artwork();

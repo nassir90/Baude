@@ -196,6 +196,10 @@ const TRANSCRIPT_CACHE_CAP: usize = 8;
 pub struct ChatPane {
     pub root: gtk::Box,
     pub transcript: chat::TranscriptView,
+    /// The box you write in (a scene's glass over it while the chat's empty).
+    pub composer: gtk::Overlay,
+    /// A skin's greeting over the empty chat (skin.json's welcome).
+    pub greeting: crate::skin::Greeting,
     pub scroller: gtk::ScrolledWindow,
     pub input: gtk::TextView,
     pub send: gtk::Button,
@@ -231,6 +235,8 @@ struct Controls {
 
 pub struct Shell {
     pub window: adw::ApplicationWindow,
+    /// The window's content in an overlay: a theme's scene goes under it (scene.rs).
+    pub host: gtk::Overlay,
     pub network: Network,
     pub view: RefCell<ViewState>,
     pub style: Style,
@@ -458,10 +464,13 @@ impl Shell {
         toolbar.add_top_bar(&header);
         toasts.set_child(Some(&outer));
         toolbar.set_content(Some(&toasts));
-        window.set_content(Some(&toolbar));
+        // (an overlay over the whole window: a theme's scene goes under it, main_scene)
+        let host = gtk::Overlay::builder().child(&toolbar).build();
+        window.set_content(Some(&host));
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
             window,
+            host,
             network,
             view: RefCell::new(ViewState {
                 side_panel_open: launch.panel,
@@ -509,6 +518,13 @@ impl Shell {
         if launch.theme.is_none() {
             shell.follow_theme();
         }
+        let weak = Rc::downgrade(&shell);
+        crate::skin::on_change(move || {
+            if let Some(shell) = weak.upgrade() {
+                glib::idle_add_local_once(move || shell.dress());
+            }
+        });
+        shell.dress();
         shell.sidebar.connect(&shell);
         shell.panel.connect(&shell);
         if let Some(page) = launch.page.as_deref() {
@@ -710,6 +726,7 @@ impl Shell {
         self.refresh_transcript(false);
         self.refresh_status();
         self.panel.refresh(self);
+        self.chat.greeting.follow(self.chat_len() == 0);
     }
 
     /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
@@ -731,6 +748,13 @@ impl Shell {
     /// The visible replies whose links changed drawn again, where they are (Signal's links changed: WindowSignal's relink).
     pub fn relink(&self) {
         self.chat.transcript.relink();
+    }
+
+    /// A theme's skin drawn (or taken away): the parts it dresses dressed again, its scene behind the window or not.
+    fn dress(self: &Rc<Self>) {
+        self.sidebar.dress();
+        self.chat.greeting.follow(self.chat_len() == 0);
+        crate::main_scene::apply(self, self.style.path());
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -1857,7 +1881,8 @@ impl Shell {
                     || !settled
                     || revision == 0
                     || crate::side_panel::signal::settling(&shell)
-                    || crate::dialogs::scene_settling())
+                    || crate::dialogs::scene_settling()
+                    || crate::main_scene::waiting())
             {
                 return glib::ControlFlow::Continue;
             }
@@ -2286,7 +2311,11 @@ fn chat_pane() -> ChatPane {
     let root = column(0);
     let find = crate::find::FindBar::new();
     root.append(&find.bar);
-    root.append(&scroller);
+    // (the conversation under a skin's greeting while it's empty: themeskin.dress_window)
+    let greeting = crate::skin::Greeting::new();
+    let over_chat = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+    over_chat.add_overlay(&greeting.root);
+    root.append(&over_chat);
 
     // the box (composerview.Composer)
     let input = gtk::TextView::builder()
@@ -2437,6 +2466,8 @@ fn chat_pane() -> ChatPane {
     root.append(&statusbar);
     ChatPane {
         root,
+        composer,
+        greeting,
         transcript,
         scroller,
         input,

@@ -230,7 +230,7 @@ impl Shell {
             div().w(px(DOT)).flex().justify_end().children(colour.map(|c| div().size(px(8.)).rounded_full().bg(c)))
         };
         let face = div().w(px(FACE)).flex_shrink_0().children(row.chat.bot.clone().flatten().map(|b| {
-            super::prefs_kit::avatar(&b.name, FACE, super::prefs_kit::Look::of(cx)).into_any_element()
+            super::prefs_kit::avatar(&b.name, FACE)
         }));
         let mut lines = div().flex().flex_col().gap(px(2.)).flex_1().min_w_0().child(
             div().flex().items_center().gap(px(8.))

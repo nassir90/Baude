@@ -20,6 +20,7 @@ use libadwaita::{self as adw, prelude::*};
 
 use crate::{
     app::{Shell, clicked},
+    skin::RowInfo,
     widgets::px,
 };
 
@@ -45,6 +46,12 @@ pub struct Sidebar {
     list: gtk::ListBox,
     /// Hierarchy connector lines overlaid on `list` (pickers.TreeList).
     lines: gtk::DrawingArea,
+    /// The top (New session, Open folder, the Inbox, the search): a skin's glass.
+    top: gtk::Box,
+    /// The rows as last shown, each chat's as a skin's cards need it (a folder's heading: None).
+    rows: RefCell<Vec<(gtk::ListBoxRow, Option<RowInfo>)>>,
+    /// The chats listed, in order, for a theme's scene's presents.
+    chats: RefCell<Vec<(HostItem, String, bool)>>,
     /// Folded groups' keys (settings' collapsed_folders: Archived folded at first).
     folded: RefCell<BTreeSet<String>>,
     syncing: std::cell::Cell<bool>,
@@ -166,6 +173,7 @@ impl Sidebar {
         filters.append(&groups_menu);
         top.append(&filters);
         root.append(&top);
+        let top_box = top.clone();
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
             .css_classes(["navigation-sidebar"])
@@ -201,6 +209,9 @@ impl Sidebar {
             groups_menu,
             list,
             lines,
+            top: top_box,
+            rows: RefCell::default(),
+            chats: RefCell::default(),
             folded: RefCell::new(BTreeSet::from(["archived".to_owned()])),
             syncing: std::cell::Cell::new(false),
             shown,
@@ -494,6 +505,33 @@ impl Sidebar {
         self.lines.queue_draw();
         let lines = self.lines.clone();
         glib::idle_add_local_once(move || lines.queue_draw());
+        // (each row as a skin's cards need it, and the chats for a scene's presents: skin::dress_sidebar)
+        let (dressed, chats) = {
+            let shown = self.shown.borrow();
+            let dressed = shown
+                .iter()
+                .map(|(built, row, _)| {
+                    let info = match built {
+                        Built::Chat { item, bot, dead, depth, .. } => {
+                            Some(RowInfo { id: item.id.clone(), bot: *bot, dead: *dead, depth: *depth })
+                        }
+                        Built::Header { .. } => None,
+                    };
+                    (row.clone(), info)
+                })
+                .collect();
+            let chats = shown
+                .iter()
+                .filter_map(|(built, _, _)| match built {
+                    Built::Chat { item, title, bot, .. } => Some((item.clone(), title.clone(), *bot)),
+                    Built::Header { .. } => None,
+                })
+                .collect();
+            (dressed, chats)
+        };
+        *self.rows.borrow_mut() = dressed;
+        *self.chats.borrow_mut() = chats;
+        self.dress();
         let asks = shell.network.read(|app| {
             app.hosts
                 .remotes
@@ -646,6 +684,41 @@ impl Sidebar {
                 (row, Some(anchor))
             }
         }
+    }
+}
+
+impl Sidebar {
+    /// The rows drawn as a theme's skin's cards, or as Baude's own (skin::dress_sidebar).
+    pub fn dress(&self) {
+        crate::skin::dress_sidebar(
+            &self.rows.borrow(),
+            &self.inbox_row,
+            &self.top,
+            !self.search.text().trim().is_empty(),
+        );
+    }
+
+    /// The sidebar's top chats (14 at most) for a theme's scene's presents.
+    pub fn scene_items(&self) -> Vec<baude_scene::Item> {
+        self.chats
+            .borrow()
+            .iter()
+            .take(14)
+            .map(|(item, title, bot)| baude_scene::Item {
+                key: item.id.clone(),
+                label: title.clone(),
+                kind: if *bot { "bot" } else { "chat" }.into(),
+            })
+            .collect()
+    }
+
+    /// The chat a present was made for.
+    pub fn scene_item(&self, key: &str) -> Option<HostItem> {
+        self.chats
+            .borrow()
+            .iter()
+            .find(|(item, _, _)| item.id == key)
+            .map(|(item, _, _)| item.clone())
     }
 }
 

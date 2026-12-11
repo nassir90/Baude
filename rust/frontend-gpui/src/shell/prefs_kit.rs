@@ -530,23 +530,8 @@ pub fn meter(fraction: f64, text: impl Into<SharedString>, look: Look) -> Div {
         )
 }
 
-/// A round picture's stand-in with initials (Adw.Avatar).
-pub fn avatar(name: &str, size: f32, look: Look) -> Div {
-    let initials: String = name
-        .split_whitespace()
-        .take(2)
-        .filter_map(|w| w.chars().next())
-        .flat_map(char::to_uppercase)
-        .collect();
-    div()
-        .size(px(size))
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(look.accent)
-        .text_color(look.accent_fg)
-        .text_size(px(size * 0.4))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(initials)
+/// A round picture's stand-in with initials (Adw.Avatar): on Adwaita's avatar colour for the name, as libadwaita and
+/// the Python app draw it (not the theme's accent), the one avatar the Git page's people have too.
+pub fn avatar(name: &str, size: f32) -> gpui::AnyElement {
+    super::side_panel::git::avatar(name, None, size)
 }

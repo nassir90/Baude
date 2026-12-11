@@ -25,6 +25,7 @@ mod page_editor;
 #[cfg(feature = "gtk")]
 mod review_bar;
 #[cfg(feature = "gtk")]
+mod main_scene;
 pub mod scene;
 #[cfg(feature = "gtk")]
 mod settings;

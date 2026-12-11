@@ -19,7 +19,7 @@ runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 snapshot = ["gpui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
-baude-theme.workspace = true
+baude-theme = { workspace = true, features = ["pictures"] }
 baude-scene = { workspace = true, optional = true }
 futures = { version = "0.3", optional = true }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }

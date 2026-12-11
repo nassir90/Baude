@@ -958,6 +958,7 @@ pub fn follow_app(shell: &Rc<Shell>) {
                 std::thread::spawn(move || app_list::redraw_logos(accent.as_deref()));
             }
         }
+        shell.style.set_options(settings.theme_options.clone().unwrap_or_default());
         let theme = settings.theme().map(str::to_owned);
         let was = last_theme.replace(Some(theme.clone()));
         if was.is_some() && was.as_ref() != Some(&theme) {

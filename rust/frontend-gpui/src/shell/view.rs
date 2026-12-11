@@ -1111,7 +1111,7 @@ impl Shell {
                             .object_fit(gpui::ObjectFit::Cover)
                             .flex_shrink_0()
                             .into_any_element(),
-                        None => super::prefs_kit::avatar(&title, 28., look_ui).into_any_element(),
+                        None => super::prefs_kit::avatar(&title, 28.),
                     };
                     content = content.child(avatar_el);
                 }

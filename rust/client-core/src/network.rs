@@ -246,6 +246,24 @@ impl Network {
         }
     }
 
+    /// A chat's queue as its host answered this window's change to it (its other windows are told by the host): kept
+    /// unless a later one's been heard already.
+    pub fn queue_now(&self, host: &str, session: &str, queue: baude_wire::types::ChatQueue) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let rev = |q: &baude_wire::types::ChatQueue| q.rev.as_i64().unwrap_or(0);
+            let newer = remote
+                .queues
+                .get(session)
+                .and_then(Option::as_ref)
+                .is_none_or(|had| rev(had) <= rev(&queue));
+            if newer {
+                remote.queues.insert(session.to_owned(), Some(queue));
+                self.shared.changed(&mut inner);
+            }
+        }
+    }
+
     /// The mesh's members, as this machine's host process has them. Empty with none, or no host process here.
     pub fn members(&self) -> Vec<Member> {
         self.read(|state| {

@@ -923,3 +923,84 @@ fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
         label.set_widget_name("found");
     }
 }
+
+/// A message queued while the agent's at a turn (chatparts.QueuedTurn): grey, at the right as yours are, in the
+/// chat's column under the conversation; with the pointer on it ✕ (dropped), ↑ (sent now: the turn interrupted, it and
+/// those before it sent together) and ⟳ (put back in the box to edit) fade in beside it, as a sent message's revert
+/// does. full: the chat's column full width.
+pub fn queued_turn(
+    text: &str,
+    full: bool,
+    on_drop: impl Fn() + 'static,
+    on_send: impl Fn() + 'static,
+    on_edit: impl Fn() + 'static,
+) -> gtk::Widget {
+    use adw::prelude::AnimationExt;
+    let bubble = markdown(text);
+    bubble.set_hexpand(false);
+    bubble.add_css_class("user-bubble");
+    bubble.add_css_class("queued-bubble");
+    let buttons = gtk::Box::builder()
+        .spacing(2)
+        .hexpand(true)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .opacity(0.0)
+        .can_target(false)
+        .build();
+    let button = |child: &gtk::Widget, tip: &str, act: Box<dyn Fn()>| {
+        let b = gtk::Button::builder()
+            .child(child)
+            .tooltip_text(tip)
+            .css_classes(["flat", "circular", "revert-turn"])
+            .build();
+        b.connect_clicked(move |_| act());
+        buttons.append(&b);
+    };
+    let icon = |name: &str| gtk::Image::builder().icon_name(name).pixel_size(12).build().upcast::<gtk::Widget>();
+    let arrow = gtk::Label::builder().label("↑").css_classes(["queue-arrow"]).build().upcast::<gtk::Widget>();
+    button(&icon("window-close-symbolic"), &client_core::copy::say("chat_turns.queued_delete", &[]), Box::new(on_drop));
+    button(&arrow, &client_core::copy::say("chat_turns.queued_send_now", &[]), Box::new(on_send));
+    button(&icon("view-refresh-symbolic"), &client_core::copy::say("chat_turns.queued_edit", &[]), Box::new(on_edit));
+    let line = gtk::Box::builder().spacing(6).hexpand(true).build();
+    line.append(&buttons);
+    line.append(&bubble);
+    // (the buttons faded in and out with the pointer, 150 ms, as the revert's: UserTurn.FADE_MS)
+    let fade = adw::TimedAnimation::new(
+        &buttons,
+        0.0,
+        1.0,
+        150,
+        adw::PropertyAnimationTarget::new(&buttons, "opacity"),
+    );
+    fade.set_easing(adw::Easing::EaseOutQuad);
+    let hover = gtk::EventControllerMotion::new();
+    let show = {
+        let (buttons, fade) = (buttons.clone(), fade.clone());
+        move |on: bool| {
+            buttons.set_can_target(on);
+            fade.set_value_from(buttons.opacity());
+            fade.set_value_to(if on { 1.0 } else { 0.0 });
+            fade.play();
+        }
+    };
+    let enter = show.clone();
+    hover.connect_enter(move |_, _, _| enter(true));
+    hover.connect_leave(move |_| show(false));
+    line.add_controller(hover);
+    let slot = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .margin_start(px("gap.chat-h"))
+        .margin_end(px("gap.chat-h"))
+        .margin_top(5)
+        .margin_bottom(5)
+        .build();
+    slot.append(&line);
+    let (most, tighten) = clamp_sizes(full);
+    adw::Clamp::builder()
+        .child(&slot)
+        .maximum_size(most)
+        .tightening_threshold(tighten)
+        .build()
+        .upcast()
+}

@@ -1034,21 +1034,31 @@ impl Node {
                         .children({
                             let mut rows = Vec::with_capacity(table.children.len());
                             for (row_ix, row) in table.children.iter().enumerate() {
+                                // (the header row bold on a raised fill with a rule under it, faint rules between the rest,
+                                // as the chat's tables are in Baude: markdownview's table)
+                                let header = row_ix == 0;
                                 rows.push(
                                     div()
                                         .id("row")
                                         .w_full()
+                                        .when(header, |this| {
+                                            this.bg(cx.theme().foreground.opacity(0.05))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                        })
                                         .when(row_ix < table.children.len() - 1, |this| {
                                             this.border_b_1()
                                         })
-                                        .border_color(cx.theme().border)
+                                        .border_color(if header {
+                                            cx.theme().border
+                                        } else {
+                                            cx.theme().border.opacity(0.5)
+                                        })
                                         .flex()
                                         .flex_row()
                                         .children({
                                             let mut cells = Vec::with_capacity(row.children.len());
                                             for (ix, cell) in row.children.iter().enumerate() {
                                                 let align = table.column_align(ix);
-                                                let is_last_col = ix == row.children.len() - 1;
                                                 let len = col_lens
                                                     .get(ix)
                                                     .copied()
@@ -1070,10 +1080,6 @@ impl Node {
                                                         .w(Length::Definite(relative(len as f32)))
                                                         .px_2()
                                                         .py_1()
-                                                        .when(!is_last_col, |this| {
-                                                            this.border_r_1()
-                                                                .border_color(cx.theme().border)
-                                                        })
                                                         .truncate()
                                                         .child(
                                                             cell.children

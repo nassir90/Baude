@@ -196,6 +196,10 @@ const TRANSCRIPT_CACHE_CAP: usize = 8;
 pub struct ChatPane {
     pub root: gtk::Box,
     pub transcript: chat::TranscriptView,
+    /// The messages queued while the agent works, under the conversation (chat::queued_turn), and what they were
+    /// last drawn for.
+    pub queued: gtk::Box,
+    pub queued_for: RefCell<Vec<(String, String)>>,
     /// The box you write in (a scene's glass over it while the chat's empty).
     pub composer: gtk::Overlay,
     /// A skin's greeting over the empty chat (skin.json's welcome).
@@ -724,6 +728,7 @@ impl Shell {
         self.inbox.refresh(self);
         crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
+        self.refresh_queue();
         self.refresh_status();
         self.panel.refresh(self);
         self.chat.greeting.follow(self.chat_len() == 0);
@@ -1650,6 +1655,54 @@ impl Shell {
         self.finish(task, |_, _| {});
     }
 
+    /// The open chat's queued messages drawn under its conversation, again only as they change.
+    fn refresh_queue(self: &Rc<Self>) {
+        let item = self.view.borrow().selected_chat.clone();
+        let turns = item
+            .as_ref()
+            .map(|item| self.network.read(|app| client_core::queue::queued(app, item)))
+            .unwrap_or_default();
+        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
+        if *self.chat.queued_for.borrow() == shown {
+            return;
+        }
+        *self.chat.queued_for.borrow_mut() = shown;
+        while let Some(child) = self.chat.queued.first_child() {
+            self.chat.queued.remove(&child);
+        }
+        let Some(item) = item else { return };
+        let full = self.settings.current().full_width.unwrap_or(false);
+        for turn in turns {
+            // (each button's change to the queue, made on its host and taken here as it answers)
+            let act = |what: &'static str| {
+                let (weak, item, id, text) = (Rc::downgrade(self), item.clone(), turn.id.clone(), turn.text.clone());
+                move || {
+                    let Some(shell) = weak.upgrade() else { return };
+                    let Some(client) = shell.network.client(&item.host) else { return };
+                    if what == "edit" {
+                        let typed = shell.draft();
+                        let put = if typed.trim().is_empty() { text.clone() } else { format!("{typed}\n\n{text}") };
+                        shell.chat.input.buffer().set_text(&put);
+                        shell.chat.input.grab_focus();
+                    }
+                    let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
+                    let task = tokio::spawn(async move {
+                        let queue = match what {
+                            "send" => client.queue_send_now(&item.id, &id).await?,
+                            _ => client.queue_drop(&item.id, &id).await?,
+                        };
+                        network.queue_now(&item.host, &item.id, queue);
+                        Ok(())
+                    });
+                    shell.finish(task, |shell, ()| shell.refresh());
+                }
+            };
+            self.chat
+                .queued
+                .append(&chat::queued_turn(&turn.text, full, act("drop"), act("send"), act("edit")));
+        }
+    }
+
     fn is_busy(&self) -> bool {
         let item = self.view.borrow().selected_chat.clone();
         item.is_some_and(|item| {
@@ -1680,6 +1733,22 @@ impl Shell {
             return;
         }
         let source = self.view.borrow().selected_chat.clone();
+        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1)
+        if let Some(item) = source.clone().filter(|_| self.is_busy()) {
+            let Some(client) = self.network.client(&item.host) else {
+                return;
+            };
+            self.chat.input.buffer().set_text("");
+            self.drafts.borrow_mut().remove(&source);
+            let network = self.network.clone();
+            let task = tokio::spawn(async move {
+                let queue = client.queue_add(&item.id, &text).await?;
+                network.queue_now(&item.host, &item.id, queue);
+                Ok(())
+            });
+            self.finish(task, |shell, ()| shell.refresh());
+            return;
+        }
         crate::dialogs::telemetry_turn_sent(self);
         // (what's sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom)
         self.chat.follow.to_end();
@@ -2283,8 +2352,15 @@ fn chat_pane() -> ChatPane {
     let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
     let transcript = chat::TranscriptView::new();
     // (not scrolled to what takes the focus: a click in a reply would move the conversation)
+    let queued = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["queued-turns"])
+        .build();
+    let conversation = column(0);
+    conversation.append(&transcript.list);
+    conversation.append(&queued);
     let viewport = gtk::Viewport::builder()
-        .child(&transcript.list)
+        .child(&conversation)
         .scroll_to_focus(false)
         .build();
     let scroller = gtk::ScrolledWindow::builder()
@@ -2466,6 +2542,8 @@ fn chat_pane() -> ChatPane {
     root.append(&statusbar);
     ChatPane {
         root,
+        queued,
+        queued_for: RefCell::default(),
         composer,
         greeting,
         transcript,

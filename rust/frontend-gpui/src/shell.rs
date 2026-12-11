@@ -673,21 +673,13 @@ impl Shell {
         if let Some((fresh, grew)) = taken {
             let now = self.history.blocks.len();
             if fresh {
-                // (opened at its newest, as the Python chat is)
+                // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
+                // till it's scrolled up: back at its end, followed again; the list's tail following)
                 self.list.reset(now);
-                // (past the last: the list walks back up from its end as it's laid out)
-                self.list.scroll_to(gpui::ListOffset {
-                    item_ix: now,
-                    offset_in_item: px(0.),
-                });
+                self.list.set_follow_mode(gpui::FollowMode::Tail);
             } else if self.history.rebuilds != rebuilds {
-                // (read again from the start: every block may differ; kept at its newest if it was there, or not laid
-                // out far enough yet to say: an older page read in as it opened didn't put it back at its top)
-                let at_end = self.list.is_scrolled_to_end() != Some(false);
+                // (read again from the start: every block may differ)
                 self.list.reset(now);
-                if at_end {
-                    self.list.scroll_to_end();
-                }
             } else if grew {
                 // (the blocks streaming in again too: a reply grows in place)
                 let keep = settled.min(before).min(now);
@@ -702,7 +694,7 @@ impl Shell {
                 .frame
                 .hosts
                 .iter()
-                .any(|host| host.key == local && host.alive)
+                .any(|host| host.remote == local && host.alive)
         {
             self.start_draft = false;
             self.new_host = Some(local);
@@ -885,7 +877,7 @@ impl Shell {
             .frame
             .hosts
             .iter()
-            .any(|host| host.key == chat.host && host.alive);
+            .any(|host| host.remote == chat.host && host.alive);
         if !alive {
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
@@ -975,6 +967,7 @@ impl Shell {
             .iter()
             .position(|b| matches!(b, client_core::history::ChatBlock::Tool(t) if t.id == id));
         if let Some(at) = at {
+            self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(at);
         }
         at.is_some()

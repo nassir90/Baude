@@ -65,6 +65,7 @@ impl Shell {
 
     fn find_show(&mut self, cx: &mut Context<Self>) {
         if let Some(block) = self.find_current() {
+            self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(block);
         }
         cx.notify();

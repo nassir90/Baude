@@ -1382,7 +1382,7 @@ impl Shell {
                     .text_color(look.ring),
                 )
             } else {
-                pill.child(kit::avatar(&name, 18., look))
+                pill.child(kit::avatar(&name, 18.))
             };
             pill = pill.child(name.clone());
             if state.editable {
@@ -1457,7 +1457,7 @@ impl Shell {
                     .text_color(look.fg)
                     .into_any_element()
                 } else {
-                    kit::avatar(&name, 24., look).into_any_element()
+                    kit::avatar(&name, 24.)
                 };
                 rows.push(
                     kit::option_row(

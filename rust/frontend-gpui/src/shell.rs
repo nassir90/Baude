@@ -496,8 +496,12 @@ impl Shell {
         }
         shell.view = view;
         shell.area.scene = launch.open.clone().map(|o| (o, std::time::Instant::now()));
-        shell.applied_theme = launch.theme.as_ref().map(|_| String::from("\u{0}launch"));
         shell.follow_settings(cx);
+        // (a theme given at launch stays till another's picked in Settings: the one settings.json says now taken as
+        // applied, so settings_changed doesn't put it over the launch's)
+        if launch.theme.is_some() {
+            shell.applied_theme = shell.area.settings.theme.clone();
+        }
         shell.restored_drafts();
         shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {

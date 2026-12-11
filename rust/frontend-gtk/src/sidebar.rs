@@ -435,21 +435,20 @@ impl Sidebar {
                     continue;
                 }
                 for row in group.rows {
+                    // (a Bot at the top is a Bot's row; one under another Bot, a sub-bot, keeps a chat's row, its
+                    // indent and the line to it, with its picture beside its name)
+                    let a_bot = row.chat.bot.as_ref().and_then(Option::as_ref);
                     let is_bot = group.bots && row.depth == 0;
-                    let picture = is_bot
-                        .then(|| {
-                            row.chat
-                                .bot
-                                .as_ref()
-                                .and_then(Option::as_ref)
-                                .and_then(|b| b.picture.as_ref()?.as_ref())
-                                .map(|p| p.to_string())
-                        })
-                        .flatten();
+                    let picture = a_bot
+                        .filter(|_| is_bot || row.depth > 0)
+                        .and_then(|b| b.picture.as_ref()?.as_ref())
+                        .map(|p| p.to_string());
+                    let sub_bot = a_bot.is_some() && row.depth > 0;
                     built.push(Built::Chat {
                         item: row.item(),
                         title: desktop::chat_title(&row.chat),
                         bot: is_bot,
+                        sub_bot,
                         picture,
                         depth: row.depth,
                         dot: row.dot,
@@ -663,6 +662,7 @@ impl Sidebar {
                 item,
                 title,
                 bot,
+                sub_bot,
                 picture,
                 depth,
                 dot,
@@ -676,6 +676,12 @@ impl Sidebar {
                         self.load_bot_picture(shell, &item.host, &item.id, stamp, &avatar);
                     }
                     (row, frame.upcast::<gtk::Widget>())
+                } else if sub_bot {
+                    let (row, anchor, avatar) = sub_bot_row(&title, depth, dot, dead, asleep);
+                    if let Some(stamp) = picture.as_deref() {
+                        self.load_bot_picture(shell, &item.host, &item.id, stamp, &avatar);
+                    }
+                    (row, anchor)
                 } else {
                     chat_row(&title, depth, dot, dead, asleep)
                 };
@@ -738,6 +744,8 @@ enum Built {
         item: HostItem,
         title: String,
         bot: bool,
+        /// A Bot under another Bot: a chat's row, with its picture.
+        sub_bot: bool,
         picture: Option<String>,
         depth: usize,
         dot: Dot,
@@ -878,7 +886,8 @@ fn draw_tree_lines(
         };
         // (where they are in the drawing area's own space, the lines' own: the list's is offset by its padding, and the
         // corner met its row 6 px above its text's middle, BaudeInternal#659)
-        let (Some(pb), Some(cb)) = (p_anchor.compute_bounds(area), c_anchor.compute_bounds(area))
+        let bounds = (p_anchor.compute_bounds(area), c_anchor.compute_bounds(area));
+        let (Some(pb), Some(cb)) = bounds
         else {
             continue;
         };
@@ -938,6 +947,25 @@ fn chat_row(
         row.add_css_class("sub-row");
     }
     (row, label.upcast())
+}
+
+/// A sub-bot, a Bot under another Bot (one promoted from its chat): a chat's row, indented with the tree's line to
+/// it, its picture (its initials till it has one) small before its name.
+fn sub_bot_row(
+    title: &str,
+    depth: usize,
+    dot: Dot,
+    dead: bool,
+    asleep: bool,
+) -> (gtk::ListBoxRow, gtk::Widget, adw::Avatar) {
+    let (row, label) = chat_row(title, depth, dot, dead, asleep);
+    let avatar = adw::Avatar::builder().size(px("gap.sub-avatar")).text(title).show_initials(true).build();
+    avatar.set_valign(gtk::Align::Center);
+    if let Some(line) = row.child().and_downcast::<gtk::Box>() {
+        line.prepend(&avatar);
+    }
+    row.add_css_class("sub-bot-row");
+    (row, label, avatar)
 }
 
 /// The zzz of a chat whose subscription is disabled (BaudeInternal#625), muted with the row it's on.

@@ -238,6 +238,9 @@ pub fn pointer_cursors() {
                 if let Some(dialog) = widget.downcast_ref::<libadwaita::Dialog>() {
                     submit_on_primary_return(dialog);
                 }
+                if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+                    closes_on_its_button(popover);
+                }
             }
         }
         glib::ffi::GTRUE
@@ -252,6 +255,71 @@ pub fn pointer_cursors() {
     unsafe {
         glib::gobject_ffi::g_signal_add_emission_hook(id.into_glib(), 0, Some(mapped), std::ptr::null_mut(), None);
     }
+}
+
+/// A popover's button (a dropdown, a menu button, a button it hangs from) closing it when pressed again, rather than
+/// closing it and opening it straight back (BaudeInternal#662). The press that lands on the button while its popover
+/// is up first hides the popover (autohide: a press outside it), then reaches the button, which sees it closed and
+/// opens it again; on macOS, where a popover is a window of its own, that's every such press. So a press on the
+/// button while its popover is up, or in the moment it was closed by that same press, is the button's to swallow:
+/// taken before the button's own click (capture phase) and claimed. Once a button.
+fn closes_on_its_button(popover: &gtk::Popover) {
+    use std::{cell::Cell, time::Instant};
+    /// How soon after the popover closed a press on its button is still the press that closed it.
+    const SAME_PRESS: std::time::Duration = std::time::Duration::from_millis(250);
+    /// When the button's popover last closed (any of them: a button may make a new one each time).
+    type Closed = std::rc::Rc<Cell<Option<Instant>>>;
+    let Some(button) = popover.parent() else {
+        return;
+    };
+    // SAFETY: only this function sets or reads these keys, each always as the one type.
+    let closed: Closed = unsafe {
+        match button.data::<Closed>("baude-popover-closed") {
+            Some(closed) => closed.as_ref().clone(),
+            None => {
+                let closed: Closed = Default::default();
+                button.set_data("baude-popover-closed", closed.clone());
+                let press = gtk::GestureClick::new();
+                press.set_propagation_phase(gtk::PropagationPhase::Capture);
+                let (weak, seen) = (button.downgrade(), closed.clone());
+                press.connect_pressed(move |gesture, _, _, _| {
+                    let Some(button) = weak.upgrade() else {
+                        return;
+                    };
+                    let up = popover_up(&button);
+                    let just_closed = seen.get().is_some_and(|at| at.elapsed() < SAME_PRESS);
+                    if up.is_some() || just_closed {
+                        if let Some(popover) = up {
+                            popover.popdown();
+                        }
+                        seen.set(None);
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                    }
+                });
+                button.add_controller(press);
+                closed
+            }
+        }
+    };
+    // SAFETY: as above.
+    unsafe {
+        if popover.data::<()>("baude-popover-watched").is_none() {
+            popover.set_data("baude-popover-watched", ());
+            popover.connect_closed(move |_| closed.set(Some(Instant::now())));
+        }
+    }
+}
+
+/// The popover hanging from button that's up, if one is.
+fn popover_up(button: &gtk::Widget) -> Option<gtk::Popover> {
+    let mut child = button.first_child();
+    while let Some(c) = child {
+        if let Some(p) = c.downcast_ref::<gtk::Popover>().filter(|p| p.is_visible()) {
+            return Some(p.clone());
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 /// ⌘↩ (Ctrl+Enter elsewhere) in a dialog pressing its main button (the suggested-action one shown and usable), as

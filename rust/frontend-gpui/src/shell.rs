@@ -667,9 +667,12 @@ impl Shell {
                 })
             }.or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet").map(|which| {
-                let (blocks, open) =
-                    if which == "quiet" { tool_cards::quiet_blocks() } else { tool_cards::scene_blocks() };
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+                let (blocks, open) = match which.as_str() {
+                    "quiet" => tool_cards::quiet_blocks(),
+                    "mesh" => tool_cards::mesh_blocks(),
+                    _ => tool_cards::scene_blocks(),
+                };
                 disclosed_scene.extend(open);
                 Rc::new(blocks)
             }))),
@@ -1462,7 +1465,25 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone() }
+        // (the mesh calls' lines, the chat's title and state as their hosts list them now: client_core::mesh_card)
+        let me = self.view.selected_chat.as_ref().map(|c| c.id.clone());
+        let mesh = self.network.read(|app| {
+            let mut lines = std::collections::HashMap::new();
+            for block in self.shown.iter() {
+                let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
+                    client_core::history::ChatBlock::Tool(t) => vec![t],
+                    client_core::history::ChatBlock::Tools(run) => run.calls().collect(),
+                    _ => vec![],
+                };
+                for t in calls.into_iter().filter(|t| client_core::mesh_card::kind(&t.name).is_some()) {
+                    if let Some(line) = client_core::mesh_card::line(t, me.as_deref(), app) {
+                        lines.insert(t.id.clone(), line);
+                    }
+                }
+            }
+            lines
+        });
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh }
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.

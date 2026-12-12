@@ -418,6 +418,9 @@ struct Shell {
     chat_focus: gpui::FocusHandle,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
+    /// The menu-cycle[:N] scene (C-13): every menu opened and closed N times over, a frame each; its step, how many
+    /// to go, when it began and the longest gap between its frames.
+    scene_menu_cycle: Option<(usize, usize, Option<std::time::Instant>, std::time::Duration, std::time::Instant)>,
     /// The drag:X1,Y1,X2,Y2 scene: a selection dragged between two window points once the chat's drawn.
     scene_drag: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>, Option<std::time::Instant>)>,
     /// The groups made in settings as the Groups filter last took them (settings_changed refreshes when they change).
@@ -738,6 +741,9 @@ impl Shell {
                 }
             }),
             scene_select_all: launch.scene.iter().any(|s| s == "select-all").then_some(None),
+            scene_menu_cycle: launch.scene.iter().find_map(|s| {
+                if s == "menu-cycle" { Some(3) } else { s.strip_prefix("menu-cycle:").and_then(|n| n.parse().ok()) }
+            }).map(|rounds: usize| (0, rounds, None, std::time::Duration::ZERO, std::time::Instant::now())),
             applied_made_groups: None,
             host_accounts: std::cell::RefCell::default(),
             account_moved: std::cell::RefCell::default(),

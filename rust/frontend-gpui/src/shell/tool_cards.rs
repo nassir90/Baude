@@ -460,7 +460,7 @@ fn styled_box(
         .child(
             div()
                 .id(SharedString::from(format!("code:{key:x}")))
-                .max_h(px(320.))
+                .max_h(px(m.code_max))
                 .overflow_y_scroll()
                 .rounded(px(m.code))
                 .bg(theme.foreground.opacity(0.06))

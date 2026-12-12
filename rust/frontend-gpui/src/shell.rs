@@ -378,6 +378,8 @@ struct Shell {
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
     scene_zoom: Option<f64>,
+    /// The code blocks' height at most last drawn at (the list remeasured when it changes).
+    applied_code_max: std::cell::Cell<Option<f32>>,
     /// The chat zoom last drawn at (settings_changed remeasures the list when it changes).
     applied_zoom: Option<f64>,
     /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
@@ -579,6 +581,7 @@ impl Shell {
             bullets_making: false,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
+            applied_code_max: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
             draft_put: None,

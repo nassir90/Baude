@@ -1694,6 +1694,7 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                                 input: input.clone(),
                                 description: what,
                                 output,
+                                images: Vec::new(),
                                 failed,
                                 ended: false,
                             }));

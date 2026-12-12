@@ -862,7 +862,29 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             .build();
         line.append(&spinner);
     }
+    // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)
+    for (n, image) in tool.images.iter().enumerate() {
+        let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&image.data[..])) else { continue };
+        grid.attach(&tool_picture(&texture), 0, 3 + n as i32, 1, 1);
+    }
     card
+}
+
+/// A picture in a tool's card: at most as tall as `PICTURE_MAX_H` and as wide as the card, its shape kept.
+fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
+    const PICTURE_MAX_H: i32 = 360;
+    let (w, h) = (texture.width().max(1), texture.height().max(1));
+    let height = h.min(PICTURE_MAX_H);
+    let picture = gtk::Picture::builder()
+        .paintable(texture)
+        .content_fit(gtk::ContentFit::Contain)
+        .can_shrink(true)
+        .halign(gtk::Align::Start)
+        .height_request(height)
+        .width_request((w as f64 * height as f64 / h as f64).round() as i32)
+        .build();
+    picture.add_css_class("tool-picture");
+    picture
 }
 
 /// A toggle button in a card's line (widgets.Disclosure, button=True) opening child in the grid's row under it. The

@@ -263,6 +263,24 @@ impl Sidebar {
         });
     }
 
+    /// The nth chat's row (of those listed, counting round) opened, as a click on it would (the scroll fuzzer's step).
+    pub fn activate_nth(&self, n: u64) {
+        let mut rows = Vec::new();
+        let mut child = self.list.first_child();
+        while let Some(widget) = child {
+            if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>()
+                // SAFETY: "item" is only set by Sidebar::row, always a HostItem.
+                && unsafe { row.data::<HostItem>("item").is_some() }
+            {
+                rows.push(row.clone());
+            }
+            child = widget.next_sibling();
+        }
+        if !rows.is_empty() {
+            rows[(n % rows.len() as u64) as usize].emit_activate();
+        }
+    }
+
     /// The open chat's row's menu, opened (the row-menu scene).
     pub fn open_row_menu(&self, shell: &Rc<crate::app::Shell>) {
         crate::row_menu::open_selected(shell, &self.list);

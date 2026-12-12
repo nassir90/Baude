@@ -1997,6 +1997,7 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let mut attached_scene = false;
+        let mut md_drawn = false;
         let mut row_menu_opened = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
@@ -2072,6 +2073,14 @@ impl Shell {
             if shell.scene.iter().any(|s| s == "row-menu") && !row_menu_opened && start.elapsed() > Duration::from_millis(2500) {
                 row_menu_opened = true;
                 shell.sidebar.open_row_menu(&shell);
+            }
+            // (md:TEXT: a reply drawn into the chat as it is, \n a new line, for a shot of how Markdown's drawn)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("md:")).filter(|_| !md_drawn) {
+                md_drawn = true;
+                let blocks = std::sync::Arc::new(vec![std::sync::Arc::new(ChatBlock::Reply(text.replace("\\n", "\n")))]);
+                shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
             }
             // (attach:PATH: a file attached, as the box's + would)
             if !attached_scene {

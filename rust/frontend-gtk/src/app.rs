@@ -2259,10 +2259,12 @@ impl Shell {
                     quiet_since = Some(std::time::Instant::now());
                 }
             }
-            // (row-menu: the open chat's row's right-click menu, once it's had time to be listed)
-            if shell.scene.iter().any(|s| s == "row-menu") && !row_menu_opened && start.elapsed() > Duration::from_millis(2500) {
+            // (row-menu: the open chat's row's right-click menu, once it's had time to be listed; row-menu:N, the Nth
+            // chat row's from the top, 0 first)
+            let row_menu = shell.scene.iter().find_map(|s| if s == "row-menu" { Some(None) } else { s.strip_prefix("row-menu:").and_then(|n| n.parse().ok()).map(Some) });
+            if let Some(nth) = row_menu.filter(|_| !row_menu_opened && start.elapsed() > Duration::from_millis(2500)) {
                 row_menu_opened = true;
-                shell.sidebar.open_row_menu(&shell);
+                shell.sidebar.open_row_menu(&shell, nth);
             }
             // (palette:Q: ⌘K opened, Q typed in its search; at:TEXT: TEXT typed key by key in the box, its @ list up)
             if !palette_scene && start.elapsed() > Duration::from_millis(2500) {

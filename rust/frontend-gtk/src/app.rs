@@ -758,6 +758,15 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
+        let base = match self.current_chat() {
+            Some(chat) if self.view.borrow().selected_chat.as_ref().is_some_and(|i| self.is_here(&i.host)) => {
+                chat.cwd.clone().flatten().map(PathBuf::from)
+            }
+            Some(_) => None,
+            None => Some(self.cwd.borrow().clone()),
+        };
+        chat::set_link_base(base);
         self.refresh_width();
         self.refresh_health();
         self.refresh_header();

@@ -527,11 +527,10 @@ fn launcher_row() -> adw::SwitchRow {
     row
 }
 
-/// Restart when rebuilt: the app opens again as it was when its own program is replaced (app::watch_rebuilds).
+/// Restart on binary change: the app opens again as it was when its own program is replaced (app::watch_rebuilds).
 fn rebuild_row(shell: &Rc<Shell>) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
         .title(say("updates.restart_on_rebuild", &[]))
-        .subtitle(say("updates.restart_on_rebuild_tip", &[]))
         .build();
     let syncing = Rc::new(Cell::new(false));
     let quiet = Rc::clone(&syncing);

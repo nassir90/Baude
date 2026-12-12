@@ -3,8 +3,7 @@
   "messages": {
     "auto_restart": "Auto restart on update",
     "auto_restart_from": "From {$upstream}",
-    "restart_on_rebuild": "Restart when rebuilt",
-    "restart_on_rebuild_tip": "Opens again as it was, drafts too, when its program file is replaced by a new build",
+    "restart_on_rebuild": "Restart on binary change",
     "no_upstream": "Not a git checkout following a branch: nothing to update from",
     "updated": "{$app} updated",
     "updated_commits": ".input {$n :number} .match $n one {{{$app} updated: {$n} new commit}} * {{{$app} updated: {$n} new commits}}",

@@ -2172,6 +2172,7 @@ impl Shell {
         let mut outputs_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
+        let mut settings_scene = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
         let mut churn_until = None::<std::time::Instant>;
@@ -2242,6 +2243,14 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            // (settings, settings:PAGE: Settings opened, on that page)
+            if !settings_scene && start.elapsed() > Duration::from_millis(1500) {
+                settings_scene = true;
+                if let Some(page) = shell.scene.iter().find_map(|s| s.strip_prefix("settings:").map(Some).or((s == "settings").then_some(None))) {
+                    crate::settings::open(&shell, page);
+                    quiet_since = Some(std::time::Instant::now());
+                }
+            }
             // (row-menu: the open chat's row's right-click menu, once it's had time to be listed)
             if shell.scene.iter().any(|s| s == "row-menu") && !row_menu_opened && start.elapsed() > Duration::from_millis(2500) {
                 row_menu_opened = true;
@@ -3084,7 +3093,7 @@ fn read_from(path: &std::path::Path, start: u64, end: Option<u64>) -> std::io::R
     Ok((bytes, size))
 }
 
-/// Settings' Restart when rebuilt: the app's own program file looked at every 2 s, and once a new build has replaced
+/// Settings' Restart on binary change: the app's own program file looked at every 2 s, and once a new build has replaced
 /// it and settled, the app restarts onto it the way ☰ → Restart Baude does (dialogs::restart_app: the window, its chat
 /// and drafts put back), while the setting's on.
 fn watch_rebuilds(shell: &Rc<Shell>) {

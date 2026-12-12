@@ -49,6 +49,7 @@ pub mod inboxask;
 /// What ⌘K and the @ list search: every host's chats and the open folder's names, ranked as typed.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ref_search;
+pub mod mesh_card;
 /// What in a reply's text is a link: web addresses, and paths of files that exist.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod links;

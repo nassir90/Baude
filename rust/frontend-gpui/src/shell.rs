@@ -847,6 +847,10 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        // (file:PATH: a file opened as a click on it in Files would: a picture large among its folder's)
+        if let Some(path) = launch.scene.iter().find_map(|s| s.strip_prefix("file:")) {
+            side_panel::files::open_file(&mut shell, path);
+        }
         // (meta:TEXT, as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             shell.meta.scene_ask = Some(text.to_owned());

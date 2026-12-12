@@ -24,7 +24,8 @@ use super::{
     view::{column, icon, row},
 };
 
-/// A picture as it's shown and acted on: its bytes, what it's called, and the file it came from if there is one.
+/// A picture as it's shown and acted on: its bytes, what it's called, and the file it came from if there is one. A
+/// file's bytes can be left empty (a folder's pictures, Files): read as it's shown (Lightbox::read_shown).
 #[derive(Clone)]
 pub struct Shown {
     pub data: Arc<[u8]>,
@@ -86,6 +87,29 @@ pub struct Lightbox {
     /// A press on the stage: where, the pan then, and whether it's moved since (a drag, not a click).
     press: Option<(Point<Pixels>, Point<f32>, bool)>,
     focus: FocusHandle,
+}
+
+impl Lightbox {
+    /// The picture shown read from its file if it wasn't yet (Files' pictures: a folder's not read all at once).
+    fn read_shown(&mut self) {
+        let Some(shown) = self.items.get_mut(self.at) else { return };
+        if !shown.data.is_empty() {
+            return;
+        }
+        let Some(bytes) = shown.path.as_ref().and_then(|p| std::fs::read(p).ok()) else { return };
+        shown.data = Arc::from(bytes);
+        if let Some(size) = self.sizes.get_mut(self.at) {
+            *size = dims(&shown.data);
+        }
+    }
+}
+
+/// A folder's pictures (paths) as the large view goes through them, each read as it's shown.
+pub(super) fn files(paths: &[String]) -> Vec<Shown> {
+    paths
+        .iter()
+        .map(|p| Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()) })
+        .collect()
 }
 
 fn ease(t: f32) -> f32 {
@@ -281,7 +305,7 @@ impl Shell {
         let before = window.focused(cx);
         window.focus(&focus, cx);
         let generation = self.lightbox.as_ref().map_or(0, |l| l.generation + 1);
-        self.lightbox = Some(Lightbox {
+        let mut lightbox = Lightbox {
             sizes: items.iter().map(|s| dims(&s.data)).collect(),
             before,
             generation,
@@ -295,7 +319,9 @@ impl Shell {
             closing: None,
             press: None,
             focus,
-        });
+        };
+        lightbox.read_shown();
+        self.lightbox = Some(lightbox);
         cx.notify();
     }
 
@@ -333,6 +359,7 @@ impl Shell {
             let n = l.items.len() as i64;
             if n > 0 {
                 l.at = (l.at as i64 + step).rem_euclid(n) as usize;
+                l.read_shown();
                 l.zoom = 1.;
                 l.pan = Point::default();
             }
@@ -358,6 +385,13 @@ impl Shell {
 
     /// The large view, while it's open (or flying back into its picture).
     pub(super) fn lightbox_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // (a picture clicked in Files: opened among its folder's, out of the middle)
+        if let Some((paths, at)) = self.side.files.lightbox.take() {
+            let items = files(&paths);
+            if let Some(me) = items.get(at).cloned() {
+                self.open_picture_among(&me, Some(items), None, window, cx);
+            }
+        }
         let l = self.lightbox.as_ref()?;
         let shown = l.items.get(l.at)?.clone();
         let n = l.items.len();

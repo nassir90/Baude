@@ -332,7 +332,6 @@ impl Render for Shell {
                     .children(capture),
             )
             .children(dismiss)
-            .children(super::side_panel::files::lightbox(self, window, cx))
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))

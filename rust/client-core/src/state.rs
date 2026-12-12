@@ -622,6 +622,8 @@ settings! {
     notify: bool,
     /// Restart on update (off unless true).
     auto_update: bool,
+    /// Restart when rebuilt: the app opens again, as it was, when its own program file is replaced (off unless true).
+    restart_on_rebuild: bool,
     /// The theme picked, by name.
     theme: String,
     /// Each theme package's options picked (ThemeOption.json): {theme name: {option id: choice id}}.

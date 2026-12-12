@@ -171,7 +171,7 @@ impl Render for Shell {
                 Some(at) if at.elapsed() > std::time::Duration::from_secs(7) && self.chat_sel.is_none() => {
                     self.chat_select_between(from, to, cx);
                 }
-                Some(at) if self.chat_sel.is_some() && (!gpui_kit::text::shared_pieces().is_empty() || at.elapsed() > std::time::Duration::from_secs(12)) => {
+                Some(at) if self.chat_sel.is_some() && (!gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty() || at.elapsed() > std::time::Duration::from_secs(12)) => {
                     eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());
                     self.scene_drag = None;
                 }
@@ -190,7 +190,7 @@ impl Render for Shell {
                 }
                 // (once what's selected has been drawn: what's copied is what's shaded)
                 Some(at)
-                    if (at.elapsed() > std::time::Duration::from_secs(2) && !gpui_kit::text::shared_pieces().is_empty())
+                    if (at.elapsed() > std::time::Duration::from_secs(2) && !gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty())
                         || at.elapsed() > std::time::Duration::from_secs(10) =>
                 {
                     eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());
@@ -1743,7 +1743,7 @@ impl Shell {
         // (the open chat's permission asks, put in its running calls' cards)
         let asks = Rc::new(self.chat_asks());
         // (the chat's selection, as window points for its views to shade this frame)
-        gpui_kit::text::set_shared_selection(self.chat_sel_points());
+        gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();

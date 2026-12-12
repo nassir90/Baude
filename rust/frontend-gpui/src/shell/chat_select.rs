@@ -27,7 +27,10 @@ fn key(block: &ChatBlock) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::mem::discriminant(block).hash(&mut h);
     match block {
-        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => t.hash(&mut h),
+        // (its first words: a reply that's still coming keeps them as it grows)
+        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
+            t.chars().take(80).collect::<String>().hash(&mut h)
+        }
         ChatBlock::Tool(t) => t.id.hash(&mut h),
         ChatBlock::Tools(run) => run.calls().next().map(|c| c.id.clone()).hash(&mut h),
         ChatBlock::Fold { title, text } => (title, text).hash(&mut h),
@@ -41,6 +44,8 @@ fn key(block: &ChatBlock) -> u64 {
 /// the whole chat (⌘A), as long as it grows.
 #[derive(Clone)]
 pub(super) struct ChatSel {
+    /// The chat it's in (another opened: it's gone).
+    chat: Option<client_core::state::HostItem>,
     anchor: (Block, Point<Pixels>),
     head: (Block, Point<Pixels>),
     pressed: bool,
@@ -106,7 +111,7 @@ impl Shell {
     /// The selection's ends now, as (index in the list, place in that block): None if there's none, or a block it
     /// ended on is gone.
     fn sel_span(&self) -> Option<((usize, Point<Pixels>), (usize, Point<Pixels>))> {
-        let sel = self.chat_sel.as_ref().filter(|s| s.moved)?;
+        let sel = self.chat_sel.as_ref().filter(|s| s.moved && s.chat == self.view.selected_chat)?;
         if sel.all {
             let last = self.shown.len().checked_sub(1)?;
             return Some(((0, point(px(0.), px(0.))), (last, point(px(FAR), px(FAR)))));
@@ -128,13 +133,26 @@ impl Shell {
             }
             None => {
                 self.chat_sel =
-                    Some(ChatSel { anchor: at.clone(), head: at, pressed: true, moved: false, all: false, down_at: ev.position });
+                    Some(ChatSel { chat: self.view.selected_chat.clone(), anchor: at.clone(), head: at, pressed: true, moved: false, all: false, down_at: ev.position });
             }
         }
         cx.notify();
     }
 
     pub(super) fn chat_sel_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        // (the button let go where this didn't hear it (over a link, outside the chat): the drag over)
+        if ev.pressed_button != Some(MouseButton::Left)
+            && let Some(sel) = self.chat_sel.as_mut()
+            && sel.pressed
+        {
+            sel.pressed = false;
+            if !sel.moved {
+                self.chat_sel = None;
+            }
+            cx.notify();
+            return;
+        }
         let Some((ix, place)) = self.chat_sel.as_ref().filter(|s| s.pressed).and_then(|_| self.block_at(ev.position))
         else {
             return;
@@ -146,8 +164,6 @@ impl Shell {
             if !sel.moved && f32::from(d.x).abs() + f32::from(d.y).abs() > DRAG {
                 sel.moved = true;
                 sel.all = false;
-                // (a drag: the chat's keys then, ⌘A and ⌘C its own; a plain click leaves the box its focus)
-                window.focus(&self.chat_focus, cx);
             }
             cx.notify();
         }
@@ -167,6 +183,7 @@ impl Shell {
     pub(super) fn chat_select_between(&mut self, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let (Some((a, pa)), Some((b, pb))) = (self.block_at(from), self.block_at(to)) else { return false };
         self.chat_sel = Some(ChatSel {
+            chat: self.view.selected_chat.clone(),
             anchor: (self.block_ptr(a), pa),
             head: (self.block_ptr(b), pb),
             pressed: false,
@@ -185,7 +202,7 @@ impl Shell {
         }
         let none = ((0, 0), point(px(0.), px(0.)));
         self.chat_sel =
-            Some(ChatSel { anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)) });
+            Some(ChatSel { chat: self.view.selected_chat.clone(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)) });
         cx.notify();
     }
 
@@ -205,7 +222,7 @@ impl Shell {
         // (each piece drawn put with the block it's in)
         let drawn: Vec<(usize, gpui::Bounds<Pixels>)> =
             (from..=to).filter_map(|ix| Some((ix, self.list.bounds_for_item(ix)?))).collect();
-        let mut parts: Vec<(usize, String)> = gpui_kit::text::shared_pieces()
+        let mut parts: Vec<(usize, String)> = gpui_kit::text::shared_pieces(self.window.window_id())
             .into_iter()
             .filter_map(|(top, text)| {
                 let ix = drawn.iter().find(|(_, b)| top >= b.top() && top < b.bottom())?.0;

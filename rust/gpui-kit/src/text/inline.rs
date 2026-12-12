@@ -111,7 +111,7 @@ impl Inline {
         let text_view_state = text_view_state.read(cx);
         // (under a selection shared across views: from its start to its end in reading order, whatever view each is in)
         if text_view_state.is_shared {
-            let Some((a, b)) = super::hooks::shared_selection() else { return (true, false, None) };
+            let Some((a, b)) = super::hooks::shared_selection(window.window_handle().window_id()) else { return (true, false, None) };
             let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
             let line_height = window.line_height();
             let mut selection: Option<Selection> = None;
@@ -364,7 +364,7 @@ impl Element for Inline {
             && GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
             && let Some(text) = self.text.get(sel.start..sel.end)
         {
-            super::hooks::add_piece(bounds.top(), text.to_owned());
+            super::hooks::add_piece(window.window_handle().window_id(), bounds.top(), text.to_owned());
         }
 
         if is_selection || is_selectable {
@@ -437,6 +437,10 @@ fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>
     }
     let on_a = pos.y <= a.y && a.y < bottom;
     let on_b = pos.y <= b.y && b.y < bottom;
+    // (both on this line: between them, whichever way the drag went along it)
+    if on_a && on_b {
+        return middle >= a.x.min(b.x) && middle <= a.x.max(b.x);
+    }
     (!on_a || middle >= a.x) && (!on_b || middle <= b.x)
 }
 

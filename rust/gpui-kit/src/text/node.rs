@@ -656,7 +656,7 @@ impl Paragraph {
                     // (and only one the app allows read: set_local_image_filter)
                     (path.starts_with('/')
                         && std::path::Path::new(&path).is_file()
-                        && LOCAL_IMAGE_OK.get().is_none_or(|ok| ok(std::path::Path::new(&path))))
+                        && local_image_ok(std::path::Path::new(&path)))
                     .then(|| std::path::PathBuf::from(path).into())
                 };
                 let Some(source) = source else {
@@ -1406,6 +1406,18 @@ pub fn set_web_image_filter(ok: fn(&str) -> bool) {
 }
 
 static LOCAL_IMAGE_OK: std::sync::OnceLock<fn(&std::path::Path) -> bool> = std::sync::OnceLock::new();
+
+/// Whether a Markdown picture may read path, the answer kept per path (asked as every frame's drawn).
+fn local_image_ok(path: &std::path::Path) -> bool {
+    let Some(ok) = LOCAL_IMAGE_OK.get() else { return true };
+    thread_local!(static SEEN: std::cell::RefCell<HashMap<std::path::PathBuf, bool>> = std::cell::RefCell::default());
+    SEEN.with_borrow_mut(|seen| {
+        if seen.len() > 512 {
+            seen.clear();
+        }
+        *seen.entry(path.to_owned()).or_insert_with(|| ok(path))
+    })
+}
 
 /// Which files on this machine a Markdown picture may read (Baude: only an Inbox ask's kept picture, whoever's text
 /// names it: client_core::inboxask::is_kept_picture). Unset: any.

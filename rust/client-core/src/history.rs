@@ -35,6 +35,9 @@ pub enum ChatBlock {
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
     /// stopped says so itself (windowview's stopped note).
     Interrupted,
+    /// The pictures sent with a message (pasted or attached), in order: drawn on the person's side, stepped through
+    /// with the chat's other pictures in the large view.
+    Pictures(Vec<ToolImage>),
     /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
     /// made as it's drawn (grouped), never read from a transcript.
     Tools(ToolRun),
@@ -597,6 +600,9 @@ struct ContentBlock {
     content: Option<ToolResultContent>,
     #[serde(default)]
     is_error: Option<bool>,
+    /// A picture's, in a message the person sent (`{"type":"image","source":{…}}`).
+    #[serde(default)]
+    source: Option<ImageSource>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1109,6 +1115,19 @@ impl ChatHistory {
                 self.open.push(self.blocks.len());
                 self.blocks
                     .push(ChatBlock::Tool(ToolCall::new(id, name, &block.input)));
+            }
+            "image" if user => {
+                use base64::Engine;
+                let Some(source) = block.source.as_ref().filter(|s| s.kind == "base64" && s.media_type.starts_with("image/")) else {
+                    return;
+                };
+                let Ok(data) = base64::engine::general_purpose::STANDARD.decode(source.data.as_bytes()) else { return };
+                let image = ToolImage { media_type: source.media_type.clone(), data: data.into() };
+                // (a message's pictures one block, however many)
+                match self.blocks.last_mut() {
+                    Some(ChatBlock::Pictures(pictures)) => pictures.push(image),
+                    _ => self.blocks.push(ChatBlock::Pictures(vec![image])),
+                }
             }
             "tool_result" if user => {
                 if let Some(index) = block
@@ -1667,6 +1686,23 @@ mod turn_tests {
         assert_eq!(c.tools, ["Bash", "Read"]);
         assert_eq!(c.summary.as_deref(), Some("This session is being continued.\n\nSummary: did things"));
         assert_eq!(c.line(), "Conversation compacted automatically · 167k tokens of context → 18k · 41s");
+    }
+
+    #[test]
+    fn pictures_sent_with_a_message_are_kept_before_its_text() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::from_str(
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}},{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"/9j/"}},{"type":"text","text":"look"}]}}"#,
+        ).unwrap());
+        let history = ChatHistory::read(&transcript);
+        match &history.blocks[..] {
+            [ChatBlock::Pictures(pictures), ChatBlock::User(text)] => {
+                assert_eq!(pictures.len(), 2);
+                assert_eq!(&pictures[0].data[..4], b"\x89PNG");
+                assert_eq!(text, "look");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

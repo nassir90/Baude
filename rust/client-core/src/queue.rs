@@ -64,10 +64,15 @@ impl Client {
         self.queue(session, None, Some(vec![id.to_owned()]), None).await
     }
 
-    /// A queued message sent now: it and those before it go as the turn, interrupted, ends.
+    /// A queued message sent now: it and those before it given to the turn going (a program that takes messages
+    /// mid-turn), else as the turn, interrupted, ends.
     pub async fn queue_send_now(&self, session: &str, id: &str) -> Result<ChatQueue, Error> {
         let queue = self.queue(session, None, None, Some(id.to_owned())).await?;
-        self.control(session, &ControlRequest::Interrupt).await?;
+        // (its host gave it to the turn going, as a message mid-turn: nothing stopped. Still queued (a program that
+        // takes nothing mid-turn, or an older host): the turn interrupted, so it goes as it ends)
+        if queue.turns.iter().any(|t| t.id == id) {
+            self.control(session, &ControlRequest::Interrupt).await?;
+        }
         Ok(queue)
     }
 }

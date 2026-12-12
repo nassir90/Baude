@@ -589,6 +589,29 @@ impl Paragraph {
             text.push_str(&inline_node.text);
 
             if let Some(image) = &inline_node.image {
+                // (Baude: a source fetched only if it's the web's; a local file read from disk; anything else, a
+                // relative path or a name, drawn as its alt text, not asked of the web as an address)
+                let url = image.url.to_string();
+                let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
+                    Some(image.url.clone().into())
+                } else {
+                    let path = url.strip_prefix("file://").unwrap_or(&url);
+                    (path.starts_with('/') && std::path::Path::new(path).is_file())
+                        .then(|| std::path::PathBuf::from(path).into())
+                };
+                let Some(source) = source else {
+                    // (its alt text in the line's own text, in italics: the paragraph not broken for it)
+                    let alt = image.alt.clone().unwrap_or_default();
+                    let start = text.len();
+                    text.push_str(&alt);
+                    highlights.push((
+                        start..text.len(),
+                        HighlightStyle { font_style: Some(gpui::FontStyle::Italic), ..Default::default() },
+                    ));
+                    offset = text.len();
+                    ix += 1;
+                    continue;
+                };
                 if text.len() > 0 {
                     inline_node
                         .state
@@ -606,7 +629,7 @@ impl Paragraph {
                     );
                 }
                 child_nodes.push(
-                    img(image.url.clone())
+                    img(source)
                         .id(ix)
                         .object_fit(ObjectFit::Contain)
                         .max_w(relative(1.))

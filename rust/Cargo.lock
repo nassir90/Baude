@@ -3293,6 +3293,7 @@ name = "frontend-gpui"
 version = "0.1.0"
 dependencies = [
  "allsorts",
+ "anyhow",
  "baude-scene",
  "baude-theme",
  "client-core",
@@ -3309,6 +3310,7 @@ dependencies = [
  "resvg 0.45.1",
  "serde_json",
  "tokio",
+ "ureq",
  "x11rb",
 ]
 

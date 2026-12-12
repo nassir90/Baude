@@ -151,6 +151,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            // (images from the web fetched: without a client every one's an error, and nothing's drawn)
+            cx.set_http_client(crate::http::Client::new());
             main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {
@@ -500,11 +502,14 @@ impl Shell {
             aside: None,
             arcs: Vec::new(),
             shown: Rc::default(),
-            scene_blocks: launch.scene.iter().any(|s| s == "tools").then(|| {
+            // (md:TEXT: a reply drawn as it is, \n a new line, for a shot of how Markdown's drawn; as GTK's scene)
+            scene_blocks: launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
+                Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
+            }).or_else(|| launch.scene.iter().any(|s| s == "tools").then(|| {
                 let (blocks, open) = tool_cards::scene_blocks();
                 disclosed_scene.extend(open);
                 Rc::new(blocks)
-            }),
+            })),
             attached: None,
             probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),

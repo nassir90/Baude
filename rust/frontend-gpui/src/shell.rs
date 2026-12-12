@@ -1026,12 +1026,17 @@ impl Shell {
         self.read_mesh_lines();
         // (a right-click → New session being written: grey where it'll be, titled as its first words will title it,
         // till it's sent and its host lists it: desktop::place_pending, as GTK's)
-        if self.scene_pending.is_some()
+        // (as a right-click → New session would: the launch's own new chat started under it, as its child (its model,
+        // effort and subscription: C-67's picker on its parent's); once its host lists the parent, before that start)
+        if self.start_draft
             && let Some(host) = self.frame.local.clone()
-            && let Some(id) = self.scene_pending.take()
+            && let Some(id) = self.scene_pending.clone()
+            && let item = (HostItem { host, id })
+            && let Some(child) = self.network.read(|app| client_core::chat::ChildOf::of(app, &item))
         {
-            // (as a right-click → New session would: the launch's own new chat started under it)
-            self.new_parent = Some(HostItem { host, id });
+            self.scene_pending = None;
+            self.new_child = Some(child);
+            self.new_parent = Some(item);
         }
         if let Some(parent) = self.pending_parent.clone() {
             // (gone once the chat it began is listed as sent, or once another chat's open; kept while it's starting)

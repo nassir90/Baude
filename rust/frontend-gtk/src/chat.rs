@@ -1223,8 +1223,29 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             move || input_view(&shown),
         );
     }
+    // (a subagent's, its page there in the side panel: View, beside its Prompt where its Output was, opens it there
+    // rather than folding open what it said; its Output kept only for an Error: sidepanel.link_card)
+    let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
+    let agent_call = matches!(name.rsplit("__").next().unwrap_or(name), "Agent" | "Task") && !failed && shell.is_some();
+    let subagent = agent_call && shell.as_ref().is_some_and(|s| crate::side_panel::subagents::knows(s, &tool.id));
+    if agent_call {
+        let view = gtk::Button::builder()
+            .label(say("common.view", &[]))
+            .tooltip_text(say("tool_calls.view_tip", &[]))
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .css_classes(["tool-toggle"])
+            .build();
+        let (weak, id) = (shell.as_ref().map(Rc::downgrade), tool.id.clone());
+        view.connect_clicked(move |_| {
+            if let Some(shell) = weak.as_ref().and_then(std::rc::Weak::upgrade) {
+                crate::side_panel::subagents::view_agent(&shell, &id);
+            }
+        });
+        toggles.append(&view);
+    }
     // (a result that only says the edit or write went through: no Output to open, the card says it: said_nothing)
-    let output = tool.output.clone().filter(|text| !client_core::history::said_nothing(name, text, failed));
+    let output = tool.output.clone().filter(|text| !subagent && !client_core::history::said_nothing(name, text, failed));
     if let Some(text) = output {
         let word = say(if failed { "meta.error" } else { "meta.output" }, &[]);
         disclosure(

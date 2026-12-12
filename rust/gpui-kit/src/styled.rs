@@ -434,7 +434,8 @@ impl<T: Styled> StyleSized<T> for T {
         match size {
             Size::XSmall => self.text_xs(),
             Size::Small => self.text_sm(),
-            Size::Medium => self.text_sm(),
+            // (Baude: a medium input's text the window's own size, as a GTK entry's is the desktop font's)
+            Size::Medium => self.text_base(),
             Size::Large => self.text_base(),
             Size::Size(size) => self.text_size(size * 0.875),
         }

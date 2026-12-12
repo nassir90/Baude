@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 
 use super::{
-    Menu, Shell,
+    Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
 };
 use baude_theme::stylesheet::Node;
@@ -62,10 +62,13 @@ impl Metrics {
                 .number(baude_theme::Mode::Light, path)
                 .unwrap_or(fallback)
         };
+        // (text at the size GTK's is on this desktop, every size in proportion: 12 on a Mac, not the tokens' 15)
+        let body = n("font.body", 15.);
+        let scale = frontend_gpui::theme::desktop_size().map_or(1., |size| size / body);
         Self {
-            body: n("font.body", 15.),
-            caption: n("font.caption", 12.5),
-            mono: n("font.mono", 13.5),
+            body: body * scale,
+            caption: n("font.caption", 12.5) * scale,
+            mono: n("font.mono", 13.5) * scale,
             bar: n("gap.bar", 46.),
             chat_max: n("gap.chat-max", 860.),
             chat_tighten: n("gap.chat-tighten", 600.),
@@ -126,7 +129,9 @@ impl Render for Shell {
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
-        let body = if self.view.inbox_open {
+        let body = if let Some(aside) = self.aside {
+            self.aside_page(aside, cx)
+        } else if self.view.inbox_open {
             div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
         } else {
             self.chat(&skin, metrics, window, cx)
@@ -796,6 +801,140 @@ impl Shell {
         )
     }
 
+    /// Meta's or the Shared docs' page, as GTK's: its icon and its title, in the chat's place.
+    fn aside_page(&self, aside: super::Aside, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let (icon_path, title) = match aside {
+            super::Aside::Meta => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
+            super::Aside::Shared => ("adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[])),
+        };
+        div().flex().flex_1().min_h_0().child(
+            column()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(24.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.list)
+                .child(svg().path(icon_path).size(px(128.)).text_color(theme.muted_foreground.opacity(0.5)))
+                .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).child(title)),
+        )
+    }
+
+    /// A group's heading (markdownview.group_header): its name small, bold and faint (the window's folder's in the
+    /// accent), an arrow beside it that folds it, shown while the pointer's near or while it's folded; its + at the end
+    /// starts a chat in its folder, on its host.
+    #[allow(clippy::too_many_arguments)]
+    fn group_heading(
+        &self,
+        group: &desktop::SidebarGroup,
+        folded: bool,
+        first: bool,
+        dressed: bool,
+        folder_ink: Option<Hsla>,
+        metrics: Metrics,
+        skin: &Rc<Skin>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let key = group.key.clone();
+        let hover_group = SharedString::from(format!("heading:{}", group.key));
+        let (colour, opacity) = if group.current {
+            (if dressed { skin.gold() } else { theme.link }, 1.)
+        } else {
+            (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
+        };
+        let arrow = div()
+            .id(SharedString::from(format!("fold:{}", group.key)))
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .cursor_pointer()
+            .opacity(if folded { 0.75 } else { 0. })
+            .group_hover(hover_group.clone(), |s| s.opacity(0.75))
+            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+            .child(tinted(
+                if folded { "adwaita/pan-end-symbolic.svg" } else { "adwaita/pan-down-symbolic.svg" },
+                folder_ink.unwrap_or(theme.foreground),
+            ))
+            .tooltip(move |window, cx| {
+                gpui_kit::tooltip::Tooltip::new(say(if folded { "common.expand" } else { "common.collapse" }, &[]))
+                    .build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.view.folded_groups.remove(&key) {
+                    this.view.folded_groups.insert(key.clone());
+                }
+                cx.notify();
+            }));
+        // (its +: a new chat in the folder, on its host; one here only while the folder's still there)
+        let plus = group
+            .start_in
+            .clone()
+            .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || std::path::Path::new(folder).is_dir())
+            .map(|(host, folder)| {
+                let mine = self.frame.local.as_ref() == Some(&host);
+                let tip = if mine {
+                    say("sidebar.new_session_in", &[("folder", group.tooltip.as_str().into())])
+                } else {
+                    let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or(host.clone(), |h| h.name.clone());
+                    say(
+                        "sidebar.new_session_in_on",
+                        &[("folder", group.tooltip.as_str().into()), ("host", name.into())],
+                    )
+                };
+                div()
+                    .id(SharedString::from(format!("plus:{}", group.key)))
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .opacity(0.75)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .child(tinted("adwaita/list-add-symbolic.svg", folder_ink.unwrap_or(theme.foreground)))
+                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_host = Some(host.clone());
+                        this.start(Some(folder.clone()), None, cx)
+                    }))
+            });
+        let tooltip = if group.tooltip.is_empty() { group.title.clone() } else { group.tooltip.clone() };
+        row()
+            .id(SharedString::from(format!("group:{}", group.key)))
+            .group(hover_group)
+            .gap(px(2.))
+            .mt(px(if first { 0. } else { 6. } + tree::SPACE))
+            .mx(px(tree::MARGIN + if dressed { 6. } else { 0. }))
+            .pl(px(tree::PAD_H + 4.))
+            .pr(px(tree::PAD_H))
+            .min_h(px(tree::ROW))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colour)
+                    .opacity(opacity)
+                    .when(!dressed || skin.font("title").is_none(), |el| {
+                        el.text_size(px(metrics.body * 0.85)).font_weight(FontWeight::BOLD)
+                    })
+                    .when_some(skin.font("title").filter(|_| dressed), |el, font| {
+                        el.font_family(font).text_size(px(metrics.body * 1.45))
+                    })
+                    .child(group.title.clone()),
+            )
+            .child(arrow)
+            .child(div().flex_1())
+            .children(plus)
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
+            .into_any_element()
+    }
+
     fn sidebar_view(
         &self,
         skin: &Rc<Skin>,
@@ -818,10 +957,11 @@ impl Shell {
             menu.take_if(|(open, _)| *open == which)
                 .map(|(_, element)| element)
         };
+        // (a flat button's row, sidebar_action's: 28 tall, its icon and its word 10 apart, lit as a flat button is)
         let nav_row = |id: &'static str, path: &'static str, label: String| {
             row()
                 .id(id)
-                .h(px(34.))
+                .h(px(28.))
                 .px(px(10.))
                 .gap(px(10.))
                 .rounded(px(6.))
@@ -830,18 +970,21 @@ impl Shell {
                 .child(icon(path).text_color(theme.foreground))
                 .child(label)
         };
+        // (GTK's menu buttons: a button's height, 34)
         let filters = row()
-            .gap(px(8.))
-            .px(px(8.))
-            .pt(px(6.))
+            .h(px(34.))
+            .gap(px(2.))
+            .mt(px(2.))
             .text_size(px(metrics.caption))
-            .font_weight(FontWeight::BOLD)
             .text_color(dim)
             .child(hang(
                 flat("hosts")
                     .child(
+                        // (quiet, as GTK's: dim, the caption's size, not bold)
                         row()
                             .gap(px(4.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(dim)
                             .text_size(px(metrics.caption))
                             .child(filter_label(
                                 &say("subscriptions.all_hosts", &[]),
@@ -856,8 +999,11 @@ impl Shell {
             .child(hang(
                 flat("groups")
                     .child(
+                        // (quiet, as GTK's: dim, the caption's size, not bold)
                         row()
                             .gap(px(4.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(dim)
                             .text_size(px(metrics.caption))
                             .child(filter_label(
                                 &say("sidebar.all_groups", &[]),
@@ -870,12 +1016,17 @@ impl Shell {
                 false,
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
+        let aside = self.aside;
+        let lit = theme.foreground.opacity(0.1);
+        // (GTK's sidebar-top: New session and its host, Open folder, Inbox, Meta, Shared, the search, its filters)
         let head = column()
-            .gap(px(2.))
-            .p(px(6.))
+            .gap(px(4.))
+            .px(px(8.))
+            .pt(px(8.))
+            .pb(px(4.))
             .child(
                 row()
-                    .justify_between()
+                    .gap(px(2.))
                     .child(
                         nav_row(
                             "new",
@@ -883,7 +1034,8 @@ impl Shell {
                             say("sidebar.new_session", &[]),
                         )
                         .flex_1()
-                        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
                             this.start(cwd, None, cx)
                         })),
@@ -894,9 +1046,8 @@ impl Shell {
                             .child(
                                 row()
                                     .gap(px(6.))
-                                    .text_color(dim)
                                     .child(host)
-                                    .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
+                                    .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)),
                             )
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Host, cx)),
@@ -904,19 +1055,6 @@ impl Shell {
                         menu_for(Menu::Host),
                         true,
                     )),
-            )
-            .child(
-                nav_row(
-                    "inbox",
-                    "adwaita/mail-unread-symbolic.svg",
-                    say("inbox.title", &[]),
-                )
-                .when(inbox_count > 0, |el| {
-                    el.child(div().flex_1()).child(div().text_color(dim).child(inbox_count.to_string()))
-                })
-                .when(self.view.inbox_open, |el| el.bg(gpui::black().opacity(0.1)))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.show_inbox(cx))),
             )
             .child(
                 nav_row(
@@ -928,14 +1066,58 @@ impl Shell {
                     gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
                         .build(window, cx)
                 })
-                .cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
             )
             .child(
-                div().pt(px(4.)).child(
-                    Input::new(&self.search)
-                        .prefix(icon("adwaita/system-search-symbolic.svg").text_color(dim))
-                        .cleanable(true),
-                ),
+                nav_row(
+                    "inbox",
+                    "adwaita/mail-unread-symbolic.svg",
+                    say("inbox.title", &[]),
+                )
+                .mt(px(2.))
+                .when(inbox_count > 0, |el| {
+                    el.child(div().flex_1()).child(div().text_color(dim).child(inbox_count.to_string()))
+                })
+                .when(self.view.inbox_open && aside.is_none(), |el| el.bg(lit))
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.tip", &[])).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.aside = None;
+                    this.show_inbox(cx)
+                })),
+            )
+            .child(
+                nav_row("meta", "baude/baude-meta-symbolic.svg", say("meta_settings.title", &[]))
+                    .mt(px(2.))
+                    .when(aside == Some(super::Aside::Meta), |el| el.bg(lit))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta.row_tip", &[])).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_aside(super::Aside::Meta, cx))),
+            )
+            .child(
+                nav_row("shared", "adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[]))
+                    .mt(px(2.))
+                    .when(aside == Some(super::Aside::Shared), |el| el.bg(lit))
+                    .tooltip(|window, cx| {
+                        gpui_kit::tooltip::Tooltip::new(say("shared_docs.row_tip", &[])).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.show_aside(super::Aside::Shared, cx))),
+            )
+            // (a search entry as libadwaita draws one in a sidebar: filled, no border, its glass at the start)
+            .child(
+                div()
+                    .mt(px(6.))
+                    .h(px(34.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(theme.foreground.opacity(0.1))
+                    .text_size(px(metrics.body))
+                    .child(
+                        Input::new(&self.search)
+                            .appearance(false)
+                            .prefix(icon("adwaita/system-search-symbolic.svg").text_color(dim))
+                            .cleanable(true),
+                    ),
             )
             .child(filters);
         // (the package's own CSS for it first, Aero's white glass; else the skin's glass)
@@ -953,182 +1135,92 @@ impl Shell {
             .id("session-list")
             .flex_1()
             .overflow_y_scroll()
+            // (a navigation list's own padding above its first row, as GTK's)
+            .pt(px(if dressed { 0. } else { 8. }))
             .pb(px(12.))
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
+        let searching = !self.view.sidebar_query.trim().is_empty();
+        let mut first_header = true;
         for group in &self.frame.groups {
-            let folded = self.view.folded_groups.contains(&group.key);
-            let key = group.key.clone();
-            let color = if group.current {
-                if dressed { skin.gold() } else { theme.link }
-            } else {
-                folder_ink.unwrap_or(dim)
-            };
-            let heading = row()
-                .id(SharedString::from(format!("group:{}", group.key)))
-                .justify_between()
-                .px(px(12.))
-                .pt(px(if dressed { 10. } else { 14. }))
-                .pb(px(4.))
-                .cursor_pointer()
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(color)
-                        .when(!dressed || skin.font("title").is_none(), |el| {
-                            el.text_size(px(metrics.caption))
-                                .font_weight(FontWeight::BOLD)
-                                .when(!group.current && !dressed, |el| el.opacity(1.))
-                        })
-                        .when_some(skin.font("title").filter(|_| dressed), |el, font| {
-                            el.font_family(font).text_size(px(metrics.body * 1.45))
-                        })
-                        .child(group.title.clone()),
-                )
-                .when(group.start_in.is_some(), |el| {
-                    el.child(
-                        gpui_kit::Icon::new(IconName::Plus)
-                            .size_4()
-                            .text_color(folder_ink.unwrap_or(theme.foreground)),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.view.folded_groups.remove(&key) {
-                        this.view.folded_groups.insert(key.clone());
-                    }
-                    cx.notify();
-                }));
-            rows = rows.child(heading);
-            if folded {
+            let folded = self.view.folded_groups.contains(&group.key) && !searching;
+            // (the Bots have no heading of their own, as GTK's and the Python sidebar's: their pictures say it)
+            if !group.bots {
+                rows = rows.child(self.group_heading(group, folded, first_header, dressed, folder_ink, metrics, skin, cx));
+                first_header = false;
+            }
+            if folded && !group.bots {
                 continue;
             }
-            let look_ui = super::prefs_kit::Look::of(cx);
-            let line_color = theme.foreground.opacity(0.3);
-            let n_rows = group.rows.len();
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
                 let chat = &chat_row.item();
-                let active = self.view.selected_chat.as_ref() == Some(chat);
+                let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 let title = desktop::chat_title(&chat_row.chat);
-                let is_bot = group.bots && chat_row.depth == 0;
-                let dot = match chat_row.dot {
-                    Dot::Working => Some(dim),
-                    Dot::Waiting => Some(theme.warning),
-                    Dot::Done | Dot::Inactive => None,
-                };
                 let depth = chat_row.depth;
-                let indent_px = 18. * depth as f32;
-                // Determine whether each ancestor level continues to a later sibling in this group.
-                let mut continuing = vec![false; depth + 1];
-                for level in 1..=depth {
-                    for next in &group.rows[row_idx + 1..] {
-                        if next.depth < level {
-                            break;
-                        }
-                        if next.depth == level {
-                            continuing[level] = true;
-                            break;
-                        }
-                    }
-                }
-                let _ = n_rows;
-                let bot_pic = is_bot.then(|| {
-                    let stamp = chat_row
-                        .chat
-                        .bot
-                        .as_ref()?
-                        .as_ref()?
-                        .picture
-                        .as_ref()?
-                        .as_ref()?
-                        .to_string();
-                    self.bot_pictures
-                        .get(&(chat.host.clone(), chat.id.clone(), stamp))
-                        .cloned()
-                });
+                let is_bot = group.bots && depth == 0;
+                let a_bot = chat_row.chat.bot.as_ref().and_then(Option::as_ref);
+                let sub_bot = a_bot.is_some() && depth > 0;
+                let picture = a_bot
+                    .filter(|_| is_bot || sub_bot)
+                    .and_then(|b| b.picture.as_ref()?.as_ref())
+                    .map(|p| p.to_string())
+                    .and_then(|stamp| self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
+                let geometry = tree::Geometry::of(&group.rows, row_idx, group.bots);
                 let item = chat.clone();
-                let mut content = row()
-                    .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
-                    .relative()
-                    .h_full()
-                    .gap(px(8.))
-                    .pl(px(indent_px));
-                // Draw hierarchy connector lines for nested rows (matching GTK's TreeList).
-                if depth > 0 {
-                    for level in 1..=depth {
-                        let x = 18. * (level - 1) as f32 + 5.;
-                        if level < depth {
-                            if continuing[level] {
-                                content = content.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(x))
-                                        .top_0()
-                                        .bottom_0()
-                                        .w(px(1.))
-                                        .bg(line_color),
-                                );
-                            }
-                        } else if continuing[level] {
-                            // Vertical trunk continuing to a later sibling.
-                            content = content.child(
-                                div()
-                                    .absolute()
-                                    .left(px(x))
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(px(1.))
-                                    .bg(line_color),
-                            );
-                        } else {
-                            // Last direct child: vertical down to mid-row + horizontal corner across.
-                            let corner_w = (indent_px - 4. - (x + 1.)).max(2.);
-                            content = content
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(x))
-                                        .top_0()
-                                        .h(relative(0.5))
-                                        .w(px(1.))
-                                        .bg(line_color),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(x + 1.))
-                                        .top(relative(0.5))
-                                        .w(px(corner_w))
-                                        .h(px(1.))
-                                        .bg(line_color),
-                                );
-                        }
-                    }
-                }
-                if is_bot {
-                    let avatar_el: AnyElement = match bot_pic.flatten() {
+                let ink = if chat_row.asleep { dim } else { theme.foreground };
+                let line_colour = ink.opacity(0.35);
+                let avatar = |size: f32| -> AnyElement {
+                    match picture.clone() {
                         Some(picture) => img(picture)
-                            .size(px(28.))
+                            .size(px(size))
                             .rounded_full()
                             .object_fit(gpui::ObjectFit::Cover)
                             .flex_shrink_0()
                             .into_any_element(),
-                        None => super::prefs_kit::avatar(&title, 28.),
-                    };
-                    content = content.child(avatar_el);
-                }
-                let content = content
+                        None => super::prefs_kit::avatar(&title, size),
+                    }
+                };
+                // (its line: Title ··· [cloud] [zzz] [dot], pickers.row_line's; a Bot's picture and name in its place)
+                let mut line = row()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pr(px(tree::END))
+                    .gap(px(if is_bot { tree::AVATAR_GAP } else { tree::GAP }));
+                line = if is_bot {
+                    line.pl(px(tree::BOT_START)).child(avatar(tree::AVATAR))
+                } else {
+                    line.pl(px(tree::START + depth as f32 * tree::INDENT))
+                        .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
+                };
+                let dot = match chat_row.dot {
+                    Dot::Working => Some((theme.foreground.opacity(0.55), say("common.working", &[]))),
+                    Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
+                    Dot::Done => Some((gpui::rgb(0x3584e4).into(), say("sidebar.finished", &[]))),
+                    Dot::Inactive => None,
+                };
+                let line = line
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
-                            .when(depth > 0, |el| el.opacity(0.85))
+                            .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
-                            .child(title),
+                            .child(title.clone()),
                     )
+                    .when(chat_row.dead, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("dead:{}:{}", chat.host, chat.id)))
+                                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
+                                .tooltip(|window, cx| {
+                                    gpui_kit::tooltip::Tooltip::new(say("sidebar.no_connection", &[])).build(window, cx)
+                                }),
+                        )
+                    })
                     // (its subscription disabled: a zzz in the muted ink the row is greyed in, as GTK's: BaudeInternal#625)
                     .when(chat_row.asleep, |el| {
                         el.child(
@@ -1136,26 +1228,33 @@ impl Shell {
                                 .id(SharedString::from(format!("asleep:{}:{}", chat.host, chat.id)))
                                 .child(tinted("baude/baude-sleeping-symbolic.svg", dim))
                                 .tooltip(|window, cx| {
-                                    gpui_kit::tooltip::Tooltip::new(say(
-                                        "sidebar.subscription_disabled",
-                                        &[],
-                                    ))
-                                    .build(window, cx)
+                                    gpui_kit::tooltip::Tooltip::new(say("sidebar.subscription_disabled", &[]))
+                                        .build(window, cx)
                                 }),
                         )
                     })
-                    .children(dot.map(|color| {
-                        let color = if chat_row.asleep { dim } else { color };
-                        div().size(px(8.)).rounded_full().bg(color)
-                    }))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_chat(item.clone(), window, cx)
+                    .children(dot.map(|(colour, tip)| {
+                        let colour = if chat_row.asleep { dim } else { colour };
+                        div()
+                            .id(SharedString::from(format!("dot:{}:{}", chat.host, chat.id)))
+                            .flex_shrink_0()
+                            .child(tinted("baude/baude-dot-symbolic.svg", colour))
+                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     }));
+                let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));
+                let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
+                let rowed = |el: gpui::Stateful<Div>| {
+                    el.when_some(tip.clone(), |el, tip| {
+                        el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)))
+                };
+                let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
                 rows = rows.child(if dressed {
                     let kind = look.card_for(&chat.id, 0, group.bots);
-                    skin.card(&kind, &chat.id, active, div().child(content))
-                        .mx(px(12.))
+                    rowed(skin.card(&kind, &chat.id, active, div().h(px(height)).flex().child(line)).mx(px(12.)).id(id))
+                        .into_any_element()
                 } else {
                     // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
                     // paints one: IceWM's navy selection; else the tokens' shade)
@@ -1164,31 +1263,34 @@ impl Shell {
                         FRAME,
                         SIDEBAR,
                         Node::new("list", &["navigation-sidebar"]),
-                        Node::new("row", &["chat-row"]).with_states(if active {
-                            SELECTED
-                        } else {
-                            &[]
-                        }),
+                        Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] }),
                     ]);
-                    let painted = css.rest.has_background();
-                    let row = div()
-                        .mx(px(10.))
-                        .px(px(4.))
-                        .h(px(if is_bot { 40. } else { 29. }))
+                    let inner = div()
+                        .id(id)
+                        .h(px(height))
+                        .px(px(tree::PAD_H))
                         .flex()
                         .items_center()
-                        .rounded(px(6.));
-                    if painted {
+                        .rounded(px(if is_bot { 10. } else { 6. }));
+                    let inner = if css.rest.has_background() {
+                        let hover = css.rest.clone();
+                        let _ = hover;
                         let hover = css.hover.clone();
-                        skin.dress(row, &css.rest)
-                            .hover(move |s| super::skin::refine(s, &hover))
-                            .child(content.w_full().px(px(1.)))
+                        skin.dress(inner, &css.rest).hover(move |s| super::skin::refine(s, &hover))
                     } else {
-                        row.when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                        inner
+                            .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
                             .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
                             .hover(|s| s.bg(theme.foreground.opacity(0.05)))
-                            .child(content.w_full().px(px(1.)))
-                    }
+                    };
+                    // (each row a row's space below the last, its tree's lines drawn over the gap between them)
+                    div()
+                        .relative()
+                        .pt(px(tree::SPACE))
+                        .px(px(tree::MARGIN))
+                        .child(rowed(inner).child(line))
+                        .children(geometry.segments(height, line_colour))
+                        .into_any_element()
                 });
             }
         }

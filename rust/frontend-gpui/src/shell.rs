@@ -49,6 +49,7 @@ mod prefs_kit;
 mod scene;
 mod settings_view;
 mod side_panel;
+mod sidebar_tree;
 mod skin;
 mod view;
 
@@ -62,6 +63,14 @@ enum Menu {
     Groups,
     Health,
     Main,
+}
+
+/// What the main area shows in the chat's place, beside the Inbox: Meta's page or the Shared docs', their sidebar row
+/// lit while it's theirs (sessionsidebar's meta_row, shared_row).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Aside {
+    Meta,
+    Shared,
 }
 
 #[derive(Default)]
@@ -299,6 +308,7 @@ struct Shell {
     window: gpui::AnyWindowHandle,
     list: ListState,
     disclosed: BTreeSet<(usize, &'static str)>,
+    aside: Option<Aside>,
     attached: Option<HostItem>,
     failure: Option<String>,
     pending: bool,
@@ -455,6 +465,7 @@ impl Shell {
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
+            aside: None,
             attached: None,
             failure: None,
             pending: false,
@@ -715,8 +726,8 @@ impl Shell {
             .groups
             .iter()
             .filter(|g| g.bots)
+            // (a Bot's, and a sub-Bot's under it: its picture small before its name)
             .flat_map(|g| g.rows.iter())
-            .filter(|r| r.depth == 0)
             .filter_map(|r| {
                 let stamp = r
                     .chat
@@ -977,8 +988,18 @@ impl Shell {
         self.frame.current.as_ref()
     }
 
+    /// Meta's or the Shared docs' page in the chat's place (the Inbox closed).
+    fn show_aside(&mut self, aside: Aside, cx: &mut Context<Self>) {
+        self.aside = Some(aside);
+        self.view.inbox_open = false;
+        cx.notify();
+    }
+
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        // (a chat picked shows the chat again, the one already open too)
+        self.aside = None;
+        self.view.inbox_open = false;
         if self.view.selected_chat.as_ref() != Some(&chat) {
             let text = self.composer.read(cx).value();
             if let Some(previous) = &self.view.selected_chat {

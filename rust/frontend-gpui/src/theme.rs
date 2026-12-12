@@ -14,7 +14,12 @@ pub fn apply(
     let mut themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
     // (text in the desktop's fonts where the package names none, as the Python app's is in GTK's)
     let (ui, mono) = desktop_fonts(cx);
+    let size = desktop_size();
     for config in &mut themes.themes {
+        // (the inputs' and lists' text at the size the window's own is: GTK's on this desktop)
+        if config.font_size.is_none() {
+            config.font_size = size;
+        }
         if config.font_family.is_none()
             && let Some(family) = ui
         {
@@ -26,6 +31,14 @@ pub fn apply(
             config.mono_font_family = Some(family.into());
         }
     }
+    // (the code font and the Nerd Font symbols the app ships, as GTK's fontconfig is given them: client_core::fonts)
+    static BUNDLED: std::sync::Once = std::sync::Once::new();
+    BUNDLED.call_once(|| {
+        let fonts = client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();
+        if let Err(error) = cx.text_system().add_fonts(fonts) {
+            eprintln!("baude: the bundled fonts: {error}");
+        }
+    });
     if let Some(artwork) = package.artwork() {
         let mut fonts: Vec<_> = artwork
             .fonts
@@ -93,6 +106,20 @@ pub fn desktop_font() -> Option<(String, f32)> {
                 .map(|_| ("Adwaita Sans".to_string(), px(11.)))
         })
         .or_else(|| sans().map(|f| (f, px(11.))))
+}
+
+/// The size GTK draws the app's text at on this desktop, read once (px): GNOME's font-name's on Linux
+/// (desktop_font); on macOS GTK's own default there, ".AppleSystemUIFont 12" at 72 dpi (gdk's macOS settings), the
+/// size the Python app's and the GTK app's text is in on a Mac. None: the tokens' sizes as they are.
+pub fn desktop_size() -> Option<f32> {
+    static SIZE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        if cfg!(target_os = "macos") {
+            Some(12.)
+        } else {
+            desktop_font().map(|(_, size)| size)
+        }
+    })
 }
 
 /// The desktop's interface and monospace families, read once; their variable faces' weights added the first time

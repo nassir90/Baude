@@ -532,8 +532,8 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
     .into_any_element()
 }
 
-/// Someone's picture set into the page (shaded_picture): their initials on Adw.Avatar's colour, a shade over it
-/// darker to its rim, clipped round.
+/// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
+/// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
 pub(in crate::shell) fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
     match picture {
         Some(picture) => shaded(gpui::img(picture).size_full().rounded_full(), size_px),

@@ -37,7 +37,7 @@ pub(super) struct Asks {
     pub agents: BTreeSet<String>,
     /// The mesh calls' lines (start_session, message_chat) by their call's id, as the hosts' listings read now: their
     /// cards' (mesh_card).
-    pub mesh: std::collections::HashMap<String, client_core::mesh_card::Line>,
+    pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
 }
 
 pub(super) struct Ctx<'a> {
@@ -352,7 +352,7 @@ fn kv_table(id: &str, rows: &[KvRow], m: Metrics, cx: &mut App) -> AnyElement {
                 .gap(px(12.))
                 .items_start()
                 // (a name's never broken over two lines: "promp / t")
-                .child(div().flex_shrink_0().w(px(key_w)).whitespace_nowrap().text_right().text_color(theme.muted_foreground).child(r.key.clone()))
+                .child(div().flex_shrink_0().w(px(key_w)).truncate().text_right().text_color(theme.muted_foreground).child(r.key.clone()))
                 .child(div().flex_1().min_w_0().child(if r.block {
                     code_box(&format!("{id}:arg:{n}"), &r.value, "", m, cx)
                 } else if r.mono {
@@ -857,8 +857,12 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         // (its words cut MESSAGE_CUT down, Show more under them where they're long)
         let more_key = (format!("{}:more", tool.id), false);
         let more = c.disclosed.contains(&more_key);
-        let long = line.said.lines().count() > 6 || line.said.chars().count() > 480;
+        // (long: its words laid out taller than the cut, as last drawn (GTK's vadjustment.upper > CUT); measured again
+        // as it's drawn, its item measured again where that's changed)
+        let tall_key = tool.id.clone();
+        let long = MESSAGE_TALL.with_borrow(|t| t.get(&tall_key).copied().unwrap_or(false));
         let (shell, index) = (c.shell.clone(), c.index);
+        let (measure_shell, measure_index) = (c.shell.clone(), c.index);
         let bubble = column()
             .max_w(gpui::relative(0.86))
             .gap(px(6.))
@@ -869,7 +873,23 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
             .child(head)
             .child(
                 div()
-                    .when(long && !more, |el| el.max_h(px(MESSAGE_CUT)).overflow_hidden())
+                    .when(!more, |el| el.max_h(px(MESSAGE_CUT)).overflow_hidden())
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let Some(words) = bounds.first() else { return };
+                        let tall = f32::from(words.size.height) > MESSAGE_CUT + 1.;
+                        let was = MESSAGE_TALL.with_borrow_mut(|t| t.insert(tall_key.clone(), tall));
+                        if was != Some(tall) {
+                            let shell = measure_shell.clone();
+                            cx.defer(move |cx| {
+                                let _ = shell.update(cx, |this, cx| {
+                                    if measure_index < this.list.item_count() {
+                                        this.list.remeasure_items(measure_index..measure_index + 1);
+                                    }
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
                     .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-said", c.key, tool.id)).into(), &line.said, window, cx)),
             )
             .when(long, |el| {
@@ -991,6 +1011,11 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
 
 /// A message's words, at most this tall till Show more (GTK's CUT).
 const MESSAGE_CUT: f32 = 160.;
+
+thread_local! {
+    /// The messages' words laid out taller than MESSAGE_CUT, by their call's id, as last drawn: their Show more's.
+    static MESSAGE_TALL: RefCell<std::collections::HashMap<String, bool>> = RefCell::default();
+}
 
 /// The `mesh` scene: the mesh's calls as their cards draw them (GTK's tool-output:x mcp and message): a start done with
 /// its answer, one still going, one whose host was lost (what it had said so far), its Prompt opened; a message

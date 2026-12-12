@@ -50,6 +50,7 @@ mod scene;
 mod settings_view;
 mod side_panel;
 mod sidebar_tree;
+mod tool_cards;
 mod skin;
 mod view;
 
@@ -307,8 +308,13 @@ struct Shell {
     disk: Rc<Vec<Session>>,
     window: gpui::AnyWindowHandle,
     list: ListState,
-    disclosed: BTreeSet<(usize, &'static str)>,
     aside: Option<Aside>,
+    /// What's open in the chat's cards, by key: (a call's id, false) its input, (its id, true) its output; (a run's
+    /// key, false) the run, (its key, true) that it was opened by itself once for a picture.
+    disclosed: BTreeSet<(String, bool)>,
+    /// The history's blocks shared (each made once), and as they're drawn: runs of calls folded (history::grouped).
+    arcs: Vec<std::sync::Arc<client_core::history::ChatBlock>>,
+    shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>,
     attached: Option<HostItem>,
     failure: Option<String>,
     pending: bool,
@@ -466,6 +472,8 @@ impl Shell {
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
             aside: None,
+            arcs: Vec::new(),
+            shown: Rc::default(),
             attached: None,
             failure: None,
             pending: false,
@@ -688,15 +696,14 @@ impl Shell {
             if fresh {
                 // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
                 // till it's scrolled up: back at its end, followed again; the list's tail following)
-                self.list.reset(now);
+                self.reshape(None);
                 self.list.set_follow_mode(gpui::FollowMode::Tail);
             } else if self.history.rebuilds != rebuilds {
                 // (read again from the start: every block may differ)
-                self.list.reset(now);
+                self.reshape(None);
             } else if grew {
                 // (the blocks streaming in again too: a reply grows in place)
-                let keep = settled.min(before).min(now);
-                self.list.splice(keep..before, now - keep);
+                self.reshape(Some(settled.min(before).min(now)));
             }
         }
         self.keep_attached(cx);
@@ -971,15 +978,58 @@ impl Shell {
         self.new_host.clone().or_else(|| self.frame.local.clone())
     }
 
+    /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
+    /// it unchanged but for those the update touched; None, all of them anew (the list reset).
+    fn reshape(&mut self, keep: Option<usize>) {
+        use client_core::history::{self, ChatBlock};
+        use std::sync::Arc;
+        let blocks = &self.history.blocks;
+        let anew = keep.is_none();
+        let keep = keep.unwrap_or(0).min(blocks.len()).min(self.arcs.len());
+        self.arcs.truncate(keep);
+        for &i in &self.history.touched {
+            if i < keep {
+                self.arcs[i] = Arc::new(blocks[i].clone());
+            }
+        }
+        self.arcs.extend(blocks[keep..].iter().cloned().map(Arc::new));
+        let old = Rc::clone(&self.shown);
+        let new = history::grouped(&self.arcs, &old);
+        // (a run with a picture opens by itself, once: closed after, it stays closed)
+        for block in &new {
+            if let ChatBlock::Tools(run) = block.as_ref()
+                && run.calls().any(|t| !t.images.is_empty())
+            {
+                let key = client_core::tool_view::run_key(run);
+                if self.disclosed.insert((key.clone(), true)) {
+                    self.disclosed.insert((key, false));
+                }
+            }
+        }
+        if anew {
+            self.list.reset(new.len());
+        } else {
+            let same = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+            self.list.splice(same..old.len(), new.len() - same);
+        }
+        self.shown = Rc::new(new);
+    }
+
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
     /// among what's drawn.
     fn jump_to_tool(&mut self, id: &str) -> bool {
-        let at = self
-            .history
-            .blocks
-            .iter()
-            .position(|b| matches!(b, client_core::history::ChatBlock::Tool(t) if t.id == id));
+        use client_core::history::ChatBlock;
+        // (a call inside a run: the run opened, so its card's in sight)
+        let at = self.shown.iter().position(|b| match b.as_ref() {
+            ChatBlock::Tool(t) => t.id == id,
+            ChatBlock::Tools(run) => run.calls().any(|t| t.id == id),
+            _ => false,
+        });
         if let Some(at) = at {
+            if let ChatBlock::Tools(run) = self.shown[at].as_ref() {
+                self.disclosed.insert((client_core::tool_view::run_key(run), false));
+                self.list.remeasure_items(at..at + 1);
+            }
             self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(at);
         }
@@ -1015,7 +1065,7 @@ impl Shell {
             self.disclosed.clear();
             self.history = Rc::new(ChatHistory::default());
             self.history_key = None;
-            self.list.reset(0);
+            self.reshape(None);
             self.refresh(cx);
         }
         cx.notify();
@@ -1074,7 +1124,7 @@ impl Shell {
                         this.aside = None;
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;
-                        this.list.reset(0);
+                        this.reshape(None);
                         this.refresh(cx);
                         if let Some(prompt) = prompt {
                             this.deliver(chat, prompt, cx);

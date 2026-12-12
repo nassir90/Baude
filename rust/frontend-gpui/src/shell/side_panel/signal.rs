@@ -360,7 +360,7 @@ pub fn set_signal(
 
 /// The transcript laid out again (its replies' links changed).
 fn relink(shell: &mut Shell) {
-    let n = shell.history.blocks.len();
+    let n = shell.shown.len();
     shell.list.reset(n);
 }
 

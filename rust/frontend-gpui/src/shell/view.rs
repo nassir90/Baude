@@ -8,7 +8,7 @@ use client_core::{
     chat::{self, ChatSetting},
     copy::say,
     desktop::{self, Dot},
-    history::{self, ChatBlock},
+    history::ChatBlock,
     state::SidebarGrouping,
     wire::types::SessionState,
 };
@@ -32,9 +32,9 @@ use super::{
 use baude_theme::stylesheet::Node;
 
 /// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes in the Python app).
-const FRAME: Node = Node::new("box", &["baude-frame"]);
+pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
-const INSIDE: Node = Node::new("box", &["baude-inside"]);
+pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
 const SIDEBAR_WIDTH: f32 = 250.;
 
@@ -1520,23 +1520,20 @@ impl Shell {
             metrics.chat_max,
             metrics.chat_tighten,
         );
-        let history = Rc::clone(&self.history);
+        let shown = Rc::clone(&self.shown);
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
         let dark = theme.mode.is_dark();
         // (the list's count can be a frame behind the chat's blocks after a switch: an index past them draws nothing,
         // and the next refresh resets the list to the count)
-        if self.list.item_count() != history.blocks.len() && self.history_key.is_none() {
-            self.list.reset(history.blocks.len());
-        }
         let item_skin = Rc::clone(skin);
         // (find's shading: the messages with a match, the current one's stronger)
-        let shades: std::collections::BTreeMap<usize, bool> = (0..history.blocks.len())
+        let shades: std::collections::BTreeMap<usize, bool> = (0..shown.len())
             .filter_map(|i| self.find_shade(i).map(|c| (i, c)))
             .collect();
         let accent = theme.primary;
         let transcript = list(self.list.clone(), move |index, window, cx| {
-            let Some(block) = history.blocks.get(index) else {
+            let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
             let item = transcript_item(
@@ -1932,7 +1929,7 @@ pub(super) fn transcript_item(
     skin: &Skin,
     item: &ChatBlock,
     index: usize,
-    disclosed: &BTreeSet<(usize, &'static str)>,
+    disclosed: &BTreeSet<(String, bool)>,
     shell: &gpui::WeakEntity<Shell>,
     metrics: Metrics,
     dark: bool,
@@ -1940,7 +1937,7 @@ pub(super) fn transcript_item(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let markdown = |id: &'static str, text: &str, window: &mut Window, cx: &mut App| {
+    let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
         let mono = theme.mono_font_family.clone();
         let code_bg = theme.foreground.opacity(0.06);
         let dim = theme.muted_foreground;
@@ -1961,7 +1958,7 @@ pub(super) fn transcript_item(
         }
         let mut refinement = gpui::StyleRefinement::default();
         refinement.background = Some(code_bg.into());
-        TextView::markdown((id, index), text.to_owned(), window, cx)
+        TextView::markdown(id, text.to_owned(), window, cx)
             .selectable(true)
             .style(style.code_block(refinement))
             .code_block_actions(move |block, _, _| {
@@ -1986,6 +1983,12 @@ pub(super) fn transcript_item(
                     )
             })
     };
+    let markdown = |id: &'static str, text: &str, window: &mut Window, cx: &mut App| {
+        markdown_as((id, index).into(), text, window, cx)
+    };
+    let markdown_any =
+        |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| markdown_as(id, text, window, cx).into_any_element();
+    let cards = super::tool_cards::Ctx { skin, disclosed, shell, index, metrics, markdown: &markdown_any };
     let item = match item {
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)
@@ -2046,91 +2049,12 @@ pub(super) fn transcript_item(
             .text_size(px(metrics.body * 0.85))
             .child(format!("{} · {} — {}", note.what, note.desc, note.ending)),
         ChatBlock::Fold { title, .. } => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(title.clone()),
-        // (not made here yet: GPUI draws each call; the line if one comes)
-        ChatBlock::Tools(tools) => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(client_core::history::run_line(tools)),
+        // (a run of calls folded into a line, toolcards.ToolGroup)
+        ChatBlock::Tools(run) => column().child(super::tool_cards::run_view(run, &cards, window, cx)),
         ChatBlock::InboxReply(reply) => div().child(reply.pressed.clone().or_else(|| reply.wrote.clone()).map_or_else(|| reply.title.clone(), |said| format!("{} · {said}", reply.title))),
         ChatBlock::ApiError(text) => div().text_color(theme.danger).child(text.clone()),
         ChatBlock::Interrupted => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_notes.interrupted", &[])),
-        ChatBlock::Tool(tool) => {
-            let pill = |key: &'static str| {
-                let shell = shell.clone();
-                let open = disclosed.contains(&(index, key));
-                let label = say(key, &[]);
-                div()
-                    .id((key, index))
-                    .px(px(7.))
-                    .py(px(1.))
-                    .rounded(px(4.))
-                    .text_size(px(metrics.body * 0.85 * 0.9))
-                    .font_weight(FontWeight::BOLD)
-                    .cursor_pointer()
-                    .bg(theme.foreground.opacity(if open { 0.18 } else { 0.1 }))
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            if !this.disclosed.remove(&(index, key)) {
-                                this.disclosed.insert((index, key));
-                            }
-                            cx.notify();
-                        });
-                    })
-            };
-            let input_label = history::input_key(&tool.name);
-            let mut card = column()
-                .gap(px(4.))
-                .px(px(10.))
-                .py(px(6.))
-                .border_1()
-                .border_color(if tool.failed {
-                    theme.danger
-                } else {
-                    theme.border
-                })
-                .rounded(px(metrics.card))
-                .map(|el| {
-                    skin.dress(
-                        el,
-                        &skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])]),
-                    )
-                })
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::BOLD)
-                                .child(history::tool_label(&tool.name)),
-                        )
-                        .when(!tool.description.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tool.description.clone()),
-                            )
-                        })
-                        .child(pill(input_label))
-                        .when(tool.output.is_some(), |el| el.child(pill("meta.output")))
-                        // (still running: a spinner, till its output comes or its turn's over: ToolCall::running)
-                        .when(tool.running(), |el| {
-                            el.child(div().flex_1()).child(
-                                gpui_kit::spinner::Spinner::new()
-                                    .small()
-                                    .color(theme.muted_foreground),
-                            )
-                        }),
-                );
-            if disclosed.contains(&(index, input_label)) {
-                card = card.child(code_box(&tool.body, metrics, &theme));
-            }
-            if disclosed.contains(&(index, "meta.output"))
-                && let Some(output) = &tool.output
-            {
-                card = card.child(code_box(output, metrics, &theme));
-            }
-            card
-        }
+        ChatBlock::Tool(tool) => column().child(super::tool_cards::tool_card(tool, &cards, window, cx)),
     };
     div()
         .w_full()

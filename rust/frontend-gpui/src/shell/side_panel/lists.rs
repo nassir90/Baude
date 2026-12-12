@@ -523,13 +523,13 @@ pub fn transcript(
     cx: &mut Context<Shell>,
 ) -> Vec<AnyElement> {
     let history = ChatHistory::read(transcript);
+    let blocks: Vec<std::sync::Arc<ChatBlock>> = history.blocks.into_iter().map(std::sync::Arc::new).collect();
     let entity = cx.entity().downgrade();
     let dark = cx.theme().mode.is_dark();
-    history
-        .blocks
+    client_core::history::grouped(&blocks, &[])
         .iter()
         .enumerate()
-        .map(|(i, block): (usize, &ChatBlock)| {
+        .map(|(i, block)| {
             // (each as wide as the box it's in, said outright: its text measured unbounded wouldn't wrap)
             div()
                 .w(px(width.max(1.)))

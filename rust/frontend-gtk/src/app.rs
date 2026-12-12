@@ -155,8 +155,16 @@ pub fn run() -> ExitCode {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let result = Rc::new(Cell::new(ExitCode::SUCCESS));
-    app.connect_startup(|_| {
+    app.connect_startup(|app| {
         watch_stalls();
+        // (a Bot of this Mac's browser hosted here as its host asks: emission_host.rs)
+        #[cfg(target_os = "macos")]
+        crate::emission_host::start(app, |bot| {
+            // (only a Bot of this Mac's own host's, or its chats' own browser, "chats": another host's is its machine's)
+            bot == "chats" || crate::app::active_shell().is_some_and(|shell| {
+                shell.network.read(|state| state.hosts.remotes.values().any(|r| r.mine() && r.chats.iter().any(|c| c.id == bot)))
+            })
+        });
         // (the pointer's shape shown on macOS as it moves, and the magnifying glass over images: pointers.start)
         crate::pointers::start();
     });

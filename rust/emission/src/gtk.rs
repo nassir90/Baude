@@ -48,7 +48,7 @@ pub fn run(launch: Launch) -> ExitCode {
     {
         let window = Rc::clone(&window);
         app.connect_activate(move |app| {
-            let open = emission_gtk::Open { url: launch.url.clone(), profile: launch.profile.clone(), agent: launch.agent, size: launch.size };
+            let open = emission_gtk::Open { url: launch.url.clone(), profile: launch.profile.clone(), agent: launch.agent, size: launch.size, hosted: false };
             let decor = emission_gtk::Decor { inside: frontend_gtk::widgets::inside, scene: |w, f, b| frontend_gtk::scene::window(w, f, b).upcast() };
             let w = emission_gtk::Window::new(app, &open, Some(&decor));
             w.window.present();

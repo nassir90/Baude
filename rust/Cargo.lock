@@ -3350,6 +3350,7 @@ dependencies = [
  "baude-theme",
  "client-core",
  "dioxus-devtools",
+ "emission-gtk",
  "etcetera",
  "gtk4",
  "image",

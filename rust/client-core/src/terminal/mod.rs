@@ -3,6 +3,8 @@
 //! process's terminals through ([`link`]). Both frontends draw them (VTE in gtk-rs, alacritty_terminal in GPUI).
 
 pub mod clears;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hosted;
 pub mod keys;
 pub mod link;
 pub mod pty;

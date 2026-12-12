@@ -2564,9 +2564,13 @@ impl Shell {
             }
             // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
             let own = shell.scene.iter().any(|s| s == "browser-window");
-            let browser = own.then(crate::side_panel::browser::window_shown).flatten();
+            let own_terminal = shell.scene.iter().any(|s| s == "terminal-window");
+            let browser = own
+                .then(crate::side_panel::browser::window_shown)
+                .flatten()
+                .or_else(|| own_terminal.then(crate::terminal::view::out_window).flatten());
             if start.elapsed() < Duration::from_secs(45)
-                && ((own && browser.is_none()) || !shell.panel.pages.browser.scene_settled())
+                && (((own || own_terminal) && browser.is_none()) || !shell.panel.pages.browser.scene_settled())
             {
                 return glib::ControlFlow::Continue;
             }

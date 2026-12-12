@@ -2317,6 +2317,7 @@ impl Shell {
         let mut outputs_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
+        let mut menu_probed = false;
         let mut settings_scene = false;
         let mut palette_scene = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
@@ -2389,6 +2390,69 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            // (menu-probe: ☰ opened then closed; what macOS says of the app's windows before, open and after)
+            if shell.scene.iter().any(|s| s == "menu-probe") && !menu_probed && start.elapsed() > Duration::from_millis(2500) {
+                menu_probed = true;
+                eprintln!("menu-probe before: {}", client_core::macos_cursor::windows_said());
+                // (the moves the window's own motion controller sees, and where: counted as moves are posted)
+                let seen = Rc::new(Cell::new((0u32, 0.0f64, 0.0f64)));
+                let motion = gtk::EventControllerMotion::new();
+                let s2 = Rc::clone(&seen);
+                motion.connect_motion(move |_, x, y| s2.set((s2.get().0 + 1, x, y)));
+                shell.window.add_controller(motion);
+                let probe = {
+                    let seen = Rc::clone(&seen);
+                    move |when: &'static str| {
+                        let before = seen.get().0;
+                        for k in 0..5 {
+                            client_core::macos_cursor::post_move(300.0 + f64::from(k) * 7.0, 300.0);
+                        }
+                        let seen = Rc::clone(&seen);
+                        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                            let (n, x, y) = seen.get();
+                            let pointer = gtk::gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer());
+                            let at = pointer.as_ref().map(|p| p.surface_at_position());
+                            let said = at.map(|(surface, sx, sy)| {
+                                let kind = surface.as_ref().map(|s| s.type_().name().to_string()).unwrap_or_else(|| "none".into());
+                                let mapped = surface.as_ref().is_some_and(|s| s.is_mapped());
+                                format!("{kind} mapped={mapped} at {sx:.0},{sy:.0}")
+                            });
+                            eprintln!("menu-probe moves {when}: {} seen, last at {x:.0},{y:.0}; GDK has the pointer over {said:?}", n - before);
+                        });
+                    }
+                };
+                let probe = Rc::new(probe);
+                probe("before");
+                let mut stack = vec![shell.window.clone().upcast::<gtk::Widget>()];
+                let mut found = None;
+                while let Some(w) = stack.pop() {
+                    if let Some(b) = w.downcast_ref::<gtk::MenuButton>()
+                        && b.icon_name().as_deref() == Some("open-menu-symbolic")
+                    {
+                        found = Some(b.clone());
+                        break;
+                    }
+                    let mut c = w.first_child();
+                    while let Some(x) = c {
+                        c = x.next_sibling();
+                        stack.push(x);
+                    }
+                }
+                if let Some(button) = found {
+                    let probe = Rc::clone(&probe);
+                    button.popup();
+                    glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                        eprintln!("menu-probe open: {}", client_core::macos_cursor::windows_said());
+                        button.popdown();
+                        let probe = Rc::clone(&probe);
+                        glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                            eprintln!("menu-probe after: {}", client_core::macos_cursor::windows_said());
+                            probe("after");
+                        });
+                    });
+                }
+                quiet_since = Some(std::time::Instant::now());
+            }
             // (settings, settings:PAGE: Settings opened, on that page)
             if !settings_scene && start.elapsed() > Duration::from_millis(1500) {
                 settings_scene = true;

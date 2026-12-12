@@ -27,6 +27,8 @@ pub enum ChatBlock {
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
+    /// An Inbox answer as its asker's told it (a <baude-inbox> block): drawn as a card, not its markup (inboxreply).
+    InboxReply(InboxReply),
     /// What Claude Code says in place of a reply that didn't come ("API Error: …"): red, "API Error" bold
     /// (toolcards.api_error_label).
     ApiError(String),
@@ -122,6 +124,64 @@ pub fn run_line(run: &ToolRun) -> String {
     line
 }
 
+/// An Inbox answer's parts (inboxreply.parse): the ask's title, the task it's from, who pressed (a Bot), the button
+/// pressed, the form's values, what the person wrote, that they dismissed it, the ask itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InboxReply {
+    pub title: String,
+    pub task: Option<String>,
+    pub by: Option<String>,
+    pub pressed: Option<String>,
+    pub fields: Vec<(String, String)>,
+    pub wrote: Option<String>,
+    pub dismissed: bool,
+    pub the_ask: Option<String>,
+}
+
+/// A <baude-inbox …>…</baude-inbox> message (the whole of it), as its parts; None for any other text.
+fn inbox_reply(text: &str) -> Option<InboxReply> {
+    let text = text.trim();
+    let rest = text.strip_prefix("<baude-inbox")?;
+    let body_at = rest.find('>')?;
+    let (attrs, body) = (&rest[..body_at], &rest[body_at + 1..]);
+    let body = body.strip_suffix("</baude-inbox>")?;
+    let attr = |all: &str, name: &str| -> Option<String> {
+        let key = format!("{name}=\"");
+        let from = all.find(&key)? + key.len();
+        let to = all[from..].find('"')? + from;
+        Some(unescape(&all[from..to]))
+    };
+    let mut reply = InboxReply {
+        title: attr(attrs, "title").unwrap_or_default(),
+        task: attr(attrs, "task").filter(|t| !t.is_empty()),
+        by: attr(attrs, "by").filter(|b| !b.is_empty()),
+        ..InboxReply::default()
+    };
+    // (each part in turn: <pressed>, <field label="…">, <wrote>, <ask>, <dismissed>)
+    let mut at = body;
+    while let Some(open) = at.find('<') {
+        let after = &at[open + 1..];
+        let Some(tag_end) = after.find(|c: char| c == '>' || c.is_whitespace()) else { break };
+        let tag = &after[..tag_end];
+        let Some(head_end) = after.find('>') else { break };
+        let head = &after[..head_end];
+        let close = format!("</{tag}>");
+        let inner_from = open + 1 + head_end + 1;
+        let Some(inner_len) = at[inner_from..].find(&close) else { break };
+        let inner = unescape(at[inner_from..inner_from + inner_len].trim_matches('\n'));
+        match tag {
+            "pressed" => reply.pressed = Some(inner),
+            "field" => reply.fields.push((attr(head, "label").or_else(|| attr(head, "name")).unwrap_or_default(), inner)),
+            "wrote" => reply.wrote = Some(inner),
+            "dismissed" => reply.dismissed = true,
+            "ask" => reply.the_ask = Some(inner),
+            _ => {}
+        }
+        at = &at[inner_from + inner_len + close.len()..];
+    }
+    Some(reply)
+}
+
 /// A background task's ending: "**Background command** · what it was — finished (exit 0)".
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskNote {
@@ -205,6 +265,9 @@ fn strip_reminders(text: &str) -> &str {
 /// local command's output, a caveat, the mark of a stopped turn).
 fn said(text: &str) -> Option<ChatBlock> {
     let text = strip_reminders(text);
+    if let Some(reply) = inbox_reply(text) {
+        return Some(ChatBlock::InboxReply(reply));
+    }
     if let Some(note) = task_note(text) {
         return Some(ChatBlock::TaskNote(note));
     }
@@ -1315,6 +1378,18 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn an_inbox_answer_is_a_card_not_its_markup() {
+        let text = "<baude-inbox ask=\"a1\" title=\"Merge it?\" task=\"Deploy\">\n<pressed index=\"0\">Merge</pressed>\n<field label=\"Branch\">main &amp; dev</field>\n<ask>Should I merge?</ask>\n</baude-inbox>";
+        let Some(ChatBlock::InboxReply(r)) = said(text) else { panic!("{:?}", said(text)) };
+        assert_eq!(r.title, "Merge it?");
+        assert_eq!(r.task.as_deref(), Some("Deploy"));
+        assert_eq!(r.pressed.as_deref(), Some("Merge"));
+        assert_eq!(r.fields, vec![("Branch".to_owned(), "main & dev".to_owned())]);
+        assert_eq!(r.the_ask.as_deref(), Some("Should I merge?"));
+        assert!(said("I mentioned <baude-inbox> in passing").is_some_and(|b| matches!(b, ChatBlock::User(_))));
+    }
 
     #[test]
     fn an_api_error_is_its_own_line_not_a_reply() {

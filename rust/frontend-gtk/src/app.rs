@@ -209,6 +209,11 @@ type TranscriptCacheEntry = (
 const TRANSCRIPT_CACHE_CAP: usize = 8;
 
 /// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
+thread_local! {
+    /// A scene's zoom (zoom:Z), drawn in place of the settings' without saving anything.
+    static SCENE_ZOOM: Cell<Option<f64>> = const { Cell::new(None) };
+}
+
 pub struct ChatPane {
     pub root: gtk::Box,
     pub transcript: chat::TranscriptView,
@@ -592,6 +597,10 @@ impl Shell {
                 return glib::Propagation::Proceed;
             }
             match key {
+                // (text zoom, as Python's: + and = both, − and _, 0 back to the Global Scale)
+                gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => shell.zoom_by(Some(0.1)),
+                gdk::Key::minus | gdk::Key::underscore | gdk::Key::KP_Subtract => shell.zoom_by(Some(-0.1)),
+                gdk::Key::_0 | gdk::Key::KP_0 => shell.zoom_by(None),
                 gdk::Key::n => {
                     let cwd = shell.cwd.borrow().clone();
                     shell.new_chat(cwd)
@@ -866,11 +875,57 @@ impl Shell {
 
     /// The chat's column as Full-width text says (windowview.apply_full_width): a clamp at gap.chat-max, or none.
     fn refresh_width(&self) {
+        self.refresh_zoom();
         let full = self.settings.current().full_width();
         if !self.changed("width", full) {
             return;
         }
         self.chat.transcript.set_full_width(full);
+    }
+
+    /// The chat's text drawn at the zoom the settings keep (.zoomable's font size: widgets' text zoom).
+    fn refresh_zoom(&self) {
+        use client_core::prefs::GeneralSettings;
+        let zoom = SCENE_ZOOM.get().unwrap_or_else(|| self.settings.current().zoom());
+        self.apply_zoom(zoom);
+    }
+
+    /// .zoomable's text drawn at zoom (1.0 its usual size).
+    fn apply_zoom(&self, zoom: f64) {
+        if !self.changed("zoom", (zoom * 100.0).round() as i64) {
+            return;
+        }
+        thread_local!(static ZOOM_CSS: gtk::CssProvider = {
+            let css = gtk::CssProvider::new();
+            if let Some(display) = gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER + 30);
+            }
+            css
+        });
+        ZOOM_CSS.with(|css| css.load_from_string(&format!(".zoomable {{ font-size: {zoom:.2}em; }}")));
+    }
+
+    /// Ctrl/⌘ + − 0: the chat's text zoomed a step, or back to the Global Scale (windowview.set_zoom), kept, and said
+    /// in a toast for a moment.
+    pub fn zoom_by(self: &Rc<Self>, step: Option<f64>) {
+        use client_core::prefs::GeneralSettings;
+        let now = self.settings.current();
+        let (low, high) = client_core::prefs::scale_range(client_core::prefs::Scale::Zoom);
+        let zoom = match step {
+            Some(step) => ((now.zoom() + step) * 100.0).round() / 100.0,
+            None => now.zoom_default(),
+        }
+        .clamp(low, high);
+        if (zoom - now.zoom()).abs() < 0.001 {
+            return;
+        }
+        let _ = self.settings.update(|s| s.zoom = Some(zoom));
+        self.apply_zoom(zoom);
+        let toast = adw::Toast::builder()
+            .title(say("chat_zoom.toast", &[("percent", ((zoom * 100.0).round() as i64).into())]))
+            .timeout(1)
+            .build();
+        self.toasts.add_toast(toast);
     }
 
     pub fn is_here(&self, host: &str) -> bool {
@@ -2014,6 +2069,7 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let mut attached_scene = false;
+        let mut zoomed = false;
         let mut lightbox_opened = false;
         let mut measured = false;
         let mut outputs_opened = false;
@@ -2154,6 +2210,14 @@ impl Shell {
             if shell.scene.iter().any(|s| s == "measure-code") && !measured && start.elapsed() > Duration::from_secs(12) {
                 measured = true;
                 crate::chat::measure_code(shell.window.upcast_ref());
+            }
+            // (zoom:Z: the chat's text drawn at zoom Z, the settings left as they are)
+            if let Some(z) = shell.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse::<f64>().ok()).filter(|_| !zoomed) {
+                zoomed = true;
+                SCENE_ZOOM.set(Some(z));
+                shell.apply_zoom(z);
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
             }
             // (attach:PATH: a file attached, as the box's + would)
             if !attached_scene {

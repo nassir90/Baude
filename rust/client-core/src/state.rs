@@ -654,6 +654,8 @@ settings! {
     icon_scale: f64,
     /// Global Scale: the chat zoom Ctrl+0 goes back to.
     zoom_default: f64,
+    /// The chat's text zoom now (Ctrl/⌘ + − 0), kept across restarts; unset: the Global Scale.
+    zoom: f64,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
     /// The width the side panel was last dragged to.

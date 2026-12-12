@@ -239,6 +239,7 @@ pub trait GeneralSettings {
     fn code_font(&self) -> String;
     fn scale(&self, scale: Scale) -> f64;
     fn zoom_default(&self) -> f64;
+    fn zoom(&self) -> f64;
     fn flag(&self, flag: Flag) -> bool;
     fn notify(&self) -> bool;
     fn auto_update(&self) -> bool;
@@ -272,6 +273,12 @@ impl GeneralSettings for Settings {
     /// Global Scale: the chat zoom Ctrl+0 goes back to.
     fn zoom_default(&self) -> f64 {
         self.scale(Scale::Zoom)
+    }
+
+    /// The chat's text zoom now: as Ctrl/⌘ + and − left it, else the Global Scale (windowview.zoom).
+    fn zoom(&self) -> f64 {
+        let (low, high) = scale_range(Scale::Zoom);
+        round2(self.zoom.filter(|z| *z > 0.0).unwrap_or_else(|| self.zoom_default()).clamp(low, high))
     }
 
     /// A plain on/off setting (full-width text, code wrap), off unless set.

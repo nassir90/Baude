@@ -126,16 +126,20 @@ fn said(text: &str) -> Option<ChatBlock> {
         return None;
     }
     // ("<command-name>/foo</command-name><command-args>x</command-args>": "/foo x")
-    let text = match tag(text, "command-name") {
-        Some(name) => format!("{name} {}", tag(text, "command-args").unwrap_or("")).trim().to_owned(),
+    // (only a message that is one: starting with the tag, closed)
+    let command = start.starts_with("<command-name>") && start.contains("</command-name>");
+    let text = match tag(start, "command-name").filter(|_| command) {
+        Some(name) => format!("{name} {}", tag(start, "command-args").unwrap_or("")).trim().to_owned(),
         None => text.to_owned(),
     };
     // (the wrappers clients put round what's pasted)
     let mut clean = String::with_capacity(text.len());
     let mut rest = text.as_str();
-    while let Some(at) = rest.find("<pasted_content").or_else(|| rest.find("</pasted_content")) {
+    // (the nearer of an opening or closing wrapper, each time; one never closed with ">" left as it is)
+    while let Some(at) = [rest.find("<pasted_content"), rest.find("</pasted_content")].into_iter().flatten().min() {
+        let Some(end) = rest[at..].find('>') else { break };
         clean.push_str(&rest[..at]);
-        rest = rest[at..].find('>').map_or("", |end| &rest[at + end + 1..]);
+        rest = &rest[at + end + 1..];
     }
     clean.push_str(rest);
     let clean = clean.trim();
@@ -613,10 +617,11 @@ impl ChatHistory {
         }
         let (text, tools) = summary_tools(&text);
         // (under the mark it follows; one drawn before its mark, alone: LoneSummary)
-        let mark = self.blocks.iter_mut().rev().take(3).find_map(|b| match b {
-            ChatBlock::Compaction(c) if c.summary.is_none() => Some(c),
+        // (the mark just before it: its boundary's)
+        let mark = match self.blocks.last_mut() {
+            Some(ChatBlock::Compaction(c)) if c.summary.is_none() => Some(c),
             _ => None,
-        });
+        };
         match mark {
             Some(c) => {
                 c.summary = Some(text);
@@ -684,9 +689,16 @@ impl ChatHistory {
                 .message
                 .as_ref()
                 .and_then(|m| m.content.as_ref())
-                .is_some_and(|c| match c {
-                    RowContent::Text(text) => !text.is_empty(),
-                    RowContent::Blocks(blocks) => blocks.iter().any(|b| b.kind == "text"),
+                .is_some_and(|c| {
+                    // (what you typed, or the mark of a stopped turn: not a note or reminder put in mid-turn, which
+                    // would end calls still running and lose their output)
+                    let typed = |text: &str| stopped_mark(text) || matches!(said(text), Some(ChatBlock::User(_)));
+                    match c {
+                        RowContent::Text(text) => typed(text),
+                        RowContent::Blocks(blocks) => {
+                            blocks.iter().any(|b| b.kind == "text" && b.text.as_deref().is_some_and(typed))
+                        }
+                    }
                 });
         if role == "result" || prompt {
             self.end_open();
@@ -1157,6 +1169,8 @@ mod turn_tests {
         assert_eq!(said("Caveat: the messages below"), None);
         assert_eq!(said("<command-name>/compact</command-name><command-args>keep it short</command-args>"), Some(ChatBlock::User("/compact keep it short".into())));
         assert_eq!(said("<pasted_content id=\"1\">some text</pasted_content>"), Some(ChatBlock::User("some text".into())));
+        assert_eq!(said("why does <command-name>x</command-name> show?"), Some(ChatBlock::User("why does <command-name>x</command-name> show?".into())));
+        assert_eq!(said("a</pasted_content> b <pasted_content id=\"2\">c"), Some(ChatBlock::User("a b c".into())));
         let ci = "<ci-monitor-event>Watching PR\n\n2 CI checks failed on owner/repo PR #2243. More\n</ci-monitor-event>";
         assert!(matches!(said(ci), Some(ChatBlock::Fold { title, .. }) if title == "2 CI checks failed on owner/repo PR #2243"));
     }

@@ -153,6 +153,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(crate::http::Client::new());
+            gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
             main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {

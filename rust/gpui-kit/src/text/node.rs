@@ -593,10 +593,15 @@ impl Paragraph {
                 // relative path or a name, drawn as its alt text, not asked of the web as an address)
                 let url = image.url.to_string();
                 let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
-                    Some(image.url.clone().into())
+                    // (only what the app allows asked of the web: set_web_image_filter)
+                    WEB_IMAGE_OK.get().is_none_or(|ok| ok(&url)).then(|| image.url.clone().into())
                 } else {
-                    let path = url.strip_prefix("file://").unwrap_or(&url);
-                    (path.starts_with('/') && std::path::Path::new(path).is_file())
+                    // (file:///a%20b.png and file://localhost/… as the paths they are)
+                    let path = url.strip_prefix("file://").map_or_else(|| url.clone(), |p| {
+                        percent_decoded(p.strip_prefix("localhost").unwrap_or(p))
+                    });
+                    // (one that isn't there drawn as its alt text, not logged as a failed load)
+                    (path.starts_with('/') && std::path::Path::new(&path).is_file())
                         .then(|| std::path::PathBuf::from(path).into())
                 };
                 let Some(source) = source else {
@@ -604,10 +609,16 @@ impl Paragraph {
                     let alt = image.alt.clone().unwrap_or_default();
                     let start = text.len();
                     text.push_str(&alt);
-                    highlights.push((
-                        start..text.len(),
-                        HighlightStyle { font_style: Some(gpui::FontStyle::Italic), ..Default::default() },
-                    ));
+                    if !alt.is_empty() {
+                        highlights.push((
+                            start..text.len(),
+                            HighlightStyle { font_style: Some(gpui::FontStyle::Italic), ..Default::default() },
+                        ));
+                        // (an image that's a link: its alt text the link, as a link's text is)
+                        if let Some(link) = image.link.clone() {
+                            links.push((start..text.len(), link));
+                        }
+                    }
                     offset = text.len();
                     ix += 1;
                     continue;
@@ -1279,4 +1290,32 @@ impl Node {
             }
         }
     }
+}
+
+/// A path's %XX escapes as the bytes they stand for (a file:// address's).
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+static WEB_IMAGE_OK: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Which web addresses a Markdown image may be fetched from (Baude: client_core::links::web_image_ok); one refused is
+/// drawn as its alt text. Unset: any.
+pub fn set_web_image_filter(ok: fn(&str) -> bool) {
+    let _ = WEB_IMAGE_OK.set(ok);
 }

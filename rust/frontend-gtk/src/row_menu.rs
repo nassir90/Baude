@@ -133,298 +133,165 @@ pub fn wire(shell: &Rc<Shell>, list: &gtk::ListBox) {
 }
 
 /// What the menu needs of a chat, read as it's opened.
-struct Info {
-    item: HostItem,
-    title: String,
-    cwd: Option<String>,
-    archived: bool,
-    busy: bool,
-    /// Its host there and active.
-    alive: bool,
-    bot: Option<String>,
-    bot_of: bool,
-    child_clock: bool,
-    taken_up: bool,
-    top: bool,
-    /// Its host takes these ops (a host giving none takes them all).
-    ops: Option<Vec<String>>,
+/// What the menu needs of a chat (client_core::row_menu's, as every head reads it).
+type Info = client_core::row_menu::RowFacts;
+
+fn read_info(shell: &Shell, item: &HostItem, depth: usize) -> Option<Info> {
+    shell.network.read(|app| Info::read(app, item, depth))
 }
 
-impl Info {
-    fn takes(&self, op: &str) -> bool {
-        self.ops.as_ref().is_none_or(|ops| ops.iter().any(|o| o == op))
-    }
-
-    fn read(shell: &Shell, item: &HostItem, depth: usize) -> Option<Self> {
-        shell.network.read(|app| {
-            let remote = app.hosts.remotes.get(&item.host)?;
-            let chat = remote.chats.iter().find(|c| c.id == item.id)?;
-            Some(Info {
-                item: item.clone(),
-                title: client_core::desktop::chat_title(chat),
-                cwd: chat.cwd.clone().flatten(),
-                archived: chat.archived == Some(true),
-                busy: matches!(
-                    chat.state,
-                    Some(client_core::wire::types::SessionState::Working | client_core::wire::types::SessionState::Waiting)
-                ),
-                alive: remote.alive() && remote.client.is_some(),
-                bot: chat.bot.clone().flatten().map(|b| b.name),
-                bot_of: chat.bot_of.as_ref().is_some_and(Option::is_some),
-                child_clock: chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some),
-                taken_up: chat.taken_up != Some(false),
-                top: depth == 0,
-                ops: remote.info.as_ref().and_then(|i| i.ops.clone()),
-            })
-        })
-    }
-}
-
-/// The menu's actions: a name, its label, whether it's enabled, and what it does.
-type Act = Box<dyn Fn(&Rc<Shell>)>;
 
 fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: HostItem, x: f64, y: f64) {
+    use client_core::row_menu::{self as rm, RowAction};
     let actions = gio::SimpleActionGroup::new();
-    let add = |name: &str, enabled: bool, run: Act| {
-        let action = gio::SimpleAction::new(name, None);
-        action.set_enabled(enabled);
-        let weak = Rc::downgrade(shell);
-        action.connect_activate(move |_, _| {
-            if let Some(shell) = weak.upgrade() {
-                run(&shell);
-            }
-        });
-        actions.add_action(&action);
-    };
-    let item_of = |label: String, name: &str| gio::MenuItem::new(Some(&label), Some(&format!("row.{name}")));
-    let menu = gio::Menu::new();
     let picked: Vec<HostItem> = PICKS.with_borrow(|(p, _, _)| p.clone());
-    let list_w = list.downgrade();
-
-    if picked.contains(&item) && picked.len() > 1 {
-        // (several picked: the menu's for them all)
-        let n = picked.len() as i64;
-        let (p, l) = (picked.clone(), list_w.clone());
-        add("bulk-archive", true, Box::new(move |shell| archive_picked(shell, &p, &l)));
-        let (p, l) = (picked.clone(), list_w.clone());
-        add("bulk-trash", true, Box::new(move |shell| ask_trash_picked(shell, &p, &l)));
-        let l = list_w.clone();
-        add("cut", true, Box::new(move |_| {
-            PICKS.with_borrow_mut(|(picked, cut, _)| *cut = std::mem::take(picked));
-            if let Some(l) = l.upgrade() {
-                mark_all(&l);
-            }
-        }));
-        menu.append_item(&item_of(say("sidebar.archive_n", &[("n", n.into())]), "bulk-archive"));
-        menu.append_item(&item_of(say("sidebar.trash_n", &[("n", n.into())]), "bulk-trash"));
-        menu.append_item(&item_of(say("sidebar.cut", &[]), "cut"));
-        popup(list, row, &actions, &menu, x, y);
-        return;
-    }
-
-    let Some(info) = Info::read(shell, &item, row_depth(row)) else { return };
-    let info = Rc::new(info);
-    // (each action, added once; the menus below name them)
-    let i = info.clone();
-    add("rename", info.alive, Box::new(move |shell| rename(shell, &i)));
-    let i = info.clone();
-    add("new-session", info.alive, Box::new(move |shell| {
-        let mine = shell.here().as_deref() == Some(i.item.host.as_str());
-        let folder = i.cwd.clone().filter(|f| !mine || std::path::Path::new(f).is_dir());
-        shell.new_chat_on(&i.item.host, folder.map(PathBuf::from).unwrap_or_default());
-    }));
-    let i = info.clone();
-    add("make-bot", info.alive, Box::new(move |shell| crate::dialogs::bot_settings_dialog(shell, &i.item.host, &i.item.id)));
-    let i = info.clone();
-    add("unbot", info.alive, Box::new(move |shell| {
-        host_does(shell, &i.item, "bot", |c, id| async move { c.set_bot(&id, None).await })
-    }));
-    let i = info.clone();
-    add("rotate", info.alive && !info.busy, Box::new(move |shell| rotate(shell, &i.item, false, false)));
-    let i = info.clone();
-    add("demote", info.alive && !info.busy, Box::new(move |shell| rotate(shell, &i.item, true, false)));
-    let i = info.clone();
-    add("access", info.alive, Box::new(move |shell| crate::settings::access::chat_dialog(shell, &i.item.host, &i.item.id, &i.bot.clone().unwrap_or_else(|| i.title.clone()))));
-    let i = info.clone();
-    add("persist", info.alive, Box::new(move |shell| {
-        host_does(shell, &i.item, "persist", |c, id| async move { c.persist_chat(&id).await })
-    }));
-    let i = info.clone();
-    add("archive", info.alive && !info.busy, Box::new(move |shell| {
-        let archived = i.archived;
-        host_does(shell, &i.item, if archived { "unarchive" } else { "archive" }, move |c, id| async move {
-            c.archive_chat(&id, !archived).await
-        })
-    }));
-    let i = info.clone();
-    add("stop", info.alive, Box::new(move |shell| {
-        host_does(shell, &i.item, "stop", |c, id| async move { c.stop_chat(&id).await })
-    }));
-    let i = info.clone();
-    add("trash", info.alive, Box::new(move |shell| ask_trash(shell, &i.item, &i.title)));
-    let i = info.clone();
-    add("hide", true, Box::new(move |shell| {
-        let id = i.item.id.clone();
-        let updated = shell.network.read(|app| {
-            app.hosts.remotes.get(&i.item.host)?.chats.iter().find(|c| c.id == id)?.updated.clone().flatten()
-        });
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let hidden = client_core::state::HiddenChat { updated: updated.and_then(|n| n.as_f64()), dead: Some(true), at: Some(at) };
-        let _ = shell.settings.update(|s| {
-            s.hidden_remote.get_or_insert_with(Default::default).insert(id.clone(), hidden);
-        });
-        // (the open chat taken off the list: a new one in its place, as Python's)
-        if shell.view.borrow().selected_chat.as_ref() == Some(&i.item) {
-            let cwd = shell.cwd.borrow().clone();
-            shell.new_chat(cwd);
-        }
-    }));
     let cut: Vec<HostItem> = PICKS.with_borrow(|(_, c, _)| c.clone());
-    let (i, l) = (info.clone(), list_w.clone());
-    add("paste", info.alive, Box::new(move |shell| paste_cut(shell, &i, &l)));
-    let groups = group_submenu(shell, &info, &actions);
-
-    let can_be_bot = info.alive
-        && info.takes("bot")
-        && (info.bot.is_some() || {
-            // (a model whose program's told who it is and given a Bot's tools: claude's, pi's, codex's; not Apple's or
-            // a local MLX model, which Python's program() named apart)
-            let model = shell.network.read(|app| {
-                app.hosts.remotes.get(&info.item.host).and_then(|r| r.chats.iter().find(|c| c.id == info.item.id)).and_then(|c| c.model.clone().flatten())
-            });
-            match model.as_deref() {
-                None => true,
-                Some(m) if m == "apple" || m.starts_with("mlx") => false,
-                Some(m) => matches!(client_core::models::program(m), "claude" | "codex"),
-            }
-        });
-    let can_rotate = info.bot.is_some() && info.alive && info.takes("rotate");
-
-    // (a section of related commands, a rule between it and the next; none if it's empty)
-    let section = |entries: Vec<gio::MenuItem>| {
-        if !entries.is_empty() {
-            let part = gio::Menu::new();
-            for e in entries {
-                part.append_item(&e);
-            }
-            menu.append_section(None, &part);
-        }
-    };
-    if !info.alive {
-        // (its host not there: only not listed here till it's back)
-        menu.append_submenu(Some(&say("sidebar.move_to_group", &[])), &groups);
-        menu.append_item(&item_of(say("common.delete", &[]), "hide"));
-    } else if info.bot.is_some() && can_be_bot {
-        // (a Bot's own menu, in sections)
-        if !cut.is_empty() && info.takes("nest") {
-            section(vec![item_of(say("sidebar.paste_n", &[("n", (cut.len() as i64).into())]), "paste")]);
-        }
-        let edit = gio::Menu::new();
-        edit.append_item(&item_of(say("common.rename", &[]), "rename"));
-        edit.append_item(&item_of(say("sidebar.change_photo", &[]), "make-bot"));
-        section(vec![
-            item_of(say("sidebar.new_session", &[]), "new-session"),
-            item_of(say("bot_settings.settings", &[]), "make-bot"),
-            gio::MenuItem::new_submenu(Some(&say("bot_memory.edit", &[])), &edit),
-            item_of(say("sidebar.unbot", &[]), "unbot"),
-        ]);
-        if can_rotate {
-            section(vec![item_of(say("sidebar.demote", &[]), "demote"), item_of(say("sidebar.rotate", &[]), "rotate")]);
-        }
-        let mut moves = vec![gio::MenuItem::new_submenu(Some(&say("sidebar.move_to_group", &[])), &groups)];
-        if info.taken_up {
-            moves.push(item_of(say("access.title", &[]), "access"));
-        }
-        if info.busy {
-            moves.push(item_of(say("common.stop", &[]), "stop"));
-        }
-        section(moves);
-        let mut last = Vec::new();
-        last.push(item_of(say(if info.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]), "archive"));
-        last.push(item_of(say("trash.move", &[]), "trash"));
-        section(last);
+    let list_w = list.downgrade();
+    // (what's in it is client_core::row_menu's, as every head shows it; what each item does is here)
+    let several = picked.contains(&item) && picked.len() > 1;
+    let (entries, info) = if several {
+        (rm::picked_menu(picked.len()), None)
     } else {
-        // (a chat's, in the sections a Bot's has: what it makes | where it lives and who runs it | keeping it or not)
-        let mut make = vec![item_of(say("sidebar.new_session", &[]), "new-session"), item_of(say("common.rename", &[]), "rename")];
-        if can_be_bot && (info.top || (info.bot_of && !info.archived)) {
-            make.push(item_of(say("bot_settings.promote", &[]), "make-bot"));
-        }
-        section(make);
-        let mut moves = vec![gio::MenuItem::new_submenu(Some(&say("sidebar.move_to_group", &[])), &groups)];
-        if info.taken_up {
-            moves.push(item_of(say("access.title", &[]), "access"));
-        }
-        if info.busy {
-            moves.push(item_of(say("common.stop", &[]), "stop"));
-        }
-        section(moves);
-        let mut keep = Vec::new();
-        if info.child_clock {
-            keep.push(item_of(say("sidebar.persist", &[]), "persist"));
-        }
-        keep.push(item_of(say(if info.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]), "archive"));
-        keep.push(item_of(say("trash.move", &[]), "trash"));
-        section(keep);
-    }
+        let Some(info) = read_info(shell, &item, row_depth(row)) else { return };
+        let settings = shell.settings.current();
+        let groups = shell.network.read(|app| rm::groups_menu(app, &settings, &item));
+        (rm::menu(&info, groups, cut.len()), Some(Rc::new(info)))
+    };
+    let run: Rc<dyn Fn(&Rc<Shell>, RowAction)> = {
+        let (info, picked, list_w) = (info.clone(), picked.clone(), list_w.clone());
+        Rc::new(move |shell, action| do_action(shell, info.as_ref(), &picked, &list_w, action))
+    };
+    let menu = build_menu(shell, &entries, &actions, &run, &mut 0);
     popup(list, row, &actions, &menu, x, y);
 }
 
-/// Move to Group ▸: each group, its own ticked, then No Group; and New Group…, which it's moved to.
-fn group_submenu(shell: &Rc<Shell>, info: &Rc<Info>, actions: &gio::SimpleActionGroup) -> gio::Menu {
-    let settings = shell.settings.current();
-    let assigned = settings.chat_groups.clone().unwrap_or_default();
-    let started = shell.network.read(|app| {
-        let r = app.hosts.remotes.get(&info.item.host)?;
-        let own = r.info.as_ref().and_then(|i| i.group.clone());
-        r.chats.iter().find(|c| c.id == info.item.id)?.group.clone().flatten().filter(|g| Some(g) != own.as_ref())
-    });
-    let now = assigned.get(&info.item.id).cloned().or(started).unwrap_or_default();
-    // (the groups chats were started in, but not a host's own (that's no group), the groups made, those put in)
-    let mut groups: std::collections::BTreeSet<String> = shell.network.read(|app| {
-        let owns: std::collections::BTreeSet<String> =
-            app.hosts.remotes.values().filter_map(|r| r.info.as_ref().and_then(|i| i.group.clone())).collect();
-        app.hosts.remotes.values().flat_map(|r| {
-            let own = r.info.as_ref().and_then(|i| i.group.clone());
-            r.chats.iter().filter_map(move |c| c.group.clone().flatten().filter(|g| Some(g) != own.as_ref()))
-        }).filter(|g| !owns.contains(g)).collect()
-    });
-    groups.extend(settings.group_names.clone().unwrap_or_default());
-    groups.extend(assigned.values().filter(|g| !g.is_empty()).cloned());
-    let mut groups: Vec<String> = groups.into_iter().collect();
-    groups.sort_by_key(|g| g.to_lowercase());
-    let move_group = gio::SimpleAction::new_stateful("move-group", Some(glib::VariantTy::STRING), &now.to_variant());
-    let weak = Rc::downgrade(shell);
-    let id = info.item.id.clone();
-    move_group.connect_activate(move |action, target| {
-        let (Some(shell), Some(group)) = (weak.upgrade(), target.and_then(|t| t.get::<String>())) else { return };
-        action.set_state(&group.to_variant());
-        move_to_group(&shell, &[id.clone()], &group);
-    });
-    actions.add_action(&move_group);
-    let weak = Rc::downgrade(shell);
-    let id = info.item.id.clone();
-    let new_group = gio::SimpleAction::new("new-group", None);
-    new_group.connect_activate(move |_, _| {
-        if let Some(shell) = weak.upgrade() {
-            ask_new_group(&shell, Some(id.clone()));
-        }
-    });
-    actions.add_action(&new_group);
+/// The menu's sections as a gio menu, each item an action of its own in actions (n: the next action's number); a
+/// group's item Move to Group's stateful action, its own ticked.
+fn build_menu(
+    shell: &Rc<Shell>,
+    sections: &[Vec<client_core::row_menu::Entry>],
+    actions: &gio::SimpleActionGroup,
+    run: &Rc<dyn Fn(&Rc<Shell>, client_core::row_menu::RowAction)>,
+    n: &mut usize,
+) -> gio::Menu {
+    use client_core::row_menu::{Entry, RowAction};
     let menu = gio::Menu::new();
-    let known = gio::Menu::new();
-    for group in &groups {
-        let item = gio::MenuItem::new(Some(&group.replace('_', "__")), None);
-        item.set_action_and_target_value(Some("row.move-group"), Some(&group.to_variant()));
-        known.append_item(&item);
+    for section in sections {
+        let part = gio::Menu::new();
+        for entry in section {
+            match entry {
+                Entry::Item { label, action, enabled } => {
+                    *n += 1;
+                    let name = format!("a{n}");
+                    let act = gio::SimpleAction::new(&name, None);
+                    act.set_enabled(*enabled);
+                    let (weak, run, action) = (Rc::downgrade(shell), run.clone(), action.clone());
+                    act.connect_activate(move |_, _| {
+                        if let Some(shell) = weak.upgrade() {
+                            run(&shell, action.clone());
+                        }
+                    });
+                    actions.add_action(&act);
+                    part.append_item(&gio::MenuItem::new(Some(label), Some(&format!("row.{name}"))));
+                }
+                Entry::Submenu { label, sections } => {
+                    let sub = build_menu(shell, sections, actions, run, n);
+                    part.append_submenu(Some(label), &sub);
+                }
+                Entry::Group { label, action, ticked } => {
+                    let RowAction::MoveToGroup(group) = action else { continue };
+                    // (one stateful action for them all, its state the chat's group: ticked)
+                    if actions.lookup_action("move-group").is_none() {
+                        // (no group's name to start: none ticked till one's the chat's, not No Group's "")
+                        let act = gio::SimpleAction::new_stateful("move-group", Some(glib::VariantTy::STRING), &"\u{1}".to_variant());
+                        let (weak, run) = (Rc::downgrade(shell), run.clone());
+                        act.connect_activate(move |act, target| {
+                            let (Some(shell), Some(group)) = (weak.upgrade(), target.and_then(|t| t.get::<String>())) else { return };
+                            act.set_state(&group.to_variant());
+                            run(&shell, RowAction::MoveToGroup(group));
+                        });
+                        actions.add_action(&act);
+                    }
+                    if *ticked && let Some(act) = actions.lookup_action("move-group") {
+                        act.change_state(&group.to_variant());
+                    }
+                    let item = gio::MenuItem::new(Some(&label.replace('_', "__")), None);
+                    item.set_action_and_target_value(Some("row.move-group"), Some(&group.to_variant()));
+                    part.append_item(&item);
+                }
+            }
+        }
+        if part.n_items() > 0 {
+            menu.append_section(None, &part);
+        }
     }
-    let none = gio::MenuItem::new(Some(&say("sidebar.no_group_item", &[])), None);
-    none.set_action_and_target_value(Some("row.move-group"), Some(&"".to_variant()));
-    known.append_item(&none);
-    let new = gio::Menu::new();
-    new.append(Some(&format!("{}…", say("sidebar.new_group_ellipsis", &[]))), Some("row.new-group"));
-    menu.append_section(None, &known);
-    menu.append_section(None, &new);
     menu
+}
+
+/// What an item picked does: info, the chat right-clicked (None: several picked); picked, those picked.
+fn do_action(
+    shell: &Rc<Shell>,
+    info: Option<&Rc<Info>>,
+    picked: &[HostItem],
+    list: &glib::WeakRef<gtk::ListBox>,
+    action: client_core::row_menu::RowAction,
+) {
+    use client_core::row_menu::RowAction as A;
+    match action {
+        A::ArchivePicked => return archive_picked(shell, picked, list),
+        A::TrashPicked => return ask_trash_picked(shell, picked, list),
+        A::Cut => {
+            PICKS.with_borrow_mut(|(picked, cut, _)| *cut = std::mem::take(picked));
+            if let Some(l) = list.upgrade() {
+                mark_all(&l);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let Some(i) = info else { return };
+    match action {
+        A::Rename => rename(shell, i),
+        A::NewSession => {
+            let mine = shell.here().as_deref() == Some(i.item.host.as_str());
+            let folder = i.cwd.clone().filter(|f| !mine || std::path::Path::new(f).is_dir());
+            shell.new_chat_on(&i.item.host, folder.map(PathBuf::from).unwrap_or_default());
+        }
+        A::BotSettings => crate::dialogs::bot_settings_dialog(shell, &i.item.host, &i.item.id),
+        A::Unbot => host_does(shell, &i.item, "bot", |c, id| async move { c.set_bot(&id, None).await }),
+        A::Rotate => rotate(shell, &i.item, false, false),
+        A::Demote => rotate(shell, &i.item, true, false),
+        A::Access => crate::settings::access::chat_dialog(shell, &i.item.host, &i.item.id, &i.bot.clone().unwrap_or_else(|| i.title.clone())),
+        A::Persist => host_does(shell, &i.item, "persist", |c, id| async move { c.persist_chat(&id).await }),
+        A::Archive | A::Unarchive => {
+            let archived = action == A::Unarchive;
+            host_does(shell, &i.item, if archived { "unarchive" } else { "archive" }, move |c, id| async move {
+                c.archive_chat(&id, !archived).await
+            })
+        }
+        A::Stop => host_does(shell, &i.item, "stop", |c, id| async move { c.stop_chat(&id).await }),
+        A::Trash => ask_trash(shell, &i.item, &i.title),
+        A::Hide => {
+            let id = i.item.id.clone();
+            let updated = shell.network.read(|app| {
+                app.hosts.remotes.get(&i.item.host)?.chats.iter().find(|c| c.id == id)?.updated.clone().flatten()
+            });
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            let hidden = client_core::state::HiddenChat { updated: updated.and_then(|n| n.as_f64()), dead: Some(true), at: Some(at) };
+            let _ = shell.settings.update(|s| {
+                s.hidden_remote.get_or_insert_with(Default::default).insert(id.clone(), hidden);
+            });
+            // (the open chat taken off the list: a new one in its place, as Python's)
+            if shell.view.borrow().selected_chat.as_ref() == Some(&i.item) {
+                let cwd = shell.cwd.borrow().clone();
+                shell.new_chat(cwd);
+            }
+        }
+        A::Paste => paste_cut(shell, i, list),
+        A::MoveToGroup(group) => move_to_group(shell, &[i.item.id.clone()], &group),
+        A::NewGroup => ask_new_group(shell, Some(i.item.id.clone())),
+        A::ArchivePicked | A::TrashPicked | A::Cut => {}
+    }
 }
 
 fn move_to_group(shell: &Rc<Shell>, ids: &[String], group: &str) {
@@ -624,7 +491,7 @@ fn ask_trash(shell: &Rc<Shell>, item: &HostItem, title: &str) {
 fn archive_picked(shell: &Rc<Shell>, picked: &[HostItem], list: &glib::WeakRef<gtk::ListBox>) {
     let mut left = Vec::new();
     for item in picked {
-        match Info::read(shell, item, 0) {
+        match read_info(shell, item, 0) {
             Some(info) if info.alive && !info.busy => {
                 host_does(shell, item, "archive", |c, id| async move { c.archive_chat(&id, true).await });
             }
@@ -646,7 +513,7 @@ fn archive_picked(shell: &Rc<Shell>, picked: &[HostItem], list: &glib::WeakRef<g
 /// Move N Chats to Trash…: asked once, every one picked whose host is there trashed.
 fn ask_trash_picked(shell: &Rc<Shell>, picked: &[HostItem], list: &glib::WeakRef<gtk::ListBox>) {
     let there: Vec<HostItem> =
-        picked.iter().filter(|i| Info::read(shell, i, 0).is_some_and(|info| info.alive)).cloned().collect();
+        picked.iter().filter(|i| read_info(shell, i, 0).is_some_and(|info| info.alive)).cloned().collect();
     if there.is_empty() {
         return;
     }

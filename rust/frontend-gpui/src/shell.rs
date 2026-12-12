@@ -14,7 +14,6 @@ use client_core::{
     chat::{ChatOptions, ChatSetting},
     connection::Identity,
     desktop::{self, SidebarGroup},
-    disk,
     history::ChatHistory,
     host_filter,
     models::ModelChoices,
@@ -27,7 +26,6 @@ use gpui::{
     PathPromptOptions, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions, point,
     px, size,
 };
-use gpui::TaskExt as _;
 use gpui_kit::{
     ActiveTheme, Root, ThemeMode, TitleBar,
     input::{InputEvent, InputState},
@@ -179,11 +177,29 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     cx.new(|cx| Root::new(shell, window, cx))
                 },
             );
+            // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
+            // accent changed, so with none the app had no icon of its own)
+            {
+                use client_core::prefs::GeneralSettings as _;
+                let settings = client_core::state::Settings::load_default().ok();
+                client_core::dock::set_icon(&client_core::app_list::baude_logo(
+                    settings.as_ref().and_then(|s| s.accent()),
+                ));
+            }
             match snapshot {
                 Some(path) => snapshot_once_settled(opening, path, cx),
-                None => opening.detach_and_log_err(cx),
+                // (brought to the front once its window's there, as an app is: activated before, macOS let it be
+                // put behind the window it was started from)
+                None => cx
+                    .spawn(async move |cx| match opening.await {
+                        Ok(window) => cx.update(|cx| {
+                            cx.activate(true);
+                            let _ = window.update(cx, |_, window, _| window.activate_window());
+                        }),
+                        Err(error) => eprintln!("baude: the window: {error}"),
+                    })
+                    .detach(),
             }
-            cx.activate(true);
         });
     Ok(())
 }
@@ -303,11 +319,8 @@ struct Shell {
     new_host: Option<String>,
     frame: Frame,
     history: Rc<ChatHistory>,
-    /// The chat history is of; for one read from disk, the file's (modified, length) when read.
+    /// The chat history is of.
     history_key: Option<HostItem>,
-    disk_stamp: Option<(std::time::SystemTime, u64)>,
-    /// This machine's Claude Code chats on disk (disk::list), read again every few seconds.
-    disk: Rc<Vec<Session>>,
     window: gpui::AnyWindowHandle,
     list: ListState,
     aside: Option<Aside>,
@@ -417,28 +430,6 @@ impl Shell {
             }
         })
         .detach();
-        cx.spawn(async move |weak, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-                let found = cx.background_executor().spawn(async { disk::list() }).await;
-                let gone = weak
-                    .update(cx, |this, cx| {
-                        if found
-                            .iter()
-                            .map(|c| (&c.id, &c.title, &c.said))
-                            .ne(this.disk.iter().map(|c| (&c.id, &c.title, &c.said)))
-                        {
-                            this.disk = Rc::new(found);
-                            this.refresh(cx);
-                        }
-                    })
-                    .is_err();
-                if gone {
-                    break;
-                }
-            }
-        })
-        .detach();
         let mut changes = network.changes();
         cx.spawn(async move |weak, cx| {
             while changes.changed().await.is_ok() {
@@ -479,8 +470,6 @@ impl Shell {
             frame: Frame::default(),
             history: Rc::new(ChatHistory::default()),
             history_key: None,
-            disk_stamp: None,
-            disk: Rc::new(disk::list()),
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
@@ -593,10 +582,6 @@ impl Shell {
                     .find(|r| r.chats.iter().any(|c| c.id == chat.id))
                 {
                     chat.host = remote.key.clone();
-                } else if let Some(local) = &local
-                    && self.disk.iter().any(|c| c.id == chat.id)
-                {
-                    chat.host = local.clone();
                 }
             }
             let selected = self
@@ -612,12 +597,6 @@ impl Shell {
                     .find(|row| row.id == chat.id)
                     .cloned()
                     .or_else(|| remote.attached.get(&chat.id)?.session.clone())
-                    .or_else(|| {
-                        remote
-                            .is_local()
-                            .then(|| self.disk.iter().find(|c| c.id == chat.id).cloned())
-                            .flatten()
-                    })
             });
             let cwd = current
                 .as_ref()
@@ -679,7 +658,7 @@ impl Shell {
                 .or(self.new_host.as_deref())
                 .or(local.as_deref());
             let frame = Frame {
-                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
+                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]),
                 hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
                 new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
                 host_lines,
@@ -703,7 +682,6 @@ impl Shell {
                 if fresh {
                     self.history = Rc::new(ChatHistory::default());
                     self.history_key = Some(chat.clone());
-                    self.disk_stamp = None;
                 }
                 let grew = Rc::make_mut(&mut self.history).update(transcript);
                 Some((fresh, grew))
@@ -712,8 +690,6 @@ impl Shell {
         });
         let (before, settled, rebuilds) = before;
         self.frame = frame;
-        // one the host doesn't list: read from its file on disk, again when it changes
-        let taken = taken.or_else(|| self.from_disk());
         if let Some((fresh, grew)) = taken {
             let now = self.history.blocks.len();
             if fresh {
@@ -800,32 +776,8 @@ impl Shell {
         }
     }
 
-    /// The open chat's history read from its transcript on disk, for a chat its host doesn't list: (fresh, grew), or
-    /// None if it isn't one.
-    fn from_disk(&mut self) -> Option<(bool, bool)> {
-        let chat = self.view.selected_chat.clone()?;
-        let path = self
-            .disk
-            .iter()
-            .find(|c| c.id == chat.id)?
-            .transcript
-            .clone()
-            .flatten()?;
-        let meta = std::fs::metadata(&path).ok()?;
-        let stamp = (meta.modified().ok()?, meta.len());
-        let fresh = self.history_key.as_ref() != Some(&chat);
-        if !fresh && self.disk_stamp == Some(stamp) {
-            return Some((false, false));
-        }
-        let transcript = disk::transcript(std::path::Path::new(&path))?;
-        self.history = Rc::new(ChatHistory::read(&transcript));
-        self.history_key = Some(chat);
-        self.disk_stamp = Some(stamp);
-        Some((true, true))
-    }
-
     /// The open chat attached on its host (its transcript and live messages come): once per connection.
-    /// Whether the chat's host lists it (else it's one only on disk here: disk::list).
+    /// Whether the chat's host lists it.
     fn listed(&self, chat: &HostItem) -> bool {
         self.network.read(|state| {
             state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
@@ -833,78 +785,6 @@ impl Shell {
                     || remote.attached.contains_key(&chat.id)
             })
         })
-    }
-
-    /// A chat only on disk written in: made one of its host's first (start {adopt}: by its own id, in its folder,
-    /// claude resuming it with this message), then the text delivered, as the Python window takes one up.
-    fn adopt(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
-        let Some(client) = self.network.client(&chat.host) else {
-            return;
-        };
-        let cwd = self
-            .disk
-            .iter()
-            .find(|c| c.id == chat.id)
-            .and_then(|c| c.cwd.clone().flatten());
-        // (as windowproc.take_up sends it: the chat's own model, effort and mode as its header shows them, this
-        // process's environment without the session it may run inside, and in no group, as Baude's own chats are)
-        let start = client_core::wire::types::Start {
-            browser_profile: None,
-            op: client_core::wire::types::StartOp::Value,
-            req: None,
-            trace: None,
-            prompt: None,
-            cwd,
-            model: self.model_value().map(Some),
-            fast: None,
-            effort: self.chat_effort().map(Some),
-            account: None,
-            mode: Some(Some(self.chat_mode().to_owned())),
-            group: Some(Some(String::new())),
-            title: None,
-            attach: None,
-            answers: None,
-            spawned_by: None,
-            bot_of: None,
-            task_run: None,
-            system: None,
-            add_dirs: None,
-            allowed_tools: None,
-            disallowed_tools: None,
-            fork_from: None,
-            ask_timeout: None,
-            ask_default: None,
-            draft: None,
-            ephemeral: None,
-            adopt: Some(chat.id.clone()),
-            env: Some(claude_env()),
-            start_key: None,
-            app_tools: None,
-            grace: None,
-            as_meta: None,
-            r#as: None,
-            bot: None,
-        };
-        self.pending = true;
-        self.failure = None;
-        let task = self.runtime.spawn(async move {
-            use client_core::wire::types::{Start, Started};
-            client.call::<Start, Started>(&start).await
-        });
-        cx.spawn(async move |weak, cx| {
-            let result = task.await;
-            let _ = weak.update(cx, |this, cx| {
-                this.pending = false;
-                match result {
-                    Ok(Ok(_)) => this.deliver(chat, text, cx),
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
     }
 
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
@@ -930,7 +810,7 @@ impl Shell {
         if self.attached.as_ref() == Some(&chat) {
             return;
         }
-        // (one only on disk, which the host doesn't list, is read from its file instead: from_disk)
+        // (only a chat its host lists, or has attached)
         if !self.listed(&chat) {
             return;
         }
@@ -1210,9 +1090,6 @@ impl Shell {
             .clone()
             .filter(|chat| !chat.host.is_empty())
         {
-            Some(chat) if !self.listed(&chat) && self.disk.iter().any(|c| c.id == chat.id) => {
-                self.adopt(chat, text, cx)
-            }
             Some(chat) => self.deliver(chat, text, cx),
             None => self.start(self.cwd.clone(), Some(text), cx),
         }
@@ -1468,34 +1345,3 @@ fn dialogs_running_font() -> String {
         .clone()
 }
 
-/// What a claude Baude starts inherits of this process's environment (baudelib.claude.claude_env): all but what
-/// would make it take the session Baude runs inside (a terminal's claude, Claude Desktop's) for its own: its
-/// transcript's label, its id, its messaging socket, its login and account, its claude's path, effort and --bare.
-fn claude_env() -> std::collections::BTreeMap<String, String> {
-    const HOST_SESSION_ENV: &[&str] = &[
-        "CLAUDECODE",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_HOST_SESSION_ID",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "CLAUDE_PID",
-        "CLAUDE_CODE_DESKTOP_APP_VERSION",
-        "CLAUDE_CODE_SESSION_ATTENDED",
-        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
-        "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
-        "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
-        "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH",
-        "CLAUDE_CODE_OAUTH_SCOPES",
-        "CLAUDE_CODE_ACCOUNT_UUID",
-        "CLAUDE_CODE_ORGANIZATION_UUID",
-        "CLAUDE_CODE_USER_EMAIL",
-        "CLAUDE_CODE_EXECPATH",
-        "CLAUDE_EFFORT",
-        "CLAUDE_CODE_SIMPLE",
-    ];
-    std::env::vars()
-        .filter(|(key, _)| !HOST_SESSION_ENV.contains(&key.as_str()))
-        .collect()
-}

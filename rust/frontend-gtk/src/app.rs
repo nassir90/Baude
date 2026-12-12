@@ -2518,6 +2518,51 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's scrollprobe:PX_PER_S:SECONDS: as soon as the chat's drawn (a cold start), scrolled up at that
+            // steady speed for that long and back down as long, a step each frame by the frame clock: the ideal wheel.
+            // Each frame the input so far, where the scroller is, and every row in sight (its place in the chat, its top)
+            // written to BAUDE_SCROLL_PROBE (a CSV, /tmp/scrollprobe.csv if unset) for rust/parity/scroll/analyze.py)
+            let probe = shell.scene.iter().find_map(|s| {
+                let mut it = s.strip_prefix("scrollprobe:")?.split(':');
+                Some((it.next()?.parse::<f64>().ok()?, it.next()?.parse::<f64>().ok()?))
+            });
+            let drawn = || !shell.chat.transcript.probe_rows(shell.chat.scroller.upcast_ref()).is_empty();
+            if let Some((speed, secs)) = probe.filter(|_| !churned && !waiting_for_chat && drawn()) {
+                churned = true;
+                use std::io::Write;
+                let path = std::env::var("BAUDE_SCROLL_PROBE").unwrap_or_else(|_| "/tmp/scrollprobe.csv".into());
+                let out = Rc::new(RefCell::new(std::io::BufWriter::new(std::fs::File::create(&path).expect("scroll probe file"))));
+                let _ = writeln!(out.borrow_mut(), "# scrollprobe speed={speed} secs={secs}\nkind,t_ms,a,b,c,d,e,f");
+                let state = Rc::new(Cell::new((None::<i64>, 0.0f64, 0.0f64)));
+                let weak = Rc::downgrade(&shell);
+                shell.chat.scroller.add_tick_callback(move |scroller, clock| {
+                    let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+                    let now = clock.frame_time();
+                    let (first, last_t, input) = state.get();
+                    let first = first.unwrap_or(now);
+                    let t = (now - first) as f64 / 1000.0;
+                    let dt = t - last_t;
+                    let adj = scroller.vadjustment();
+                    // (up for secs, then down for secs: the input's step this frame)
+                    let up = t < secs * 1000.0;
+                    let step = if t >= 2.0 * secs * 1000.0 { 0.0 } else { speed * dt / 1000.0 * if up { -1.0 } else { 1.0 } };
+                    let (start, total) = shell.chat.transcript.probe_window();
+                    let mut w = out.borrow_mut();
+                    let _ = writeln!(w, "F,{t:.2},{dt:.2},{input:.2},{:.2},{:.2},{:.2},{start}/{total}", adj.value(), adj.upper(), adj.page_size());
+                    for (key, y, h) in shell.chat.transcript.probe_rows(scroller.upcast_ref()) {
+                        let _ = writeln!(w, "R,{t:.2},{key},{y:.2},{h:.2},,,");
+                    }
+                    if t >= 2.0 * secs * 1000.0 + 300.0 {
+                        let _ = w.flush();
+                        eprintln!("scrollprobe done");
+                        return glib::ControlFlow::Break;
+                    }
+                    adj.set_value(adj.value() + step);
+                    state.set((Some(first), t, input + step));
+                    glib::ControlFlow::Continue
+                });
+                churn_until = Some(std::time::Instant::now() + Duration::from_secs_f64(2.0 * secs + 1.5));
+            }
             // (a scene's churn:SECONDS: the chat scrolled end to end and back, a step a frame, for that long, this
             // process's RSS said every 5 s: BaudeInternal#646)
             // (rss:SECONDS: only the RSS said, the chat left where it is)

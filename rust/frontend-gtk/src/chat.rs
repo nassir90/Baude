@@ -37,7 +37,7 @@ const INITIAL_TAIL: usize = 40;
 /// How many older blocks are drawn each time the conversation is scrolled near the top of what's drawn.
 const PAGE_UP_BATCH: usize = 60;
 /// How long older rows are drawn for at a time before the frame's let go.
-const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+const STEP_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
 /// The conversation: the last blocks of the open chat, each drawn once into a plain column, older ones drawn above
 /// as it's scrolled up to them, the view held where it was while they are (as Python's ChatView did). Not a
@@ -60,6 +60,73 @@ pub struct TranscriptView {
     find: Finding,
     /// Asked for as it's scrolled to its top with every block held drawn: the chat's older page, if it has one.
     on_top: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+    /// The rows in sight as last painted, top first, by their block, and where each one's top was in the column (the
+    /// scroll anchor: Anchor::hold).
+    anchor: Anchor,
+    /// The scroller it's in (attach_scroller's).
+    scroller: RefCell<Option<gtk::ScrolledWindow>>,
+}
+
+/// Scroll anchoring, as browsers have it: what's in sight stays put under the wheel as rows above it are put in,
+/// drawn again or settle to their size. Noted after each paint (where everything really is); then whatever changes the
+/// column moves the view by how far the first of those rows still drawn moved, at once, before it's laid out again.
+#[derive(Clone, Default)]
+struct Anchor(Rc<RefCell<Vec<(Arc<ChatBlock>, f64)>>>);
+
+impl Anchor {
+    /// The rows in sight now, as they're laid out (after a paint).
+    fn note(&self, rows: &[Row], list: &gtk::Box, adj: &gtk::Adjustment) {
+        let mut seen = Vec::new();
+        // (at the end it follows what's added instead: crate::follow)
+        if adj.value() < adj.upper() - adj.page_size() - 1.0 {
+            let (bottom, width) = (adj.value() + adj.page_size(), list.width().max(1));
+            // (each one's top kept as hold works it out, the heights of the rows above it summed: the column's padding
+            // and spacing left out of both, so they agree)
+            let mut above = 0.0;
+            for row in rows {
+                let height = if row.clamp.is_visible() { f64::from(row.clamp.measure(gtk::Orientation::Vertical, width).1) } else { 0.0 };
+                if let Some(b) = row.clamp.compute_bounds(list) {
+                    let (top, end) = (f64::from(b.y()), f64::from(b.y() + b.height()));
+                    if end > adj.value() && top < bottom {
+                        seen.push((Arc::clone(&row.block), above));
+                    } else if top >= bottom {
+                        break;
+                    }
+                }
+                above += height;
+            }
+        }
+        *self.0.borrow_mut() = seen;
+    }
+
+    /// The column changed (rows put in or drawn again above, or one settled to its size): the view moved by how far
+    /// the first noted row still drawn moved; its content height too, so it isn't cut short before it's laid out.
+    /// laid_out: the adjustment's upper is the column's height already (held as it's laid out), not to be grown.
+    fn hold(&self, rows: &[Row], list: &gtk::Box, adj: &gtk::Adjustment, laid_out: bool) {
+        let mut held = self.0.borrow_mut();
+        let Some((at, was)) = held.iter().find_map(|(block, was)| {
+            Some((rows.iter().position(|r| Arc::ptr_eq(&r.block, block) || *r.block == **block)?, *was))
+        }) else {
+            return;
+        };
+        let width = list.width().max(1);
+        let top: f64 = rows[..at]
+            .iter()
+            .filter(|r| r.clamp.is_visible())
+            .map(|r| f64::from(r.clamp.measure(gtk::Orientation::Vertical, width).1))
+            .sum();
+        let moved = top - was;
+        if moved.abs() < 0.5 {
+            return;
+        }
+        for (_, y) in held.iter_mut() {
+            *y += moved;
+        }
+        drop(held);
+        let value = (adj.value() + moved).max(0.0);
+        let upper = (adj.upper() + if laid_out { 0.0 } else { moved }).max(value + adj.page_size());
+        adj.configure(value, adj.lower(), upper, adj.step_increment(), adj.page_increment(), adj.page_size());
+    }
 }
 
 /// Find's words and its current match, as the transcript shades them.
@@ -102,6 +169,28 @@ fn row_of(block: &Arc<ChatBlock>, index: usize, full: bool, disclosed: &Disclose
 }
 
 impl TranscriptView {
+    /// The rows drawn that are in sight in `within` (the chat's scroller): each one's place in the whole chat, its top
+    /// and its height there (the scrollprobe scene's waypoints).
+    /// (its key: the row's widget, the same pixels till it's drawn again: an index would shift as older blocks come)
+    pub fn probe_rows(&self, within: &gtk::Widget) -> Vec<(usize, f32, f32)> {
+        use gtk::glib::translate::ToGlibPtr;
+        let high = within.height() as f32;
+        self.rows
+            .borrow()
+            .iter()
+            .filter_map(|row| {
+                let b = row.clamp.compute_bounds(within)?;
+                let key: *mut gtk::ffi::GtkWidget = row.clamp.upcast_ref::<gtk::Widget>().to_glib_none().0;
+                (b.y() + b.height() > 0.0 && b.y() < high).then(|| (key as usize, b.y(), b.height()))
+            })
+            .collect()
+    }
+
+    /// Where what's drawn starts in the whole chat, and how many blocks it has.
+    pub fn probe_window(&self) -> (usize, usize) {
+        (self.window_start.get(), self.all_blocks.borrow().len())
+    }
+
     pub fn new() -> Self {
         let list = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -117,6 +206,8 @@ impl TranscriptView {
             disclosed: Rc::default(),
             find: Rc::default(),
             on_top: Rc::default(),
+            anchor: Anchor::default(),
+            scroller: RefCell::default(),
         }
     }
 
@@ -185,6 +276,7 @@ impl TranscriptView {
         let (list, full_width, disclosed, find) =
             (self.list.clone(), Rc::clone(&self.full_width), Rc::clone(&self.disclosed), Rc::clone(&self.find));
         let on_top = Rc::clone(&self.on_top);
+        let anchor = self.anchor.clone();
         // (older blocks wanted whenever the view's within 400 px of the top: as it's scrolled, as what's drawn changes
         // size (a chat whose newest page doesn't fill the window has nothing to scroll, so it's asked again till it's
         // full or there's nothing older), and as it's scrolled up again at the top, where its value doesn't change)
@@ -209,8 +301,8 @@ impl TranscriptView {
             let mut left = PAGE_UP_BATCH.min(start);
             let (all_blocks, window_start, rows, paging) =
                 (Rc::clone(&all_blocks), Rc::clone(&window_start), Rc::clone(&rows), Rc::clone(&paging));
-            let (list, full_width, disclosed, find, adj) =
-                (list.clone(), Rc::clone(&full_width), Rc::clone(&disclosed), Rc::clone(&find), adj.clone());
+            let (list, full_width, disclosed, find, adj, anchor) =
+                (list.clone(), Rc::clone(&full_width), Rc::clone(&disclosed), Rc::clone(&find), adj.clone(), anchor.clone());
             glib::idle_add_local(move || {
                 let began = std::time::Instant::now();
                 let width = list.width().max(1);
@@ -228,9 +320,11 @@ impl TranscriptView {
                     window_start.set(at - 1);
                     left -= 1;
                 }
-                if grown > 0 {
-                    let (value, upper) = (adj.value() + f64::from(grown), adj.upper() + f64::from(grown));
-                    adj.configure(value, adj.lower(), upper, adj.step_increment(), adj.page_increment(), adj.page_size());
+                // (the view held where it was: the anchor's row moved down by what's put in above)
+                let _ = grown;
+                anchor.hold(&rows.borrow(), &list, &adj, false);
+                if std::env::var_os("BAUDE_TIMING").is_some() {
+                    eprintln!("timing page step: {:.1} ms, {} rows left", began.elapsed().as_secs_f64() * 1e3, left);
                 }
                 if left > 0 {
                     return glib::ControlFlow::Continue;
@@ -240,6 +334,45 @@ impl TranscriptView {
             });
         });
         let adjustment = scroller.vadjustment();
+        // (scroll anchoring, as browsers have it: each frame, before it's laid out, the first row in sight and where
+        // its top is in the column are noted; whenever the column's height then changes (older rows put in above, a
+        // row above redrawn, a picture or a code block above settling to its size) the view's moved, in that same
+        // layout and before anything's painted, by how far that row's top moved: what's in sight stays put under the
+        // wheel. Not at the end, which follows what's added (crate::follow).)
+        *self.scroller.borrow_mut() = Some(scroller.clone());
+        // (the anchor noted after each paint, where everything really is)
+        {
+            let (anchor, rows, list) = (self.anchor.clone(), Rc::clone(&self.rows), self.list.clone());
+            let hooked: Rc<RefCell<Option<(gtk::gdk::FrameClock, glib::SignalHandlerId)>>> = Rc::default();
+            let h = Rc::clone(&hooked);
+            scroller.connect_realize(move |scroller| {
+                let Some(clock) = scroller.frame_clock() else { return };
+                let (anchor, rows, list, weak) = (anchor.clone(), Rc::clone(&rows), list.clone(), scroller.downgrade());
+                let id = clock.connect_after_paint(move |_| {
+                    if let (Some(scroller), Ok(rows)) = (weak.upgrade(), rows.try_borrow()) {
+                        anchor.note(&rows, &list, &scroller.vadjustment());
+                    }
+                });
+                if let Some((old, old_id)) = h.borrow_mut().replace((clock, id)) {
+                    old.disconnect(old_id);
+                }
+            });
+            scroller.connect_unrealize(move |_| {
+                if let Some((clock, id)) = hooked.borrow_mut().take() {
+                    clock.disconnect(id);
+                }
+            });
+        }
+        // (a row above settling to its size by itself (a picture, a code block): held as the column's laid out, which
+        // shows a frame late; what this view changes itself is held as it changes it)
+        {
+            let (anchor, rows, list) = (self.anchor.clone(), Rc::clone(&self.rows), self.list.clone());
+            adjustment.connect_changed(move |adj| {
+                if let Ok(rows) = rows.try_borrow() {
+                    anchor.hold(&rows, &list, adj, true);
+                }
+            });
+        }
         let on_scroll = Rc::clone(&check);
         adjustment.connect_value_changed(move |adj| on_scroll(adj));
         let on_size = Rc::clone(&check);
@@ -282,11 +415,15 @@ impl TranscriptView {
         stick: &Cell<bool>,
         scroller: &gtk::ScrolledWindow,
     ) {
+        let timing = std::env::var_os("BAUDE_TIMING").is_some();
+        let t0 = std::time::Instant::now();
         // (runs of tool calls folded, as they're drawn: toolcards.ToolGroup)
         // (the runs drawn last kept where they're the same calls: seen unchanged, not drawn again)
         let grouped = client_core::history::grouped(blocks, &self.all_blocks.borrow());
         let blocks = &grouped[..];
+        let t_group = t0.elapsed();
         crate::lightbox::set_conversation(pictures(blocks));
+        let t_pics = t0.elapsed();
         let mut all = self.all_blocks.borrow_mut();
         let old_start = self.window_start.get().min(all.len());
         let mut rows = self.rows.borrow_mut();
@@ -341,7 +478,15 @@ impl TranscriptView {
         }
         self.window_start.set(new_start);
         *all = blocks.to_vec();
-        drop((all, rows));
+        if timing {
+            eprintln!("timing sync: group {:.1} ms, pictures {:.1} ms, all {:.1} ms ({} blocks, {} rows)", t_group.as_secs_f64() * 1e3, (t_pics - t_group).as_secs_f64() * 1e3, t0.elapsed().as_secs_f64() * 1e3, blocks.len(), rows.len());
+        }
+        drop(all);
+        // (what's in sight held where it was: older blocks put in front, rows drawn again)
+        if !reset && !follow {
+            self.anchor.hold(&rows, &self.list, &adjustment, false);
+        }
+        drop(rows);
         if prepended && adjustment.value() <= 400.0 {
             // (scrolled up to the top already: the older blocks drawn above at once)
             adjustment.emit_by_name::<()>("value-changed", &[]);

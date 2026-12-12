@@ -680,6 +680,9 @@ pub struct ChatHistory {
     decoded: BTreeMap<u64, DecodedPage>,
 }
 
+/// How much of a chat's pages (their bytes) ChatHistory keeps decoded rows of, at most.
+const DECODED_MOST: usize = 64 * 1024 * 1024;
+
 /// A page's rows as decoded (ChatHistory.decoded).
 #[derive(Clone, Debug)]
 struct DecodedPage {
@@ -771,7 +774,9 @@ impl ChatHistory {
             let rest = rest.map(<[u8]>::to_vec).unwrap_or_default();
             // (kept for a read again from the start, where it starts on a line and isn't the transcript's end, which
             // grows)
-            if clean && chunk.next < transcript.size {
+            // (at most DECODED_MOST of pages kept: a huge chat's rows aren't all held twice)
+            let kept_bytes: usize = self.decoded.values().map(|p| p.bytes.len()).sum();
+            if clean && chunk.next < transcript.size && kept_bytes + chunk.bytes.len() <= DECODED_MOST {
                 self.decoded.insert(
                     chunk.offset,
                     DecodedPage { bytes: std::sync::Arc::clone(&chunk.bytes), rows: std::sync::Arc::new(rows.clone()), rest: rest.clone() },
@@ -1743,6 +1748,40 @@ mod turn_tests {
 mod paging_bench {
     use super::*;
     use crate::state::{Transcript, TranscriptChunk};
+
+    /// Older pages arriving in front (each a read again from the start, replaying kept pages) give exactly what
+    /// reading the whole transcript does: a call in one page, its result in a later one; a line cut across pages.
+    #[test]
+    fn older_pages_replayed_read_as_the_whole() {
+        let mut text = String::new();
+        for i in 0..30 {
+            text.push_str(&format!(r#"{{"type":"user","uuid":"u{i}","message":{{"role":"user","content":"question {i}"}}}}"#));
+            text.push('\n');
+            text.push_str(&format!(r#"{{"type":"assistant","uuid":"a{i}","message":{{"role":"assistant","content":[{{"type":"text","text":"answer {i}"}},{{"type":"tool_use","id":"t{i}","name":"Bash","input":{{"command":"echo {i}"}}}}]}}}}"#));
+            text.push('\n');
+            text.push_str(&format!(r#"{{"type":"user","uuid":"r{i}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t{i}","content":"{i}"}}]}}}}"#));
+            text.push('\n');
+        }
+        let bytes = text.as_bytes();
+        let whole = Transcript {
+            size: bytes.len() as u64,
+            chunks: [(0, TranscriptChunk { offset: 0, next: bytes.len() as u64, size: bytes.len() as u64, bytes: bytes.into() })].into(),
+            ..Transcript::default()
+        };
+        let want = format!("{:?}", ChatHistory::read(&whole).blocks);
+        // (pages of 700 bytes from the end back, cut anywhere: lines split across them)
+        let mut transcript = Transcript { size: bytes.len() as u64, ..Transcript::default() };
+        let mut history = ChatHistory::default();
+        let mut end = bytes.len();
+        while end > 0 {
+            let from = end.saturating_sub(700);
+            transcript.chunks.insert(from as u64, TranscriptChunk { offset: from as u64, next: end as u64, size: bytes.len() as u64, bytes: bytes[from..end].into() });
+            history.update(&transcript);
+            end = from;
+        }
+        assert!(history.rebuilds > 3, "read again from the start as older pages came");
+        assert_eq!(format!("{:?}", history.blocks), want);
+    }
 
     /// Older pages arriving one by one, as paging up delivers them, on a big real transcript (BAUDE_BENCH_TRANSCRIPT):
     /// each update's time, and a plain JSON decode of the same lines for comparison.

@@ -27,6 +27,58 @@ pub enum ChatBlock {
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
+    /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
+    /// made as it's drawn (grouped), never read from a transcript.
+    Tools(Vec<ToolCall>),
+}
+
+/// Tools that ask you something: never folded into a run, and they end one (toolcards.ASKS_PERSON).
+const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
+
+/// blocks as they're drawn (windowview.add_activity): two or more tool calls in a row, with nothing said between
+/// them, folded into one Tools block.
+pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<std::sync::Arc<ChatBlock>> {
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut run: Vec<std::sync::Arc<ChatBlock>> = Vec::new();
+    let flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
+        if run.len() >= 2 {
+            let tools = run
+                .drain(..)
+                .filter_map(|b| match b.as_ref() {
+                    ChatBlock::Tool(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect();
+            out.push(std::sync::Arc::new(ChatBlock::Tools(tools)));
+        } else {
+            out.append(run);
+        }
+    };
+    for block in blocks {
+        match block.as_ref() {
+            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) => run.push(std::sync::Arc::clone(block)),
+            _ => {
+                flush(&mut run, &mut out);
+                out.push(std::sync::Arc::clone(block));
+            }
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// What a run's line says (toolcards.ToolGroup.refresh): "5 tool calls, 1 failed, 1 interrupted".
+pub fn run_line(tools: &[ToolCall]) -> String {
+    let failed = tools.iter().filter(|t| t.failed).count();
+    let cut = tools.iter().filter(|t| !t.failed && t.output.is_none() && t.ended).count();
+    let mut line = say("tool_calls.count", &[("n", (tools.len() as i64).into())]);
+    if failed > 0 {
+        line += &say("tool_calls.failed", &[("n", (failed as i64).into())]);
+    }
+    if cut > 0 {
+        line += &say("tool_calls.interrupted", &[("n", (cut as i64).into())]);
+    }
+    line
 }
 
 /// A background task's ending: "**Background command** · what it was — finished (exit 0)".

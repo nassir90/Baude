@@ -279,6 +279,8 @@ impl TranscriptView {
         stick: &Cell<bool>,
         scroller: &gtk::ScrolledWindow,
     ) {
+        // (runs of tool calls folded, as they're drawn: toolcards.ToolGroup)
+        let blocks = &client_core::history::grouped(blocks)[..];
         let mut all = self.all_blocks.borrow_mut();
         let old_start = self.window_start.get().min(all.len());
         let mut rows = self.rows.borrow_mut();
@@ -457,6 +459,7 @@ fn render_linked_with(
             view.upcast()
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
+        ChatBlock::Tools(tools) => tool_group(tools, disclosed).upcast(),
         ChatBlock::Compaction(compaction) => compact_mark(compaction).upcast(),
         // (a background task's ending: one quiet line, chatparts.task_note_line)
         ChatBlock::TaskNote(note) => {
@@ -986,6 +989,33 @@ fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
     picture
 }
 
+/// A run of tool calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it
+/// while one runs; opened, the calls' cards under it. Open by itself where a call has a picture (the point of it).
+fn tool_group(tools: &[ToolCall], disclosed: &Disclosed) -> gtk::Grid {
+    let group = gtk::Grid::new();
+    group.add_css_class("tool-group");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    group.attach(&line, 0, 0, 1, 1);
+    let key = (format!("run:{}", tools.first().map_or("", |t| t.id.as_str())), false);
+    if tools.iter().any(|t| !t.images.is_empty()) {
+        disclosed.borrow_mut().insert(key.clone());
+    }
+    let cards: Vec<ToolCall> = tools.to_vec();
+    let held = disclosed.clone();
+    group_disclosure(&line, &group, 1, &client_core::history::run_line(tools), key, disclosed, move || {
+        let items = column(4);
+        items.set_margin_top(4);
+        for tool in &cards {
+            items.append(&tool_card(tool, &held));
+        }
+        items.upcast()
+    });
+    if tools.iter().any(|t| t.running()) {
+        line.append(&gtk::Spinner::builder().spinning(true).width_request(16).height_request(16).valign(gtk::Align::Center).build());
+    }
+    group
+}
+
 /// A toggle button in a card's line (widgets.Disclosure, button=True) opening child in the grid's row under it. The
 /// child's built the first time it's opened, and open state is remembered across `gtk::ListView` recycling.
 fn disclosure(
@@ -997,16 +1027,53 @@ fn disclosure(
     disclosed: &Disclosed,
     child: impl FnOnce() -> gtk::Widget + 'static,
 ) {
-    let was_open = disclosed.borrow().contains(&key);
     let text = gtk::Label::builder().label(word).xalign(0.5).build();
     let button = gtk::ToggleButton::builder()
         .child(&text)
         .valign(gtk::Align::Center)
         .focus_on_click(false)
-        .active(was_open)
         .build();
     button.add_css_class("tool-toggle");
     toggles.append(&button);
+    reveals(&button, grid, row, key, disclosed, child);
+}
+
+/// A run's line (ToolGroup's Disclosure): its arrow, › closed and ⌄ open, then what it says; the whole line clicks.
+fn group_disclosure(
+    line: &gtk::Box,
+    grid: &gtk::Grid,
+    row: i32,
+    word: &str,
+    key: (String, bool),
+    disclosed: &Disclosed,
+    child: impl FnOnce() -> gtk::Widget + 'static,
+) {
+    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
+    inner.append(&arrow);
+    inner.append(&gtk::Label::builder().label(word).xalign(0.0).build());
+    let button = gtk::ToggleButton::builder().child(&inner).focus_on_click(false).css_classes(["flat", "group-toggle"]).build();
+    line.append(&button);
+    let point = move |button: &gtk::ToggleButton| {
+        arrow.set_icon_name(Some(if button.is_active() { "pan-down-symbolic" } else { "pan-end-symbolic" }))
+    };
+    button.connect_toggled(point.clone());
+    reveals(&button, grid, row, key, disclosed, child);
+    point(&button);
+}
+
+/// button opens child in grid's row under it (built the first time it's opened), its open state kept in disclosed by
+/// key across gtk::ListView recycling.
+fn reveals(
+    button: &gtk::ToggleButton,
+    grid: &gtk::Grid,
+    row: i32,
+    key: (String, bool),
+    disclosed: &Disclosed,
+    child: impl FnOnce() -> gtk::Widget + 'static,
+) {
+    let was_open = disclosed.borrow().contains(&key);
+    button.set_active(was_open);
     let reveal = gtk::Revealer::builder().reveal_child(was_open).build();
     grid.attach(&reveal, 0, row, 1, 1);
     let child = std::cell::Cell::new(Some(child));

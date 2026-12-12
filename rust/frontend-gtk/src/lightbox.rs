@@ -34,6 +34,8 @@ pub fn conversation() -> Vec<Shown> {
     CONVERSATION.with_borrow(Clone::clone)
 }
 
+thread_local!(static OPEN: Cell<bool> = const { Cell::new(false) });
+
 const ZOOM_MOST: f64 = 8.0;
 const ZOOM_KEY: f64 = 1.5;
 const ZOOM_WHEEL: f64 = 1.25;
@@ -47,20 +49,32 @@ pub fn interactive(widget: &impl IsA<gtk::Widget>, items: Rc<dyn Fn() -> Vec<Sho
         &[("name", me.path.clone().unwrap_or_else(|| me.name.clone()).as_str().into())],
     )));
     widget.set_cursor_from_name(Some("zoom-in"));
-    let click = gtk::GestureClick::builder().button(0).build();
-    click.connect_pressed(move |gesture, _, x, y| {
+    // (opened as the click's let go of, so a drag or a scroll begun on it isn't taken; its menu on a right-click)
+    let click = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).build();
+    let (m, all) = (me.clone(), items.clone());
+    click.connect_released(move |gesture, n, _, _| {
         let Some(widget) = gesture.widget() else { return };
-        gesture.set_state(gtk::EventSequenceState::Claimed);
-        if gesture.current_button() == gdk::BUTTON_SECONDARY {
-            menu(&widget, &me, items.clone(), x, y);
-        } else {
-            let all = items();
-            let at = all.iter().position(|s| Arc::ptr_eq(&s.data, &me.data)).unwrap_or(0);
-            let all = if all.is_empty() { vec![me.clone()] } else { all };
-            open(&widget, all, at);
+        if n == 1 {
+            let (list, at) = among(all(), &m);
+            open(&widget, list, at);
         }
     });
     widget.add_controller(click);
+    let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+    right.connect_pressed(move |gesture, _, x, y| {
+        let Some(widget) = gesture.widget() else { return };
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        menu(&widget, &me, items.clone(), x, y);
+    });
+    widget.add_controller(right);
+}
+
+/// The pictures stepped through and where me is among them; me alone if it isn't.
+fn among(all: Vec<Shown>, me: &Shown) -> (Vec<Shown>, usize) {
+    match all.iter().position(|s| Arc::ptr_eq(&s.data, &me.data)) {
+        Some(at) => (all, at),
+        None => (vec![me.clone()], 0),
+    }
 }
 
 fn menu(widget: &gtk::Widget, me: &Shown, items: Rc<dyn Fn() -> Vec<Shown>>, x: f64, y: f64) {
@@ -77,9 +91,8 @@ fn menu(widget: &gtk::Widget, me: &Shown, items: Rc<dyn Fn() -> Vec<Shown>>, x: 
     };
     let (m, all) = (me.clone(), items.clone());
     add("view", Box::new(move |w| {
-        let list = all();
-        let at = list.iter().position(|s| Arc::ptr_eq(&s.data, &m.data)).unwrap_or(0);
-        open(w, if list.is_empty() { vec![m.clone()] } else { list }, at);
+        let (list, at) = among(all(), &m);
+        open(w, list, at);
     }));
     let m = me.clone();
     add("copy", Box::new(move |w| copy(w, &m)));
@@ -165,6 +178,9 @@ fn size_said(n: usize) -> String {
 
 /// The large view, over the window widget is in (its content an overlay: Baude's host).
 pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
+    if OPEN.get() {
+        return;
+    }
     let Some(window) = widget.as_ref().root().and_downcast::<gtk::Window>() else { return };
     let Some(host) = window
         .downcast_ref::<libadwaita::ApplicationWindow>()
@@ -204,23 +220,23 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     stage.set_overflow(gtk::Overflow::Hidden);
     root.append(&stage);
 
+    // (the picture's own size, as it was shown: fitted from it, never decoded again for it)
+    let dims = Rc::new(Cell::new((1.0f64, 1.0f64)));
     let fit = {
-        let (picture, scroller, items, index) = (picture.clone(), scroller.clone(), items.clone(), index.clone());
+        let (scroller, dims) = (scroller.downgrade(), dims.clone());
         move || -> (f64, f64) {
-            let (iw, ih) = items
-                .get(index.get())
-                .and_then(texture)
-                .map_or((1.0, 1.0), |t| (t.width().max(1) as f64, t.height().max(1) as f64));
+            let (iw, ih) = dims.get();
+            let Some(scroller) = scroller.upgrade() else { return (iw, ih) };
             let (sw, sh) = (scroller.width().max(1) as f64, scroller.height().max(1) as f64);
-            let k = (sw / iw).min(sh / ih).min(1.0f64.max(sw / iw).min(sh / ih));
-            let _ = &picture;
+            let k = (sw / iw).min(sh / ih);
             (iw * k, ih * k)
         }
     };
     // (zoom z about (px, py) in the scroller, as much of the picture under the pointer kept there)
     let set_zoom = {
-        let (picture, scroller, zoom, fit) = (picture.clone(), scroller.clone(), zoom.clone(), fit.clone());
+        let (picture, scroller, zoom, fit) = (picture.downgrade(), scroller.downgrade(), zoom.clone(), fit.clone());
         Rc::new(move |z: f64, px: f64, py: f64| {
+            let (Some(picture), Some(scroller)) = (picture.upgrade(), scroller.upgrade()) else { return };
             let z = z.clamp(1.0, ZOOM_MOST);
             let old = zoom.get();
             zoom.set(z);
@@ -246,9 +262,10 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Never);
 
     let show = {
-        let (picture, title, info, items, index, set_zoom) =
-            (picture.clone(), title.clone(), info.clone(), items.clone(), index.clone(), set_zoom.clone());
+        let (picture, title, info, items, index, set_zoom, dims) =
+            (picture.downgrade(), title.downgrade(), info.downgrade(), items.clone(), index.clone(), set_zoom.clone(), dims.clone());
         Rc::new(move |step: i64| {
+            let (Some(picture), Some(title), Some(info)) = (picture.upgrade(), title.upgrade(), info.upgrade()) else { return };
             let n = items.len() as i64;
             if n == 0 {
                 return;
@@ -257,6 +274,9 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
             index.set(i);
             let shown = &items[i];
             let tex = texture(shown);
+            if let Some(t) = &tex {
+                dims.set((t.width().max(1) as f64, t.height().max(1) as f64));
+            }
             picture.set_paintable(tex.as_ref());
             title.set_label(shown.path.as_deref().unwrap_or(&shown.name));
             info.set_label(&tex.map_or_else(String::new, |t| {
@@ -267,13 +287,27 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     };
     show(0);
 
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let close = {
-        let (host, root, input) = (host.clone(), root.clone(), gtk::prelude::GtkWindowExt::focus(&window));
+        let (host, root, input, win, keys) = (
+            host.downgrade(),
+            root.downgrade(),
+            gtk::prelude::GtkWindowExt::focus(&window).map(|w| w.downgrade()),
+            window.downgrade(),
+            keys.downgrade(),
+        );
         Rc::new(move || {
-            if root.parent().is_some() {
+            OPEN.set(false);
+            if let (Some(win), Some(keys)) = (win.upgrade(), keys.upgrade()) {
+                win.remove_controller(&keys);
+            }
+            if let (Some(host), Some(root)) = (host.upgrade(), root.upgrade())
+                && root.parent().is_some()
+            {
                 host.remove_overlay(&root);
             }
-            if let Some(input) = &input {
+            if let Some(input) = input.as_ref().and_then(|w| w.upgrade()) {
                 input.grab_focus();
             }
         })
@@ -349,10 +383,15 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     // (dragged, zoomed: gone round)
     let drag = gtk::GestureDrag::builder().button(gdk::BUTTON_PRIMARY).build();
     let start = Rc::new(Cell::new((0.0, 0.0)));
-    let (s, sc) = (start.clone(), scroller.clone());
-    drag.connect_drag_begin(move |_, _, _| s.set((sc.hadjustment().value(), sc.vadjustment().value())));
-    let (s, sc, z) = (start.clone(), scroller.clone(), zoom.clone());
+    let (s, sc) = (start.clone(), scroller.downgrade());
+    drag.connect_drag_begin(move |_, _, _| {
+        if let Some(sc) = sc.upgrade() {
+            s.set((sc.hadjustment().value(), sc.vadjustment().value()));
+        }
+    });
+    let (s, sc, z) = (start.clone(), scroller.downgrade(), zoom.clone());
     drag.connect_drag_update(move |_, dx, dy| {
+        let Some(sc) = sc.upgrade() else { return };
         if z.get() > 1.0 {
             let (h0, v0) = s.get();
             sc.hadjustment().set_value(h0 - dx);
@@ -362,10 +401,11 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     scroller.add_controller(drag);
     // (a double click on the picture: zoomed in there, or fitted again; a click off it closes)
     let clicks = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).build();
-    let (z, sz, c, pic) = (zoom.clone(), set_zoom.clone(), close.clone(), picture.clone());
+    let (z, sz, c) = (zoom.clone(), set_zoom.clone(), close.clone());
     let fitted = fit.clone();
-    let sc = scroller.clone();
+    let sc = scroller.downgrade();
     clicks.connect_released(move |gesture, n, x, y| {
+        let Some(sc) = sc.upgrade() else { return };
         let (fw, fh) = fitted();
         let (sw, sh) = (sc.width() as f64, sc.height() as f64);
         let on_picture = z.get() > 1.0 || ((x - sw / 2.0).abs() <= fw / 2.0 && (y - sh / 2.0).abs() <= fh / 2.0);
@@ -375,13 +415,13 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             c();
         }
-        let _ = &pic;
     });
     scroller.add_controller(clicks);
-    let keys = gtk::EventControllerKey::new();
+    // (on the window, before anything in it, while it's open: the keys are its wherever the focus has gone)
     let (show_k, c, z, sz) = (show.clone(), close.clone(), zoom.clone(), set_zoom.clone());
-    let sc = scroller.clone();
+    let sc = scroller.downgrade();
     keys.connect_key_pressed(move |_, key, _, _| {
+        let Some(sc) = sc.upgrade() else { return glib::Propagation::Proceed };
         let middle = (sc.width() as f64 / 2.0, sc.height() as f64 / 2.0);
         match key {
             gdk::Key::Escape => c(),
@@ -394,7 +434,8 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
         }
         glib::Propagation::Stop
     });
-    root.add_controller(keys);
+    window.add_controller(keys);
     host.add_overlay(&root);
+    OPEN.set(true);
     root.grab_focus();
 }

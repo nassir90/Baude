@@ -650,6 +650,32 @@ mod tests {
     }
 
     #[test]
+    fn chats_listed_only_are_in_the_desktop_group_hidden_till_its_picked() {
+        let mut app = AppState::default();
+        let now = 1_700_000_000.0;
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let own = Session { id: "own".into(), cwd: Some(Some("/proj/a".into())), said: num(now), ..Default::default() };
+        let terminal = Session {
+            id: "terminal".into(),
+            cwd: Some(Some("/proj/b".into())),
+            group: Some(Some("Desktop".into())),
+            taken_up: Some(false),
+            said: num(now),
+            ..Default::default()
+        };
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.chats = vec![own, terminal];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState::default();
+        let shown = sidebar_groups_at(&app, &view, None, &[], now);
+        assert!(shown.iter().flat_map(|g| &g.rows).all(|r| r.chat.id != "terminal"), "hidden by default");
+        view.sidebar_groups.insert("Desktop".into());
+        let picked = sidebar_groups_at(&app, &view, None, &[], now);
+        let group = picked.iter().find(|g| g.rows.iter().any(|r| r.chat.id == "terminal")).expect("shown once picked");
+        assert_eq!(group.key, "desktop");
+    }
+
+    #[test]
     fn the_open_new_chat_is_listed_first_once_its_begun() {
         let mut app = AppState::default();
         let now = 1_700_000_000.0;

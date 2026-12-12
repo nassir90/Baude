@@ -141,6 +141,37 @@ pub fn forget_profile_data(profile: &str, done: impl FnOnce(Option<String>) + 's
     }
 }
 
+/// cookies put in profile's store (its session made if this process has none yet), one after another: how many.
+pub fn add_cookies(profile: &str, cookies: Vec<Cookie>, events: &Rc<dyn PageEvents>) -> Fut<Result<usize, String>> {
+    use webkit6::soup;
+    let Some(manager) = session(profile, events).cookie_manager() else {
+        return Box::pin(async { Err("no cookies here".to_string()) });
+    };
+    Box::pin(async move {
+        let n = cookies.len();
+        for c in cookies {
+            let path = if c.path.is_empty() { "/" } else { c.path.as_str() };
+            let made = soup::Cookie::new(&c.name, &c.value, &c.domain, path, -1);
+            if let Some(e) = c.expires.and_then(|e| glib::DateTime::from_unix_utc(e).ok()) {
+                made.set_expires(&e);
+            }
+            made.set_secure(c.secure);
+            made.set_http_only(c.http_only);
+            made.set_same_site_policy(match c.same_site.as_deref().map(str::to_lowercase).as_deref() {
+                Some("lax") => soup::SameSitePolicy::Lax,
+                Some("strict") => soup::SameSitePolicy::Strict,
+                _ => soup::SameSitePolicy::None,
+            });
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            manager.add_cookie(&made, None::<&gtk::gio::Cancellable>, move |r| {
+                let _ = tx.send(r.map_err(|e| e.message().to_string()));
+            });
+            rx.await.unwrap_or_else(|_| Err("no answer".into()))?;
+        }
+        Ok(n)
+    })
+}
+
 /// profile's cookies.
 pub fn cookies(profile: &str) -> Fut<Result<Vec<Cookie>, String>> {
     let Some(manager) = SESSIONS.with(|s| s.borrow().get(profile).and_then(|n| n.cookie_manager())) else {
@@ -159,10 +190,14 @@ pub fn cookies(profile: &str) -> Fut<Result<Vec<Cookie>, String>> {
                         value: text(c.value()),
                         domain: text(c.domain()),
                         path: text(c.path()),
-                        expires: None,
+                        expires: c.expires().map(|d| d.to_unix()),
                         secure: c.is_secure(),
                         http_only: c.is_http_only(),
-                        same_site: None,
+                        same_site: match c.same_site_policy() {
+                            webkit6::soup::SameSitePolicy::Lax => Some("lax".into()),
+                            webkit6::soup::SameSitePolicy::Strict => Some("strict".into()),
+                            _ => None,
+                        },
                     }
                 })
                 .collect()

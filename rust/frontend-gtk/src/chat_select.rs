@@ -1,0 +1,320 @@
+//! A selection across the chat's text (chatfind.ChatSelection). Each paragraph, list item, cell and code block is a
+//! label of its own and GTK's selection stops at the end of the one it began in. A drag that stays in its label is
+//! GTK's as ever (a double click's word, a link's click); one that goes on into another label is this one's from there:
+//! what it passes of each label is shaded here, in reading order, and ⌘C / Ctrl+C copies it all, a blank line between
+//! paragraphs. ⌘A / Ctrl+A takes the whole chat; a click, or Esc, lets it go.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use gtk::{gdk, glib, graphene, pango};
+use gtk4 as gtk;
+use libadwaita::prelude::*;
+
+/// What's selected: from (label, byte) to (label, byte), the anchor where the drag began.
+struct State {
+    /// What holds the chat's labels (the conversation) and where the shading's drawn over it.
+    root: gtk::Widget,
+    marks: gtk::DrawingArea,
+    anchor: Option<(gtk::Label, usize)>,
+    head: Option<(gtk::Label, usize)>,
+    /// Gone on into another label: this selection's, not GTK's.
+    across: bool,
+    pressed: bool,
+}
+
+/// Made over root, its shading in marks (an overlay over root, of its size), heard on area (the chat's scroller).
+pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::DrawingArea) {
+    let state = Rc::new(RefCell::new(State {
+        root: root.clone(),
+        marks: marks.clone(),
+        anchor: None,
+        head: None,
+        across: false,
+        pressed: false,
+    }));
+    marks.set_can_target(false);
+    let held = Rc::downgrade(&state);
+    marks.set_draw_func(move |_, cr, _, _| {
+        if let Some(state) = held.upgrade() {
+            draw(&state.borrow(), cr);
+        }
+    });
+    let legacy = gtk::EventControllerLegacy::new();
+    legacy.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let held = Rc::downgrade(&state);
+    let area_w = area.clone().upcast::<gtk::Widget>();
+    legacy.connect_event(move |_, event| {
+        let Some(state) = held.upgrade() else { return glib::Propagation::Proceed };
+        event_heard(&state, &area_w, event)
+    });
+    area.add_controller(legacy);
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let held = Rc::downgrade(&state);
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        let Some(state) = held.upgrade() else { return glib::Propagation::Proceed };
+        let primary = mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+        match key {
+            gdk::Key::c | gdk::Key::C if primary && state.borrow().across => {
+                let text = selected_text(&state.borrow());
+                state.borrow().root.clipboard().set_text(&text);
+                glib::Propagation::Stop
+            }
+            gdk::Key::a | gdk::Key::A if primary => {
+                select_all(&state);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Escape if state.borrow().across => {
+                clear(&state);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    area.add_controller(keys);
+    // (the chat redrawn or scrolled: the shading where its text is now)
+    let held = Rc::downgrade(&state);
+    area.vadjustment().connect_value_changed(move |_| {
+        if let Some(state) = held.upgrade() {
+            state.borrow().marks.queue_draw();
+        }
+    });
+}
+
+/// The label under (x, y) of area, and the byte in its text there.
+fn label_at(area: &gtk::Widget, root: &gtk::Widget, x: f64, y: f64) -> Option<(gtk::Label, usize)> {
+    let mut widget = area.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    let label = loop {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            break label.clone();
+        }
+        widget = widget.parent()?;
+    };
+    if !label.is_selectable() || !label.is_ancestor(root) || inside_control(&label) {
+        return None;
+    }
+    let at = area.compute_point(&label, &graphene::Point::new(x as f32, y as f32))?;
+    Some((label.clone(), byte_at(&label, f64::from(at.x()), f64::from(at.y()))))
+}
+
+/// A label in a button, an entry or a picture's caption isn't the chat's text.
+fn inside_control(label: &gtk::Label) -> bool {
+    let mut w = label.parent();
+    while let Some(p) = w {
+        if p.is::<gtk::Button>() || p.is::<gtk::Expander>() || p.is::<gtk::Editable>() {
+            return true;
+        }
+        w = p.parent();
+    }
+    false
+}
+
+/// The byte of label's text at (x, y) in it.
+fn byte_at(label: &gtk::Label, x: f64, y: f64) -> usize {
+    let layout = label.layout();
+    let (ox, oy) = label.layout_offsets();
+    let s = f64::from(pango::SCALE);
+    let (_, index, trailing) = layout.xy_to_index(((x - f64::from(ox)) * s) as i32, ((y - f64::from(oy)) * s) as i32);
+    let text = label.text();
+    let mut at = index.max(0) as usize;
+    for _ in 0..trailing {
+        at += text[at.min(text.len())..].chars().next().map_or(0, char::len_utf8);
+    }
+    at.min(text.len())
+}
+
+/// Where an event of the window is in area.
+fn point_in(area: &gtk::Widget, event: &gdk::Event) -> Option<(f64, f64)> {
+    let (x, y) = event.position()?;
+    let native = area.native()?;
+    let (tx, ty) = native.surface_transform();
+    let p = native.upcast_ref::<gtk::Widget>().compute_point(area, &graphene::Point::new((x - tx) as f32, (y - ty) as f32))?;
+    Some((f64::from(p.x()), f64::from(p.y())))
+}
+
+fn event_heard(state: &Rc<RefCell<State>>, area: &gtk::Widget, event: &gdk::Event) -> glib::Propagation {
+    let root = state.borrow().root.clone();
+    match event.event_type() {
+        gdk::EventType::ButtonPress => {
+            let primary = event.downcast_ref::<gdk::ButtonEvent>().is_some_and(|b| b.button() == gdk::BUTTON_PRIMARY);
+            if !primary {
+                return glib::Propagation::Proceed;
+            }
+            let shift = event.modifier_state().contains(gdk::ModifierType::SHIFT_MASK);
+            let hit = point_in(area, event).and_then(|(x, y)| label_at(area, &root, x, y));
+            let mut s = state.borrow_mut();
+            // (Shift and a click: the selection made reach here)
+            if shift && s.anchor.is_some() && hit.is_some() {
+                s.head = hit;
+                s.across = s.anchor.as_ref().map(|a| &a.0) != s.head.as_ref().map(|h| &h.0);
+                s.pressed = true;
+                s.marks.queue_draw();
+                return if s.across { glib::Propagation::Stop } else { glib::Propagation::Proceed };
+            }
+            let was = s.across;
+            s.anchor = hit.clone();
+            s.head = hit;
+            s.across = false;
+            s.pressed = true;
+            if was {
+                s.marks.queue_draw();
+            }
+            glib::Propagation::Proceed
+        }
+        gdk::EventType::MotionNotify if state.borrow().pressed => {
+            let Some((x, y)) = point_in(area, event) else { return glib::Propagation::Proceed };
+            let Some(hit) = label_at(area, &root, x, y) else {
+                return if state.borrow().across { glib::Propagation::Stop } else { glib::Propagation::Proceed };
+            };
+            let mut s = state.borrow_mut();
+            let Some(anchor) = s.anchor.clone() else { return glib::Propagation::Proceed };
+            if !s.across && hit.0 == anchor.0 {
+                return glib::Propagation::Proceed;
+            }
+            // (on into another label: this selection's from here; the label it began in lets its own go)
+            if !s.across {
+                anchor.0.select_region(0, 0);
+            }
+            s.across = true;
+            s.head = Some(hit);
+            s.marks.queue_draw();
+            glib::Propagation::Stop
+        }
+        gdk::EventType::ButtonRelease => {
+            let mut s = state.borrow_mut();
+            s.pressed = false;
+            if s.across { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        }
+        _ => glib::Propagation::Proceed,
+    }
+}
+
+fn clear(state: &Rc<RefCell<State>>) {
+    let mut s = state.borrow_mut();
+    s.across = false;
+    s.anchor = None;
+    s.head = None;
+    s.marks.queue_draw();
+}
+
+/// Every label of the chat's text, in reading order.
+fn labels(root: &gtk::Widget) -> Vec<gtk::Label> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(w) = stack.pop() {
+        if let Some(label) = w.downcast_ref::<gtk::Label>() {
+            if label.is_selectable() && label.is_drawable() && !inside_control(label) {
+                out.push(label.clone());
+            }
+            continue;
+        }
+        let mut kids = Vec::new();
+        let mut c = w.first_child();
+        while let Some(k) = c {
+            c = k.next_sibling();
+            kids.push(k);
+        }
+        stack.extend(kids.into_iter().rev());
+    }
+    out
+}
+
+fn select_all(state: &Rc<RefCell<State>>) {
+    let root = state.borrow().root.clone();
+    let all = labels(&root);
+    let (Some(first), Some(last)) = (all.first(), all.last()) else { return };
+    let mut s = state.borrow_mut();
+    s.anchor = Some((first.clone(), 0));
+    s.head = Some((last.clone(), last.text().len()));
+    s.across = true;
+    s.marks.queue_draw();
+}
+
+/// What's selected: (label, start byte, end byte), in reading order.
+fn parts(s: &State) -> Vec<(gtk::Label, usize, usize)> {
+    let (Some(a), Some(h)) = (&s.anchor, &s.head) else { return Vec::new() };
+    if !s.across {
+        return Vec::new();
+    }
+    let all = labels(&s.root);
+    let (Some(ia), Some(ih)) = (all.iter().position(|l| *l == a.0), all.iter().position(|l| *l == h.0)) else {
+        return Vec::new();
+    };
+    let ((i0, b0), (i1, b1)) = if (ia, a.1) <= (ih, h.1) { ((ia, a.1), (ih, h.1)) } else { ((ih, h.1), (ia, a.1)) };
+    (i0..=i1)
+        .map(|i| {
+            let label = &all[i];
+            let len = label.text().len();
+            let start = if i == i0 { b0.min(len) } else { 0 };
+            let end = if i == i1 { b1.min(len) } else { len };
+            (label.clone(), start, end)
+        })
+        .filter(|(_, s, e)| e > s)
+        .collect()
+}
+
+fn selected_text(s: &State) -> String {
+    let mut out = String::new();
+    for (i, (label, start, end)) in parts(s).into_iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n\n");
+        }
+        let text = label.text();
+        let (start, end) = (floor(&text, start), floor(&text, end));
+        out.push_str(&text[start..end]);
+    }
+    out
+}
+
+fn floor(text: &str, mut at: usize) -> usize {
+    at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The shading: each selected run of each line of each label, on the accent, light.
+fn draw(s: &State, cr: &gtk::cairo::Context) {
+    let rgba = s.marks.color();
+    let accent = libadwaita::StyleManager::default().accent_color_rgba();
+    let _ = rgba;
+    cr.set_source_rgba(f64::from(accent.red()), f64::from(accent.green()), f64::from(accent.blue()), 0.3);
+    let scale = f64::from(pango::SCALE);
+    for (label, start, end) in parts(s) {
+        let layout = label.layout();
+        let (ox, oy) = label.layout_offsets();
+        let mut iter = layout.iter();
+        loop {
+            if let Some(line) = iter.line_readonly() {
+                let (top, bottom) = iter.line_yrange();
+                let ranges = line.x_ranges(start as i32, end as i32);
+                for pair in ranges.chunks(2) {
+                    let [x0, x1] = [pair[0], pair.get(1).copied().unwrap_or(pair[0])];
+                    if x1 <= x0 {
+                        continue;
+                    }
+                    let a = graphene::Point::new(ox as f32 + (f64::from(x0) / scale) as f32, oy as f32 + (f64::from(top) / scale) as f32);
+                    if let Some(p) = label.compute_point(&s.marks, &a) {
+                        cr.rectangle(
+                            f64::from(p.x()),
+                            f64::from(p.y()),
+                            f64::from(x1 - x0) / scale,
+                            f64::from(bottom - top) / scale,
+                        );
+                    }
+                }
+            }
+            if !iter.next_line() {
+                break;
+            }
+        }
+    }
+    let _ = cr.fill();
+}
+
+/// Kept for find: whether a selection across labels is up (its words may prefill find).
+pub fn _unused(_: &Cell<bool>) {}

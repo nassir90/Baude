@@ -983,7 +983,16 @@ pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
     // (coloured as its language's code, its first CODE_COLOURED bytes to a line's end: a huge log isn't held up for)
     const CODE_COLOURED: usize = 100_000;
     if !language.is_empty() {
-        let cut = if code.len() <= CODE_COLOURED { code.len() } else { code[..CODE_COLOURED].rfind('\n').unwrap_or(0) };
+        let cut = if code.len() <= CODE_COLOURED {
+            code.len()
+        } else {
+            // (back to a character's start before cutting: code isn't all ASCII)
+            let mut at = CODE_COLOURED;
+            while !code.is_char_boundary(at) {
+                at -= 1;
+            }
+            code[..at].rfind('\n').unwrap_or(0)
+        };
         text.set_attributes(Some(&crate::side_panel::code::code_attrs(&code[..cut], language)));
     }
     let scroll = gtk::ScrolledWindow::builder()

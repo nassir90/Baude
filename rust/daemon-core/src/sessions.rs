@@ -82,6 +82,45 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
     if !crate::state::is_id(sid) {
         return Some(fail_out(req_of(msg), format!("no session {sid}")));
     }
+    // (a chat of Claude Code's here the host lists only: read as it is; anything else takes it up first, as starting
+    // it with adopt does, in its own folder)
+    if !server.sessions.contains_key(sid)
+        && let Some((listing, path)) = crate::plain_chats::listed(sid)
+    {
+        let reads = matches!(
+            request,
+            Request::Attach(_) | Request::Detach(_) | Request::Transcript(_) | Request::Subagents(_) | Request::ChatSize(_)
+        );
+        if reads {
+            if !server.allowed(conn, "manage_read", None) {
+                return Some(Outgoing::from(denied(req_of(msg), "manage_read")));
+            }
+            return Some(match request {
+                Request::Attach(_) => Outgoing::from(wire::Attached {
+                    req: Some(request.req().cloned()),
+                    session: Some(listing),
+                    ..Default::default()
+                }),
+                _ => {
+                    let mut temp = Session::default();
+                    temp.meta.id = sid.to_owned();
+                    temp.meta.path = Some(path.to_string_lossy().into_owned());
+                    let mut deleted = false;
+                    session_request(server, conn, request, msg, &mut temp, &mut deleted)
+                        .unwrap_or_else(|e| Some(failure(msg, e)))?
+                }
+            });
+        }
+        let adopt = wire::Start {
+            adopt: Some(sid.to_owned()),
+            cwd: listing.cwd.clone().flatten(),
+            ..Default::default()
+        };
+        if let Err(e) = start(server, conn, &adopt, msg) {
+            return Some(failure(msg, e));
+        }
+        crate::plain_chats::forget(sid);
+    }
     let Some(mut session) = server.sessions.remove(sid) else {
         return Some(fail_out(req_of(msg), format!("no session {sid}")));
     };

@@ -69,8 +69,12 @@ fn resolve_head_made(checkout: &Path, commits: Vec<String>) -> bool {
 /// to apply state updates and broadcast changes.
 fn look(host: &Host) {
     static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let (notes, ready, to_scan, checkout, uncached_heads) = {
+    let (notes, ready, to_scan, checkout, uncached_heads, taken) = {
         let server = host.lock().unwrap();
+        // (the chats the host has, by their ids and their agents' own: Claude Code's chats here that aren't these are
+        // listed only, plain_chats)
+        let taken: Option<std::collections::HashSet<String>> =
+            Some(server.sessions.iter().flat_map(|(sid, s)| [Some(sid.clone()), s.meta.cli_id.clone()]).flatten().collect());
         // (each chat's transcript found and read off the lock: finding one an agent's moved, or reading one that's
         // long, took the lock for seconds at a time)
         let to_scan: Vec<(String, crate::state::ToScan)> = if server.connections.is_empty() {
@@ -92,6 +96,7 @@ fn look(host: &Host) {
             to_scan,
             server.checkout.clone(),
             uncached_heads,
+            taken,
         )
     };
     let host = host.clone();
@@ -100,6 +105,9 @@ fn look(host: &Host) {
         let ready = sessions::ready_back(ready);
         let scanned: Vec<(String, crate::state::Scanned)> =
             to_scan.into_iter().map(|(sid, to)| (sid, to.scan())).collect();
+        if let Some(taken) = &taken {
+            crate::plain_chats::look(taken, &crate::wording::say("sidebar.desktop_group", &[]));
+        }
         let heads_resolved = resolve_head_made(&checkout, uncached_heads);
         let snap = {
             let mut server = host.lock().unwrap();
@@ -113,6 +121,8 @@ fn look(host: &Host) {
                 .into_iter()
                 .map(|e| e.into_session(&dir))
                 .collect();
+            // (and Claude Code's chats here the host hasn't taken up, listed only)
+            listing.extend(crate::plain_chats::listings());
             let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
             listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
             host.lock().unwrap().tick_publish(listing);
@@ -352,6 +362,7 @@ impl Server {
             .values()
             .filter(|s| !s.meta.ephemeral && (archived || !s.meta.archived))
             .map(|s| crate::bot::listing(self, s))
+            .chain(crate::plain_chats::listings().into_iter().filter(|l| !self.sessions.contains_key(&l.id)))
             .collect();
         let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
         listing.sort_by(|a, b| said(b).total_cmp(&said(a)));

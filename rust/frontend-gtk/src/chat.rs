@@ -1958,14 +1958,64 @@ fn mesh_mark(mark: client_core::mesh_card::Mark) -> gtk::Widget {
 /// chat said back. A message: drawn as the chat it went to draws it, the same grey bubble, "to <chat> on <host>" at
 /// its top, at the left where this chat's agent's words are.
 fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
-    use client_core::mesh_card::{Kind, Mark};
     client_core::mesh_card::kind(&tool.name)?;
+    let line = mesh_line(tool)?;
+    let card = column(0);
+    card.add_css_class("mesh-card");
+    fill_mesh_card(&card, tool, disclosed, &line);
+    MESH_CARDS.with_borrow_mut(|cards| {
+        cards.retain(|(c, ..)| c.upgrade().is_some());
+        cards.push((card.downgrade(), tool.clone(), disclosed.clone(), line));
+    });
+    Some(card)
+}
+
+thread_local! {
+    /// The mesh calls' cards drawn, what they're of and what they last said: drawn again as the chats they started or
+    /// messaged change (their state, title) without their call changing (MeshCard.refresh_header).
+    static MESH_CARDS: RefCell<Vec<(gtk::glib::WeakRef<gtk::Box>, ToolCall, Disclosed, client_core::mesh_card::Line)>> = RefCell::default();
+}
+
+/// A mesh call's line as things are now (the hosts' listings read).
+fn mesh_line(tool: &ToolCall) -> Option<client_core::mesh_card::Line> {
     let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
     let me = shell.as_ref().and_then(|s| s.view.borrow().selected_chat.as_ref().map(|c| c.id.clone()));
-    let line = match &shell {
+    match &shell {
         Some(shell) => shell.network.read(|app| client_core::mesh_card::line(tool, me.as_deref(), app)),
         None => client_core::mesh_card::line(tool, me.as_deref(), &client_core::state::AppState::default()),
-    }?;
+    }
+}
+
+/// The mesh calls' cards drawn again where what they say has changed (the hosts' listings did): as they change.
+pub fn refresh_mesh_cards() {
+    let stale: Vec<_> = MESH_CARDS.with_borrow_mut(|cards| {
+        cards.retain(|(c, ..)| c.upgrade().is_some());
+        cards
+            .iter_mut()
+            .filter_map(|(card, tool, disclosed, last)| {
+                let now = mesh_line(tool)?;
+                (now != *last).then(|| {
+                    *last = now.clone();
+                    (card.upgrade(), tool.clone(), disclosed.clone(), now)
+                })
+            })
+            .collect()
+    });
+    for (card, tool, disclosed, line) in stale {
+        let Some(card) = card else { continue };
+        while let Some(child) = card.first_child() {
+            card.remove(&child);
+        }
+        card.remove_css_class("error");
+        fill_mesh_card(&card, &tool, &disclosed, &line);
+    }
+}
+
+/// What a mesh call's card shows of line, put in card (emptied).
+fn fill_mesh_card(card: &gtk::Box, tool: &ToolCall, disclosed: &Disclosed, line: &client_core::mesh_card::Line) {
+    use client_core::mesh_card::{Kind, Mark};
+    let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
+    let line = line.clone();
     let open = {
         let (item, title, host, weak) = (line.open.clone(), line.title.clone(), line.host.clone(), shell.as_ref().map(Rc::downgrade));
         let has_chat = line.tip.is_some();
@@ -1984,8 +2034,6 @@ fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
             }
         })
     };
-    let card = column(0);
-    card.add_css_class("mesh-card");
     if line.kind == Kind::Message {
         // (the bubble: who it went to at its top, a link to that chat; its words cut CUT px down, Show more under them)
         const CUT: i32 = 160;
@@ -2003,7 +2051,7 @@ fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
         }];
         let lead = line.host.iter().count();
         who.extend(line.sub.split(" · ").skip(lead).filter(|b| !b.is_empty()).map(esc));
-        if tool.failed {
+        if line.failure.is_some() {
             who.push(esc(&say("senders.not_sent", &[])));
         } else if tool.running() {
             // (the message tool's own wait argument: free form, read as a bool)
@@ -2045,10 +2093,11 @@ fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
         });
         bubble.append(&more);
         card.append(&bubble);
-        if let Some(text) = tool.output.clone().filter(|_| tool.failed) {
-            card.append(&gtk::Label::builder().label(text.split_whitespace().collect::<Vec<_>>().join(" ")).xalign(0.0).wrap(true).selectable(true).wrap_mode(gtk::pango::WrapMode::WordChar).css_classes(["error", "caption"]).margin_start(4).build());
+        if let Some(why) = &line.failure {
+            card.append(&gtk::Label::builder().label(why).xalign(0.0).wrap(true).selectable(true).wrap_mode(gtk::pango::WrapMode::WordChar).css_classes(["error", "caption"]).margin_start(4).build());
         }
-        return Some(card);
+        mesh_answer(card, &line);
+        return;
     }
     if line.mark == Mark::Error {
         card.add_css_class("error");
@@ -2107,6 +2156,11 @@ fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
             view
         });
     }
+    mesh_answer(card, &line);
+}
+
+/// What the chat said back, under the card, once it's come ("What it had said so far" over a partial one).
+fn mesh_answer(card: &gtk::Box, line: &client_core::mesh_card::Line) {
     if let Some((said, whole)) = &line.answer {
         let answer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(6).css_classes(["mesh-answer"]).build();
         if !whole {
@@ -2115,5 +2169,4 @@ fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
         answer.append(&untrusted_markdown(said));
         card.append(&answer);
     }
-    Some(card)
 }

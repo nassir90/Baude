@@ -110,6 +110,8 @@ pub struct Line {
     pub said: String,
     /// The host it's on, as named.
     pub host: Option<String>,
+    /// A message that couldn't be sent: why, as the tool said it (its error, or its whole failed output).
+    pub failure: Option<String>,
 }
 
 /// Its title in a list, as meshtools gives it one: given, or its prompt's start.
@@ -163,7 +165,16 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         || reply.lost == Some(true)
         || reply.interrupted.is_some()
         || reply.expired == Some(true);
-    let mark = if call.failed {
+    // (a message that couldn't be sent: the tool's error, as it said it; set_result's failure)
+    let failure = (kind == Kind::Message)
+        .then(|| match (&reply.error, call.failed) {
+            (Some(Failed::Why(why)), _) => Some(why.clone()),
+            (_, true) => call.output.clone(),
+            _ => None,
+        })
+        .flatten()
+        .map(|why| why.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mark = if call.failed || failure.is_some() {
         Mark::Error
     } else if call.interrupted && call.output.is_none() {
         Mark::Interrupted
@@ -246,6 +257,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         answer,
         said: given.text.unwrap_or_default(),
         host,
+        failure,
     })
 }
 

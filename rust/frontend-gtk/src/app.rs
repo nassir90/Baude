@@ -795,6 +795,8 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         chat::set_link_base(base);
+        // (the mesh calls' cards, as the chats they started or messaged change)
+        chat::refresh_mesh_cards();
         self.refresh_width();
         self.refresh_health();
         self.refresh_header();
@@ -2334,6 +2336,7 @@ impl Shell {
                     tool.name = "mcp__mesh__start_session".into();
                     tool.input = serde_json::json!({"host": "cache", "model": "opus", "title": "Fix the build", "prompt": "Do the thing.\nThen the other.", "cwd": ""});
                     tool.output = Some(r#"{"session":"scene-child","host_name":"cache","answer":"Fixed: the **build** passes again."}"#.into());
+                    shell.chat.transcript.open_input("scene-tool");
                 }
                 // (with "message": a message_chat to another chat, waited on)
                 if shell.scene.iter().any(|s| s == "message") {

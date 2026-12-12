@@ -6,7 +6,6 @@
     "message": "Message",
     "interrupted": "interrupted",
     "expired": "the wait ran out",
-    "denied": "denied",
     "waiting": "waiting for an answer",
     "stopped_waiting": "stopped waiting for it",
     "still_working": "still working",

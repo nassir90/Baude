@@ -500,8 +500,9 @@ impl Shell {
             aside: None,
             arcs: Vec::new(),
             shown: Rc::default(),
-            scene_blocks: launch.scene.iter().any(|s| s == "tools").then(|| {
-                let (blocks, open) = tool_cards::scene_blocks();
+            scene_blocks: launch.scene.iter().find(|s| *s == "tools" || *s == "quiet").map(|which| {
+                let (blocks, open) =
+                    if which == "quiet" { tool_cards::quiet_blocks() } else { tool_cards::scene_blocks() };
                 disclosed_scene.extend(open);
                 Rc::new(blocks)
             }),

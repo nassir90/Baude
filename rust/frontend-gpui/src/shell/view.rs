@@ -2097,24 +2097,164 @@ pub(super) fn transcript_item(
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
-        // (where Claude Code compacted the conversation: its quiet line, chatparts.CompactMark's; the summary's fold
-        // isn't drawn here yet)
-        ChatBlock::Compaction(compaction) => column()
-            .w_full()
-            .items_center()
-            .py(px(6.))
-            .opacity(0.6)
-            .text_size(px(metrics.body * 0.85))
-            .child(compaction.line()),
+        // (where Claude Code compacted the conversation, chatparts.CompactMark: a quiet line between two rules saying
+        // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
+        ChatBlock::Compaction(compaction) => {
+            use client_core::history::CompactState;
+            let failed = matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished);
+            let rule = || div().flex_1().h(px(1.)).bg(theme.border);
+            let line = row()
+                .id(("compact", index))
+                .gap(px(10.))
+                .w_full()
+                .child(rule())
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .text_size(px(metrics.body * 0.85))
+                                .text_color(if failed { theme.danger } else { theme.foreground })
+                                .opacity(if failed { 1. } else { 0.6 })
+                                .child(compaction.line()),
+                        )
+                        .when(matches!(compaction.state, CompactState::Running(_)), |el| {
+                            el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
+                        }),
+                )
+                .child(rule())
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx));
+            let summary = compaction.summary.clone().filter(|s| !s.is_empty());
+            let key = format!("compaction:{:x}", fxhash(summary.as_deref().unwrap_or("")));
+            column()
+                .w_full()
+                .gap(px(2.))
+                .py(px(6.))
+                .child(line)
+                .when_some(summary, |el, summary| {
+                    let tools = compaction.tools.join(", ");
+                    el.child(fold(
+                        say("compaction.summary", &[]),
+                        (!tools.is_empty()).then_some(tools),
+                        key,
+                        &summary,
+                        disclosed,
+                        shell,
+                        index,
+                        metrics,
+                        &markdown_any,
+                        window,
+                        cx,
+                    ))
+                })
+        }
+        // (a background task's ending: one quiet line, chatparts.task_note_line; red if it failed)
         ChatBlock::TaskNote(note) => div()
-            .opacity(0.6)
             .text_size(px(metrics.body * 0.85))
-            .child(format!("{} · {} — {}", note.what, note.desc, note.ending)),
-        ChatBlock::Fold { title, .. } => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(title.clone()),
+            .when(!note.failed, |el| el.opacity(0.6))
+            .when(note.failed, |el| el.text_color(theme.danger))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(div().font_weight(FontWeight::BOLD).child(note.what.clone()))
+                    .child(format!("\u{a0}· {} — {}", note.desc, note.ending)),
+            ),
+        // (a CI event and its like: folded under its title, quiet)
+        ChatBlock::Fold { title, text } => column().child(fold(
+            title.clone(),
+            None,
+            format!("fold:{:x}", fxhash(&format!("{title}\n{text}"))),
+            text,
+            disclosed,
+            shell,
+            index,
+            metrics,
+            &markdown_any,
+            window,
+            cx,
+        )),
         // (a run of calls folded into a line, toolcards.ToolGroup)
         ChatBlock::Tools(run) => column().child(super::tool_cards::run_view(run, &cards, window, cx)),
-        ChatBlock::InboxReply(reply) => div().child(reply.pressed.clone().or_else(|| reply.wrote.clone()).map_or_else(|| reply.title.clone(), |said| format!("{} · {said}", reply.title))),
-        ChatBlock::ApiError(text) => div().text_color(theme.danger).child(text.clone()),
+        // (an Inbox answer as its asker's told it, inboxreply: a card at the right as your messages are)
+        ChatBlock::InboxReply(reply) => {
+            let dim = theme.muted_foreground;
+            row().justify_end().child(
+                column()
+                    .max_w(relative(0.86))
+                    .gap(px(8.))
+                    .rounded(px(metrics.bubble))
+                    .bg(theme.primary.opacity(0.15))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .when_some(reply.task.clone(), |el, task| {
+                        el.child(
+                            div()
+                                .text_size(px(metrics.caption))
+                                .text_color(dim)
+                                .child(say("inbox_reply.task", &[("task", task.as_str().into())])),
+                        )
+                    })
+                    .child(div().font_weight(FontWeight::BOLD).child(reply.title.clone()))
+                    .when_some(reply.pressed.clone(), |el, pressed| {
+                        el.child(
+                            row()
+                                .gap(px(8.))
+                                .child(div().text_color(dim).child(say("inbox_reply.pressed", &[])))
+                                .child(
+                                    div()
+                                        .px(px(10.))
+                                        .py(px(3.))
+                                        .rounded(px(8.))
+                                        .bg(theme.foreground.opacity(0.1))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(pressed),
+                                )
+                                .when_some(reply.by.clone(), |el, by| {
+                                    el.child(div().text_color(dim).child(say("inbox_reply.by", &[("bot", by.as_str().into())])))
+                                }),
+                        )
+                    })
+                    .when(!reply.fields.is_empty(), |el| {
+                        el.child(column().gap(px(4.)).children(reply.fields.iter().map(|(name, value)| {
+                            row()
+                                .gap(px(14.))
+                                .items_start()
+                                .child(div().flex_shrink_0().text_color(dim).child(name.clone()))
+                                .child(div().flex_1().min_w_0().child(value.clone()))
+                        })))
+                    })
+                    .when_some(reply.wrote.clone(), |el, wrote| el.child(markdown("inbox-wrote", &wrote, window, cx)))
+                    .when(reply.dismissed, |el| el.child(div().text_color(dim).child(say("inbox_reply.dismissed", &[]))))
+                    .when_some(reply.the_ask.clone(), |el, ask| {
+                        el.child(fold(
+                            say("inbox_reply.the_ask", &[]),
+                            None,
+                            format!("the-ask:{:x}", fxhash(&ask)),
+                            &ask,
+                            disclosed,
+                            shell,
+                            index,
+                            metrics,
+                            &markdown_any,
+                            window,
+                            cx,
+                        ))
+                    }),
+            )
+        }
+        // (what Claude Code says in place of a reply that didn't come: red, "API Error" bold, its text where a card's is)
+        ChatBlock::ApiError(text) => {
+            let (bold, rest) = match text.strip_prefix("API Error") {
+                Some(rest) => (Some("API Error"), rest.to_owned()),
+                None => (None, text.clone()),
+            };
+            row()
+                .mx(px(11.))
+                .flex_wrap()
+                .text_color(theme.danger)
+                .children(bold.map(|b| div().font_weight(FontWeight::BOLD).child(b)))
+                .child(rest)
+        }
         ChatBlock::Interrupted => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_notes.interrupted", &[])),
         ChatBlock::Tool(tool) => column().child(super::tool_cards::tool_card(tool, &cards, window, cx)),
     };
@@ -2125,6 +2265,54 @@ pub(super) fn transcript_item(
         .px(px(metrics.chat_h))
         .py(px(metrics.message / 2.))
         .child(div().w_full().max_w(px(metrics.chat_max)).child(item))
+        .into_any_element()
+}
+
+/// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text
+/// as Markdown under it, indented (compact.indent), made only while it's open. key: its open state's in disclosed.
+#[allow(clippy::too_many_arguments)]
+fn fold(
+    heading: String,
+    tip: Option<String>,
+    key: String,
+    text: &str,
+    disclosed: &BTreeSet<(String, bool)>,
+    shell: &gpui::WeakEntity<Shell>,
+    index: usize,
+    metrics: Metrics,
+    markdown: &super::tool_cards::Markdown<'_>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let open = disclosed.contains(&(key.clone(), false));
+    let (s, k) = (shell.clone(), (key.clone(), false));
+    let head = row()
+        .id(SharedString::from(format!("fold-head:{key}")))
+        .gap(px(6.))
+        .cursor_pointer()
+        .text_size(px(metrics.body * 0.85))
+        .opacity(0.6)
+        .child(
+            icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
+                .text_color(theme.foreground),
+        )
+        .child(heading)
+        .when_some(tip, |el, tip| {
+            el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        })
+        .on_click(move |_, _, cx| super::tool_cards::toggle(&s, k.clone(), index, cx));
+    column()
+        .w_full()
+        .child(head)
+        .when(open, |el| {
+            el.child(
+                div()
+                    .pl(px(18.))
+                    .pb(px(6.))
+                    .child(markdown(SharedString::from(format!("fold-body:{key}")).into(), text, window, cx)),
+            )
+        })
         .into_any_element()
 }
 

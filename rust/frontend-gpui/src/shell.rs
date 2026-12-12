@@ -64,6 +64,7 @@ mod sidebar_tree;
 mod tool_cards;
 mod skin;
 mod view;
+mod voice;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -491,6 +492,7 @@ struct Shell {
     pending: bool,
     draft_options: ChatOptions,
     drafts: BTreeMap<HostItem, SharedString>,
+    voice: voice::Voice,
     composer: Entity<InputState>,
     search: Entity<InputState>,
     model_search: Entity<InputState>,
@@ -784,6 +786,7 @@ impl Shell {
             pending: false,
             draft_options: ChatOptions::default(),
             drafts: BTreeMap::new(),
+            voice: voice::Voice::load(),
             composer,
             search,
             model_search,
@@ -1761,6 +1764,7 @@ impl Shell {
         let task = self
             .runtime
             .spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, child.as_ref()).await });
+        let voice_epoch = self.voice.starting();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -1774,6 +1778,7 @@ impl Shell {
                         if parent.is_some() && this.pending_parent == parent {
                             this.pending_chat = Some(chat.clone());
                         }
+                        this.voice.bind_new(&chat, voice_epoch);
                         this.view.open_chat(chat.clone());
                         this.aside = None;
                         this.history = Rc::new(ChatHistory::default());
@@ -1782,7 +1787,9 @@ impl Shell {
                         this.refresh(cx);
                         // (what was attached before it started goes with its first message: kept as the new chat's,
                         // shown in its box till it's sent, so a send that fails leaves it there to send again)
-                        if let Some(prompt) = prompt {
+                        if let Some(prompt) = &prompt && voice_epoch.is_some() {
+                            this.send_spoken(Some(chat), prompt.to_string(), cx);
+                        } else if let Some(prompt) = prompt {
                             if let Some(held) = this.attachments.remove(&None) {
                                 this.attachments.entry(Some(chat.clone())).or_default().extend(held);
                             }
@@ -1791,10 +1798,12 @@ impl Shell {
                     }
                     Ok(Err(error)) => {
                         this.failure = Some(error.to_string());
+                        this.voice.failed_start(voice_epoch);
                         this.pending_parent = None;
                     }
                     Err(error) => {
                         this.failure = Some(error.to_string());
+                        this.voice.failed_start(voice_epoch);
                         this.pending_parent = None;
                     }
                 }
@@ -1803,6 +1812,10 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+
+    fn chat_busy(&self) -> bool {
+        self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
     }
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
@@ -1832,9 +1845,7 @@ impl Shell {
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
         if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty() && !attached)
-            && self.current().is_some_and(|c| {
-                matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
-            })
+            && self.chat_busy()
         {
             self.draft_sent = Some(typed.to_string());
             let composer = self.composer.clone();

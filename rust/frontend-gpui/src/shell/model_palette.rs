@@ -97,22 +97,7 @@ impl Shell {
                     (None, false) => None,
                 };
                 let on = picked == Some(e.value.as_str());
-                let row = div()
-                    .id(SharedString::from(format!("{prefix}-model-{i}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(32.))
-                    .px(px(10.))
-                    .rounded(px(6.))
-                    .text_color(ink.fg)
-                    .child(mark)
-                    .child(div().flex_1().overflow_hidden().child(meta_settings::ellipsize(&e.label, 40)))
-                    .child(
-                        kit::icon("adwaita/object-select-symbolic.svg", 16.)
-                            .text_color(ink.fg)
-                            .when(!on, |i| i.opacity(0.)),
-                    )
+                let row = model_row(SharedString::from(format!("{prefix}-model-{i}")), mark, &e.label, on, ink.fg)
                     .when_some(tip, |d, tip| {
                         let tip = SharedString::from(tip);
                         d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -201,4 +186,23 @@ impl Shell {
         }
         self.setting(client_core::chat::ChatSetting::Model(value), cx);
     }
+}
+
+pub(super) fn model_row(id:SharedString,mark:AnyElement,label:&str,on:bool,fg:Hsla)->gpui::Stateful<gpui::Div>{
+    div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .text_color(fg)
+                    .child(mark)
+                    .child(div().flex_1().overflow_hidden().child(meta_settings::ellipsize(label, 40)))
+                    .child(
+                        kit::icon("adwaita/object-select-symbolic.svg", 16.)
+                            .text_color(fg)
+                            .when(!on, |i| i.opacity(0.)),
+                    )
 }

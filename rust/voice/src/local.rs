@@ -1,0 +1,525 @@
+use super::*;
+use sherpa_onnx::*;
+use std::path::PathBuf;
+pub(super) const TTS: &str = "sherpa-onnx-pocket-tts-int8-2026-01-26";
+pub(super) const ASR: &str = "sherpa-onnx-whisper-base.en";
+pub(super) fn root() -> PathBuf {
+    std::env::var_os("BAUDE_VOICE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::home_dir()
+                .unwrap_or_default()
+                .join(".cache/baude-voice")
+        })
+}
+pub fn check(settings: picker::Settings) -> Result<()> {
+    let dir = root();
+    if !dir.join("silero_vad.onnx").is_file()
+        || (settings.input == picker::Input::Streaming && !streaming::installed())
+        || (settings.input == picker::Input::Whisper && !dependencies::whisper(&dir))
+        || (settings.output == Engine::Pocket
+            && (!dir.join(format!("{}.wav", settings.voice)).is_file()
+                || !dependencies::pocket(&dir)))
+    {
+        bail!("Install local speech models in Settings → Dependencies → Voice")
+    }
+    Ok(())
+}
+pub(super) fn path(folder: &str, name: &str) -> Option<String> {
+    Some(
+        root()
+            .join(folder)
+            .join(name)
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+fn asr() -> Result<OfflineRecognizer> {
+    let mut cfg = OfflineRecognizerConfig::default();
+    let m = &mut cfg.model_config;
+    m.whisper.encoder = path(ASR, "base.en-encoder.int8.onnx");
+    m.whisper.decoder = path(ASR, "base.en-decoder.int8.onnx");
+    m.whisper.language = Some("en".into());
+    m.whisper.task = Some("transcribe".into());
+    m.tokens = path(ASR, "base.en-tokens.txt");
+    m.num_threads = 4;
+    OfflineRecognizer::create(&cfg).context("Could not load Whisper")
+}
+pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
+    let cfg = VadModelConfig {
+        silero_vad: SileroVadModelConfig {
+            model: path("", "silero_vad.onnx"),
+            window_size: 512,
+            threshold: 0.6,
+            min_speech_duration: 0.085,
+            min_silence_duration: if fast { 0.42 } else { 0.72 },
+            max_speech_duration: 26.0,
+        },
+        sample_rate: 16000,
+        num_threads: 1,
+        ..Default::default()
+    };
+    VoiceActivityDetector::create(&cfg, 32.).context("Could not load Silero")
+}
+pub(super) fn tts(voice: &str) -> Result<(OfflineTts, GenerationConfig)> {
+    let mut cfg = OfflineTtsConfig::default();
+    cfg.model.num_threads = 3;
+    cfg.model.pocket = OfflineTtsPocketModelConfig {
+        lm_flow: path(TTS, "lm_flow.int8.onnx"),
+        lm_main: path(TTS, "lm_main.int8.onnx"),
+        encoder: path(TTS, "encoder.onnx"),
+        decoder: path(TTS, "decoder.int8.onnx"),
+        text_conditioner: path(TTS, "text_conditioner.onnx"),
+        vocab_json: path(TTS, "vocab.json"),
+        token_scores_json: path(TTS, "token_scores.json"),
+        voice_embedding_cache_capacity: 1,
+    };
+    let wave = Wave::read(&path("", &format!("{voice}.wav")).unwrap())
+        .context("Missing voice sample. See Settings → Dependencies → Voice")?;
+    let prompt = GenerationConfig {
+        speed: 1.,
+        reference_audio: Some(wave.samples().to_vec()),
+        reference_sample_rate: wave.sample_rate(),
+        ..Default::default()
+    };
+    Ok((
+        OfflineTts::create(&cfg).context("Could not load Pocket TTS")?,
+        prompt,
+    ))
+}
+fn recognize(model: &OfflineRecognizer, samples: &[f32]) -> String {
+    let stream = model.create_stream();
+    stream.set_option("max_tokens_per_second", "12");
+    // Whisper also needs context before a tightly cropped initial consonant.
+    let mut padded = Vec::with_capacity(samples.len() + 4000);
+    padded.resize(4000, 0.);
+    padded.extend_from_slice(samples);
+    stream.accept_waveform(16000, &padded);
+    model.decode(&stream);
+    stream
+        .get_result()
+        .map(|r| r.text.trim().to_owned())
+        .unwrap_or_default()
+}
+pub fn streaming_enabled() -> bool {
+    streaming::installed() && std::env::var_os("BAUDE_VOICE_WHISPER").is_none()
+}
+pub async fn run(
+    mut frames: Frames,
+    play: Playback,
+    mut commands: Commands,
+    events: Events,
+    settings: picker::Settings,
+    mlx: Option<super::mlx::Endpoint>,
+) -> Result<()> {
+    let _ = events.send(Event::Status("Loading Pocket…".into()));
+    let fast = settings.input == picker::Input::Streaming;
+    let detector = vad(fast)?;
+    let (live, live_rx) = mpsc::unbounded_channel();
+    // Give each fresh encoder a little quiet context, even when a command
+    // starts immediately on mic activation or after a short phrase boundary.
+    const PRE_ROLL: usize = 16 * 512;
+    let mut preroll = VecDeque::from(vec![0.; PRE_ROLL]);
+    let (speech, mut speech_rx) = mpsc::unbounded_channel::<(u64, String)>();
+    let (words, mut word_rx) = mpsc::unbounded_channel::<Vec<f32>>();
+    let speaker = play.clone();
+    let errors = events.clone();
+    let tts_mlx = if settings.output == Engine::Mlx {
+        mlx.clone()
+    } else {
+        None
+    };
+    std::thread::Builder::new()
+        .name("pocket".into())
+        .spawn(move || {
+            // Start the optional synthesizer concurrently. The mic and streaming
+            // recognizer need never wait for the MLX runtime or GPU warmup.
+            let service = if settings.output == Engine::Mlx && tts_mlx.is_none() {
+                match super::mlx::Service::start(&errors) {
+                    Ok(service) => Some(service),
+                    Err(e) => {
+                        let _ = errors.send(Event::Failed(e.to_string()));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(engine) = service.as_ref().map(|s| &s.endpoint).or(tts_mlx.as_ref()) {
+                if errors.is_closed() {
+                    return;
+                }
+                if speech_rx.is_empty() {
+                    let _ = engine.speak(settings.voice, "Hi.", |_| !errors.is_closed());
+                }
+                while let Some((id, text)) = speech_rx.blocking_recv() {
+                    if id != speaker.ticket() || errors.is_closed() {
+                        continue;
+                    }
+                    if let Err(e) = engine.speak(settings.voice, &text, |chunk| {
+                        speaker.push(id, chunk, 24000)
+                    }) {
+                        let _ = errors.send(Event::Failed(format!("MLX speech: {e}")));
+                        break;
+                    }
+                }
+                return;
+            }
+            let (model, config) = match tts(settings.voice) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = errors.send(Event::Failed(e.to_string()));
+                    return;
+                }
+            };
+            let rate = model.sample_rate() as u32;
+            while let Some((id, text)) = speech_rx.blocking_recv() {
+                if id != speaker.ticket() || errors.is_closed() {
+                    continue;
+                }
+                let sink = speaker.clone();
+                let _ = model.generate_with_config(
+                    &text.replace('\0', ""),
+                    &config,
+                    Some(move |samples: &[f32], _: f32| sink.push(id, samples, rate)),
+                );
+            }
+        })?;
+    let out = events.clone();
+    std::thread::Builder::new()
+        .name("recognition".into())
+        .spawn(move || {
+            if fast {
+                if let Err(e) = streaming::listen(live_rx, &out) {
+                    let _ = out.send(Event::Failed(e.to_string()));
+                }
+                return;
+            }
+            let model = match mlx.as_ref().map_or_else(|| asr().map(Some), |_| Ok(None)) {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = out.send(Event::Failed(e.to_string()));
+                    return;
+                }
+            };
+            let _ = out.send(Event::Status("Listening".into()));
+            while let Some(samples) = word_rx.blocking_recv() {
+                if out.is_closed() {
+                    return;
+                }
+                let text = if let Some(engine) = &mlx {
+                    match engine.transcribe(&samples) {
+                        Ok(text) => text,
+                        Err(e) => {
+                            let _ = out.send(Event::Failed(format!("MLX recognition: {e}")));
+                            break;
+                        }
+                    }
+                } else {
+                    recognize(model.as_ref().unwrap(), &samples)
+                };
+                let text = if text.starts_with('[') {
+                    String::new()
+                } else {
+                    text
+                };
+                let _ = out.send(Event::Said(text));
+                let _ = out.send(Event::Status("Listening".into()));
+            }
+        })?;
+    let mut samples = Vec::new();
+    let mut talking = false;
+    loop {
+        let input = tokio::select! {
+            cmd = commands.recv() => {
+                let Some(text) = cmd else { return Ok(()) };
+                speech.send(text).context("Speech worker stopped")?;
+                continue;
+            }
+            input = frames.recv() => input.context("Microphone disconnected")?,
+        };
+        samples.extend(input.chunks_exact(3).map(|s| (s[0] + s[1] + s[2]) / 3.));
+        while samples.len() >= 512 {
+            detector.accept_waveform(&samples[..512]);
+            if fast {
+                // Preserve the onset while Silero confirms speech.
+                if talking {
+                    live.send(streaming::Input::Audio(samples[..512].to_vec()))
+                        .context("Recognition stopped")?;
+                } else {
+                    if preroll.len() >= PRE_ROLL {
+                        preroll.drain(..512);
+                    }
+                    preroll.extend(samples[..512].iter().copied());
+                    if detector.detected() {
+                        live.send(streaming::Input::Audio(preroll.drain(..).collect()))
+                            .context("Recognition stopped")?;
+                    }
+                }
+            }
+            samples.drain(..512);
+            if detector.detected() && !talking {
+                play.interrupt();
+                let _ = events.send(Event::SpeechStarted);
+            }
+            talking = detector.detected();
+            while !detector.is_empty() {
+                if fast {
+                    live.send(streaming::Input::End)
+                        .context("Recognition stopped")?;
+                    preroll.resize(PRE_ROLL, 0.);
+                    talking = false;
+                } else if let Some(segment) = detector.front() {
+                    words
+                        .send(segment.samples().to_vec())
+                        .context("Recognition worker stopped")?;
+                }
+                detector.pop();
+            }
+        }
+    }
+}
+#[test]
+#[ignore = "run voice/models.sh first"]
+fn roundtrip() {
+    check(picker::Settings {
+        output: Engine::Pocket,
+        ..Default::default()
+    })
+    .unwrap();
+    let (tts, config) = tts("alba").unwrap();
+    let playback = Playback::default();
+    let sink = playback.clone();
+    let voice = tts
+        .generate_with_config(
+            "Hello, welcome to Baude. Let's build something together.",
+            &config,
+            Some(move |samples: &[f32], _: f32| sink.push(0, samples, 24000)),
+        )
+        .unwrap();
+    assert!(!playback.buffer.lock().unwrap().is_empty());
+    let mut pcm = Vec::new();
+    resample(
+        voice.samples(),
+        voice.sample_rate() as u32,
+        16000,
+        &mut 0,
+        |x| pcm.push(x),
+    );
+    let detector = vad(false).unwrap();
+    for f in pcm.chunks_exact(512) {
+        detector.accept_waveform(f)
+    }
+    detector.flush();
+    assert!(!detector.is_empty());
+    let text = recognize(&asr().unwrap(), &pcm);
+    println!("{text}");
+    assert!(text.to_lowercase().contains("hello"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires installed Pocket models"]
+async fn endpoint_latency() {
+    measure_endpoint(false).await
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires installed MLX and streaming models"]
+async fn mlx_live_latency() {
+    measure_endpoint(true).await
+}
+#[cfg(test)]
+async fn measure_endpoint(use_mlx: bool) {
+    use std::time::{Duration, Instant};
+    let (mic, rx) = mpsc::channel(24);
+    let (say, commands) = mpsc::unbounded_channel();
+    let (events, mut results) = mpsc::unbounded_channel();
+    let play = Playback::default();
+    let task = tokio::spawn(run(
+        rx,
+        play.clone(),
+        commands,
+        events,
+        picker::Settings {
+            output: if use_mlx { Engine::Mlx } else { Engine::Pocket },
+            input: if streaming_enabled() {
+                picker::Input::Streaming
+            } else {
+                picker::Input::Whisper
+            },
+            ..Default::default()
+        },
+        None,
+    ));
+    let launch = Instant::now();
+    loop {
+        match results.recv().await.unwrap() {
+            Event::Status(s) if s == "Listening" => break,
+            Event::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    eprintln!("ready {:?}", launch.elapsed());
+    let fast = streaming::installed() && std::env::var_os("BAUDE_VOICE_WHISPER").is_none();
+    for (name, first, last) in [
+        ("test_wavs/0.wav", "after early", "brothels"),
+        ("test_wavs/1.wav", "god as", "heaven"),
+        ("test_wavs/0.wav", "after early", "brothels"),
+    ] {
+        let wave = Wave::read(&path(ASR, name).unwrap()).unwrap();
+        assert_eq!(wave.sample_rate(), 16000);
+        let end = wave.samples().iter().rposition(|v| v.abs() > 0.02).unwrap() + 1;
+        let mut audio = wave.samples()[..end].to_vec();
+        audio.resize(end + 16000 * 6, 0.);
+        let start = Instant::now();
+        let mut heard = false;
+        let mut partial = false;
+        for (i, frame) in audio.chunks_exact(320).enumerate() {
+            tokio::time::sleep_until((start + Duration::from_millis(i as u64 * 20)).into()).await;
+            mic.send(frame.iter().flat_map(|&x| [x; 3]).collect())
+                .await
+                .unwrap();
+            while let Ok(event) = results.try_recv() {
+                if matches!(&event, Event::Partial(t) if !t.is_empty()) && i * 320 < end {
+                    partial = true;
+                }
+                if let Event::Said(text) = event {
+                    assert!(i * 320 >= end, "premature turn");
+                    assert!(!heard, "duplicate turn");
+                    assert!(!fast || partial, "no live caption");
+                    let words = text.to_ascii_lowercase();
+                    assert!(
+                        words.starts_with(first) && words.trim_end_matches('.').ends_with(last),
+                        "{text}"
+                    );
+                    eprintln!(
+                        "{} ms from last sound: {}",
+                        start.elapsed().as_millis() as i64 - (end / 16) as i64,
+                        text
+                    );
+                    heard = true;
+                }
+            }
+            if heard {
+                break;
+            }
+        }
+        assert!(heard);
+    }
+    for _ in 0..2 {
+        let start = Instant::now();
+        play.muted.store(false, Ordering::SeqCst);
+        say.send((
+            play.ticket(),
+            "Hello there, how can I help you today?".into(),
+        ))
+        .unwrap();
+        while play.buffer.lock().unwrap().is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "missing playback"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        eprintln!("first audio {:?}", start.elapsed());
+        play.clear();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    drop(say);
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires installed Pocket and streaming models"]
+async fn speak_over_reply_and_continue() {
+    use std::time::{Duration, Instant};
+    assert!(streaming_enabled());
+    let mut audio = Vec::new();
+    let (tts, config) = tts("alba").unwrap();
+    for phrase in [
+        "The voice mode is using a different",
+        "model for speech recognition.",
+    ] {
+        let wav = tts
+            .generate_with_config(phrase, &config, None::<fn(&[f32], f32) -> bool>)
+            .unwrap();
+        let data = wav.samples();
+        let begin = data
+            .iter()
+            .position(|v| v.abs() > 0.012)
+            .unwrap()
+            .saturating_sub(480);
+        let end = data.iter().rposition(|v| v.abs() > 0.012).unwrap() + 1;
+        resample(
+            &data[begin..end],
+            wav.sample_rate() as u32,
+            48000,
+            &mut 0,
+            |x| audio.push(x),
+        );
+        audio.resize(audio.len() + 48000 * 650 / 1000, 0.);
+    }
+    drop(tts);
+    audio.resize(audio.len() + 48000 * 2, 0.);
+    let (mic, rx) = mpsc::channel(24);
+    let (speak, commands) = mpsc::unbounded_channel();
+    let (tx, events) = mpsc::unbounded_channel();
+    let output = Playback::default();
+    let mut call = Call {
+        engine: Engine::Pocket,
+        output: output.clone(),
+        speak,
+        events,
+        narration: Default::default(),
+        turns: Default::default(),
+    };
+    let worker = tokio::spawn(run(
+        rx,
+        output.clone(),
+        commands,
+        tx,
+        picker::Settings {
+            output: Engine::Pocket,
+            ..Default::default()
+        },
+        None,
+    ));
+    loop {
+        match call.events.recv().await.unwrap() {
+            Event::Status(s) if s == "Listening" => break,
+            Event::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    let old = output.ticket();
+    assert!(output.push(old, &[0.2; 4800], 48000));
+    let now = Instant::now();
+    let mut starts = 0;
+    let mut messages = vec![];
+    for (i, frame) in audio.chunks_exact(960).enumerate() {
+        tokio::time::sleep_until((now + Duration::from_millis(i as u64 * 20)).into()).await;
+        mic.send(frame.to_vec()).await.unwrap();
+        while let Ok(event) = call.try_event(false, None) {
+            match event {
+                Event::SpeechStarted => {
+                    starts += 1;
+                    eprintln!("speech onset {:?}, buffered audio cleared", now.elapsed());
+                    assert!(!call.speaking());
+                    assert!(!output.push(old, &[0.2; 960], 48000));
+                }
+                Event::Said(text) => messages.push(text),
+                Event::Failed(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+    }
+    eprintln!("{messages:?}");
+    assert!(starts >= 2);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("voice") && messages[0].contains("speech"));
+    call.reply("The old response must stay silent.", true);
+    assert!(!output.push(output.ticket(), &[0.2; 960], 48000));
+    call.user_turn();
+    assert!(output.push(output.ticket(), &[0.2; 960], 48000));
+    drop(call);
+    worker.await.unwrap().unwrap();
+}

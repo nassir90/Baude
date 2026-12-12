@@ -873,13 +873,6 @@ fn draw_tree_lines(
     if last_child.is_empty() {
         return;
     }
-    let color = area.color();
-    cr.set_source_rgba(
-        f64::from(color.red()),
-        f64::from(color.green()),
-        f64::from(color.blue()),
-        f64::from(color.alpha()) * 0.3,
-    );
     for (parent_idx, child_idx) in last_child {
         let (Some(p_anchor), Some(c_anchor)) = (&shown[parent_idx].2, &shown[child_idx].2) else {
             continue;
@@ -898,6 +891,15 @@ fn draw_tree_lines(
         if mid <= top || end <= x {
             continue;
         }
+        // (in the ink of the row it reaches, not the list's: on a skin's card, white say, the list's light ink at a
+        // third was all but invisible; the card's own text colour reads on the card)
+        let color = c_anchor.color();
+        cr.set_source_rgba(
+            f64::from(color.red()),
+            f64::from(color.green()),
+            f64::from(color.blue()),
+            f64::from(color.alpha()) * 0.35,
+        );
         cr.rectangle(x, top, 1.0, mid - top + 1.0);
         cr.rectangle(x + 1.0, mid, end - x - 1.0, 1.0);
         let _ = cr.fill();

@@ -1498,7 +1498,15 @@ impl Shell {
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
         // another by now)
-        let child = child.filter(|c| c.host == host);
+        let mut child = child.filter(|c| c.host == host);
+        // (its model changed to another provider's: its parent's subscription isn't one for it)
+        if let Some(c) = child.as_mut()
+            && client_core::account_picker::program_of(options.model.as_deref().unwrap_or(""))
+                != client_core::account_picker::program_of(c.model.as_deref().unwrap_or(""))
+            && options.model.is_some()
+        {
+            c.account = None;
+        }
         if let Some(c) = &child {
             options.model = c.model.clone().or(options.model.take());
             options.effort = c.effort.clone().or(options.effort.take());

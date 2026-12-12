@@ -42,8 +42,17 @@ impl Shell {
                         } else {
                             Instant::now()
                         };
+                        let pending = reply.antigravity_cli_pending == Some(true);
                         this.host_accounts.borrow_mut().insert(host, (at, Some(reply)));
                         cx.notify();
+                        // (looked at again in a second: it's asked for again then)
+                        if pending {
+                            cx.spawn(async move |weak, cx| {
+                                cx.background_executor().timer(Duration::from_millis(1100)).await;
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            })
+                            .detach();
+                        }
                     });
                 })
                 .detach();

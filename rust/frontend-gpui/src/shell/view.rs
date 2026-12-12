@@ -161,6 +161,10 @@ impl Render for Shell {
         }
         self.bullets_follow(window, cx);
         self.at_list_follow(cx);
+        // (the subscription list open with no picker now (another model, another chat): closed)
+        if self.menu == Some(Menu::Account) && self.account_picker(cx).is_none() {
+            self.menu = None;
+        }
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()
@@ -1624,7 +1628,15 @@ impl Shell {
                                 .child(
                                     menu_button(SharedString::from(format!("account-{i}")), choice.label.clone(), i == picker.picked)
                                         .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| this.use_account(choice.clone(), cx))),
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            // (the one it's on: nothing to move)
+                                            if i == picker.picked {
+                                                this.menu = None;
+                                                cx.notify();
+                                            } else {
+                                                this.use_account(choice.clone(), cx);
+                                            }
+                                        })),
                                 ),
                         );
                     }

@@ -1122,18 +1122,11 @@ impl Shell {
     pub fn zoom_by(self: &Rc<Self>, step: Option<f64>) {
         use client_core::prefs::GeneralSettings;
         let now = self.settings.current();
-        let (low, high) = client_core::prefs::scale_range(client_core::prefs::Scale::Zoom);
-        // (0: the kept zoom let go of, so the chat follows the Global Scale again as it changes)
-        let (zoom, kept) = match step {
-            Some(step) => {
-                let z = (((now.zoom() + step) * 100.0).round() / 100.0).clamp(low, high);
-                (z, Some(z))
-            }
-            None => (now.zoom_default(), None),
-        };
-        if (zoom - now.zoom()).abs() < 0.001 && kept.is_some() {
+        // (0: the kept zoom let go of, so the chat follows the Global Scale again as it changes: prefs::zoom_step,
+        // both heads')
+        let Some((zoom, kept)) = client_core::prefs::zoom_step(now.zoom(), now.zoom_default(), step) else {
             return;
-        }
+        };
         if self.settings.update(|s| s.zoom = kept).is_err() {
             return;
         }

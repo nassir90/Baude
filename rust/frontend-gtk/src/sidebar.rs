@@ -1252,23 +1252,18 @@ thread_local! {
 /// (motion.pulse), ten frames a second, held at 0.6 where the window isn't the one looked at; nothing ticks once no
 /// dot's left pulsing.
 fn pulse(dot: &gtk::Image) {
-    const LOW: f64 = 0.25;
-    const STILL: f64 = 0.6;
     PULSING.with_borrow_mut(|dots| dots.push(dot.downgrade()));
     if PULSE_TIMER.replace(true) {
         return;
     }
-    let period = crate::widgets::seconds("motion.pulse").unwrap_or(0.9).max(0.1);
     let start = std::time::Instant::now();
-    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-        let phase = (start.elapsed().as_secs_f64() / period) % 2.0;
-        let ease = (1.0 - (std::f64::consts::PI * if phase < 1.0 { phase } else { 2.0 - phase }).cos()) / 2.0;
-        let level = 1.0 - (1.0 - LOW) * ease;
+    // (its level and rate client_core::desktop's, both heads': still while the window isn't the one in use)
+    glib::timeout_add_local(std::time::Duration::from_millis(1000 / client_core::desktop::PULSE_FPS), move || {
         let left = PULSING.with_borrow_mut(|dots| {
             dots.retain(|d| d.upgrade().is_some_and(|d| d.parent().is_some()));
             for dot in dots.iter().filter_map(glib::WeakRef::upgrade) {
                 let seen = dot.is_mapped() && dot.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active());
-                dot.set_opacity(if seen { level } else { STILL });
+                dot.set_opacity(f64::from(client_core::desktop::pulse(start.elapsed().as_secs_f64(), seen)));
             }
             !dots.is_empty()
         });

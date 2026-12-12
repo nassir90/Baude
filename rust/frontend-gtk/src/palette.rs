@@ -85,16 +85,11 @@ fn lit(label: &gtk::Label, text: &str, words: &[&str], letters: bool) {
     label.set_markup(&markup);
 }
 
-/// What ⌘K and @ search now: every host's chats, then the open chat's folder's names, and the open chat's host.
+/// What ⌘K and @ search now: every host's chats, then the open chat's folder's names, and the open chat's host
+/// (client_core::ref_search::space, both heads').
 fn space(shell: &Rc<Shell>) -> (Vec<RefItem>, String) {
-    let (mut items, host) = shell.network.read(|app| {
-        (ref_search::chat_items(app), app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default())
-    });
-    let host = shell.view.borrow().selected_chat.as_ref().map_or(host, |i| i.host.clone());
-    if let Some(folder) = shell.current_chat().and_then(|c| c.cwd.clone().flatten()).filter(|_| shell.is_here(&host)) {
-        items.extend(ref_search::name_items(&folder, &host));
-    }
-    (items, host)
+    let open = shell.view.borrow().selected_chat.clone();
+    shell.network.read(|app| ref_search::space(app, open.as_ref()))
 }
 
 /// A name opened: a chat, opened; a name, as its link is (Signal's lookup).
@@ -286,9 +281,11 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
                 let caret = buffer.iter_at_mark(&buffer.get_insert()).offset();
                 let typed = buffer.text(&buffer.iter_at_offset(a), &buffer.iter_at_offset(caret.max(a)), true).to_string();
                 let all = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
-                // (not in code: an @ there is a decorator's, an address's)
-                (caret > a && typed.starts_with('@') && !typed.contains('\n') && !ref_search::in_code(&all, a as usize))
-                    .then(|| (a, typed[1..].trim_start_matches('{').to_owned()))
+                // (the buffer's places are characters; ref_search's, bytes. Not in code: an @ there is a decorator's,
+                // an address's: ref_search::at_word, both heads')
+                let byte = |chars: i32| all.char_indices().nth(chars as usize).map_or(all.len(), |(b, _)| b);
+                let _ = typed;
+                ref_search::at_word(&all, byte(a), byte(caret)).map(|word| (a, word))
             });
             // (once it's over, over for good: its @ deleted, a new line, the caret before it, a send)
             if word.is_none() {
@@ -347,7 +344,7 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
         Rc::new(move || {
             let Some((a, _)) = word() else { return };
             let Some(item) = list.selected_row().and_then(|r| s.borrow().shown.get(r.index() as usize).cloned()) else { return };
-            let name = if item.surface.contains(char::is_whitespace) { format!("@{{{}}} ", item.surface) } else { format!("@{} ", item.surface) };
+            let name = ref_search::mention(&item);
             if let Some(m) = s.borrow_mut().mark.take() {
                 buffer.delete_mark(&m);
             }

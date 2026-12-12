@@ -126,6 +126,11 @@ impl Render for Shell {
         self.scene_row_menu(window, cx);
         self.older_if_near_top(cx);
         self.put_draft(window, cx);
+        // (the attach:PATH scene: once the chat's box is its host's, files attached as the box's + would)
+        if !self.scene_attach.is_empty() && (self.view.selected_chat.is_none() || self.host_draft_open()) {
+            let paths = std::mem::take(&mut self.scene_attach);
+            self.attach_paths(paths, cx);
+        }
         // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it)
         if self.host_draft_open()
             && self.scene_type.is_some()
@@ -1756,9 +1761,34 @@ impl Shell {
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
                 }
             });
+        // (the box's +, GTK's flat list-add beside send: files picked in a dialog, attached: attachments.rs)
+        let attach = div()
+            .id("attach")
+            .flex_shrink_0()
+            .size(px(button_side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.foreground.opacity(0.1)))
+            .child(tinted("adwaita/list-add-symbolic.svg", theme.foreground))
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
         let composer = row()
+            .id("composer")
             .items_end()
             .gap(px(6.))
+            // (files dropped on the box attached; an image or files pasted attached rather than pasted as text)
+            .drag_over::<gpui::ExternalPaths>(|s, _, _, cx| s.border_color(cx.theme().ring))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                this.attach_paths(paths.paths().to_vec(), cx);
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::input::Paste, _, cx| {
+                if this.paste_attach(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .pl(px(10.))
             .pr(px(4.))
             .py(px(4.))
@@ -1783,7 +1813,8 @@ impl Shell {
                         .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
                 ),
             )
-            .child(send);
+            .child(row().gap(px(4.)).child(attach).child(send));
+        let attached = self.attach_strip(metrics.card, cx);
         let chip = |text: String| {
             div()
                 .px(px(5.))
@@ -1979,7 +2010,9 @@ impl Shell {
                     .px(px(10.))
                     .pt(px(4.))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
-                    .when(!self.read_only().0, |c| c.child(composer))
+                    .when(!self.read_only().0, |c| {
+                        c.when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip))).child(composer)
+                    })
                     .child(status),
             );
         div().flex().flex_1().min_h_0().child(inside)

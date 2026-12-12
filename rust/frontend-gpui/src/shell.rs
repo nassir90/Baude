@@ -430,6 +430,16 @@ struct Shell {
     header_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// What each block drawn keeps its views by (rekey).
     shown_keys: Rc<Vec<usize>>,
+    /// A right-click → New session being written: the chat it's under (its grey row's), and the title it last had.
+    pending_parent: Option<HostItem>,
+    pending_title: String,
+    /// The chat that New session started (its draft's), once its host has it: the grey row goes when it's listed as
+    /// sent or another chat's open.
+    pending_chat: Option<HostItem>,
+    /// A right-click → New session's parent, taken by start (as new_child): only a start that goes ahead shows it.
+    new_parent: Option<HostItem>,
+    /// The pending:ID scene: the launch's new chat started as New session under this machine's chat ID would be.
+    scene_pending: Option<String>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -548,6 +558,14 @@ impl Shell {
             // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
             if matches!(event, InputEvent::Change) {
                 let value = input.read(cx).value().to_string();
+                // (a New session's grey row retitled as its first words change, only as they change it)
+                if this.pending_parent.is_some() {
+                    let title = desktop::pending_title(&value);
+                    if title != this.pending_title {
+                        this.pending_title = title;
+                        this.refresh(cx);
+                    }
+                }
                 if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
                 } else {
                     let sent = this.draft_sent.take();
@@ -700,6 +718,12 @@ impl Shell {
             header_right: std::rc::Rc::default(),
             header_width: std::rc::Rc::default(),
             shown_keys: Rc::default(),
+            pending_parent: None,
+            // (pending:ID, a scene: a New session under the local chat ID, grey where it'll be)
+            scene_pending: launch.scene.iter().find_map(|s| s.strip_prefix("pending:")).map(str::to_owned),
+            pending_title: String::new(),
+            pending_chat: None,
+            new_parent: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -958,6 +982,35 @@ impl Shell {
         });
         let (before, settled, rebuilds) = before;
         self.frame = frame;
+        // (a right-click → New session being written: grey where it'll be, titled as its first words will title it,
+        // till it's sent and its host lists it: desktop::place_pending, as GTK's)
+        if self.scene_pending.is_some()
+            && let Some(host) = self.frame.local.clone()
+            && let Some(id) = self.scene_pending.take()
+        {
+            // (as a right-click → New session would: the launch's own new chat started under it)
+            self.new_parent = Some(HostItem { host, id });
+        }
+        if let Some(parent) = self.pending_parent.clone() {
+            // (gone once the chat it began is listed as sent, or once another chat's open; kept while it's starting)
+            let gone = self.pending_chat.as_ref().is_some_and(|started| {
+                self.view.selected_chat.as_ref() != Some(started)
+                    || self.network.read(|app| {
+                        app.hosts
+                            .remotes
+                            .get(&started.host)
+                            .and_then(|r| r.chats.iter().find(|c| c.id == started.id))
+                            .is_some_and(|c| c.draft != Some(true))
+                    })
+            });
+            if gone {
+                self.pending_chat = None;
+                self.pending_parent = None;
+            } else {
+                let typed = self.composer.read(cx).value().to_string();
+                desktop::place_pending(&mut self.frame.groups, &parent, &typed);
+            }
+        }
         if let Some((fresh, grew)) = taken {
             let now = self.history.blocks.len();
             if fresh {
@@ -1538,6 +1591,11 @@ impl Shell {
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        // (another chat opened: a New session being written isn't shown grey any more)
+        if self.pending_chat.as_ref() != Some(&chat) {
+            self.pending_parent = None;
+            self.pending_chat = None;
+        }
         // (a chat picked shows the chat again, the one already open too; another's pictures aren't stepped through)
         self.aside = None;
         if self.view.selected_chat.as_ref() != Some(&chat) {
@@ -1587,9 +1645,13 @@ impl Shell {
     fn start(&mut self, cwd: Option<String>, prompt: Option<SharedString>, cx: &mut Context<Self>) {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
+        let parent = self.new_parent.take();
         if self.pending {
             return;
         }
+        // (any other start takes a grey row away; this one's own shows once it goes ahead)
+        self.pending_parent = None;
+        self.pending_chat = None;
         let Some(host) = self.host_for_new() else {
             return;
         };
@@ -1604,6 +1666,10 @@ impl Shell {
         };
         self.pending = true;
         self.failure = None;
+        if parent.is_some() {
+            self.pending_parent = parent.clone();
+            self.pending_title.clear();
+        }
         if let Some(cwd) = &cwd {
             self.cwd = Some(cwd.clone());
         }
@@ -1638,6 +1704,9 @@ impl Shell {
                             host,
                             id: session.id,
                         };
+                        if parent.is_some() && this.pending_parent == parent {
+                            this.pending_chat = Some(chat.clone());
+                        }
                         this.view.open_chat(chat.clone());
                         this.aside = None;
                         this.history = Rc::new(ChatHistory::default());
@@ -1653,8 +1722,14 @@ impl Shell {
                             this.deliver(chat.clone(), Some(chat), prompt, cx);
                         }
                     }
-                    Ok(Err(error)) => this.failure = Some(error.to_string()),
-                    Err(error) => this.failure = Some(error.to_string()),
+                    Ok(Err(error)) => {
+                        this.failure = Some(error.to_string());
+                        this.pending_parent = None;
+                    }
+                    Err(error) => {
+                        this.failure = Some(error.to_string());
+                        this.pending_parent = None;
+                    }
                 }
                 cx.notify();
             });

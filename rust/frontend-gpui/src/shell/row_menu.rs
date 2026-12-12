@@ -93,7 +93,10 @@ impl Shell {
                 let folder = f.cwd.clone().filter(|d| !mine || std::path::Path::new(d).is_dir());
                 self.new_host = Some(item.host.clone());
                 self.new_child = self.network.read(|app| client_core::chat::ChildOf::of(app, &item));
+                // (its grey row under item till it's sent: Shell::refresh)
+                self.new_parent = Some(item.clone());
                 self.start(folder, None, cx);
+                self.refresh(cx);
             }
             RowAction::Rename => {
                 let now = f.bot.clone().unwrap_or_else(|| f.title.clone());
@@ -372,6 +375,7 @@ impl Shell {
             .iter()
             .filter(|g| g.bots || searching || !self.view.folded_groups.contains(&g.key))
             .flat_map(|g| g.rows.iter().map(|r| r.item()))
+            .filter(|i| !i.id.is_empty())
             .collect();
         let open = self.view.selected_chat.clone();
         let changed = self.picks.click(item, &rows, open.as_ref(), toggle, run);
@@ -441,7 +445,7 @@ impl Shell {
     pub(super) fn scene_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(nth) = self.scene_row_menu else { return };
         let rows: Vec<(HostItem, usize)> =
-            self.frame.groups.iter().flat_map(|g| g.rows.iter().map(|r| (r.item(), r.depth))).collect();
+            self.frame.groups.iter().flat_map(|g| g.rows.iter().map(|r| (r.item(), r.depth))).filter(|(i, _)| !i.id.is_empty()).collect();
         let pick = if nth == usize::MAX {
             self.view.selected_chat.as_ref().and_then(|s| rows.iter().find(|(i, _)| i == s))
         } else {

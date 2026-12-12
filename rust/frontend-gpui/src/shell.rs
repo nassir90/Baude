@@ -506,8 +506,9 @@ impl Shell {
             // (md:TEXT: a reply drawn as it is, \n a new line, for a shot of how Markdown's drawn; as GTK's scene)
             scene_blocks: launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
-            }).or_else(|| launch.scene.iter().any(|s| s == "tools").then(|| {
-                let (blocks, open) = tool_cards::scene_blocks();
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet").map(|which| {
+                let (blocks, open) =
+                    if which == "quiet" { tool_cards::quiet_blocks() } else { tool_cards::scene_blocks() };
                 disclosed_scene.extend(open);
                 Rc::new(blocks)
             })),

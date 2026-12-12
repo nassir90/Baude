@@ -53,7 +53,7 @@ const CARD_V: f32 = 6.;
 const CARD_H: f32 = 10.;
 
 /// key's open state flipped in the window, its list item measured again.
-fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
+pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
     let _ = shell.update(cx, |this, cx| {
         if !this.disclosed.remove(&key) {
             this.disclosed.insert(key);
@@ -643,4 +643,47 @@ mod tests {
             assert!(pair[0].0.end <= pair[1].0.start, "{runs:?}");
         }
     }
+}
+
+/// The `quiet` scene: one of each of the chat's quiet blocks (a compaction, its summary opened; task notes, one failed;
+/// a fold; an Inbox answer, its ask opened; an API error; an interruption), for a shot of them all.
+pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)>) {
+    use history::{ChatBlock, CompactMeta, Compaction, InboxReply, TaskNote};
+    let summary = "The person asked for the **sidebar** to match GTK's.\n\n- Rows indented\n- Tree lines drawn";
+    let ask = "Which theme should the window open with?";
+    let compaction = Compaction {
+        meta: CompactMeta { trigger: Some("auto".into()), pre_tokens: Some(184_000), post_tokens: Some(12_000), duration_ms: Some(41_000.) },
+        summary: Some(summary.into()),
+        tools: vec!["Bash".into(), "Read".into()],
+        ..Default::default()
+    };
+    let hash = |t: &str| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        t.hash(&mut h);
+        h.finish()
+    };
+    let blocks = vec![
+        ChatBlock::Compaction(compaction),
+        ChatBlock::TaskNote(TaskNote { what: "Build".into(), desc: "cargo build --release".into(), ending: "finished".into(), failed: false }),
+        ChatBlock::TaskNote(TaskNote { what: "Tests".into(), desc: "cargo test".into(), ending: "failed (exit 101)".into(), failed: true }),
+        ChatBlock::Fold { title: "CI: checks passed on #1146".into(), text: "All 14 checks passed.".into() },
+        ChatBlock::InboxReply(InboxReply {
+            title: "Pick a theme".into(),
+            task: Some("Morning brief".into()),
+            by: None,
+            pressed: Some("Christmas".into()),
+            fields: vec![("Size".into(), "1250×900".into())],
+            wrote: Some("Use the *snow* one.".into()),
+            dismissed: false,
+            the_ask: Some(ask.into()),
+        }),
+        ChatBlock::ApiError("API Error: 529 Overloaded. The service is busy; try again.".into()),
+        ChatBlock::Interrupted,
+    ]
+    .into_iter()
+    .map(Arc::new)
+    .collect();
+    let open = vec![(format!("compaction:{:x}", hash(summary)), false), (format!("the-ask:{:x}", hash(ask)), false)];
+    (blocks, open)
 }

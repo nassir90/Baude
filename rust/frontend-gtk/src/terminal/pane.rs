@@ -34,7 +34,8 @@ impl Pane {
         if window_keys {
             tabs.set_shortcuts(adw::TabViewShortcuts::NONE);
         }
-        let bar = adw::TabBar::builder().view(&tabs).autohide(true).build();
+        // (on what's behind it, not a bar's shade: as Emission's tabs on the Browser page)
+        let bar = adw::TabBar::builder().view(&tabs).autohide(true).css_classes(["inline"]).build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.set_hexpand(true);
         root.set_vexpand(true);

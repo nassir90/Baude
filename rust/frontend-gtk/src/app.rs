@@ -473,7 +473,9 @@ impl Shell {
         main_stack.add_named(&inside(&inbox.root, true), Some("inbox"));
         // (the Shared notebook, as a Bot's Memory page shows a Bot's: shareddocs.SharedPage)
         let shared = crate::docs_pane::DocsPane::new();
-        main_stack.add_named(&inside(&shared.root, true), Some("shared"));
+        // (not wrapped dark: its breadcrumb and list on the frame's colour, only the page on the dark inside, as the
+        // Memory page has them)
+        main_stack.add_named(&shared.root, Some("shared"));
         for (name, title, icon) in [
             (
                 "meta",

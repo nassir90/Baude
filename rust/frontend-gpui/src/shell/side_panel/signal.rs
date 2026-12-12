@@ -100,7 +100,7 @@ fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::
                     });
                 }
             }
-            ChatBlock::Thinking(_) => {}
+            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Fold { .. } => {}
         }
     }
     out

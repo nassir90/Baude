@@ -191,6 +191,29 @@ fn draw_block(block: &ChatBlock) -> AnyView {
         ChatBlock::Tool(tool) => {
             view! { <div class="message"><ToolCard tool=tool.clone()/></div> }.into_any()
         }
+        ChatBlock::TaskNote(note) => {
+            let line = format!("{} · {} — {}", note.what, note.desc, note.ending);
+            view! { <div class="message sysnote" class:error=note.failed>{line}</div> }.into_any()
+        }
+        ChatBlock::Fold { title, text } => view! {
+            <div class="message"><details><summary class="sysnote">{title.clone()}</summary><Markdown source=text.clone()/></details></div>
+        }
+        .into_any(),
+        ChatBlock::Compaction(compaction) => {
+            let line = compaction.line();
+            let tools = compaction.tools.join(", ");
+            let summary = compaction.summary.clone().filter(|s| !s.is_empty());
+            view! {
+                <div class="message compact-mark" title=client_core::copy::say("compaction.tooltip", &[])>
+                    <div class="sysnote compact-line">{line}</div>
+                    {summary.map(|text| view! {
+                        <details><summary class="sysnote" title=tools>{client_core::copy::say("compaction.summary", &[])}</summary>
+                        <Markdown source=text/></details>
+                    })}
+                </div>
+            }
+            .into_any()
+        }
     }
 }
 

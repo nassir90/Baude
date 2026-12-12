@@ -1931,6 +1931,20 @@ pub(super) fn transcript_item(
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
+        // (where Claude Code compacted the conversation: its quiet line, chatparts.CompactMark's; the summary's fold
+        // isn't drawn here yet)
+        ChatBlock::Compaction(compaction) => column()
+            .w_full()
+            .items_center()
+            .py(px(6.))
+            .opacity(0.6)
+            .text_size(px(metrics.body * 0.85))
+            .child(compaction.line()),
+        ChatBlock::TaskNote(note) => div()
+            .opacity(0.6)
+            .text_size(px(metrics.body * 0.85))
+            .child(format!("{} · {} — {}", note.what, note.desc, note.ending)),
+        ChatBlock::Fold { title, .. } => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(title.clone()),
         ChatBlock::Tool(tool) => {
             let pill = |key: &'static str| {
                 let shell = shell.clone();

@@ -2485,6 +2485,7 @@ impl Shell {
         let mut md_drawn = false;
         let mut row_menu_opened = false;
         let mut menu_probed = false;
+        let mut pane_probed = false;
         let mut settings_scene = false;
         let mut palette_scene = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
@@ -2557,6 +2558,127 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            // (pane-probe:ICON: the button with that icon clicked (posted moves and clicks, the real pointer left be), then
+            // moves over the composer: does GTK still follow the pointer, and what cursor's set)
+            if let Some(icon) = shell.scene.iter().find_map(|s| s.strip_prefix("pane-probe:")).map(str::to_owned)
+                && !pane_probed
+                && start.elapsed() > Duration::from_millis(3000)
+            {
+                pane_probed = true;
+                quiet_since = None;
+                let window = shell.window.clone();
+                // (a widget's middle, in AppKit's content coordinates: from the bottom left)
+                let appkit = {
+                    let window = window.clone();
+                    move |w: &gtk::Widget| -> Option<(f64, f64)> {
+                        let b = w.compute_bounds(&window)?;
+                        let (tx, ty) = window.surface_transform();
+                        let h = window.surface()?.height() as f64;
+                        let (x, y) = (b.x() as f64 + b.width() as f64 / 2.0 + tx, b.y() as f64 + b.height() as f64 / 2.0 + ty);
+                        Some((x, h - y))
+                    }
+                };
+                let find = |pred: &dyn Fn(&gtk::Widget) -> bool| {
+                    let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+                    while let Some(w) = stack.pop() {
+                        if w.is_mapped() && pred(&w) {
+                            return Some(w);
+                        }
+                        let mut c = w.first_child();
+                        while let Some(x) = c {
+                            c = x.next_sibling();
+                            stack.push(x);
+                        }
+                    }
+                    None
+                };
+                let composer = find(&|w| w.is::<gtk::TextView>() && w.ancestor(gtk::Popover::static_type()).is_none());
+                // (moves GTK hands the window (before any widget), and the composer, and where the last was)
+                let seen = Rc::new(Cell::new((0u32, 0u32, 0.0f64, 0.0f64)));
+                let wm = gtk::EventControllerMotion::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+                let s2 = Rc::clone(&seen);
+                wm.connect_motion(move |_, x, y| { let v = s2.get(); s2.set((v.0 + 1, v.1, x, y)); });
+                window.add_controller(wm);
+                if let Some(composer) = &composer {
+                    let cm = gtk::EventControllerMotion::new();
+                    let s3 = Rc::clone(&seen);
+                    cm.connect_motion(move |_, _, _| { let v = s3.get(); s3.set((v.0, v.1 + 1, v.2, v.3)); });
+                    composer.add_controller(cm);
+                }
+                let report = {
+                    let window = window.clone();
+                    let seen = Rc::clone(&seen);
+                    move |when: &str| {
+                        let (wn, cn, x, y) = seen.get();
+                        let picked = window.pick(x, y, gtk::PickFlags::DEFAULT).map(|w| w.type_().name().to_string());
+                        eprintln!("pane-probe {when}: window saw {wn} moves (last {x:.0},{y:.0} → {picked:?}), composer {cn}");
+                        let pointer = gtk::gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer());
+                        let cursor = window.surface().zip(pointer.clone()).and_then(|(s, p)| s.device_cursor(&p)).and_then(|c| c.name());
+                        let mods = pointer.as_ref().map(|p| p.modifier_state());
+                        eprintln!("pane-probe {when}: gdk cursor={cursor:?} macos={} mods={mods:?} windows: {}", client_core::macos_cursor::shown(), client_core::macos_cursor::windows_said());
+                    }
+                };
+                // (each icon's button clicked in turn, found as it's come into sight; moves over the composer after each)
+                let icons: Vec<String> = icon.split('+').map(str::to_owned).collect();
+                let Some(c) = composer.as_ref().and_then(&appkit) else {
+                    eprintln!("pane-probe: no composer");
+                    return glib::ControlFlow::Continue;
+                };
+                fn step(at: usize, icons: Rc<Vec<String>>, c: (f64, f64), report: Rc<dyn Fn(&str)>, locate: Rc<dyn Fn(&str) -> Option<(f64, f64)>>) {
+                    let c = locate("\u{1}composer").unwrap_or(c);
+                    eprintln!("pane-probe: composer at {c:?}");
+                    for k in 0..4 {
+                        client_core::macos_cursor::post_move(c.0 + f64::from(k) * 3.0, c.1);
+                    }
+                    glib::timeout_add_local_once(Duration::from_millis(500), move || {
+                        report(&format!("over the composer, {at} clicked"));
+                        if client_core::macos_cursor::shown() != "text" {
+                            // (stuck: a release alone, then moves again)
+                            client_core::macos_cursor::post_release(c.0, c.1);
+                            for k in 0..4 {
+                                client_core::macos_cursor::post_move(c.0 + f64::from(k) * 3.0, c.1);
+                            }
+                            let r = Rc::clone(&report);
+                            glib::timeout_add_local_once(Duration::from_millis(300), move || r("  after a release alone"));
+                        }
+                        let Some(icon) = icons.get(at).cloned() else { return };
+                        let Some(b) = locate(&icon) else {
+                            eprintln!("pane-probe: no button {icon}");
+                            return;
+                        };
+                        client_core::macos_cursor::post_move(b.0, b.1);
+                        client_core::macos_cursor::post_click(b.0, b.1);
+                        glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                            report(&format!("{icon} clicked"));
+                            step(at + 1, icons, c, report, locate);
+                        });
+                    });
+                }
+                let locate: Rc<dyn Fn(&str) -> Option<(f64, f64)>> = {
+                    let window = window.clone();
+                    Rc::new(move |icon: &str| {
+                        let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
+                        while let Some(w) = stack.pop() {
+                            let named = w.downcast_ref::<gtk::Button>().and_then(|b| b.icon_name())
+                                .or_else(|| w.downcast_ref::<gtk::ToggleButton>().and_then(|b| b.icon_name()))
+                                .or_else(|| w.downcast_ref::<gtk::MenuButton>().and_then(|b| b.icon_name()))
+                                .or_else(|| w.downcast_ref::<gtk::Image>().and_then(|i| i.icon_name()));
+                            let composer = icon == "\u{1}composer" && w.is::<gtk::TextView>() && w.ancestor(gtk::Popover::static_type()).is_none();
+                            if w.is_mapped() && (composer || named.as_deref() == Some(icon)) {
+                                return appkit(&w);
+                            }
+                            let mut ch = w.first_child();
+                            while let Some(x) = ch {
+                                ch = x.next_sibling();
+                                stack.push(x);
+                            }
+                        }
+                        None
+                    })
+                };
+                step(0, Rc::new(icons), c, Rc::new(report), locate);
+                quiet_since = Some(std::time::Instant::now() + Duration::from_millis(12000));
+            }
             // (menu-probe: ☰ opened then closed; what macOS says of the app's windows before, open and after)
             if shell.scene.iter().any(|s| s == "menu-probe") && !menu_probed && start.elapsed() > Duration::from_millis(2500) {
                 menu_probed = true;

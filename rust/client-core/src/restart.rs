@@ -228,9 +228,21 @@ fn state_path() -> Option<PathBuf> {
     )
 }
 
-/// Kept for the next process (written whole, then it's exec'd).
+/// The env var a restart tells the next process its state file by: each process's own (several windows are several
+/// processes, each restarting itself: one file between them, the last to write won and the rest lost their drafts).
+const STATE_VAR: &str = "BAUDE_RESTART_STATE";
+
+/// This process's state file, as a restart writes it.
+fn own_state_path() -> Option<PathBuf> {
+    let path = state_path()?;
+    Some(path.with_file_name(format!("rust-restart-{}.json", std::process::id())))
+}
+
+/// Kept for the next process (written whole, then it's exec'd, told the file by STATE_VAR).
 pub fn keep(state: &RestartState) -> std::io::Result<()> {
-    let path = state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
+    let path = own_state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
+    // SAFETY: set on the window's thread just before this process execs itself; nothing else reads it meanwhile.
+    unsafe { std::env::set_var(STATE_VAR, &path) };
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -239,7 +251,10 @@ pub fn keep(state: &RestartState) -> std::io::Result<()> {
 
 /// What the last process kept, taken (read once, then gone).
 pub fn take() -> Option<RestartState> {
-    let path = state_path()?;
+    // (the file the process before named, else the one place an older build kept it)
+    let path = std::env::var_os(STATE_VAR).map(PathBuf::from).or_else(state_path)?;
+    // SAFETY: read once as the window comes back, before any other thread looks at the environment.
+    unsafe { std::env::remove_var(STATE_VAR) };
     let bytes = std::fs::read(&path).ok()?;
     let _ = std::fs::remove_file(&path);
     serde_json::from_slice(&bytes).ok()
@@ -267,7 +282,7 @@ pub fn drafts(state: &RestartState) -> BTreeMap<Option<HostItem>, String> {
 
 /// This process replaced by a fresh one with args (Unix: exec; elsewhere a new one started and this one gone).
 pub fn exec_self(args: &[String]) -> std::io::Error {
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(exe) = program_path() else {
         return std::io::Error::other("no executable");
     };
     #[cfg(unix)]
@@ -348,5 +363,72 @@ pub fn quit_blockers(reply: &Busy, this_machine: &str) -> Vec<String> {
         vec![format!("{this_machine}'s host process")]
     } else {
         said
+    }
+}
+
+/// This app's own program file as it is now: (modified, size). None if it can't be read (mid-write, say).
+pub fn program_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(program_path()?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// This app's program file's path, as it was started (on Linux the running file's link reads "… (deleted)" once a
+/// build has put a new file in its place: the path's what's looked at and exec'd, so the new one).
+pub fn program_path() -> Option<PathBuf> {
+    static PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let s = exe.to_string_lossy();
+        Some(s.strip_suffix(" (deleted)").map(PathBuf::from).unwrap_or(exe))
+    })
+    .clone()
+}
+
+/// Watching this app's program file for a rebuild: told each stamp as it's looked at, it says when the file has
+/// changed from the one the app started from and stayed the same for one look since (the build done writing it).
+#[derive(Debug, Default)]
+pub struct Rebuilt {
+    started: Option<(std::time::SystemTime, u64)>,
+    last: Option<(std::time::SystemTime, u64)>,
+    /// How many looks in a row it's been the same.
+    same: u32,
+}
+
+impl Rebuilt {
+    pub fn new(started: Option<(std::time::SystemTime, u64)>) -> Self {
+        Self { started, last: started, same: 0 }
+    }
+
+    /// A restart onto now failed: not tried again till another build comes.
+    pub fn gave_up(&mut self, now: Option<(std::time::SystemTime, u64)>) {
+        self.started = now;
+    }
+
+    /// The stamp seen now: whether the app should restart onto the rebuilt file.
+    pub fn seen(&mut self, now: Option<(std::time::SystemTime, u64)>) -> bool {
+        // (the same for two looks after it changed: a link, then a signing, can each rewrite it a moment apart)
+        self.same = if now.is_some() && now == self.last { self.same + 1 } else { 0 };
+        self.last = now;
+        self.same >= 2 && now != self.started && now.is_some_and(|(_, size)| size > 0)
+    }
+}
+
+#[cfg(test)]
+mod rebuilt_tests {
+    use super::Rebuilt;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn restarts_once_the_new_file_is_settled() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let t1 = t0 + Duration::from_secs(5);
+        let mut w = Rebuilt::new(Some((t0, 100)));
+        assert!(!w.seen(Some((t0, 100))), "unchanged");
+        assert!(!w.seen(None), "mid-write: unreadable");
+        assert!(!w.seen(Some((t1, 50))), "changed, still being written");
+        assert!(!w.seen(Some((t1, 50))), "the same once: maybe signing's next");
+        assert!(w.seen(Some((t1, 50))), "changed and settled");
+        w.gave_up(Some((t1, 50)));
+        assert!(!w.seen(Some((t1, 50))), "gave up on this build");
     }
 }

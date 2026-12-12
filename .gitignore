@@ -7,3 +7,4 @@ __pycache__/
 /site/.cloudflare/
 /tests/parity/out/
 /tests/parity/out-gradle.log
+rust/dist/

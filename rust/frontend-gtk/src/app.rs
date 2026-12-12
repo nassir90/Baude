@@ -551,6 +551,10 @@ impl Shell {
         if launch.theme.is_none() {
             shell.follow_theme();
         }
+        // (not a scene's or a snapshot's run: a build landing mid-run would restart it without them)
+        if launch.snapshot.is_none() && launch.scene.is_empty() && launch.open.is_none() && launch.fuzz.is_none() {
+            watch_rebuilds(&shell);
+        }
         let weak = Rc::downgrade(&shell);
         crate::skin::on_change(move || {
             if let Some(shell) = weak.upgrade() {
@@ -2971,4 +2975,28 @@ fn read_from(path: &std::path::Path, start: u64, end: Option<u64>) -> std::io::R
     let mut bytes = Vec::with_capacity((end - start.min(end)) as usize);
     file.take(end - start.min(end)).read_to_end(&mut bytes)?;
     Ok((bytes, size))
+}
+
+/// Settings' Restart when rebuilt: the app's own program file looked at every 2 s, and once a new build has replaced
+/// it and settled, the app restarts onto it the way ☰ → Restart Baude does (dialogs::restart_app: the window, its chat
+/// and drafts put back), while the setting's on.
+fn watch_rebuilds(shell: &Rc<Shell>) {
+    let rebuilt = RefCell::new(client_core::restart::Rebuilt::new(client_core::restart::program_stamp()));
+    let weak = Rc::downgrade(shell);
+    glib::timeout_add_local(Duration::from_secs(2), move || {
+        let Some(shell) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let now = client_core::restart::program_stamp();
+        // (not under a dialog the person has open: looked at again on the next tick once it's closed)
+        if shell.window.visible_dialog().is_some() {
+            return glib::ControlFlow::Continue;
+        }
+        if rebuilt.borrow_mut().seen(now) && shell.settings.current().restart_on_rebuild == Some(true) {
+            crate::dialogs::restart_app(&shell);
+            // (still here: it failed, said in a toast; not tried again for this build)
+            rebuilt.borrow_mut().gave_up(now);
+        }
+        glib::ControlFlow::Continue
+    });
 }

@@ -167,6 +167,11 @@ pub fn redraw(shell: &Rc<Shell>) {
         match texture {
             Some(texture) => {
                 let thumb = gtk::Image::builder().paintable(&texture).pixel_size(48).css_classes(["attach-thumb"]).build();
+                // (clicked, the large view, stepping through what's attached)
+                let shown = |a: &Attachment| crate::lightbox::Shown { data: a.data.clone().into(), name: a.name.clone(), path: None };
+                let all: Vec<crate::lightbox::Shown> = held.iter().map(shown).collect();
+                let me = all[at].clone();
+                crate::lightbox::interactive(&thumb, Rc::new(move || all.clone()), me);
                 chip.append(&thumb);
             }
             None => {

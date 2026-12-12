@@ -8,6 +8,8 @@ mod attachments;
 #[cfg(feature = "gtk")]
 mod fit_picture;
 #[cfg(feature = "gtk")]
+mod palette;
+#[cfg(feature = "gtk")]
 mod chat_select;
 #[cfg(feature = "gtk")]
 mod lightbox;

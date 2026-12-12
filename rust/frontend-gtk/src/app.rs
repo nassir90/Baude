@@ -594,6 +594,7 @@ impl Shell {
         });
         shell.connect_controls();
         crate::attachments::wire(&shell);
+        crate::palette::attach_at_list(&shell, &shell.chat.input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
         keys.connect_key_pressed(move |_, key, _, state| {
@@ -608,6 +609,8 @@ impl Shell {
                 gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => shell.zoom_by(Some(0.1)),
                 gdk::Key::minus | gdk::Key::underscore | gdk::Key::KP_Subtract => shell.zoom_by(Some(-0.1)),
                 gdk::Key::_0 | gdk::Key::KP_0 => shell.zoom_by(None),
+                // (⌘K / Ctrl+K: every name, searched: pickers.RefPalette)
+                gdk::Key::k | gdk::Key::K => crate::palette::open_palette(&shell),
                 gdk::Key::n => {
                     let cwd = shell.cwd.borrow().clone();
                     shell.new_chat(cwd)
@@ -2173,6 +2176,7 @@ impl Shell {
         let mut md_drawn = false;
         let mut row_menu_opened = false;
         let mut settings_scene = false;
+        let mut palette_scene = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
         let mut churn_until = None::<std::time::Instant>;
@@ -2255,6 +2259,26 @@ impl Shell {
             if shell.scene.iter().any(|s| s == "row-menu") && !row_menu_opened && start.elapsed() > Duration::from_millis(2500) {
                 row_menu_opened = true;
                 shell.sidebar.open_row_menu(&shell);
+            }
+            // (palette:Q: ⌘K opened, Q typed in its search; at:TEXT: TEXT typed key by key in the box, its @ list up)
+            if !palette_scene && start.elapsed() > Duration::from_millis(2500) {
+                palette_scene = true;
+                if let Some(q) = shell.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))) {
+                    crate::palette::open_palette(&shell);
+                    if let Some(entry) = gtk::prelude::GtkWindowExt::focus(&shell.window).and_downcast::<gtk::Text>() {
+                        entry.set_text(q);
+                    }
+                    quiet_since = Some(std::time::Instant::now());
+                }
+                if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("at:")) {
+                    shell.chat.input.grab_focus();
+                    let buffer = shell.chat.input.buffer();
+                    for c in text.chars() {
+                        buffer.insert_at_cursor(&c.to_string());
+                    }
+                    quiet_since = Some(std::time::Instant::now());
+                }
+                return glib::ControlFlow::Continue;
             }
             // (tool-output:TEXT: a call whose output is TEXT, drawn with its output open)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("tool-output:")).filter(|_| !md_drawn) {
@@ -2722,7 +2746,7 @@ impl Shell {
 }
 
 /// The popovers open in window (a menu: a surface of its own, so not in the window's paintable) painted over shot,
-/// each under the widget it hangs from, centred on it, as GTK places one below (--snapshot's).
+/// each under the widget it hangs from (over it if it opens above), centred on it, as GTK places one (--snapshot's).
 fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
     let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
     while let Some(widget) = stack.pop() {
@@ -2733,16 +2757,19 @@ fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
         {
             let (w, h) = (pop.width() as f32, pop.height() as f32);
             // (where it points, if it's told: a spot in a label, as a Signal link's popover is; else its parent's foot)
-            let (cx, bottom) = match pop.pointing_to() {
+            let (cx, top, bottom) = match pop.pointing_to() {
                 (true, r) => (
                     at.x() + r.x() as f32 + r.width() as f32 / 2.,
+                    at.y() + r.y() as f32,
                     at.y() + (r.y() + r.height()) as f32,
                 ),
-                _ => (at.x() + at.width() / 2., at.y() + at.height()),
+                _ => (at.x() + at.width() / 2., at.y(), at.y() + at.height()),
             };
             let x = (cx - w / 2.).max(0.);
+            // (one asked to open above, as the box's @ list is, over it, where there's room)
+            let y = if pop.position() == gtk::PositionType::Top && top >= h { top - h } else { bottom };
             shot.save();
-            shot.translate(&gtk::graphene::Point::new(x, bottom));
+            shot.translate(&gtk::graphene::Point::new(x, y));
             gtk::WidgetPaintable::new(Some(pop)).snapshot(shot, f64::from(w), f64::from(h));
             shot.restore();
         }

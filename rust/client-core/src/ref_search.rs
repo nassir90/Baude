@@ -1,0 +1,309 @@
+//! What ⌘K and the @ list search, and how (lookup.SearchSpace, baudemeta.MetaNames, lookup.ref_palette_rank): every
+//! host's chats by their titles (the open chat's host's first), then the names the open chat's folder's glossary has,
+//! ranked as Python ranked them as you type. One list of rows for both, drawn by one row (the heads' RefRow), so
+//! the two never drift apart.
+
+use crate::{copy::say, state::AppState, state::HostItem, when};
+
+/// One name a list shows: its name, its logo (a link's SVG name) or a Bot's face, its kind's word, a dim line on
+/// where it is, its full place under the pointer, when it was last touched, and what opening it does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefItem {
+    pub surface: String,
+    pub canonical: String,
+    /// Its logo: one of schema/icons/links (claude for a chat).
+    pub icon: Option<String>,
+    /// Its kind in words (the logo says it: not shown).
+    pub what: String,
+    pub summary: String,
+    /// What it's searched by besides its name (a chat's folder, not how long ago).
+    pub place: String,
+    pub tip: Option<String>,
+    /// When it was last touched (seconds since 1970).
+    pub at: Option<f64>,
+    pub faint: bool,
+    /// The host it's on (a chat's, or the open chat's for a name).
+    pub host: String,
+    pub target: RefTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RefTarget {
+    /// A chat: opened. A Bot's shows its face (its picture's stamp, to fetch it).
+    Chat { item: HostItem, bot_picture: Option<String> },
+    /// A name the open chat's folder's glossary looked up: opened as its link is.
+    Name { kind: String },
+}
+
+/// Rows shown at most: ⌘K's (the @ list shows fewer: its own limit).
+pub const SEARCH_LIMIT: usize = 400;
+
+const RECENT_STEPS: [f64; 4] = [3600.0, 86400.0, 7.0 * 86400.0, 30.0 * 86400.0];
+const WORD_SEPS: &str = "./_-: \t\n\r";
+
+/// Every host's chats, newest first (MetaNames._chat_cache).
+pub fn chat_items(app: &AppState) -> Vec<RefItem> {
+    let mut out = Vec::new();
+    for (key, remote) in &app.hosts.remotes {
+        let here = remote.mine();
+        let host_name = remote.label().map(str::to_owned).unwrap_or_else(|| key.clone());
+        for chat in &remote.chats {
+            let name = crate::desktop::chat_title(chat);
+            if name.is_empty() || chat.draft == Some(true) {
+                continue;
+            }
+            let folder = chat.cwd.clone().flatten().unwrap_or_default();
+            let mut place = if folder.is_empty() { say("chats.no_folder", &[]) } else { folder.clone() };
+            let mut leaf = place.trim_end_matches('/').rsplit('/').next().unwrap_or(&place).to_owned();
+            if !here {
+                place = format!("{host_name} · {place}");
+                leaf = format!("{host_name} · {leaf}");
+            }
+            let at = chat.updated.clone().flatten().and_then(|n| n.as_f64());
+            let ago = at.map(when::time_ago).unwrap_or_default();
+            let bot = chat.bot.clone().flatten();
+            out.push(RefItem {
+                surface: name,
+                canonical: String::new(),
+                icon: Some("claude".into()),
+                what: say(if bot.is_some() { "sidebar.bot" } else { "chats.chat" }, &[]),
+                summary: if ago.is_empty() { leaf } else { format!("{leaf} · {ago}") },
+                place: place.clone(),
+                tip: Some(place),
+                at,
+                faint: false,
+                host: key.clone(),
+                target: RefTarget::Chat {
+                    item: HostItem { host: key.clone(), id: chat.id.clone() },
+                    bot_picture: bot.and_then(|b| b.picture.flatten()).map(|p| p.to_string()),
+                },
+            });
+        }
+    }
+    out.sort_by(|a, b| b.at.partial_cmp(&a.at).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// The names the open chat's folder's glossary has looked up (lookup.items' refs: found ones only).
+pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
+    let mut glossary = crate::side_panel::signal::glossary::Glossary::new(crate::side_panel::signal::glossary::place(folder));
+    if !glossary.exists() {
+        return Vec::new();
+    }
+    glossary
+        .load_all()
+        .into_iter()
+        .filter(|r| r.found())
+        .map(|r| RefItem {
+            what: crate::side_panel::signal::refs::kind_word(&r.kind),
+            summary: r.line(),
+            place: r.line(),
+            canonical: r.canonical.clone(),
+            icon: r.icon().map(str::to_owned),
+            surface: r.surface.clone(),
+            tip: None,
+            at: None,
+            faint: false,
+            host: host.to_owned(),
+            target: RefTarget::Name { kind: r.kind.clone() },
+        })
+        .collect()
+}
+
+fn at_word_start(name: &str, w: &str, mut i: usize) -> bool {
+    loop {
+        if i == 0 || name[..i].chars().next_back().is_some_and(|c| WORD_SEPS.contains(c)) {
+            return true;
+        }
+        // (past the char it was found at, whole: a byte in the middle of one is no place to slice)
+        let next = i + name[i..].chars().next().map_or(1, char::len_utf8);
+        match name[next..].find(w) {
+            Some(j) => i = next + j,
+            None => return false,
+        }
+    }
+}
+
+/// How well one typed word matches a name, lower better, or None (lookup.ref_palette_word).
+fn word_rank(name: &str, canon: &str, extra: &str, w: &str) -> Option<u8> {
+    if let Some(i) = name.find(w) {
+        return Some(if i == 0 { 0 } else if at_word_start(name, w, i) { 1 } else { 2 });
+    }
+    if !canon.is_empty() && canon.contains(w) {
+        return Some(3);
+    }
+    let mut it = name.chars();
+    if w.chars().all(|ch| it.any(|c| c == ch)) {
+        return Some(4);
+    }
+    extra.contains(w).then_some(5)
+}
+
+fn recency(at: Option<f64>, now: f64) -> usize {
+    match at {
+        None => RECENT_STEPS.len(),
+        Some(when) => RECENT_STEPS.iter().position(|step| now - when < *step).unwrap_or(RECENT_STEPS.len()),
+    }
+}
+
+/// An item's rank for what's typed, lower better, or None (lookup._rank_row).
+fn rank(item: &RefItem, words: &[&str], joined: &str, now: f64) -> Option<(u8, u32, u8, u8, usize, i64, usize)> {
+    let name = item.surface.to_lowercase();
+    if words.is_empty() {
+        let step = recency(item.at, now);
+        let newest = if step < RECENT_STEPS.len() { -(item.at.unwrap_or(0.0) as i64) } else { 0 };
+        return Some((0, 0, 0, 0, step, newest, name.chars().count()));
+    }
+    let canon = item.canonical.to_lowercase();
+    let extra = format!("{} {}", item.place, item.what).to_lowercase();
+    let mut ranks = Vec::new();
+    for w in words {
+        ranks.push(word_rank(&name, &canon, &extra, w)?);
+    }
+    let at: Vec<Option<usize>> = words.iter().map(|w| name.find(w)).collect();
+    let in_order = at.iter().all(Option::is_some) && at.windows(2).all(|p| p[0] <= p[1]);
+    Some((
+        *ranks.iter().max().unwrap_or(&0),
+        ranks.iter().map(|r| u32::from(*r)).sum(),
+        u8::from(name != joined),
+        u8::from(!in_order),
+        recency(item.at, now),
+        0,
+        name.chars().count(),
+    ))
+}
+
+/// The items matching what's typed, best first (the open chat's host's first, a fainter one last), at most limit; and
+/// how many matched (SearchSpace.search with MetaNames.later).
+pub fn search(items: &[RefItem], q: &str, limit: usize, host: &str) -> (Vec<RefItem>, usize) {
+    let q = q.trim().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let joined = words.join(" ");
+    let now = when::now();
+    let mut ranked: Vec<_> = items
+        .iter()
+        .filter_map(|it| {
+            let r = rank(it, &words, &joined, now)?;
+            Some(((it.faint, it.host != host, r, it.surface.to_lowercase()), it))
+        })
+        .collect();
+    let matched = ranked.len();
+    ranked.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    (ranked.into_iter().take(limit).map(|(_, it)| it.clone()).collect(), matched)
+}
+
+/// Where what was typed is in text (any case), as character ranges, merged (lookup.find_spans); letters: a word not in
+/// it whole found letter by letter, in order (as ⌘K matches).
+pub fn find_spans(text: &str, words: &[&str], letters: bool) -> Vec<(usize, usize)> {
+    // (a char for a char, so the spans index the text's own chars: "İ" lowercases to two)
+    let lower = |t: &str| -> Vec<char> { t.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect() };
+    let low = lower(text);
+    let mut spans = Vec::new();
+    for w in words {
+        let w = lower(w);
+        if w.is_empty() {
+            continue;
+        }
+        let mut found = false;
+        let mut i = 0;
+        while i + w.len() <= low.len() {
+            if low[i..i + w.len()] == w[..] {
+                spans.push((i, i + w.len()));
+                i += w.len();
+                found = true;
+            } else {
+                i += 1;
+            }
+        }
+        if !found && letters {
+            let (mut at, mut pos) = (Vec::new(), 0);
+            let all = w.iter().all(|ch| match low[pos..].iter().position(|c| c == ch) {
+                Some(p) => {
+                    at.push((pos + p, pos + p + 1));
+                    pos += p + 1;
+                    true
+                }
+                None => false,
+            });
+            if all {
+                spans.extend(at);
+            }
+        }
+    }
+    spans.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, at: Option<f64>, host: &str) -> RefItem {
+        RefItem {
+            surface: name.into(),
+            canonical: String::new(),
+            icon: None,
+            what: "Chat".into(),
+            summary: String::new(),
+            place: String::new(),
+            tip: None,
+            at,
+            faint: false,
+            host: host.into(),
+            target: RefTarget::Name { kind: "x".into() },
+        }
+    }
+
+    #[test]
+    fn ranks_as_python_did() {
+        let items = vec![item("relay_gen_job", None, "h"), item("job relay", None, "h"), item("prelayed", None, "h"), item("Relay", None, "other")];
+        let (shown, n) = search(&items, "relay job", 10, "h");
+        assert_eq!(n, 2);
+        assert_eq!(shown[0].surface, "relay_gen_job", "every word at a word's start, in order");
+        let (shown, _) = search(&items, "relay", 10, "h");
+        assert_eq!(shown.last().unwrap().surface, "Relay", "another host's after the open chat's host's");
+        assert_eq!(find_spans("Relay gen job", &["job", "rgj"], true), vec![(0, 1), (6, 7), (10, 13)]);
+    }
+}
+
+/// Whether char offset `at` in text is in code (a ``` block, or a `span` on its line): an @ there is a decorator's,
+/// an address's, not a name's (markdownview.in_code, tildes not counted).
+pub fn in_code(text: &str, at: usize) -> bool {
+    let before: String = text.chars().take(at).collect();
+    let mut fenced = false;
+    let mut line = "";
+    for l in before.split('\n') {
+        if l.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        line = l;
+    }
+    fenced || line.matches('`').count() % 2 == 1
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_names_dont_panic() {
+        assert!(word_rank("xéé", "", "", "é").is_some());
+        let spans = find_spans("İstanbul İzmir", &["iz"], true);
+        assert!(spans.iter().all(|&(_, b)| b <= "İstanbul İzmir".chars().count()));
+    }
+
+    #[test]
+    fn code_is_code() {
+        assert!(in_code("```\n@x", 6));
+        assert!(!in_code("```\na\n```\n@x", 12));
+        assert!(in_code("a `@x", 4));
+        assert!(!in_code("a @x", 3));
+    }
+}

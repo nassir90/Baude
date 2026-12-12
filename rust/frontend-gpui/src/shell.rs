@@ -385,6 +385,8 @@ struct Shell {
     undoing: bool,
     /// Bullets being made: the box's changes then aren't typing (make_bullets tells the draft once, after).
     bullets_making: bool,
+    /// This shell's entity (its window's Signal state is kept by it: let go of as it's dropped).
+    me: Option<gpui::EntityId>,
     /// The new-window scene: ⌘N pressed once the window's settled.
     scene_new_window: bool,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
@@ -592,6 +594,7 @@ impl Shell {
             bullets_seen: None,
             undoing: false,
             bullets_making: false,
+            me: Some(cx.entity_id()),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
@@ -671,7 +674,7 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
-        md_links::install(cx.entity().downgrade());
+        md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -974,6 +977,7 @@ impl Shell {
         if !alive {
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
+                held_attach(&chat, -1);
             }
             return;
         }
@@ -987,7 +991,11 @@ impl Shell {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
+        // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
+        // one connection)
+        held_attach(&chat, 1);
         if let Some(previous) = self.attached.replace(chat.clone())
+            && held_attach(&previous, -1) == 0
             && let Some(old) = self.network.client(&previous.host)
         {
             self.runtime.spawn(async move {
@@ -1004,7 +1012,9 @@ impl Shell {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
                     this.failure = Some(error.to_string());
-                    this.attached = None;
+                    if let Some(chat) = this.attached.take() {
+                        held_attach(&chat, -1);
+                    }
                     cx.notify();
                 });
             }
@@ -1705,5 +1715,35 @@ impl Shell {
             }
         })
         .detach();
+    }
+}
+
+thread_local! {
+    /// How many of the app's windows have each chat attached (one connection serves them all).
+    static ATTACHED: std::cell::RefCell<BTreeMap<HostItem, usize>> = std::cell::RefCell::default();
+}
+
+/// A window's hold on chat's attach changed by `by`; how many windows hold it now.
+fn held_attach(chat: &HostItem, by: isize) -> usize {
+    ATTACHED.with_borrow_mut(|all| {
+        let n = all.entry(chat.clone()).or_default();
+        *n = (*n as isize + by).max(0) as usize;
+        let now = *n;
+        if now == 0 {
+            all.remove(chat);
+        }
+        now
+    })
+}
+
+impl Drop for Shell {
+    /// A window closed: its hold on its chat's attach let go of, its Signal state too.
+    fn drop(&mut self) {
+        if let Some(chat) = self.attached.take() {
+            held_attach(&chat, -1);
+        }
+        if let Some(id) = self.me {
+            side_panel::signal::forget(id);
+        }
     }
 }

@@ -107,11 +107,29 @@ fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::
 }
 
 thread_local! {
-    static WIN: RefCell<Win> = RefCell::default();
+    /// Each window's page state, by its shell (⌘N: windows of their own chats), and the window acted in now.
+    static WINS: RefCell<std::collections::HashMap<Option<gpui::EntityId>, Win>> = RefCell::default();
+    static ACTIVE: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) };
+}
+
+/// The window whose page state `with` reads now: set as a window refreshes, draws, or takes a mouse or key event.
+pub fn enter(shell: gpui::EntityId) {
+    ACTIVE.with(|a| a.set(Some(shell)));
+}
+
+/// A window's state let go of (its shell gone).
+pub fn forget(shell: gpui::EntityId) {
+    WINS.with_borrow_mut(|w| {
+        w.remove(&Some(shell));
+    });
+    OPEN_KUBE.with_borrow_mut(|k| {
+        k.remove(&shell);
+    });
 }
 
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> R {
-    WIN.with(|w| f(&mut w.borrow_mut()))
+    let active = ACTIVE.with(std::cell::Cell::get);
+    WINS.with(|w| f(w.borrow_mut().entry(active).or_default()))
 }
 
 fn current() -> Option<Arc<Signal>> {
@@ -134,10 +152,12 @@ pub struct State {
 /// The window's Signal as the chat shown says (apply_chat_signal): something happens only when the chat or its
 /// folder changed.
 pub fn window(shell: &mut Shell, cx: &mut Context<Shell>) {
-    if OPEN_KUBE.with(|f| f.borrow().is_none()) {
+    enter(cx.entity_id());
+    let me = cx.entity_id();
+    if OPEN_KUBE.with(|f| !f.borrow().contains_key(&me)) {
         let weak = cx.entity().downgrade();
         OPEN_KUBE.with(|f| {
-            *f.borrow_mut() = Some(Box::new(move |r: core::resolve::Running, cx: &mut App| {
+            f.borrow_mut().insert(me, Box::new(move |r: core::resolve::Running, cx: &mut App| {
                 let _ = weak.update(cx, |this, _| {
                     super::views::open_kubernetes(
                         this,
@@ -1412,7 +1432,8 @@ fn running_view(
                 .on_click(move |_, window, cx| {
                     let _ = window;
                     let r = r.clone();
-                    let _ = OPEN_KUBE.with(|f| f.borrow().as_ref().map(|f| f(r, cx)));
+                    let active = ACTIVE.with(std::cell::Cell::get);
+                    let _ = OPEN_KUBE.with(|f| active.and_then(|a| f.borrow().get(&a).map(|f| f(r, cx))));
                 }),
         );
     }
@@ -1421,7 +1442,7 @@ fn running_view(
 
 thread_local! {
     /// The Kubernetes view's hook as running rows call it (they're drawn where no shell's at hand).
-    static OPEN_KUBE: RefCell<Option<Box<dyn Fn(core::resolve::Running, &mut App)>>> = const { RefCell::new(None) };
+    static OPEN_KUBE: RefCell<std::collections::HashMap<gpui::EntityId, Box<dyn Fn(core::resolve::Running, &mut App)>>> = RefCell::default();
 }
 
 /// A link logo's asset path (schema/icons/links).

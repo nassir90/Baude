@@ -358,6 +358,8 @@ struct Shell {
     attached: Option<HostItem>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
     scene_zoom: Option<f64>,
+    /// The chat zoom last drawn at (settings_changed remeasures the list when it changes).
+    applied_zoom: Option<f64>,
     /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
     /// change isn't typing), and what a send just took out of the box.
     host_draft: Option<host_draft::HostDraft>,
@@ -546,6 +548,7 @@ impl Shell {
                 Rc::new(blocks)
             })),
             attached: None,
+            applied_zoom: None,
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
             draft_put: None,

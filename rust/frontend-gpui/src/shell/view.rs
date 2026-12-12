@@ -1684,6 +1684,7 @@ impl Shell {
                             .child(
                                 div()
                                     .max_w(relative(0.86))
+                                    .text_size(px(item_metrics.body))
                                     .rounded(px(metrics.bubble))
                                     .bg(theme.foreground.opacity(0.07))
                                     .text_color(theme.foreground.opacity(0.55))

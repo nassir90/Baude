@@ -71,6 +71,15 @@ impl Shell {
 
     /// settings.json changed (here or in another app): the accent (cross-faded over 200 ms) and theme taken.
     pub(super) fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        // (the chat's zoom changed, here, in another window or by the Global Scale: its items measured again)
+        {
+            use client_core::prefs::GeneralSettings;
+            let zoom = self.area.settings.zoom();
+            if self.applied_zoom != Some(zoom) {
+                self.applied_zoom = Some(zoom);
+                self.list.remeasure();
+            }
+        }
         let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
         if self.view.sidebar_grouping != grouping {
             self.view.sidebar_grouping = grouping;

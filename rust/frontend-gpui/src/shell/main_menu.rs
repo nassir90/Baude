@@ -72,9 +72,18 @@ impl Shell {
         let now = self.area.settings.zoom();
         let global = self.area.settings.zoom_default();
         let Some((zoom, kept)) = client_core::prefs::zoom_step(now, global, step) else { return };
+        // (not kept, nothing to say: as GTK's, which says nothing if settings.json can't be written)
+        if self.area.file.is_none() {
+            return;
+        }
         self.save_setting(|s| s.zoom = kept);
-        self.list.remeasure();
-        self.toast(say("chat_zoom.toast", &[("percent", ((zoom * 100.0).round() as i64).into())]), cx);
+        // (said for a second, the last press's alone: settings_changed remeasures the list)
+        let said = say("chat_zoom.toast", &[("percent", ((zoom * 100.0).round() as i64).into())]);
+        let prefix = say("chat_zoom.toast", &[("percent", "".into())]);
+        let prefix = prefix.split('%').next().unwrap_or("").trim_end().to_owned();
+        self.area.toasts.retain(|t| prefix.is_empty() || !t.text.starts_with(&prefix));
+        self.toast_with(said, None, 1, cx);
+        self.settings_changed(cx);
         cx.notify();
     }
 

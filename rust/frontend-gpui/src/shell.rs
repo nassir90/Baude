@@ -48,6 +48,7 @@ mod lightbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
+mod terminal_view;
 mod meta_page;
 mod model_palette;
 mod markdown_input;
@@ -497,6 +498,10 @@ struct Shell {
     skin: Rc<skin::Skin>,
     /// Meta's page (meta_page): its conversation, its tools' link and actions, its box.
     meta: meta_page::MetaPage,
+    /// ☰ → Terminal (terminal_view): its tabs, over the window or out in their own.
+    terminal: Option<terminal_view::TerminalView>,
+    /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
+    scene_terminal: Option<String>,
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
@@ -616,6 +621,8 @@ impl Shell {
         let meta = meta_page::MetaPage::new(window, cx);
         let mut shell = Self {
             meta,
+            terminal: None,
+            scene_terminal: launch.scene.iter().find_map(|s| if s == "terminal" { Some(String::new()) } else { s.strip_prefix("terminal:").map(str::to_owned) }),
             network,
             runtime,
             side: side_panel::Side {

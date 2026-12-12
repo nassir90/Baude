@@ -3318,6 +3318,7 @@ dependencies = [
 name = "frontend-gpui"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal",
  "allsorts",
  "anyhow",
  "baude-scene",
@@ -3337,6 +3338,7 @@ dependencies = [
  "pulldown-cmark",
  "resvg 0.45.1",
  "serde_json",
+ "smallvec",
  "tokio",
  "ureq",
  "x11rb",

@@ -169,6 +169,18 @@ impl Render for Shell {
         if let Some((a, b)) = gpui_kit::text::take_word(window.window_handle().window_id()) {
             self.chat_select_between(a, b, cx);
         }
+        // (the terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's reachable, TEXT typed with Enter)
+        if self.scene_terminal.is_some()
+            && self.frame.local.as_ref().is_some_and(|h| self.network.client(h).is_some())
+            && let Some(text) = self.scene_terminal.take()
+        {
+            self.open_terminal(None, window, cx);
+            if let Some(term) = self.terminal.as_ref().and_then(|v| v.pane.read(cx).current())
+                && !text.is_empty()
+            {
+                let _ = term.update(cx, |t, _| t.type_bytes(format!("{text}\r").as_bytes()));
+            }
+        }
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()
@@ -340,6 +352,7 @@ impl Render for Shell {
                     .children(capture),
             )
             .children(dismiss)
+            .children(self.terminal_view(window, cx))
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))

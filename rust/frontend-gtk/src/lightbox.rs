@@ -20,21 +20,34 @@ pub struct Shown {
 }
 
 thread_local! {
-    /// Every picture of the conversation drawn now, in order (TranscriptView::sync keeps it): what ← and → step through.
-    static CONVERSATION: std::cell::RefCell<Vec<Shown>> = std::cell::RefCell::default();
+    /// Every picture of each window's conversation drawn now, in order (TranscriptView::sync keeps it): what ← and →
+    /// step through, by the window it's in.
+    static CONVERSATION: std::cell::RefCell<std::collections::HashMap<usize, Vec<Shown>>> = std::cell::RefCell::default();
+    /// The windows the large view's open over (one at a time in each).
+    static OPEN: std::cell::RefCell<std::collections::HashSet<usize>> = std::cell::RefCell::default();
 }
 
-/// The conversation's pictures, as it's drawn now.
-pub fn set_conversation(pictures: Vec<Shown>) {
-    CONVERSATION.with_borrow_mut(|c| *c = pictures);
+/// A window, as these keep what's its.
+fn window_key(w: &gtk::Window) -> usize {
+    use gtk::glib::translate::ToGlibPtr;
+    let p: *mut gtk::ffi::GtkWindow = w.to_glib_none().0;
+    p as usize
 }
 
-/// What ← and → step through from a picture of the conversation.
+/// The conversation's pictures in the window widget is in, as it's drawn now.
+pub fn set_conversation(widget: &impl IsA<gtk::Widget>, pictures: Vec<Shown>) {
+    let Some(window) = widget.as_ref().root().and_downcast::<gtk::Window>() else { return };
+    CONVERSATION.with_borrow_mut(|c| {
+        c.insert(window_key(&window), pictures);
+    });
+}
+
+/// What ← and → step through from a picture of the conversation: the window being used's (where it's clicked).
 pub fn conversation() -> Vec<Shown> {
-    CONVERSATION.with_borrow(Clone::clone)
+    let Some(shell) = crate::app::active_shell() else { return Vec::new() };
+    let key = window_key(shell.window.upcast_ref());
+    CONVERSATION.with_borrow(|c| c.get(&key).cloned().unwrap_or_default())
 }
-
-thread_local!(static OPEN: Cell<bool> = const { Cell::new(false) });
 
 const ZOOM_MOST: f64 = 8.0;
 const ZOOM_KEY: f64 = 1.5;
@@ -194,10 +207,11 @@ pub fn click_first(root: &gtk::Widget) {
 
 /// The large view, over the window widget is in (its content an overlay: Baude's host).
 pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
-    if OPEN.get() {
+    let Some(window) = widget.as_ref().root().and_downcast::<gtk::Window>() else { return };
+    let key = window_key(&window);
+    if OPEN.with_borrow(|o| o.contains(&key)) {
         return;
     }
-    let Some(window) = widget.as_ref().root().and_downcast::<gtk::Window>() else { return };
     let Some(host) = window
         .downcast_ref::<libadwaita::ApplicationWindow>()
         .and_then(|w| w.content())
@@ -420,7 +434,9 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
                 return;
             }
             // (going: a click on a picture opens it again at once, and the keys are the window's again)
-            OPEN.set(false);
+            OPEN.with_borrow_mut(|o| {
+                o.remove(&key);
+            });
             if let (Some(win), Some(keys)) = (win.upgrade(), keys.upgrade()) {
                 win.remove_controller(&keys);
             }
@@ -553,7 +569,9 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     });
     window.add_controller(keys);
     host.add_overlay(&root);
-    OPEN.set(true);
+    OPEN.with_borrow_mut(|o| {
+        o.insert(key);
+    });
     root.set_opacity(0.0);
     // (gone before its flight lands (the window closed): what it hid shown again)
     let u = unhide.clone();

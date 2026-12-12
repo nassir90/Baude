@@ -425,7 +425,7 @@ impl TranscriptView {
         let grouped = client_core::history::grouped(blocks, &self.all_blocks.borrow());
         let blocks = &grouped[..];
         let t_group = t0.elapsed();
-        crate::lightbox::set_conversation(pictures(blocks));
+        crate::lightbox::set_conversation(&self.list, pictures(blocks));
         let t_pics = t0.elapsed();
         let mut all = self.all_blocks.borrow_mut();
         let old_start = self.window_start.get().min(all.len());
@@ -1353,7 +1353,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     }
     // (a subagent's, its page there in the side panel: View, beside its Prompt where its Output was, opens it there
     // rather than folding open what it said; its Output kept only for an Error: sidepanel.link_card)
-    let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
+    let shell = crate::app::active_shell();
     let agent_call = matches!(name.rsplit("__").next().unwrap_or(name), "Agent" | "Task") && !failed && shell.is_some();
     let subagent = agent_call && shell.as_ref().is_some_and(|s| crate::side_panel::subagents::knows(s, &tool.id));
     if agent_call {
@@ -1365,8 +1365,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             .css_classes(["tool-toggle"])
             .build();
         let (weak, id) = (shell.as_ref().map(Rc::downgrade), tool.id.clone());
-        view.connect_clicked(move |_| {
-            if let Some(shell) = weak.as_ref().and_then(std::rc::Weak::upgrade) {
+        view.connect_clicked(move |button| {
+            if let Some(shell) = crate::app::shell_for(button).or_else(|| weak.as_ref().and_then(std::rc::Weak::upgrade)) {
                 crate::side_panel::subagents::view_agent(&shell, &id);
             }
         });
@@ -2026,15 +2026,6 @@ pub fn queued_turn(
         .upcast()
 }
 
-thread_local! {
-    /// The window's shell: what a mesh call's card reads its chat's listing from, and opens it through.
-    static SHELL: RefCell<std::rc::Weak<crate::app::Shell>> = RefCell::new(std::rc::Weak::new());
-}
-
-/// The shell mesh calls' cards read and open chats through (set once, as the window's made).
-pub fn set_shell(shell: &Rc<crate::app::Shell>) {
-    SHELL.with_borrow_mut(|s| *s = Rc::downgrade(shell));
-}
 
 /// A mesh call's 16px mark (widgets._status_icon): a spinner while it runs, a stop sign dimmed for one cut short,
 /// ✗ red for a failed one, ✓ green for one done.
@@ -2077,7 +2068,7 @@ thread_local! {
 
 /// A mesh call's line as things are now (the hosts' listings read).
 fn mesh_line(tool: &ToolCall) -> Option<client_core::mesh_card::Line> {
-    let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
+    let shell = crate::app::active_shell();
     let me = shell.as_ref().and_then(|s| s.view.borrow().selected_chat.as_ref().map(|c| c.id.clone()));
     match &shell {
         Some(shell) => shell.network.read(|app| client_core::mesh_card::line(tool, me.as_deref(), app)),
@@ -2113,13 +2104,14 @@ pub fn refresh_mesh_cards() {
 /// What a mesh call's card shows of line, put in card (emptied).
 fn fill_mesh_card(card: &gtk::Box, tool: &ToolCall, disclosed: &Disclosed, line: &client_core::mesh_card::Line) {
     use client_core::mesh_card::{Kind, Mark};
-    let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
+    let shell = crate::app::active_shell();
     let line = line.clone();
     let open = {
         let (item, title, host, weak) = (line.open.clone(), line.title.clone(), line.host.clone(), shell.as_ref().map(Rc::downgrade));
         let has_chat = line.tip.is_some();
         Rc::new(move |from: &gtk::Widget| {
-            let Some(shell) = weak.as_ref().and_then(std::rc::Weak::upgrade) else { return };
+            // (the window the card's in, not another)
+            let Some(shell) = crate::app::shell_for(from).or_else(|| weak.as_ref().and_then(std::rc::Weak::upgrade)) else { return };
             match &item {
                 Some(item) => shell.open(item.clone()),
                 None if has_chat => {

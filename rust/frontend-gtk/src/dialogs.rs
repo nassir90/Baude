@@ -2244,6 +2244,17 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             }
             "inbox" => shell.show_main("inbox"),
             "shared" => shell.show_main("shared"),
+            // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
+            "new-window" => {
+                if let Some(app) = shell.window.application().and_downcast::<adw::Application>() {
+                    crate::app::new_window(&app);
+                    let app2 = app.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || {
+                        let windows = app2.windows();
+                        eprintln!("new-window: {} windows", windows.len());
+                    });
+                }
+            }
             "meta" => shell.show_main("meta"),
             "find" => shell.chat.find.open_with(&shell, arg.as_deref().unwrap_or_default()),
             "changelog" => changelog(&shell, None),

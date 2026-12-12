@@ -95,6 +95,9 @@ pub struct Window {
     /// Baude's Browser pages watching it: its frames and state streamed to each.
     hub: RefCell<WatchHub>,
     watching: Cell<bool>,
+    /// In another app's process (Baude's, its Browser page drawing its pages: emission.py's hosted): what that app
+    /// does as it'd have gone (idle, asked to quit, its last tab closed), in place of quitting.
+    released: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// How the Emission app dresses its window (Baude's frame and its theme's scene): none for a Bot's, which is never seen.
@@ -190,6 +193,7 @@ impl Window {
             events: RefCell::new(None),
             hub: RefCell::new(WatchHub::new()),
             watching: Cell::new(false),
+            released: RefCell::new(None),
         });
         *me.control.borrow_mut() = Some(Control::new(Rc::clone(&me)));
         *me.events.borrow_mut() = Some(Rc::new(Events(Rc::downgrade(&me))));
@@ -212,6 +216,42 @@ impl Window {
             }
         });
         me
+    }
+
+    /// Hosted in another app's process: release is what it does as this goes (its tabs written down, its profile's
+    /// socket and lock let go of), in place of quitting the app.
+    pub fn host(&self, release: impl Fn() + 'static) {
+        *self.released.borrow_mut() = Some(Box::new(release));
+    }
+
+    /// Whether it's hosted (host's).
+    pub fn hosted(&self) -> bool {
+        self.released.borrow().is_some()
+    }
+
+    /// Its pages and their bar, taken out of its own window (never shown, hosted) for the app hosting it to show.
+    pub fn take_content(&self) -> Option<gtk::Widget> {
+        let content = self.window.content();
+        self.window.set_content(None::<&gtk::Widget>);
+        content
+    }
+
+    /// As it goes: hosted, its tabs written down, its socket let go of now and its lock a moment on (its pages'
+    /// store let go of first, as emission.py's Here.release), then its host told; else the app quits.
+    fn leave(self: &Rc<Self>) {
+        self.closing_window();
+        if !self.hosted() {
+            if let Some(app) = self.window.application() {
+                app.quit();
+            }
+            return;
+        }
+        let pid = self.profile_id.borrow().clone();
+        self.sockets.borrow_mut().remove(&pid);
+        glib::timeout_add_local_once(Duration::from_secs(2), move || unlock_profile(&pid));
+        if let Some(release) = self.released.borrow_mut().take() {
+            release();
+        }
     }
 
     fn wire(self: &Rc<Self>, app: &adw::Application) {
@@ -285,7 +325,12 @@ impl Window {
                 && me.tabs.borrow().is_empty()
                 && !me.switching.get()
             {
-                me.window.close();
+                // (hosted: its host lets it go; else its window closes, and the app with it)
+                if me.hosted() {
+                    me.leave();
+                } else {
+                    me.window.close();
+                }
             }
             glib::Propagation::Stop
         });
@@ -412,7 +457,7 @@ impl Window {
                 };
                 return asked.answer_typed(&InfoReply {
                     agent: self.agent,
-                    hosted: false,
+                    hosted: self.hosted(),
                     profile: self.profile.borrow().clone(),
                     pid: std::process::id(),
                     tabs: self.tabs.borrow().len(),
@@ -440,10 +485,7 @@ impl Window {
                 let weak = Rc::downgrade(self);
                 glib::timeout_add_local_once(Duration::from_millis(100), move || {
                     if let Some(me) = weak.upgrade() {
-                        me.closing_window();
-                        if let Some(app) = me.window.application() {
-                            app.quit();
-                        }
+                        me.leave();
                     }
                 });
                 return;
@@ -1681,10 +1723,7 @@ impl Window {
             && self.waiting.borrow().is_empty()
         {
             *self.leaving.borrow_mut() = Some("idle".into());
-            self.closing_window();
-            if let Some(app) = self.window.application() {
-                app.quit();
-            }
+            self.leave();
             return false;
         }
         let current = self.current();

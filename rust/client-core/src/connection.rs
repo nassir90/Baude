@@ -423,7 +423,7 @@ pub(crate) fn valid_destination(destination: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.@%:[]+-".contains(&c))
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     id.len() <= 64
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id

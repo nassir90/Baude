@@ -155,8 +155,11 @@ pub fn run() -> ExitCode {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let result = Rc::new(Cell::new(ExitCode::SUCCESS));
-    app.connect_startup(|_| {
+    app.connect_startup(|app| {
         watch_stalls();
+        // (a Bot of this Mac's browser hosted here as its host asks: emission_host.rs)
+        #[cfg(target_os = "macos")]
+        crate::emission_host::start(app);
         // (the pointer's shape shown on macOS as it moves, and the magnifying glass over images: pointers.start)
         crate::pointers::start();
     });

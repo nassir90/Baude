@@ -310,6 +310,8 @@ struct Shell {
     disclosed: BTreeSet<(usize, &'static str)>,
     aside: Option<Aside>,
     attached: Option<HostItem>,
+    /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
+    scene_busy: bool,
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
@@ -467,6 +469,7 @@ impl Shell {
             disclosed: BTreeSet::new(),
             aside: None,
             attached: None,
+            scene_busy: launch.scene.iter().any(|s| s == "busy"),
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),

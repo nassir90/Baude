@@ -1659,27 +1659,43 @@ impl Shell {
             },
             &[],
         );
-        let send = if working {
-            flat("stop")
-                .child(tinted(
-                    "adwaita/media-playback-stop-symbolic.svg",
-                    theme.danger,
-                ))
-                .on_click(cx.listener(|this, _, _, cx| this.setting(ChatSetting::Interrupt, cx)))
-        } else {
-            Button::new("send")
-                .small()
-                .outline()
-                .tooltip(say("composer.send", &[("key", send_key.as_str().into())]))
-                .child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
-        };
+        // (the box's send button, GTK's .composer-send: a button's 28 px square, filled as a plain button is; while
+        // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
+        let stopping = working || self.scene_busy;
+        let button_side = 28.;
+        let send = div()
+            .id(if stopping { "stop" } else { "send" })
+            .flex_shrink_0()
+            .size(px(button_side))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .cursor_pointer()
+            .map(|el| {
+                if stopping {
+                    el.bg(theme.danger.opacity(0.22))
+                        .hover(|s| s.bg(theme.danger.opacity(0.32)))
+                        .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+                        .tooltip(|window, cx| {
+                            gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.setting(ChatSetting::Interrupt, cx)))
+                } else {
+                    let tip = say("composer.send", &[("key", send_key.as_str().into())]);
+                    el.bg(theme.foreground.opacity(0.1))
+                        .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+                        .child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                }
+            });
         let composer = row()
             .items_end()
             .gap(px(6.))
             .pl(px(10.))
-            .pr(px(6.))
-            .py(px(3.))
+            .pr(px(4.))
+            .py(px(4.))
             .rounded(px(metrics.composer))
             .border_1()
             .map(|el| {
@@ -1692,12 +1708,14 @@ impl Shell {
                     None => el.border_color(theme.input).bg(theme.list),
                 }
             })
+            // (one line of text exactly the buttons' height, so line and buttons are centred on each other with the
+            // inset above and below, as GTK's box (composer.inset); more lines grow it, the buttons kept at its foot)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pb(px(2.))
-                    .child(Input::new(&self.composer).appearance(false)),
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.composer)
+                        .appearance(false)
+                        .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
+                ),
             )
             .child(send);
         let chip = |text: String| {
@@ -1745,13 +1763,20 @@ impl Shell {
             .bg(theme.foreground.opacity(0.1))
             .overflow_hidden()
             .child(
+                // (the fill a block with the trough's rounding of its own, GTK's levelbar block: GPUI's overflow clip
+                // is square, so a bar growing right under it showed a square end)
                 div()
                     .absolute()
                     .left_0()
                     .top_0()
                     .bottom_0()
                     .w(relative(fraction))
-                    .bg(theme.primary),
+                    .rounded(px(6.))
+                    // (the accent a fifth darker, as the GTK window's level bar's block reads: #2f6ab3 for #3584e4)
+                    .bg({
+                        let p = theme.primary.to_rgb();
+                        gpui::Hsla::from(gpui::Rgba { r: p.r * 0.8, g: p.g * 0.8, b: p.b * 0.8, a: p.a })
+                    }),
             )
             .child(
                 div()

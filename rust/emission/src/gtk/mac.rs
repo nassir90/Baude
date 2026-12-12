@@ -1302,7 +1302,8 @@ pub fn add_cookies(profile: &str, cookies: Vec<Cookie>) -> Fut<Result<usize, Str
     };
     let jar = unsafe { store.httpCookieStore() };
     Box::pin(async move {
-        let n = cookies.len();
+        let mut n = 0;
+        let asked = cookies.len();
         for c in cookies {
             let mut keys: Vec<Retained<NSString>> = Vec::new();
             let mut values: Vec<Retained<AnyObject>> = Vec::new();
@@ -1344,7 +1345,14 @@ pub fn add_cookies(profile: &str, cookies: Vec<Cookie>) -> Fut<Result<usize, Str
                 }
             });
             unsafe { jar.setCookie_completionHandler(&made, Some(&done)) };
-            let _ = rx.await;
+            let timeout = glib::timeout_future(std::time::Duration::from_secs(10));
+            match futures_util::future::select(rx, timeout).await {
+                futures_util::future::Either::Left((Ok(()), _)) => n += 1,
+                _ => return Err("the browser's cookie store didn't answer".into()),
+            }
+        }
+        if n == 0 && asked > 0 {
+            return Err("none of those cookies could be made".into());
         }
         Ok(n)
     })

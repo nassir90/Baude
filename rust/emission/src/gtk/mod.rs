@@ -1049,21 +1049,40 @@ impl Window {
                 )
                 .map(|r| r.added)
             };
+            // (started only if none's listening on its socket: a running one's errors said as they are)
+            #[cfg(unix)]
+            let listening = profiles::profile_socket(&pid)
+                .is_ok_and(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
+            #[cfg(not(unix))]
+            let listening = true;
             let mut got = call();
-            if got.is_err() {
-                // (not running: started out of sight, and asked once it's listening)
-                let started = std::env::current_exe().and_then(|me| {
-                    std::process::Command::new(me)
-                        .args(["--bot", &bot_id, "--agent"])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                });
-                if let Err(e) = started {
-                    let _ = tx.send(Err(format!("couldn't start the Bot's browser: {e}")));
-                    return;
+            if got.is_err() && !listening {
+                let log = data_home().join(format!("agent-{}.log", &pid[..pid.len().min(8)]));
+                let out = std::fs::OpenOptions::new().create(true).append(true).open(&log);
+                let mut command = match std::env::current_exe() {
+                    Ok(me) => std::process::Command::new(me),
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("couldn't start the Bot's browser: {e}")));
+                        return;
+                    }
+                };
+                command.args(["--bot", &bot_id, "--agent"]).stdin(std::process::Stdio::null());
+                if let Ok(out) = out {
+                    if let Ok(err) = out.try_clone() {
+                        command.stderr(err);
+                    }
+                    command.stdout(out);
                 }
+                // (its own session: the Bot's browser outlives this window, as the host's are)
+                #[cfg(unix)]
+                std::os::unix::process::CommandExt::process_group(&mut command, 0);
+                let mut child = match command.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("couldn't start the Bot's browser: {e}")));
+                        return;
+                    }
+                };
                 let until = Instant::now() + Duration::from_secs(20);
                 while Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(300));
@@ -1071,7 +1090,16 @@ impl Window {
                     if got.is_ok() {
                         break;
                     }
+                    if let Ok(Some(status)) = child.try_wait()
+                        && !status.success()
+                    {
+                        got = Err(format!("the Bot's browser didn't start (its log: {})", log.display()));
+                        break;
+                    }
                 }
+                std::thread::spawn(move || {
+                    let _ = child.wait(); // (reaped when it ends)
+                });
             }
             let _ = tx.send(got);
         });

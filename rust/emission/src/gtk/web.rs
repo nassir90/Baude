@@ -190,10 +190,14 @@ pub fn cookies(profile: &str) -> Fut<Result<Vec<Cookie>, String>> {
                         value: text(c.value()),
                         domain: text(c.domain()),
                         path: text(c.path()),
-                        expires: None,
+                        expires: c.expires().map(|d| d.to_unix()),
                         secure: c.is_secure(),
                         http_only: c.is_http_only(),
-                        same_site: None,
+                        same_site: match c.same_site_policy() {
+                            webkit6::soup::SameSitePolicy::Lax => Some("lax".into()),
+                            webkit6::soup::SameSitePolicy::Strict => Some("strict".into()),
+                            _ => None,
+                        },
                     }
                 })
                 .collect()

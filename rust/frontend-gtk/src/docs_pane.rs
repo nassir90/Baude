@@ -207,6 +207,8 @@ impl DocsPane {
                     let asks = pane.core.borrow_mut().decide(accept, all, Instant::now());
                     pane.send(asks);
                     pane.draw(true);
+                    // (what's decided saved a moment on: the timer set for it, else it waited for the next keystroke)
+                    pane.arm();
                 }
             },
         );
@@ -377,12 +379,23 @@ impl DocsPane {
             .filter(|a| {
                 *a == "pages"
                     || *a == "host:gone"
-                    || ["pick:", "crumb-menu:", "hold:"]
+                    || *a == "doc-accept"
+                    || ["pick:", "crumb-menu:", "hold:", "doc-write:"]
                         .iter()
                         .any(|p| a.starts_with(p))
             })
             .cloned()
             .collect();
+    }
+
+    /// The scene's next ask done a moment on, as its data's settled.
+    fn next_scene(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+            if let Some(pane) = weak.upgrade() {
+                pane.act_scene();
+            }
+        });
     }
 
     fn act_scene(self: &Rc<Self>) {
@@ -408,6 +421,27 @@ impl DocsPane {
         }
         if ask == "host:gone" {
             self.host_gone();
+            return;
+        }
+        // (doc-accept: every change accepted, as Accept pressed with all of them: once there are some)
+        if ask == "doc-accept" {
+            if self.core.borrow().bar().n == 0 {
+                self.scene.borrow_mut().insert(0, ask);
+                return;
+            }
+            let asks = self.core.borrow_mut().decide(true, true, Instant::now());
+            self.send(asks);
+            self.draw(true);
+            self.arm();
+            self.next_scene();
+            return;
+        }
+        // (doc-write:TEXT: TEXT typed at the page's end, as it'd be typed, \n a new line)
+        if let Some(text) = ask.strip_prefix("doc-write:") {
+            let buffer = self.editor.view.buffer();
+            let mut end = buffer.end_iter();
+            buffer.insert(&mut end, &text.replace("\\n", "\n"));
+            self.next_scene();
             return;
         }
         if ask == "pages" {

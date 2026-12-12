@@ -154,13 +154,26 @@ pub fn nudge() {
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
-    let Some(window) = app.keyWindow() else { return };
-    let at = window.convertPointFromScreen(NSEvent::mouseLocation());
+    // (the app's main window, not whatever's key as it closes: the panel going away may still be)
+    let Some(window) = app.mainWindow().or_else(|| app.keyWindow()) else { return };
+    let screen = NSEvent::mouseLocation();
+    let frame = window.frame();
+    // (only with the pointer over it: elsewhere there's nothing to look at again)
+    if screen.x < frame.origin.x
+        || screen.y < frame.origin.y
+        || screen.x >= frame.origin.x + frame.size.width
+        || screen.y >= frame.origin.y + frame.size.height
+    {
+        return;
+    }
+    let at = window.convertPointFromScreen(screen);
+    // (stamped now, as macOS stamps its own: never before the events around it)
+    let now = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
     let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         NSEventType::MouseMoved,
         at,
         NSEventModifierFlags::empty(),
-        0.0,
+        now,
         window.windowNumber(),
         None,
         0,

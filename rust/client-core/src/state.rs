@@ -210,7 +210,7 @@ impl DesktopUpdate {
 
 impl HostState {
     /// Apply a typed desktop update in wire order.
-    /// Use own_daemon for the main local host, whose taken_up=false chats the desktop lists itself.
+    /// own_daemon: the main local host (its chats listed only are kept as any host's are).
     pub fn apply(&mut self, update: DesktopUpdate, own_daemon: bool) -> Result<(), Error> {
         match update {
             DesktopUpdate::Sessions(frame) => {
@@ -218,9 +218,10 @@ impl HostState {
                     self.info = Some(info);
                 }
                 if let Some(mut chats) = frame.sessions {
-                    chats.retain(|chat| {
-                        valid_id(&chat.id) && !(own_daemon && chat.taken_up == Some(false))
-                    });
+                    // (this machine's own host's chats listed only kept too: no head lists them from the disk now, the
+                    // host does: plain_chats)
+                    let _ = own_daemon;
+                    chats.retain(|chat| valid_id(&chat.id));
                     let old: BTreeMap<_, _> = self
                         .chats
                         .iter()

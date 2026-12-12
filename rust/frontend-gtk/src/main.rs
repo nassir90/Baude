@@ -9,6 +9,15 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::SUCCESS;
     }
     use_packaged_gtk_data();
+    // (before GTK: "monospace" the code font, the bundled fonts found: fontsetup.setup, as Python's start did; without
+    // it macOS drew code in the system's proportional font)
+    {
+        use client_core::prefs::GeneralSettings;
+        let font = client_core::state::Settings::load_default()
+            .map(|s| s.code_font())
+            .unwrap_or_else(|_| client_core::prefs::DEFAULT_CODE_FONT.to_owned());
+        client_core::fonts::setup_fontconfig(&font);
+    }
     frontend_gtk::run()
 }
 

@@ -1035,14 +1035,17 @@ impl PopupMenu {
         let is_submenu = matches!(item, PopupMenuItem::Submenu { .. });
         let group_name = format!("popup-menu-item-{}", ix);
 
+        // (Baude: a medium menu's rows GTK's popover rows, 32 px apart, their text the window's own size, as a GTK menu's is
+        // the desktop font's)
         let (item_height, radius) = match self.size {
             Size::Small => (px(20.), options.radius.half()),
-            _ => (px(26.), options.radius),
+            _ => (px(32.), options.radius),
         };
 
         let this = MenuItemElement::new(ix, &group_name)
             .relative()
-            .text_sm()
+            .when(self.size == Size::Small, |el| el.text_sm())
+            .when(self.size != Size::Small, |el| el.text_base())
             .py_0()
             .px(INNER_PADDING)
             .rounded(radius)

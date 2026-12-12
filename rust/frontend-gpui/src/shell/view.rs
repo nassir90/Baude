@@ -115,6 +115,7 @@ impl Render for Shell {
             self.scene_lightbox = false;
             self.open_picture(&last, None, window, cx);
         }
+        self.scene_row_menu(window, cx);
         let overlays = self.area_overlays(window, cx);
         let capture = self.capture_pending.then(|| {
             let look = super::prefs_kit::Look::of(cx);
@@ -226,6 +227,7 @@ impl Render for Shell {
             .children(dismiss)
             .children(super::side_panel::files::lightbox(self, window, cx))
             .children(self.lightbox_view(window, cx))
+            .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))
@@ -1247,12 +1249,34 @@ impl Shell {
                     }));
                 let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
+                let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
+                let scene_rows = self.scene_row_menu.is_some();
+                let menu_item = chat.clone();
                 let rowed = |el: gpui::Stateful<Div>| {
                     el.when_some(tip.clone(), |el, tip| {
                         el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)))
+                    // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
+                    .when(picked, |el| el.bg(theme.primary.opacity(0.22)))
+                    .when(cut, |el| el.opacity(0.45))
+                    // (its place kept only for the row-menu scene)
+                    .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
+                    // (its menu, Python's whole: client_core::row_menu)
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    // (Ctrl/⌘ or Shift and a click picks it; a plain click lets what's picked go and opens it)
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        let m = ev.modifiers();
+                        if !this.pick_click(&item, m.secondary(cx) || m.control, m.shift, cx) {
+                            this.open_chat(item.clone(), window, cx)
+                        }
+                    }))
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
                 rows = rows.child(if dressed {
@@ -1541,12 +1565,14 @@ impl Shell {
             .filter_map(|i| self.find_shade(i).map(|c| (i, c)))
             .collect();
         let accent = theme.primary;
+        // (the open chat's permission asks, put in its running calls' cards)
+        let asks = Rc::new(self.chat_asks());
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
             let item = transcript_item(
-                &item_skin, block, index, &disclosed, &entity, metrics, dark, window, cx,
+                &item_skin, block, index, &disclosed, &asks, &entity, metrics, dark, window, cx,
             );
             match shades.get(&index) {
                 None => item,
@@ -1964,6 +1990,7 @@ pub(super) fn transcript_item(
     item: &ChatBlock,
     index: usize,
     disclosed: &BTreeSet<(String, bool)>,
+    asks: &super::tool_cards::Asks,
     shell: &gpui::WeakEntity<Shell>,
     metrics: Metrics,
     dark: bool,
@@ -2022,7 +2049,7 @@ pub(super) fn transcript_item(
     };
     let markdown_any =
         |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| markdown_as(id, text, window, cx).into_any_element();
-    let cards = super::tool_cards::Ctx { skin, disclosed, shell, index, metrics, markdown: &markdown_any };
+    let cards = super::tool_cards::Ctx { skin, disclosed, asks, shell, index, metrics, markdown: &markdown_any };
     let item = match item {
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)

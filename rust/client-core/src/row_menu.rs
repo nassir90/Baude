@@ -1,0 +1,405 @@
+//! A chat's row's right-click menu, Python's whole (sidebarmenu.SidebarMenu.show_menu, bot_menu, group_submenu), for any
+//! head: what's in it for the row right-clicked (its sections, each item's action and whether it's offered or greyed),
+//! the groups Move to Group lists, and the chats picked with Ctrl/⌘ or Shift and cut, to be pasted under a Bot
+//! (sessionsidebar's chosen and cut, #525). The heads draw it and do what's picked.
+//!
+//! A chat on a host that's there, in sections: New session, Rename…, Promote | Move to Group ▸, Access…, Stop (at a
+//! turn) | Persist (a Bot's finished child on its archive clock), Archive or Unarchive (greyed at a turn), Move to
+//! Trash…. A Bot's: Paste N Chats Here (chats cut) | New session, Bot Settings, Edit ▸ (Rename…, Change Photo), Turn
+//! Back into a Chat | Demote, Rotate (greyed at a turn) | Move to Group ▸, Access…, Stop | Archive, Move to Trash…. A
+//! chat whose host isn't there: Move to Group ▸, Delete (taken off the list). Several picked, one of them
+//! right-clicked: Archive N Chats, Move N Chats to Trash…, Cut.
+
+use std::collections::BTreeSet;
+
+use crate::{
+    copy::say,
+    state::{AppState, HostItem, Settings},
+    wire::types::SessionState,
+};
+
+/// What the menu needs of a chat, read as it's opened.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowFacts {
+    pub item: HostItem,
+    pub title: String,
+    pub cwd: Option<String>,
+    pub archived: bool,
+    /// At a turn (working, or waiting on the person).
+    pub busy: bool,
+    /// Its host there and active.
+    pub alive: bool,
+    /// Its name as a Bot, if it's one.
+    pub bot: Option<String>,
+    /// It's a Bot's child.
+    pub bot_of: bool,
+    /// A Bot's finished child, on the clock that archives it.
+    pub child_clock: bool,
+    /// Taken up by Baude (its access can be set).
+    pub taken_up: bool,
+    /// Listed at the top level, not under another chat.
+    pub top: bool,
+    /// Its model can be a Bot: one whose program is told who it is and given a Bot's tools.
+    pub model_can_be_bot: bool,
+    /// The ops its host takes (a host naming none takes them all).
+    pub ops: Option<Vec<String>>,
+}
+
+impl RowFacts {
+    /// The chat's facts as its host lists it; None if it doesn't. depth: how far it's nested in the sidebar.
+    pub fn read(app: &AppState, item: &HostItem, depth: usize) -> Option<Self> {
+        let remote = app.hosts.remotes.get(&item.host)?;
+        let chat = remote.chats.iter().find(|c| c.id == item.id)?;
+        let model = chat.model.clone().flatten();
+        Some(Self {
+            item: item.clone(),
+            title: crate::desktop::chat_title(chat),
+            cwd: chat.cwd.clone().flatten(),
+            archived: chat.archived == Some(true),
+            busy: matches!(chat.state, Some(SessionState::Working | SessionState::Waiting)),
+            alive: remote.alive() && remote.client.is_some(),
+            bot: chat.bot.clone().flatten().map(|b| b.name),
+            bot_of: chat.bot_of.as_ref().is_some_and(Option::is_some),
+            child_clock: chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some),
+            taken_up: chat.taken_up != Some(false),
+            top: depth == 0,
+            // (claude's, codex's: not Apple's or a local MLX model, which Python's program() named apart)
+            model_can_be_bot: match model.as_deref() {
+                None => true,
+                Some(m) if m == "apple" || m.starts_with("mlx") => false,
+                Some(m) => matches!(crate::models::program(m), "claude" | "codex"),
+            },
+            ops: remote.info.as_ref().and_then(|i| i.ops.clone()),
+        })
+    }
+
+    /// Whether its host takes op.
+    pub fn takes(&self, op: &str) -> bool {
+        self.ops.as_ref().is_none_or(|ops| ops.iter().any(|o| o == op))
+    }
+
+    fn can_be_bot(&self) -> bool {
+        self.alive && self.takes("bot") && (self.bot.is_some() || self.model_can_be_bot)
+    }
+}
+
+/// What an item does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    NewSession,
+    Rename,
+    /// Promote (a chat), Bot Settings and Change Photo (a Bot): its Bot settings opened.
+    BotSettings,
+    Unbot,
+    Demote,
+    Rotate,
+    /// Move to Group ▸ picked: the chat put in that group ("" for none).
+    MoveToGroup(String),
+    /// New Group…: a group's name asked for, made, the chat put in it.
+    NewGroup,
+    Access,
+    Stop,
+    Persist,
+    Archive,
+    Unarchive,
+    Trash,
+    /// A chat whose host isn't there taken off the list till it's back.
+    Hide,
+    /// The chats cut put under this Bot.
+    Paste,
+    /// Several picked: each archived, asked once each trashed, or cut.
+    ArchivePicked,
+    TrashPicked,
+    Cut,
+}
+
+/// An entry of a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Item { label: String, action: RowAction, enabled: bool },
+    /// A submenu: its sections.
+    Submenu { label: String, sections: Vec<Vec<Entry>> },
+    /// A group of Move to Group's list, ticked if it's the chat's.
+    Group { label: String, action: RowAction, ticked: bool },
+}
+
+fn item(key: &str, action: RowAction, enabled: bool) -> Entry {
+    Entry::Item { label: say(key, &[]), action, enabled }
+}
+
+/// The menu for a row right-clicked, as sections (a rule between each). groups: Move to Group's submenu (groups_menu);
+/// cut: how many chats are cut, waiting to be pasted.
+pub fn menu(facts: &RowFacts, groups: Vec<Vec<Entry>>, cut: usize) -> Vec<Vec<Entry>> {
+    let alive = facts.alive;
+    let move_to = Entry::Submenu { label: say("sidebar.move_to_group", &[]), sections: groups };
+    if !alive {
+        // (its host not there: only not listed here till it's back)
+        return vec![vec![move_to, item("common.delete", RowAction::Hide, true)]];
+    }
+    let archive = Entry::Item {
+        label: say(if facts.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]),
+        action: if facts.archived { RowAction::Unarchive } else { RowAction::Archive },
+        enabled: !facts.busy,
+    };
+    let mut moves = vec![move_to];
+    if facts.taken_up {
+        moves.push(item("access.title", RowAction::Access, true));
+    }
+    if facts.busy {
+        moves.push(item("common.stop", RowAction::Stop, true));
+    }
+    let mut out = Vec::new();
+    if facts.bot.is_some() && facts.can_be_bot() {
+        // (a Bot's own menu)
+        if cut > 0 && facts.takes("nest") {
+            out.push(vec![Entry::Item {
+                label: say("sidebar.paste_n", &[("n", (cut as i64).into())]),
+                action: RowAction::Paste,
+                enabled: true,
+            }]);
+        }
+        out.push(vec![
+            item("sidebar.new_session", RowAction::NewSession, true),
+            item("bot_settings.settings", RowAction::BotSettings, true),
+            Entry::Submenu {
+                label: say("bot_memory.edit", &[]),
+                sections: vec![vec![
+                    item("common.rename", RowAction::Rename, true),
+                    item("sidebar.change_photo", RowAction::BotSettings, true),
+                ]],
+            },
+            item("sidebar.unbot", RowAction::Unbot, true),
+        ]);
+        if facts.takes("rotate") {
+            out.push(vec![
+                item("sidebar.demote", RowAction::Demote, !facts.busy),
+                item("sidebar.rotate", RowAction::Rotate, !facts.busy),
+            ]);
+        }
+        out.push(moves);
+        out.push(vec![archive, item("trash.move", RowAction::Trash, true)]);
+    } else {
+        // (a chat's, in the sections a Bot's has: what it makes | where it lives and who runs it | keeping it or not)
+        let mut make = vec![item("sidebar.new_session", RowAction::NewSession, true), item("common.rename", RowAction::Rename, true)];
+        if facts.can_be_bot() && (facts.top || (facts.bot_of && !facts.archived)) {
+            make.push(item("bot_settings.promote", RowAction::BotSettings, true));
+        }
+        out.push(make);
+        out.push(moves);
+        let mut keep = Vec::new();
+        if facts.child_clock {
+            keep.push(item("sidebar.persist", RowAction::Persist, true));
+        }
+        keep.push(archive);
+        keep.push(item("trash.move", RowAction::Trash, true));
+        out.push(keep);
+    }
+    out
+}
+
+/// The menu for several chats picked, one of them right-clicked.
+pub fn picked_menu(n: usize) -> Vec<Vec<Entry>> {
+    let n = n as i64;
+    vec![vec![
+        Entry::Item { label: say("sidebar.archive_n", &[("n", n.into())]), action: RowAction::ArchivePicked, enabled: true },
+        Entry::Item { label: say("sidebar.trash_n", &[("n", n.into())]), action: RowAction::TrashPicked, enabled: true },
+        item("sidebar.cut", RowAction::Cut, true),
+    ]]
+}
+
+/// Move to Group ▸'s sections: each group, the chat's ticked, then No Group; and New Group…. The groups: those chats
+/// were started in (not a host's own: that's no group), those made, those chats were put in.
+pub fn groups_menu(app: &AppState, settings: &Settings, item: &HostItem) -> Vec<Vec<Entry>> {
+    let assigned = settings.chat_groups.clone().unwrap_or_default();
+    let started = app.hosts.remotes.get(&item.host).and_then(|r| {
+        let own = r.info.as_ref().and_then(|i| i.group.clone());
+        r.chats.iter().find(|c| c.id == item.id)?.group.clone().flatten().filter(|g| Some(g) != own.as_ref())
+    });
+    let now = assigned.get(&item.id).cloned().or(started).unwrap_or_default();
+    let owns: BTreeSet<String> = app.hosts.remotes.values().filter_map(|r| r.info.as_ref().and_then(|i| i.group.clone())).collect();
+    let mut groups: BTreeSet<String> = app
+        .hosts
+        .remotes
+        .values()
+        .flat_map(|r| {
+            let own = r.info.as_ref().and_then(|i| i.group.clone());
+            r.chats.iter().filter_map(move |c| c.group.clone().flatten().filter(|g| Some(g) != own.as_ref()))
+        })
+        .filter(|g| !owns.contains(g))
+        .collect();
+    groups.extend(settings.group_names.clone().unwrap_or_default());
+    groups.extend(assigned.values().filter(|g| !g.is_empty()).cloned());
+    let mut groups: Vec<String> = groups.into_iter().collect();
+    groups.sort_by_key(|g| g.to_lowercase());
+    let mut known: Vec<Entry> = groups
+        .into_iter()
+        .map(|g| Entry::Group { ticked: g == now, action: RowAction::MoveToGroup(g.clone()), label: g })
+        .collect();
+    known.push(Entry::Group {
+        label: say("sidebar.no_group_item", &[]),
+        action: RowAction::MoveToGroup(String::new()),
+        ticked: now.is_empty(),
+    });
+    vec![known, vec![Entry::Item { label: format!("{}…", say("sidebar.new_group_ellipsis", &[])), action: RowAction::NewGroup, enabled: true }]]
+}
+
+/// A group's name as it's kept: its words one space apart; None if it's blank.
+pub fn group_name(typed: &str) -> Option<String> {
+    Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
+}
+
+/// A chat's new title or a Bot's new name as it's kept: its words one space apart, 80 characters at most; None if
+/// it's blank.
+pub fn new_name(typed: &str) -> Option<String> {
+    Some(typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect::<String>()).filter(|n| !n.is_empty())
+}
+
+/// The chats picked (Ctrl/⌘ or Shift and a click), in order; those cut; the last clicked (a Shift-click's run from it).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picks {
+    pub picked: Vec<HostItem>,
+    pub cut: Vec<HostItem>,
+    pub anchor: Option<HostItem>,
+}
+
+impl Picks {
+    /// A click on a row: with Ctrl/⌘ (toggle) it's picked or let go of; with Shift (run) every row from the last
+    /// clicked to it is picked; plain, what's picked is let go of (true: it was) and the next run's from here. rows:
+    /// the list's chats in order; open: the open chat (the first picked, as a list's selection is).
+    pub fn click(&mut self, item: &HostItem, rows: &[HostItem], open: Option<&HostItem>, toggle: bool, run: bool) -> bool {
+        if !toggle && !run {
+            self.anchor = Some(item.clone());
+            return !std::mem::take(&mut self.picked).is_empty();
+        }
+        if self.picked.is_empty()
+            && let Some(open) = open.filter(|o| *o != item)
+        {
+            self.picked.push(open.clone());
+        }
+        let at = |x: &HostItem| rows.iter().position(|r| r == x);
+        match (run, self.anchor.as_ref().and_then(at), at(item)) {
+            (true, Some(a), Some(b)) => {
+                for r in &rows[a.min(b)..=a.max(b)] {
+                    if !self.picked.contains(r) {
+                        self.picked.push(r.clone());
+                    }
+                }
+            }
+            // (Shift with nothing to run from: nothing)
+            (true, _, _) => {}
+            _ if self.picked.contains(item) => self.picked.retain(|p| p != item),
+            _ => self.picked.push(item.clone()),
+        }
+        self.anchor = Some(item.clone());
+        true
+    }
+
+    /// Cut: what's picked waits to be pasted under a Bot.
+    pub fn cut(&mut self) {
+        self.cut = std::mem::take(&mut self.picked);
+    }
+
+    /// Whether the right-clicked row's menu is the one for several picked.
+    pub fn several(&self, item: &HostItem) -> bool {
+        self.picked.len() > 1 && self.picked.contains(item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts() -> RowFacts {
+        RowFacts {
+            item: HostItem { host: "h".into(), id: "c".into() },
+            title: "Chat".into(),
+            cwd: None,
+            archived: false,
+            busy: false,
+            alive: true,
+            bot: None,
+            bot_of: false,
+            child_clock: false,
+            taken_up: true,
+            top: true,
+            model_can_be_bot: true,
+            ops: None,
+        }
+    }
+
+    fn actions(sections: &[Vec<Entry>]) -> Vec<Vec<RowAction>> {
+        sections
+            .iter()
+            .map(|s| {
+                s.iter()
+                    .filter_map(|e| match e {
+                        Entry::Item { action, .. } => Some(action.clone()),
+                        Entry::Submenu { .. } => Some(RowAction::MoveToGroup("▸".into())),
+                        Entry::Group { .. } => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chats_menu_is_pythons_sections() {
+        use RowAction::*;
+        let sub = || MoveToGroup("▸".into());
+        assert_eq!(
+            actions(&menu(&facts(), vec![], 0)),
+            vec![vec![NewSession, Rename, BotSettings], vec![sub(), Access], vec![Archive, Trash]]
+        );
+        let busy = RowFacts { busy: true, ..facts() };
+        let m = menu(&busy, vec![], 0);
+        assert_eq!(actions(&m)[1], vec![sub(), Access, Stop]);
+        assert!(m[2].iter().any(|e| matches!(e, Entry::Item { action: Archive, enabled: false, .. })));
+        let bot = RowFacts { bot: Some("B".into()), ..facts() };
+        assert_eq!(
+            actions(&menu(&bot, vec![], 2)),
+            vec![vec![Paste], vec![NewSession, BotSettings, sub(), Unbot], vec![Demote, Rotate], vec![sub(), Access], vec![Archive, Trash]]
+        );
+        let away = RowFacts { alive: false, ..facts() };
+        assert_eq!(actions(&menu(&away, vec![], 0)), vec![vec![sub(), Hide]]);
+    }
+
+    #[test]
+    fn what_a_chat_or_its_host_cant_do_isnt_offered() {
+        use RowAction::*;
+        let sub = || MoveToGroup("▸".into());
+        // (a model that can't be a Bot: no Promote; a nested chat that isn't a Bot's: none either)
+        let local = RowFacts { model_can_be_bot: false, ..facts() };
+        assert_eq!(actions(&menu(&local, vec![], 0))[0], vec![NewSession, Rename]);
+        let nested = RowFacts { top: false, ..facts() };
+        assert_eq!(actions(&menu(&nested, vec![], 0))[0], vec![NewSession, Rename]);
+        // (a Bot's finished child: Persist; archived: Unarchive)
+        let child = RowFacts { child_clock: true, archived: true, ..facts() };
+        assert_eq!(actions(&menu(&child, vec![], 0))[2], vec![Persist, Unarchive, Trash]);
+        // (a host that doesn't take rotate or nest: no Demote, Rotate or Paste)
+        let bot = RowFacts { bot: Some("B".into()), ops: Some(vec!["bot".into()]), ..facts() };
+        assert_eq!(
+            actions(&menu(&bot, vec![], 3)),
+            vec![vec![NewSession, BotSettings, sub(), Unbot], vec![sub(), Access], vec![Archive, Trash]]
+        );
+        // (a Bot on a host that doesn't take bot: a chat's menu, without Promote)
+        let no_bots = RowFacts { bot: Some("B".into()), ops: Some(vec![]), ..facts() };
+        assert_eq!(actions(&menu(&no_bots, vec![], 0))[0], vec![NewSession, Rename]);
+    }
+
+    #[test]
+    fn picking_toggles_runs_and_lets_go() {
+        let r = |id: &str| HostItem { host: "h".into(), id: id.into() };
+        let rows = [r("a"), r("b"), r("c"), r("d")];
+        let mut p = Picks::default();
+        assert!(!p.click(&r("b"), &rows, None, false, false));
+        p.click(&r("d"), &rows, Some(&r("b")), false, true);
+        assert_eq!(p.picked, vec![r("b"), r("c"), r("d")]);
+        p.click(&r("c"), &rows, None, true, false);
+        assert_eq!(p.picked, vec![r("b"), r("d")]);
+        assert!(p.several(&r("d")));
+        p.cut();
+        assert_eq!((p.picked.len(), p.cut.len()), (0, 2));
+        assert_eq!(new_name("  a   b "), Some("a b".into()));
+        assert_eq!(group_name("   "), None);
+    }
+}

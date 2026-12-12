@@ -23,9 +23,15 @@ use crate::{
 /// (bot_of); in its group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChildOf {
+    /// The parent's host (a child's started there).
+    pub host: String,
     pub spawned_by: String,
     pub bot_of: Option<crate::wire::types::StartBotOf>,
     pub group: Option<String>,
+    /// The parent's model, effort and subscription, taken by the child as Python's draft took them.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub account: Option<String>,
 }
 
 impl ChildOf {
@@ -50,7 +56,15 @@ impl ChildOf {
             }),
             _ => None,
         };
-        Some(Self { spawned_by: chat.id.clone(), bot_of, group: chat.group.clone().flatten() })
+        Some(Self {
+            host: parent.host.clone(),
+            spawned_by: chat.id.clone(),
+            bot_of,
+            group: chat.group.clone().flatten(),
+            model: chat.model.clone().flatten(),
+            effort: chat.effort.clone().flatten(),
+            account: chat.account.clone().flatten().map(|a| a.id),
+        })
     }
 }
 
@@ -246,7 +260,7 @@ impl Client {
             model: options.model.clone().map(Some),
             fast: options.fast.then_some(true),
             effort: options.effort.clone().map(Some),
-            account: None,
+            account: child.and_then(|c| c.account.clone()),
             mode: Some(Some(mode)),
             group: child.and_then(|c| c.group.clone()).map(Some),
             title: None,

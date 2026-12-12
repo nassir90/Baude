@@ -1080,7 +1080,14 @@ impl Shell {
     pub fn new_child_chat(self: &Rc<Self>, parent: &HostItem, folder: PathBuf) {
         let child = self.network.read(|app| client_core::chat::ChildOf::of(app, parent));
         self.new_chat_on(&parent.host, folder);
+        // (its parent's model and effort, as Python's draft took them; its subscription goes with the start)
+        if let Some(c) = &child {
+            let mut options = self.options.borrow_mut();
+            options.model = c.model.clone().or(options.model.take());
+            options.effort = c.effort.clone().or(options.effort.take());
+        }
         *self.new_child.borrow_mut() = child;
+        self.refresh_header();
     }
 
     fn selection_host(&self) -> Option<String> {
@@ -2152,7 +2159,8 @@ impl Shell {
         let target = host.clone();
         let network = self.network.clone();
         // (a new chat picked as another's child: started as its)
-        let child = if source.is_none() { self.new_child.borrow_mut().take() } else { None };
+        // (its host changed in the header since: not that chat's child)
+        let child = if source.is_none() { self.new_child.borrow_mut().take().filter(|c| c.host == host) } else { None };
         self.pending.set(true);
         self.refresh_status();
         let task = tokio::spawn(async move {
@@ -2164,9 +2172,11 @@ impl Shell {
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
                 // (with something attached: started empty, then sent the message with it, which a start can't carry)
-                let prompt = if attachments.is_empty() { message.as_str() } else { "" };
+                // (a child: started empty, then sent, as a person's New session draft is: the host doesn't take it for
+                // an agent's child, archived ten minutes after its turn)
+                let prompt = if attachments.is_empty() && child.is_none() { message.as_str() } else { "" };
                 let session = client.start_chat_of(Some(&cwd), &options, prompt, Some(true), child.as_ref()).await?;
-                if !attachments.is_empty() {
+                if prompt.is_empty() {
                     client.send_chat_with(&session.id, &message, &attachments).await?;
                 }
                 client.read_chat(&session.id).await?;

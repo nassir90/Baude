@@ -50,12 +50,34 @@ struct Attached {
 }
 
 thread_local! {
-    static ATTACHED: RefCell<Option<Attached>> = const { RefCell::new(None) };
+    /// Each window's scene, by its shell (a window of its own each, Baude's ⌘N: each its own scene, drawn for what
+    /// that window shows).
+    static ATTACHED: RefCell<std::collections::HashMap<usize, Attached>> = RefCell::default();
+}
+
+fn key(shell: &Shell) -> usize {
+    std::ptr::from_ref(shell) as usize
+}
+
+/// shell's window's scene, if it has one, to f (taken out meanwhile, put back after).
+fn with_slot<R>(shell: &Shell, f: impl FnOnce(&mut Option<Attached>) -> R) -> R {
+    let key = key(shell);
+    let mut slot = ATTACHED.with_borrow_mut(|m| m.remove(&key));
+    let out = f(&mut slot);
+    if let Some(attached) = slot {
+        ATTACHED.with_borrow_mut(|m| m.insert(key, attached));
+    }
+    out
 }
 
 /// Whether a scene's attached and its first frame isn't drawn yet (a snapshot waits for it).
 pub fn waiting() -> bool {
-    ATTACHED.with_borrow(|a| a.as_ref().is_some_and(|a| !a.framed))
+    ATTACHED.with_borrow(|m| m.values().any(|a| !a.framed))
+}
+
+/// A window closed: its scene's thread ended.
+pub fn forget(shell: &Shell) {
+    detach(shell);
 }
 
 /// The theme drawn (its package at path) behind the window, if it has a scene; else none (themescene.apply).
@@ -65,7 +87,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
         .theme()
         .artwork()
         .is_some_and(|a| a.scene_for_window().is_some());
-    let same = ATTACHED.with_borrow(|a| {
+    let same = with_slot(shell, |a| {
         a.as_ref()
             .is_some_and(|a| Some(&a.path) == path.as_ref() && scened)
     });
@@ -114,7 +136,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
                 Event::Frame(frame) => {
                     let (w, h) = frame.dimensions();
                     let rgba = frame.into_raw();
-                    ATTACHED.with_borrow_mut(|a| {
+                    with_slot(&shell, |a| {
                         if let Some(a) = a {
                             crate::scene::show_frame(&a.picture, w, h, rgba);
                             a.framed = true;
@@ -133,7 +155,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
         }
         // (its thread ended: no scene after all; the window drawn as it is without one)
         if let Some(shell) = weak.upgrade()
-            && ATTACHED.with_borrow(|a| a.as_ref().is_some_and(|a| !a.framed))
+            && with_slot(&shell, |a| a.as_ref().is_some_and(|a| !a.framed))
         {
             detach(&shell);
         }
@@ -147,7 +169,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
         follow(&shell);
         glib::ControlFlow::Continue
     });
-    ATTACHED.with_borrow_mut(|a| {
+    with_slot(shell, |a| {
         *a = Some(Attached {
             backdrop,
             picture,
@@ -163,7 +185,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
 }
 
 fn detach(shell: &Shell) {
-    let Some(mut attached) = ATTACHED.with_borrow_mut(Option::take) else {
+    let Some(mut attached) = with_slot(shell, Option::take) else {
         return;
     };
     shell.window.remove_css_class("scene-on");
@@ -215,7 +237,7 @@ fn follow(shell: &Shell) {
         }
     }
     let host = &shell.host;
-    let pane = ATTACHED.with_borrow(|a| a.as_ref().map_or(0.55, |a| a.pane));
+    let pane = with_slot(shell, |a| a.as_ref().map_or(0.55, |a| a.pane));
     let stage = bounds(&shell.main_stack, host).filter(|r| r.width > 40.0 && r.height > 40.0);
     let mut frost = Vec::new();
     let mut glass = |widget: &gtk::Widget, radius: f32| {
@@ -243,7 +265,7 @@ fn follow(shell: &Shell) {
     }
     let items: Vec<Item> = shell.sidebar.scene_items();
     let size = (host.width().max(1) as u32, host.height().max(1) as u32);
-    ATTACHED.with_borrow_mut(|a| {
+    with_slot(shell, |a| {
         if let Some(a) = a {
             a.shot = shot;
             a.backdrop.show(View {
@@ -259,7 +281,7 @@ fn follow(shell: &Shell) {
 
 /// Whether (x, y) is on nothing of the window's own, and on the scene where it's clear (themescene._empty_at).
 fn empty_at(shell: &Shell, x: f64, y: f64) -> bool {
-    let (shot, pane) = ATTACHED.with_borrow(|a| a.as_ref().map_or((Shot::Chat, 0.55), |a| (a.shot, a.pane)));
+    let (shot, pane) = with_slot(shell, |a| a.as_ref().map_or((Shot::Chat, 0.55), |a| (a.shot, a.pane)));
     if shot != Shot::Home && !(shot == Shot::Inbox && pane <= 0.0) {
         return false;
     }
@@ -271,8 +293,8 @@ fn empty_at(shell: &Shell, x: f64, y: f64) -> bool {
     }
 }
 
-fn with_backdrop(f: impl FnOnce(&Backdrop)) {
-    ATTACHED.with_borrow(|a| {
+fn with_backdrop(shell: &Shell, f: impl FnOnce(&Backdrop)) {
+    with_slot(shell, |a| {
         if let Some(a) = a {
             f(&a.backdrop)
         }
@@ -298,29 +320,41 @@ fn pointer(shell: &Rc<Shell>) -> Vec<gtk::EventController> {
             }
             start.set((x, y));
             held.set(true);
-            with_backdrop(|b| b.press(x as f32, y as f32));
+            with_backdrop(&shell, |b| b.press(x as f32, y as f32));
         }
     });
+    // (each its own window's scene: the shell's, while it's there)
+    let on = {
+        let weak = Rc::downgrade(shell);
+        move |f: &dyn Fn(&Backdrop)| {
+            if let Some(shell) = weak.upgrade() {
+                with_backdrop(&shell, f);
+            }
+        }
+    };
     drag.connect_drag_update({
-        let (start, held) = (Rc::clone(&start), Rc::clone(&held));
+        let (start, held, on) = (Rc::clone(&start), Rc::clone(&held), on.clone());
         move |_, dx, dy| {
             if held.get() {
                 let (x, y) = start.get();
-                with_backdrop(|b| b.drag((x + dx) as f32, (y + dy) as f32));
+                on(&|b| b.drag((x + dx) as f32, (y + dy) as f32));
             }
         }
     });
     drag.connect_drag_end({
-        let held = Rc::clone(&held);
+        let (held, on) = (Rc::clone(&held), on.clone());
         move |_, _, _| {
             if held.replace(false) {
-                with_backdrop(|b| b.release(false));
+                on(&|b| b.release(false));
             }
         }
     });
-    drag.connect_cancel(move |_, _| {
-        if held.replace(false) {
-            with_backdrop(|b| b.release(true));
+    drag.connect_cancel({
+        let on = on.clone();
+        move |_, _| {
+            if held.replace(false) {
+                on(&|b| b.release(true));
+            }
         }
     });
     let motion = gtk::EventControllerMotion::new();
@@ -328,9 +362,9 @@ fn pointer(shell: &Rc<Shell>) -> Vec<gtk::EventController> {
     motion.connect_motion(move |_, x, y| {
         let Some(shell) = weak.upgrade() else { return };
         let at = empty_at(&shell, x, y).then_some((x as f32, y as f32));
-        with_backdrop(|b| b.hover(at));
+        with_backdrop(&shell, |b| b.hover(at));
     });
-    motion.connect_leave(|_| with_backdrop(|b| b.hover(None)));
+    motion.connect_leave(move |_| on(&|b| b.hover(None)));
     let controllers: Vec<gtk::EventController> = vec![drag.upcast(), motion.upcast()];
     for c in &controllers {
         shell.host.add_controller(c.clone());

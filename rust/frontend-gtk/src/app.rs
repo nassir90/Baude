@@ -305,7 +305,10 @@ pub fn active_shell() -> Option<Rc<Shell>> {
 
 /// A new Baude window (⌘N on a Mac, Ctrl+Shift+N elsewhere): the same hosts and chats, a new chat in it.
 pub fn new_window(app: &adw::Application) {
-    match Shell::new(app, &Launch::default()) {
+    // (the theme the window it's opened from has, so a theme given at launch isn't undone by Settings' in a second
+    // window: the skin's CSS is the whole app's)
+    let launch = Launch { theme: active_shell().and_then(|s| s.theme_given.clone()), ..Launch::default() };
+    match Shell::new(app, &launch) {
         Ok(shell) => {
             shell.watch();
             shell.window.present();
@@ -324,6 +327,8 @@ pub struct Shell {
     account_moved: RefCell<std::collections::HashMap<HostItem, String>>,
     account_rev: Cell<u32>,
     pub window: adw::ApplicationWindow,
+    /// The theme given at launch (--theme), over Settings', if one was: a new window opened from this one has it too.
+    pub theme_given: Option<PathBuf>,
     /// The window's content in an overlay: a theme's scene goes under it (scene.rs).
     pub host: gtk::Overlay,
     pub network: Network,
@@ -624,6 +629,7 @@ impl Shell {
             panel,
             inbox,
             scene: launch.scene.clone(),
+            theme_given: launch.theme.clone(),
             signal_btn: signal_btn.clone(),
             toasts: toasts.clone(),
         });
@@ -635,6 +641,7 @@ impl Shell {
         shell.window.connect_close_request(move |window| {
             if let Some(shell) = owner.borrow_mut().take() {
                 crate::side_panel::signal::forget(&shell);
+                crate::main_scene::forget(&shell);
             }
             crate::lightbox::forget(window.upcast_ref());
             glib::Propagation::Proceed

@@ -2249,9 +2249,18 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 if let Some(app) = shell.window.application().and_downcast::<adw::Application>() {
                     crate::app::new_window(&app);
                     let app2 = app.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || {
+                    glib::timeout_add_local_once(std::time::Duration::from_secs(10), move || {
                         let windows = app2.windows();
                         eprintln!("new-window: {} windows", windows.len());
+                        // (each window shot beside the snapshot asked for: /tmp/baude-window-N.png)
+                        for (n, window) in windows.iter().enumerate() {
+                            let snap = gtk::Snapshot::new();
+                            gtk::WidgetPaintable::new(Some(window)).snapshot(&snap, f64::from(window.width()), f64::from(window.height()));
+                            let saved = snap.to_node().zip(window.renderer()).is_some_and(|(node, r)| {
+                                r.render_texture(&node, None).save_to_png(format!("/tmp/baude-window-{n}.png")).is_ok()
+                            });
+                            eprintln!("new-window: window {n} shot: {saved}");
+                        }
                     });
                 }
             }

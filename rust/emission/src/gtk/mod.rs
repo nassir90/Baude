@@ -105,8 +105,6 @@ pub struct Window {
     /// Baude's Browser pages watching it: its frames and state streamed to each.
     hub: RefCell<WatchHub>,
     watching: Cell<bool>,
-    /// What a phone last said of its browser (phone_note's), in note.
-    phone_said: RefCell<String>,
 }
 
 pub fn run(launch: Launch) -> ExitCode {
@@ -248,7 +246,6 @@ impl Window {
             events: RefCell::new(None),
             hub: RefCell::new(WatchHub::new()),
             watching: Cell::new(false),
-            phone_said: RefCell::new(String::new()),
         });
         *me.control.borrow_mut() = Some(Control::new(Rc::clone(&me)));
         *me.events.borrow_mut() = Some(Rc::new(Events(Rc::downgrade(&me))));
@@ -485,21 +482,10 @@ impl Window {
                 if pid != *self.profile_id.borrow() {
                     return asked.fail("that profile isn't open in this window");
                 }
-                let said = asked.parse::<PhoneNoteRequest>().unwrap_or_default().note.unwrap_or_default();
-                let last = self.phone_said.replace(said.clone());
-                let note = self.note.borrow().clone().unwrap_or_default();
-                let now = if !last.is_empty() && note.contains(&last) {
-                    note.replace(&last, &said)
-                } else {
-                    [note.as_str(), said.as_str()]
-                        .into_iter()
-                        .filter(|n| !n.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                let Ok(said) = asked.parse::<PhoneNoteRequest>() else {
+                    return asked.fail("a phone_note needs its note");
                 };
-                let now = now.split_whitespace().collect::<Vec<_>>().join(" ");
-                pending_note(pid, Some(&now), "note");
-                *self.note.borrow_mut() = (!now.is_empty()).then_some(now);
+                *self.note.borrow_mut() = profiles::phone_note(pid, &said.note.unwrap_or_default());
                 return asked.answer_typed(&OkReply { ok: true });
             }
             "quit" => {
@@ -525,6 +511,26 @@ impl Window {
         if !own && !listed.as_ref().is_some_and(|p| p.bot.is_some()) {
             return asked.fail("Emission takes tools' requests for a Bot's own profile only");
         }
+        if head.op == "watch" {
+            // (watched as it is: never moved to another profile for it)
+            if pid != *self.profile_id.borrow() {
+                return asked.fail("that profile isn't open in this window");
+            }
+            let req: WatchRequest = asked.parse().unwrap_or_default();
+            #[cfg(unix)]
+            if let Some((stream, leftover)) = asked.keep_async_with_leftover() {
+                self.hub.borrow_mut().add(stream, leftover, &req);
+                #[cfg(target_os = "macos")]
+                if self.agent
+                    && let Some(root) = self.window.root()
+                {
+                    // (watched: its window in, where no one sees it, so WebKit draws its pages as they change)
+                    web::in_unseen(&root);
+                }
+            }
+            self.watch_kick();
+            return;
+        }
         if pid != *self.profile_id.borrow() {
             let name = listed.map(|p| p.name).unwrap_or_default();
             if !self.agent {
@@ -536,22 +542,6 @@ impl Window {
             if !self.switch_profile(&name) {
                 return asked.fail("that profile isn't open here");
             }
-        }
-        if head.op == "watch" {
-            let req: WatchRequest = asked.parse().unwrap_or_default();
-            #[cfg(unix)]
-            if let Some(stream) = asked.keep_async() {
-                self.hub.borrow_mut().add(stream, &req);
-            }
-            #[cfg(target_os = "macos")]
-            if self.agent
-                && let Some(root) = self.window.root()
-            {
-                // (watched: its window in, where no one sees it, so WebKit draws its pages as they change)
-                web::in_unseen(&root);
-            }
-            self.watch_kick();
-            return;
         }
         let told: Vec<String> = [self.reopened.borrow().clone(), self.note.borrow().clone()]
             .into_iter()
@@ -627,10 +617,13 @@ impl Window {
     /// things happen, less after (WatchHub's pace). Stops once no one's watching.
     fn watch_tick(self: &Rc<Self>) {
         let gone = self.hub.borrow_mut().prune();
+        if self.done.get() {
+            self.hub.borrow_mut().clear(); // (its watchers told it's gone: their sockets closed)
+        }
         if self.hub.borrow().is_empty() || self.done.get() {
             self.watching.set(false);
             #[cfg(target_os = "macos")]
-            if gone
+            if (gone || self.done.get())
                 && self.agent
                 && let Some(root) = self.window.root()
             {

@@ -41,6 +41,9 @@ pub struct Asked {
     pub raw: String,
     #[cfg(unix)]
     stream: Option<tokio::net::UnixStream>,
+    /// What came after the first line in the same read (a watch's next lines), not to be lost.
+    #[cfg(unix)]
+    leftover: Vec<u8>,
 }
 
 impl Asked {
@@ -79,6 +82,14 @@ impl Asked {
     #[cfg(unix)]
     pub fn keep_async(mut self) -> Option<tokio::net::UnixStream> {
         self.stream.take()
+    }
+
+    /// The connection kept as a Tokio UnixStream with what came after the first line already (a watch's next
+    /// lines: read those first), not answered.
+    #[cfg(unix)]
+    pub fn keep_async_with_leftover(mut self) -> Option<(tokio::net::UnixStream, Vec<u8>)> {
+        let leftover = std::mem::take(&mut self.leftover);
+        self.stream.take().map(|s| (s, leftover))
     }
 
     /// The connection kept as a std UnixStream, not answered.
@@ -145,10 +156,12 @@ impl Server {
                     if serde_json::from_str::<JsonObject>(check).is_err() {
                         return;
                     }
+                    let leftover = reader.buffer().to_vec();
                     let stream = reader.into_inner();
                     let _ = asked.send(Asked {
                         raw: line,
                         stream: Some(stream),
+                        leftover,
                     });
                 });
             }

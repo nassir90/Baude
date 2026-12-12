@@ -1105,10 +1105,11 @@ fn picture_of(image: &NSImage) -> Option<Picture> {
     if w == 0 || h == 0 {
         return None;
     }
-    let mut rgba = vec![0u8; w * h * 4];
+    let mut rgba = vec![255u8; w * h * 4];
     unsafe {
         let space = CGColorSpaceCreateDeviceRGB();
-        // (kCGImageAlphaPremultipliedLast: RGBA, as the page is opaque the premultiplying changes nothing)
+        // (kCGImageAlphaPremultipliedLast, drawn over opaque white: a see-through page comes out as over a blank
+        // page, every pixel opaque, its colours as they are)
         let ctx = CGBitmapContextCreate(rgba.as_mut_ptr().cast(), w, h, 8, w * 4, space, 1);
         CGColorSpaceRelease(space);
         if ctx.is_null() {

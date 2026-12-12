@@ -182,7 +182,10 @@ impl TranscriptView {
         let (list, full_width, disclosed, find) =
             (self.list.clone(), Rc::clone(&self.full_width), Rc::clone(&self.disclosed), Rc::clone(&self.find));
         let on_top = Rc::clone(&self.on_top);
-        scroller.vadjustment().connect_value_changed(move |adj| {
+        // (older blocks wanted whenever the view's within 400 px of the top: as it's scrolled, as what's drawn changes
+        // size (a chat whose newest page doesn't fill the window has nothing to scroll, so it's asked again till it's
+        // full or there's nothing older), and as it's scrolled up again at the top, where its value doesn't change)
+        let check: Rc<dyn Fn(&gtk::Adjustment)> = Rc::new(move |adj: &gtk::Adjustment| {
             let start = window_start.get();
             if paging.get() || adj.value() > 400.0 {
                 return;
@@ -233,6 +236,25 @@ impl TranscriptView {
                 glib::ControlFlow::Break
             });
         });
+        let adjustment = scroller.vadjustment();
+        let on_scroll = Rc::clone(&check);
+        adjustment.connect_value_changed(move |adj| on_scroll(adj));
+        let on_size = Rc::clone(&check);
+        adjustment.connect_changed(move |adj| {
+            let adj = adj.clone();
+            let on_size = Rc::clone(&on_size);
+            // (after this layout, not inside it)
+            glib::idle_add_local_once(move || on_size(&adj));
+        });
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let (on_wheel, adj) = (Rc::clone(&check), adjustment.clone());
+        wheel.connect_scroll(move |_, _, dy| {
+            if dy < 0.0 && adj.value() <= 0.0 {
+                on_wheel(&adj);
+            }
+            glib::Propagation::Proceed
+        });
+        scroller.add_controller(wheel);
     }
 
     pub fn clear_disclosed(&self) {

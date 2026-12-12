@@ -106,6 +106,8 @@ object Gap {
     // the name beside it)
     val avatar get() = Tokens.Gap.avatar.icon
     val avatarGap get() = Tokens.Gap.avatarGap.icon
+    /** A sub-Bot's picture in its row, under its Bot: a chat row's height. */
+    val subAvatar get() = Tokens.Gap.subAvatar.icon
     val headerTop = Tokens.Rows.headerTop           // (header_row's margins, top and start)
     val headerStart = Tokens.Rows.headerStart
     val chatH = Tokens.Gap.chatH                    // (the chat's box: its margins, start and end, top and bottom)

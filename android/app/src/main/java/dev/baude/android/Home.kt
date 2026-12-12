@@ -957,6 +957,12 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             .padding(start = ROW_START + Tokens.Rows.indent * item.depth, end = Tokens.Rows.padH + Tokens.Rows.end,
                 top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
+            // (a sub-bot, a Bot under another Bot: its picture before its name, as the desktop's, BaudeInternal#648)
+            if (s.bot != null && item.depth > 0) {
+                val bot = Contact(item.hostId, s)
+                LaunchedEffect(bot.pictureKey) { Mesh.picture(bot) }
+                Avatar(bot.name, Mesh.pictures[bot.pictureKey], size = Gap.subAvatar)
+            }
             val title = chatName(s) ?: Wording.Common.untitled
             val mark = metaMark(item.hostId, item.id)
             Text(foundIn(markedName(title, mark?.how, mark != null)), style = Type.body, color = if (dead || off ||

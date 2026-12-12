@@ -32,27 +32,61 @@ pub enum ChatBlock {
     Interrupted,
     /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
     /// made as it's drawn (grouped), never read from a transcript.
-    Tools(Vec<ToolCall>),
+    Tools(ToolRun),
+}
+
+/// A run's calls: the blocks themselves, shared, not copies (a run's made again every time the chat's drawn).
+#[derive(Clone, Debug)]
+pub struct ToolRun(pub Vec<std::sync::Arc<ChatBlock>>);
+
+impl ToolRun {
+    /// Its calls, in order.
+    pub fn calls(&self) -> impl Iterator<Item = &ToolCall> {
+        self.0.iter().filter_map(|b| match b.as_ref() {
+            ChatBlock::Tool(t) => Some(t),
+            _ => None,
+        })
+    }
+
+    pub fn to_vec(&self) -> Vec<ToolCall> {
+        self.calls().cloned().collect()
+    }
+
+    /// The same calls, the same blocks (not just equal ones).
+    fn same(&self, other: &ToolRun) -> bool {
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+    }
+}
+
+impl PartialEq for ToolRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.same(other) || (self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(a, b)| a == b))
+    }
 }
 
 /// Tools that ask you something: never folded into a run, and they end one (toolcards.ASKS_PERSON).
 const ASKS_PERSON: [&str; 2] = ["mcp__chat__ask_user", "mcp__chat__revise_ask"];
 
 /// blocks as they're drawn (windowview.add_activity): two or more tool calls in a row, with nothing said between
-/// them, folded into one Tools block.
-pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<std::sync::Arc<ChatBlock>> {
+/// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
+/// so it's seen unchanged and not drawn again.
+pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<ChatBlock>]) -> Vec<std::sync::Arc<ChatBlock>> {
+    let earlier: std::collections::HashMap<*const ChatBlock, &std::sync::Arc<ChatBlock>> = before
+        .iter()
+        .filter_map(|b| match b.as_ref() {
+            ChatBlock::Tools(run) => Some((std::sync::Arc::as_ptr(run.0.first()?), b)),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::with_capacity(blocks.len());
     let mut run: Vec<std::sync::Arc<ChatBlock>> = Vec::new();
-    let flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
+    let mut flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
         if run.len() >= 2 {
-            let tools = run
-                .drain(..)
-                .filter_map(|b| match b.as_ref() {
-                    ChatBlock::Tool(t) => Some(t.clone()),
-                    _ => None,
-                })
-                .collect();
-            out.push(std::sync::Arc::new(ChatBlock::Tools(tools)));
+            let made = ToolRun(std::mem::take(run));
+            let kept = made.0.first().and_then(|f| earlier.get(&std::sync::Arc::as_ptr(f))).filter(
+                |b| matches!(b.as_ref(), ChatBlock::Tools(r) if r.same(&made)),
+            );
+            out.push(kept.map_or_else(|| std::sync::Arc::new(ChatBlock::Tools(made)), |b| std::sync::Arc::clone(b)));
         } else {
             out.append(run);
         }
@@ -71,9 +105,10 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<std::sync::Arc<ChatB
 }
 
 /// What a run's line says (toolcards.ToolGroup.refresh): "5 tool calls, 1 failed, 1 interrupted".
-pub fn run_line(tools: &[ToolCall]) -> String {
+pub fn run_line(run: &ToolRun) -> String {
+    let tools: Vec<&ToolCall> = run.calls().collect();
     let failed = tools.iter().filter(|t| t.failed).count();
-    let cut = tools.iter().filter(|t| !t.failed && t.output.is_none() && t.ended).count();
+    let cut = tools.iter().filter(|t| !t.failed && t.output.is_none() && t.interrupted).count();
     let mut line = say("tool_calls.count", &[("n", (tools.len() as i64).into())]);
     if failed > 0 {
         line += &say("tool_calls.failed", &[("n", (failed as i64).into())]);
@@ -1259,6 +1294,22 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn a_run_of_the_same_calls_is_the_one_drawn_before() {
+        let call = |id: &str| std::sync::Arc::new(ChatBlock::Tool(ToolCall::new(id, "Bash", &Value::Null)));
+        let blocks = vec![call("a"), call("b"), std::sync::Arc::new(ChatBlock::Reply("x".into())), call("c")];
+        let first = grouped(&blocks, &[]);
+        assert_eq!(first.len(), 3, "a run of two, the reply, the lone call");
+        let again = grouped(&blocks, &first);
+        assert!(std::sync::Arc::ptr_eq(&first[0], &again[0]), "the same calls: the same run");
+        let mut more = blocks.clone();
+        more.insert(2, call("d"));
+        let grown = grouped(&more, &first);
+        assert!(!std::sync::Arc::ptr_eq(&first[0], &grown[0]), "a call more: a new run");
+        let ChatBlock::Tools(run) = grown[0].as_ref() else { panic!() };
+        assert_eq!(run.calls().count(), 3);
+    }
 
     #[test]
     fn a_result_after_its_turn_ended_still_lands_and_isnt_interrupted() {

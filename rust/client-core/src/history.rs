@@ -35,7 +35,7 @@ pub enum ChatBlock {
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
     /// stopped says so itself (windowview's stopped note).
     Interrupted,
-    /// The pictures sent with a message (pasted or attached), in order: drawn on the person's side, stepped through
+    /// The pictures sent with a message (pasted or attached), in order, beside its text: drawn on the person's side, stepped through
     /// with the chat's other pictures in the large view.
     Pictures(Vec<ToolImage>),
     /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
@@ -684,6 +684,9 @@ pub struct ChatHistory {
     /// cut at its end: kept through a read again from the start (an older page come in front), so that's a replay of
     /// rows, not a decode of every page held again (35 ms a page at 1,700 blocks).
     decoded: BTreeMap<u64, DecodedPage>,
+    /// The row being taken has had a picture: its next one joins that block (a message's pictures one block; the
+    /// next message's its own).
+    pictures_open: bool,
 }
 
 /// How much of a chat's pages (their bytes) ChatHistory keeps decoded rows of, at most.
@@ -934,6 +937,7 @@ impl ChatHistory {
         match &a.prompt {
             Some(RowContent::Text(text)) => self.blocks.extend(said(text)),
             Some(RowContent::Blocks(blocks)) => {
+                self.pictures_open = false;
                 for block in blocks {
                     self.block(block, true);
                 }
@@ -943,22 +947,28 @@ impl ChatHistory {
     }
 
     fn take(&mut self, row: TranscriptRow, live: bool) {
+        self.pictures_open = false;
         if row.kind == "_said" {
-            let text = match row.message.and_then(|m| m.content) {
-                Some(RowContent::Text(text)) => text,
-                Some(RowContent::Blocks(blocks)) => blocks
-                    .iter()
-                    .filter_map(|b| b.text.as_deref())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                None => String::new(),
+            let (text, pictures) = match row.message.and_then(|m| m.content) {
+                Some(RowContent::Text(text)) => (text, Vec::new()),
+                Some(RowContent::Blocks(blocks)) => (
+                    blocks.iter().filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n"),
+                    blocks.into_iter().filter(|b| b.kind == "image").collect(),
+                ),
+                None => (String::new(), Vec::new()),
             };
             let uuid = row.uuid.unwrap_or_default();
-            if text.trim().is_empty() || !self.seen.insert(uuid.clone()) {
+            if text.trim().is_empty() && pictures.is_empty() || !self.seen.insert(uuid.clone()) {
                 return;
             }
             self.said.push(uuid);
-            self.blocks.push(ChatBlock::User(text));
+            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them)
+            for picture in &pictures {
+                self.block(picture, true);
+            }
+            if !text.trim().is_empty() {
+                self.blocks.push(ChatBlock::User(text));
+            }
             return;
         }
         if row.kind == "stream_event" {
@@ -1123,11 +1133,12 @@ impl ChatHistory {
                 };
                 let Ok(data) = base64::engine::general_purpose::STANDARD.decode(source.data.as_bytes()) else { return };
                 let image = ToolImage { media_type: source.media_type.clone(), data: data.into() };
-                // (a message's pictures one block, however many)
+                // (a message's pictures one block, however many; another message's its own)
                 match self.blocks.last_mut() {
-                    Some(ChatBlock::Pictures(pictures)) => pictures.push(image),
+                    Some(ChatBlock::Pictures(pictures)) if self.pictures_open => pictures.push(image),
                     _ => self.blocks.push(ChatBlock::Pictures(vec![image])),
                 }
+                self.pictures_open = true;
             }
             "tool_result" if user => {
                 if let Some(index) = block
@@ -1703,6 +1714,19 @@ mod turn_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn two_messages_pictures_stay_apart() {
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}}]}}"#,
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}}]}}"#,
+        ] {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        let history = ChatHistory::read(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(a), ChatBlock::Pictures(b)] if a.len() == 1 && b.len() == 1), "{:?}", history.blocks);
     }
 
     #[test]

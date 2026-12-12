@@ -35,6 +35,12 @@ fn key(block: &ChatBlock) -> u64 {
         ChatBlock::Tools(run) => run.calls().next().map(|c| c.id.clone()).hash(&mut h),
         ChatBlock::Fold { title, text } => (title, text).hash(&mut h),
         ChatBlock::TaskNote(n) => (&n.what, &n.desc).hash(&mut h),
+        // (by their sizes and first bytes: two messages' pictures told apart)
+        ChatBlock::Pictures(images) => {
+            for image in images {
+                (image.data.len(), &image.data[..image.data.len().min(64)]).hash(&mut h);
+            }
+        }
         _ => {}
     }
     h.finish()

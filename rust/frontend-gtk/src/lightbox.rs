@@ -279,7 +279,8 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     root.append(&gtk::WindowHandle::builder().child(&bar).build());
     // (clear of the window's own buttons where they're drawn in it (macOS's close, minimise and zoom at the left of
     // its header): the bar starts after them, as the header's own title does)
-    if let Some(window) = host.root() {
+    // (fullscreen: the header and its buttons are hidden away, nothing to clear)
+    if let Some(window) = host.root().filter(|w| !w.downcast_ref::<gtk::Window>().is_some_and(|w| w.is_fullscreen())) {
         let clear = window_buttons_end(&window, gtk::PackType::Start);
         if clear > 0 {
             bar.set_margin_start(clear + 12);

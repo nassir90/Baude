@@ -125,6 +125,8 @@ pub fn open_palette(shell: &Rc<Shell>) {
     column.append(&count);
     // (no title over it: its search field at its top, C-39)
     let dialog = adw::Dialog::builder().content_width(760).content_height(520).child(&column).build();
+    // (still named for a screen reader)
+    dialog.update_property(&[gtk::accessible::Property::Label(&say("glossary.title", &[]))]);
     let shown: Rc<RefCell<Vec<RefItem>>> = Rc::default();
     let fill = {
         let (shell, items, list, count, shown, host) = (shell.clone(), items.clone(), list.clone(), count.clone(), shown.clone(), host.clone());

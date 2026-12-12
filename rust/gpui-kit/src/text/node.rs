@@ -306,6 +306,11 @@ impl Paragraph {
     }
 }
 
+thread_local! {
+    /// Each code block's scroll, by the block, so a capped block keeps where it's scrolled to as the page redraws.
+    static CODE_SCROLLS: std::cell::RefCell<HashMap<usize, gpui::ScrollHandle>> = std::cell::RefCell::default();
+}
+
 #[derive(Debug, Clone)]
 pub struct CodeBlock {
     lang: Option<SharedString>,
@@ -383,24 +388,58 @@ impl CodeBlock {
     ) -> AnyElement {
         let style = &node_cx.style;
 
+        // (its own scroll state, by the block: one id for every block shared one; the handle kept across frames)
+        let key = Arc::as_ptr(&self.state) as usize;
+        let handle = CODE_SCROLLS.with_borrow_mut(|all| {
+            if all.len() > 512 {
+                all.clear();
+            }
+            all.entry(key).or_insert_with(gpui::ScrollHandle::new).clone()
+        });
+        // (a wheel over a block that can scroll that way scrolls the block alone, not the page under it too: the
+        // content decides before the block scrolls, the wrapper stops the event after)
+        let taken = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (decide, stop) = (taken.clone(), taken);
+        let peek = handle.clone();
         div()
             .when(!options.is_last, |this| this.pb(style.paragraph_gap))
             .child(
                 div()
-                    .id("codeblock")
-                    .p_3()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_size(cx.theme().mono_font_size)
                     .relative()
-                    .refine_style(&style.code_block)
-                    .child(Inline::new(
-                        "code",
-                        self.state.clone(),
-                        vec![],
-                        self.styles.clone(),
-                    ))
+                    .on_scroll_wheel(move |_, _, cx| {
+                        if stop.replace(false) {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(
+                        div()
+                            .id(("codeblock", key))
+                            .p_3()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().muted)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_size(cx.theme().mono_font_size)
+                            .refine_style(&style.code_block)
+                            .track_scroll(&handle)
+                            .child(
+                                div()
+                                    .on_scroll_wheel(move |ev, window, _| {
+                                        let dy = ev.delta.pixel_delta(window.line_height()).y;
+                                        let (at, most) = (peek.offset().y, peek.max_offset().y);
+                                        decide.set(
+                                            most > px(0.)
+                                                && ((dy > px(0.) && at < px(0.)) || (dy < px(0.) && -at < most)),
+                                        );
+                                    })
+                                    .child(Inline::new(
+                                        "code",
+                                        self.state.clone(),
+                                        vec![],
+                                        self.styles.clone(),
+                                    )),
+                            ),
+                    )
+                    // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(
                             div()

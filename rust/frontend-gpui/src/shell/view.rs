@@ -1626,7 +1626,8 @@ impl Shell {
         // (code blocks at most 2/3 of the chat's visible height, once it's known; the list measured again as it changes)
         let seen = f32::from(self.list.viewport_bounds().size.height);
         if seen > 0. {
-            item_metrics.code_max = (seen * 2. / 3.).max(160.).round();
+            // (in 40 px steps: a line more in the box, or each frame of a resize, doesn't measure the whole list again)
+            item_metrics.code_max = ((seen * 2. / 3. / 40.).floor() * 40.).max(160. * zoom);
         }
         if self.applied_code_max.replace(Some(item_metrics.code_max)) != Some(item_metrics.code_max) {
             self.list.remeasure();

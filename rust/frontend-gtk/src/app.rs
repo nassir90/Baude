@@ -2660,9 +2660,9 @@ impl Shell {
             // (ButterBench, rust/parity/butterbench: butterbench:PROFILE, the input a profile's; scrollprobe:V:S, steady)
             let probe = shell.scene.iter().find_map(|s| {
                 if let Some(rest) = s.strip_prefix("scrollprobe:") {
-                    return crate::butterbench::Profile::parse(&format!("steady:{rest}"));
+                    return client_core::butterbench::Profile::parse(&format!("steady:{rest}"));
                 }
-                crate::butterbench::Profile::parse(s.strip_prefix("butterbench:")?)
+                client_core::butterbench::Profile::parse(s.strip_prefix("butterbench:")?)
             });
             let drawn = || !shell.chat.transcript.probe_rows(shell.chat.scroller.upcast_ref()).is_empty();
             if let Some(profile) = probe.filter(|_| !churned && !waiting_for_chat && drawn()) {

@@ -526,6 +526,17 @@ fn render_linked_with(
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
         ChatBlock::Tools(tools) => tool_group(tools, disclosed).upcast(),
+        ChatBlock::ApiError(text) => {
+            let escape = gtk::glib::markup_escape_text;
+            let markup = match text.strip_prefix("API Error") {
+                Some(rest) => format!("<b>API Error</b>{}", escape(rest)),
+                None => escape(text).to_string(),
+            };
+            let line = sel_label(&markup);
+            line.add_css_class("error");
+            line.add_css_class("api-error");
+            line.upcast()
+        }
         ChatBlock::Interrupted => {
             let note = gtk::Label::builder().label(say("chat_notes.interrupted", &[])).xalign(0.0).css_classes(["sysnote"]).build();
             note.upcast()

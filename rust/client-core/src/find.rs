@@ -16,6 +16,7 @@ pub fn block_text(block: &ChatBlock) -> &str {
         ChatBlock::TaskNote(n) => &n.desc,
         ChatBlock::Fold { text, .. } => text,
         ChatBlock::Tools(_) | ChatBlock::Interrupted => "",
+        ChatBlock::ApiError(t) => t,
     }
 }
 

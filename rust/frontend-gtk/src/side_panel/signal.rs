@@ -489,7 +489,7 @@ pub fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::read
                     });
                 }
             }
-            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Fold { .. } | ChatBlock::Tools(_) | ChatBlock::Interrupted => {}
+            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Fold { .. } | ChatBlock::Tools(_) | ChatBlock::Interrupted | ChatBlock::ApiError(_) => {}
         }
     }
     out

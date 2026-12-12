@@ -67,6 +67,8 @@ pub struct Term {
     pub host_id: RefCell<Option<String>>,
     /// Closed here: what its host still sends isn't drawn, and it's never started now.
     stopped: Cell<bool>,
+    /// It couldn't start, or its host was lost: kept in its tab to say why.
+    failed: Cell<bool>,
     pty: RefCell<Option<Box<dyn Pty>>>,
     pub status: Cell<Option<i32>>,
     ready_at: Cell<Option<Instant>>,
@@ -164,6 +166,7 @@ impl Term {
             hosted,
             host_id: RefCell::new(None),
             stopped: Cell::new(false),
+            failed: Cell::new(false),
             pty: RefCell::new(None),
             status: Cell::new(None),
             ready_at: Cell::new(None),
@@ -346,6 +349,7 @@ impl Term {
             }
             Err(error) => {
                 self.say(&say("multiplex.not_started", &[("error", Arg::from(error.as_str()))]));
+                self.failed.set(true);
                 self.ended(-1);
                 return;
             }
@@ -376,6 +380,7 @@ impl Term {
                     PtyEvent::Failed(why) => {
                         if !term.stopped.get() {
                             term.say(&say("multiplex.not_started", &[("error", Arg::from(why.as_str()))]));
+                            term.failed.set(true);
                         }
                         term.ended(-1);
                         break;
@@ -466,7 +471,11 @@ impl Term {
     }
 
     /// Kept in its tab once its program has ended, to be read: a Bot's at it, and was since its user last typed.
+    /// One that couldn't start is kept too, saying why.
     pub fn kept_to_read(&self) -> bool {
+        if self.failed.get() && !self.closing.get() {
+            return true;
+        }
         self.bot.borrow().is_some()
             && !self.closing.get()
             && match (self.bot_at.get(), self.typed_at.get()) {

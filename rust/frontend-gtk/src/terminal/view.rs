@@ -226,12 +226,8 @@ impl TerminalView {
                     *pane.empty.borrow_mut() = None;
                     pane.close_all();
                 }));
-                let window = out.window.downgrade();
-                *self.pane.empty.borrow_mut() = Some(Rc::new(move || {
-                    if let Some(window) = window.upgrade() {
-                        window.close();
-                    }
-                }));
+                // (out kept by this till its window's closed, which takes this away: back's)
+                *self.pane.empty.borrow_mut() = Some(Rc::new(move || out.window.close()));
             }
             None => self.pane.close_all(),
         }

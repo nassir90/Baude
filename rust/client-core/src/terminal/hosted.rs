@@ -110,6 +110,36 @@ async fn run(
         attach: open.attach,
     };
     let mut replies = client.stream(&request).await.map_err(|e| e.to_string())?;
+    // (what's typed written by a task of its own: a write waiting on the socket never stops its output being read,
+    // which the connection drops once 256 replies are waiting)
+    let (closed_tx, mut closed) = tokio::sync::oneshot::channel::<()>();
+    let writer = client.clone();
+    tokio::spawn(async move {
+        while let Some(typed) = input.recv().await {
+            match typed {
+                Input::Data(data) => {
+                    let message = TerminalIn { op: TerminalInOp::Value, req: None, trace: None, data: Some(STANDARD.encode(data)) };
+                    let _ = writer.send(&message).await;
+                }
+                Input::Resize(columns, rows) => {
+                    let message = TerminalResize {
+                        op: TerminalResizeOp::Value,
+                        req: None,
+                        trace: None,
+                        columns: Integer::from(i64::from(columns)),
+                        rows: Integer::from(i64::from(rows)),
+                    };
+                    let _ = writer.send(&message).await;
+                }
+                Input::Close => break,
+            }
+        }
+        // (closed here, or its frontend gone: its host ends it without a word back; the connection let go of)
+        let _ = writer.send(&TerminalClose { op: TerminalCloseOp::Value, req: None, trace: None }).await;
+        // (a moment for it to be written before the connection's dropped: else the host keeps it a while)
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let _ = closed_tx.send(());
+    });
     loop {
         tokio::select! {
             frame = replies.recv() => {
@@ -135,29 +165,11 @@ async fn run(
                     _ => return Err(frame.into_error().to_string()),
                 }
             }
-            typed = input.recv() => match typed {
-                Some(Input::Data(data)) => {
-                    let message = TerminalIn { op: TerminalInOp::Value, req: None, trace: None, data: Some(STANDARD.encode(data)) };
-                    let _ = client.send(&message).await;
-                }
-                Some(Input::Resize(columns, rows)) => {
-                    let message = TerminalResize {
-                        op: TerminalResizeOp::Value,
-                        req: None,
-                        trace: None,
-                        columns: Integer::from(i64::from(columns)),
-                        rows: Integer::from(i64::from(rows)),
-                    };
-                    let _ = client.send(&message).await;
-                }
-                // (closed here: its host ends it without a word back; the connection let go of)
-                Some(Input::Close) | None => {
-                    let _ = client.send(&TerminalClose { op: TerminalCloseOp::Value, req: None, trace: None }).await;
-                    // (a moment for it to be written before the connection's dropped: else the host keeps it a while)
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    return Ok(());
-                }
-            },
+            // (closed here: ended, as far as its frontend's told)
+            _ = &mut closed => {
+                let _ = events.send(PtyEvent::Exited(-1, None));
+                return Ok(());
+            }
             // (events on its connection aren't a terminal's: read so they never back up)
             Some(_) = connection.updates.recv() => {}
         }

@@ -748,140 +748,22 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
     group
 }
 
-/// The model palette (pickers.ModelPicker): a search over the models, grouped under their family, a tick on the one
-/// picked; a pick is Meta's model from its next message.
+/// Meta's model palette (model_palette's): a pick is Meta's model from its next message.
 fn model_palette(shell: &Rc<Shell>, models: &[MetaModel], picked: Option<&str>) -> gtk::Popover {
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text(say("model_picker.search", &[]))
-        .build();
-    content.append(&search);
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["model-list"])
-        .build();
-    let none = gtk::Label::builder()
-        .label(say("model_picker.none", &[]))
-        .css_classes(["dim-label"])
-        .visible(false)
-        .margin_top(8)
-        .margin_bottom(8)
-        .build();
-    let scroller = gtk::ScrolledWindow::builder()
-        .child(&list)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(420)
-        .min_content_width(280)
-        .build();
-    content.append(&scroller);
-    content.append(&none);
-    let popover = gtk::Popover::builder()
-        .child(&content)
-        .css_classes(["model-palette"])
-        .build();
-    let mut family_order: Vec<String> = vec![];
-    let mut rows: Vec<(gtk::ListBoxRow, String)> = vec![];
-    let mut families: Vec<(String, Vec<&MetaModel>)> = vec![];
-    for m in models {
-        let fam = client_core::models::family(&m.value, &m.label)
-            .map(prefs::accent_label)
-            .unwrap_or_else(|| say("common.other", &[]));
-        match families.iter_mut().find(|(f, _)| *f == fam) {
-            Some((_, list)) => list.push(m),
-            None => {
-                family_order.push(fam.clone());
-                families.push((fam, vec![m]));
+    let entries: Vec<crate::model_palette::Entry> = models
+        .iter()
+        .map(|m| crate::model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
+        .collect();
+    let weak = Rc::downgrade(shell);
+    crate::model_palette::palette(
+        &entries,
+        picked,
+        Rc::new(move |value| {
+            if let Some(shell) = weak.upgrade() {
+                save(&shell, |s| s.meta_model = Some(value));
             }
-        }
-    }
-    for (fam, members) in &families {
-        let head = gtk::Label::builder()
-            .label(fam.as_str())
-            .xalign(0.0)
-            .css_classes(["dim-label", "caption-heading"])
-            .margin_top(6)
-            .build();
-        let head_row = gtk::ListBoxRow::builder()
-            .child(&head)
-            .activatable(false)
-            .selectable(false)
-            .build();
-        list.append(&head_row);
-        rows.push((head_row, format!("\u{0}{}", fam.to_lowercase())));
-        for m in members {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            match client_core::models::icon(&m.value, &m.label) {
-                Some(icon) => {
-                    line.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build())
-                }
-                None => line.append(&gtk::Box::builder().width_request(16).build()),
-            }
-            let label = gtk::Label::builder()
-                .label(meta_settings::ellipsize(&m.label, 40))
-                .xalign(0.0)
-                .hexpand(true)
-                .build();
-            if m.label.chars().count() > 40 {
-                label.set_tooltip_text(Some(&m.label));
-            }
-            line.append(&label);
-            let tick = gtk::Image::from_icon_name("object-select-symbolic");
-            tick.set_opacity(if Some(m.value.as_str()) == picked {
-                1.0
-            } else {
-                0.0
-            });
-            line.append(&tick);
-            let row = gtk::ListBoxRow::builder()
-                .child(&line)
-                .css_classes(["model-row"])
-                .build();
-            row.set_cursor_from_name(Some("pointer"));
-            list.append(&row);
-            rows.push((
-                row.clone(),
-                format!("{} {} {}", m.label, m.value, fam).to_lowercase(),
-            ));
-            let (weak, value, pop) = (Rc::downgrade(shell), m.value.clone(), popover.downgrade());
-            let click = gtk::GestureClick::new();
-            click.connect_released(move |_, _, _, _| {
-                if let Some(pop) = pop.upgrade() {
-                    pop.popdown();
-                }
-                if let Some(shell) = weak.upgrade() {
-                    let value = value.clone();
-                    save(&shell, |s| s.meta_model = Some(value));
-                }
-            });
-            row.add_controller(click);
-        }
-    }
-    let rows = Rc::new(rows);
-    search.connect_search_changed(move |search| {
-        let words: Vec<String> = search
-            .text()
-            .to_lowercase()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        let mut any = false;
-        for (row, text) in rows.iter() {
-            let heading = text.starts_with('\u{0}');
-            let hit = heading || words.iter().all(|w| text.contains(w.as_str()));
-            row.set_visible(if heading { words.is_empty() } else { hit });
-            any |= hit && !heading;
-        }
-        none.set_visible(!any);
-    });
-    popover
+        }),
+    )
 }
 
 /// Provider's menu: each host's providers that have Meta's model, this machine's first; a pick moves Meta there.

@@ -90,9 +90,8 @@ pub fn space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) 
     let mut items = chat_items(app);
     let mine = app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default();
     let host = open.map_or_else(|| mine.clone(), |i| i.host.clone());
-    let folder = open.filter(|i| !mine.is_empty() && i.host == mine).and_then(|i| {
-        app.hosts.remotes.get(&i.host)?.chats.iter().find(|c| c.id == i.id)?.cwd.clone().flatten()
-    });
+    // (the open chat as its host lists it, or as it's attached there: app.session)
+    let folder = open.filter(|i| !mine.is_empty() && i.host == mine).and_then(|i| app.session(i)?.cwd.clone().flatten());
     if let Some(folder) = folder.filter(|f| !f.is_empty()) {
         items.extend(name_items(&folder, &host));
     }

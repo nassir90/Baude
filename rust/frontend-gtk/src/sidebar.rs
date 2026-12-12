@@ -286,8 +286,6 @@ impl Sidebar {
         crate::row_menu::open_selected(shell, &self.list, nth);
     }
 
-    /// The host New session makes its chat on, as picked (None: this machine's).
-    /// The host a new chat goes to picked (the New session row's host picker).
     /// Chats pointed out (Meta's highlight_chats): their rows in the accent till the next, changing nothing.
     pub fn mark(&self, chats: &[HostItem]) {
         for (_, row, _) in self.shown.borrow().iter() {
@@ -301,6 +299,8 @@ impl Sidebar {
         }
     }
 
+    /// The host New session makes its chat on, as picked (None: this machine's).
+    /// The host a new chat goes to picked (the New session row's host picker).
     pub fn pick_new_host(&self, host: &str) {
         if let Some(at) = self.new_hosts.borrow().iter().position(|key| key == host) {
             self.new_host.set_selected(at as u32);
@@ -468,7 +468,7 @@ impl Sidebar {
         drop(view);
         let pending = shell.pending_child();
         let meta_chat = shell.meta.chat();
-        let meta_chats = shell.settings.current().meta_chats.unwrap_or_default();
+        let meta_chats: std::collections::BTreeSet<String> = shell.settings.current().meta_chats.unwrap_or_default().into_iter().collect();
         let view = shell.view.borrow();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
@@ -570,6 +570,8 @@ impl Sidebar {
             self.list.select_row(current.as_ref());
         }
         self.lines.queue_draw();
+        // (what Meta pointed out still marked on the rows drawn again)
+        self.mark(&shell.meta.marked.borrow());
         let lines = self.lines.clone();
         glib::idle_add_local_once(move || lines.queue_draw());
         // (each row as a skin's cards need it, and the chats for a scene's presents: skin::dress_sidebar)

@@ -374,6 +374,11 @@ const SETTINGS: &[SettingDef] = &[
     },
 ];
 
+/// A setting's title as Settings shows it (show setting:<name>'s), if Meta may change it.
+pub fn setting_title(name: &str) -> Option<String> {
+    SETTINGS.iter().find(|s| s.name == name).map(|s| say(s.title, &[]))
+}
+
 /// value as setting takes it, checked: Err says what it takes.
 fn checked(def: &SettingDef, value: &Value) -> Result<Value, String> {
     let bad = || {
@@ -571,7 +576,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let id = journal.record(label.clone(), Change::Archive { chats: items, archived });
             text(format!("{id}: {label}"))
         }
-        "move_chats" | "make_group" | "rename_group" | "delete_group" | "show_groups" => groups(journal, env, network, settings, tool, &a, chats_of),
+        "move_chats" | "make_group" | "rename_group" | "delete_group" | "show_groups" => groups(journal, env, network, tool, &a, chats_of),
         "undo" | "redo" => {
             let undo = tool == "undo";
             let picked: Vec<Action> = {
@@ -647,7 +652,6 @@ fn groups(
     journal: &Journal,
     env: &dyn Env,
     network: &Network,
-    settings: &Settings,
     tool: &str,
     a: &Args,
     chats_of: impl Fn(&[String]) -> Result<Vec<HostItem>, String>,

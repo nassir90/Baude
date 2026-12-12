@@ -46,6 +46,13 @@ pub struct MetaPage {
     /// Its status bar, as a chat's: the working dots, its model, what it's cost, how much of its context it's used.
     dots: gtk::Label,
     dots_clock: RefCell<client_core::dots::DotsClock>,
+    /// What it's cost, as its transcript last said.
+    spent: Cell<Option<f64>>,
+    /// The last conversation being attached to again (resume), or a start being answered: no second one meanwhile.
+    resuming: Cell<bool>,
+    starting: Cell<bool>,
+    /// A message sent while resuming: sent once it's done.
+    send_after: Cell<bool>,
     model: gtk::Label,
     cost: gtk::Label,
     context_bar: gtk::LevelBar,
@@ -100,6 +107,10 @@ impl MetaPage {
             marked: RefCell::default(),
             dots,
             dots_clock: RefCell::default(),
+            spent: Cell::new(None),
+            resuming: Cell::new(false),
+            starting: Cell::new(false),
+            send_after: Cell::new(false),
             model,
             cost,
             context_bar,
@@ -139,7 +150,7 @@ impl MetaPage {
         glib::timeout_add_local(client_core::dots::STEP, move || {
             let (Some(me), Some(shell)) = (me.upgrade(), weak.upgrade()) else { return glib::ControlFlow::Break };
             if me.root.is_mapped() {
-                me.draw_status(&shell);
+                me.draw_dots(&shell);
             }
             glib::ControlFlow::Continue
         });
@@ -155,6 +166,11 @@ impl MetaPage {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
                 let (Some(me), Some(shell)) = (me.upgrade(), weak.upgrade()) else { break };
+                // (every window shares the host's connection, so each hears every line: one answers them, the first
+                // window still open, so a tool runs once)
+                if !answers(&me) {
+                    continue;
+                }
                 for out in me.link.take(&host, &event) {
                     me.run(&shell, out);
                 }
@@ -190,7 +206,12 @@ impl MetaPage {
     fn send(self: &Rc<Self>) {
         let text = crate::markdown_input::text(&self.input).trim().to_owned();
         let Some(shell) = shell_of(self) else { return };
-        if text.is_empty() {
+        if text.is_empty() || self.starting.get() {
+            return;
+        }
+        // (its last conversation still being taken up: sent to it once it is, the box keeping it meanwhile)
+        if self.resuming.get() {
+            self.send_after.set(true);
             return;
         }
         self.input.buffer().set_text("");
@@ -214,13 +235,20 @@ impl MetaPage {
             Some(Ok(start)) => Some(start),
             None => None,
         };
+        me.starting.set(start.is_some());
         glib::spawn_future_local(async move {
             let done = match (start, chat) {
                 (Some(start), _) => client.call::<_, client_core::wire::types::Started>(&start).await.map(|started| {
                     if let Some(session) = started.session {
                         if let Some(shell) = shell_of(&me) {
                             let id = session.id.clone();
-                            let _ = shell.settings.update(|s| s.meta_chats.get_or_insert_with(Vec::new).push(id));
+                            // (the last 20 kept: older ones are listed in the left bar again)
+                            let _ = shell.settings.update(|s| {
+                                let all = s.meta_chats.get_or_insert_with(Vec::new);
+                                all.push(id);
+                                let over = all.len().saturating_sub(20);
+                                all.drain(..over);
+                            });
                         }
                         *me.link.chat.borrow_mut() = Some(HostItem { host: host.clone(), id: session.id });
                     }
@@ -229,6 +257,7 @@ impl MetaPage {
                 (None, Some(chat)) => client.send_chat(&chat.id, &text).await.map(|uuid| network.said(&chat.host, &chat.id, &uuid, &text)),
                 (None, None) => Ok(()),
             };
+            me.starting.set(false);
             if let Err(e) = done {
                 me.noted(e.to_string());
             }
@@ -247,16 +276,36 @@ impl MetaPage {
     /// The last conversation, if there's one and none's going here: taken up again (its host attached to with its
     /// tools, so they're this window's).
     fn resume(self: &Rc<Self>, shell: &Rc<Shell>) {
-        if self.link.chat.borrow().is_some() {
+        // (only the window that answers Meta's tools, once its page is looked at: not every window at its start)
+        if self.link.chat.borrow().is_some() || self.resuming.get() || !self.root.is_mapped() || !answers(self) {
             return;
         }
         let (Some(last), Some(host)) = (shell.settings.current().meta_chats.and_then(|c| c.last().cloned()), shell.here()) else {
             return;
         };
         let Some(client) = shell.network.client(&host) else { return };
-        *self.link.chat.borrow_mut() = Some(HostItem { host, id: last.clone() });
+        self.resuming.set(true);
+        let (me, weak) = (Rc::clone(self), Rc::downgrade(shell));
         glib::spawn_future_local(async move {
-            let _ = client.attach_app_tools(&last).await;
+            let attached = client.attach_app_tools(&last).await;
+            me.resuming.set(false);
+            match attached {
+                // (a send meanwhile started one of its own: that's the one)
+                Ok(()) if me.link.chat.borrow().is_none() => *me.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
+                Ok(()) => {}
+                // (gone, or not this host's: let go of, so the next message starts a new conversation)
+                Err(_) => {
+                    if let Some(shell) = weak.upgrade() {
+                        let _ = shell.settings.update(|s| s.meta_chats.get_or_insert_with(Vec::new).retain(|c| *c != last));
+                    }
+                }
+            }
+            if let Some(shell) = weak.upgrade() {
+                me.refresh(&shell);
+            }
+            if me.send_after.replace(false) {
+                me.send();
+            }
         });
     }
 
@@ -269,16 +318,24 @@ impl MetaPage {
     pub fn refresh(self: &Rc<Self>, shell: &Rc<Shell>) {
         // (the last conversation taken up once its host is there)
         self.resume(shell);
-        self.draw_status(shell);
-        let Some(chat) = self.chat() else { return };
-        let read = shell.network.read(|app| {
+        let Some(chat) = self.chat() else {
+            return self.draw_meters(shell, None);
+        };
+        // (read again only as its transcript's grown: each change of the network's comes here)
+        let size = shell.network.read(|app| {
             let t = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
-            Some((t.size + t.live.len() as u64, ChatHistory::read(t)))
+            Some(t.size + t.live.len() as u64)
         });
-        let Some((size, history)) = read else { return };
-        if size == self.drawn.replace(size) {
-            return;
+        let Some(size) = size else { return self.draw_meters(shell, None) };
+        if size == self.drawn.get() {
+            return self.draw_meters(shell, self.spent.get());
         }
+        let Some(history) = shell.network.read(|app| Some(ChatHistory::read(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))) else {
+            return;
+        };
+        self.drawn.set(size);
+        self.spent.set(history.cost);
+        self.draw_meters(shell, history.cost);
         // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
         let blocks: Vec<Arc<ChatBlock>> = history
             .blocks
@@ -292,16 +349,10 @@ impl MetaPage {
         self.transcript.sync(&blocks, false, &self.stick, &self.scroller);
     }
 
-    /// Its status bar: the working dots (asking, quiet), its model, its cost and its context, as a chat's.
-    fn draw_status(&self, shell: &Rc<Shell>) {
+    /// Its working dots (asking, quiet), moved each step while Meta's at it.
+    fn draw_dots(&self, shell: &Rc<Shell>) {
         let chat = self.chat();
-        let settings = shell.settings.current();
-        let (dots, session, cost, offered) = shell.network.read(|app| {
-            let dots = self.dots_clock.borrow_mut().read(app, chat.as_ref());
-            let session = chat.as_ref().and_then(|c| app.session(c)).cloned();
-            let cost = chat.as_ref().and_then(|c| Some(ChatHistory::read(app.hosts.remotes.get(&c.host)?.transcripts.get(&c.id)?).cost)).flatten();
-            (dots, session, cost, client_core::meta_settings::models(&settings, app))
-        });
+        let dots = shell.network.read(|app| self.dots_clock.borrow_mut().read(app, chat.as_ref()));
         self.dots.set_visible(dots != client_core::dots::Dots::None);
         self.dots.set_markup(&dots.markup());
         for class in ["dots-asking", "dots-quiet"] {
@@ -310,6 +361,16 @@ impl MetaPage {
         if let Some(class) = dots.class() {
             self.dots.add_css_class(class);
         }
+    }
+
+    /// The rest of its status bar, as the chat's changes: its model, what it's cost (cost: its transcript's, read as
+    /// it changed), how much of its context it's used.
+    fn draw_meters(&self, shell: &Rc<Shell>, cost: Option<f64>) {
+        let chat = self.chat();
+        let settings = shell.settings.current();
+        let (session, offered) = shell.network.read(|app| {
+            (chat.as_ref().and_then(|c| app.session(c)).cloned(), client_core::meta_settings::models(&settings, app))
+        });
         let model = session.as_ref().and_then(|s| s.model.clone().flatten()).unwrap_or_else(|| client_core::meta_settings::model(&settings));
         // (its model by name, as Settings → Meta lists it)
         let named = client_core::meta_settings::entry(&model, &offered).map_or_else(|| model.clone(), |m| m.label.clone());
@@ -371,6 +432,17 @@ thread_local! {
     static SHELL: RefCell<Vec<(Weak<MetaPage>, Weak<Shell>)>> = RefCell::default();
 }
 
+/// Whether page is the one that answers Meta's tools: the first window's still open.
+fn answers(page: &Rc<MetaPage>) -> bool {
+    SHELL.with(|s| {
+        s.borrow()
+            .iter()
+            .find(|(p, sh)| p.upgrade().is_some() && sh.upgrade().is_some())
+            .and_then(|(p, _)| p.upgrade())
+            .is_some_and(|p| Rc::ptr_eq(&p, page))
+    })
+}
+
 fn shell_of(page: &Rc<MetaPage>) -> Option<Rc<Shell>> {
     SHELL.with(|s| s.borrow().iter().find(|(p, _)| p.upgrade().is_some_and(|p| Rc::ptr_eq(&p, page))).and_then(|(_, s)| s.upgrade()))
 }
@@ -403,7 +475,9 @@ impl meta::Env for GtkEnv {
         page.shown_clear();
         if let Some(name) = what.strip_prefix("setting:") {
             // (its row: in Settings, where it's set; opened at the page that has it)
-            let button = gtk::Button::builder().label(say("meta_actions.by_meta", &[("action", name.into())])).css_classes(["flat"]).build();
+            // (its title, opening Settings: where its row is)
+            let title = meta::setting_title(name).unwrap_or_else(|| name.to_owned());
+            let button = gtk::Button::builder().label(format!("{title} ›")).halign(gtk::Align::Start).css_classes(["flat"]).build();
             let weak = Rc::downgrade(&shell);
             button.connect_clicked(move |_| {
                 if let Some(shell) = weak.upgrade() {

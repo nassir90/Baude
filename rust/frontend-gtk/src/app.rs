@@ -1951,6 +1951,10 @@ impl Shell {
 
     pub fn show_main(self: &Rc<Self>, page: &str) {
         self.main_stack.set_visible_child_name(page);
+        // (Meta's page looked at: its last conversation taken up, drawn)
+        if page == "meta" {
+            self.meta.refresh(self);
+        }
         self.sidebar.main_shown(page);
         if page == "shared" {
             self.show_shared();

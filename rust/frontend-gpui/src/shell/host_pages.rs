@@ -1422,7 +1422,7 @@ impl Shell {
                 div()
                     .min_w(px(80.))
                     .flex_1()
-                    .child(Input::new(&input).appearance(false)),
+                    .child(Input::new(&input).appearance(false).h_auto()),
             );
         }
         let (h, r) = (host.key.clone(), rule.to_owned());

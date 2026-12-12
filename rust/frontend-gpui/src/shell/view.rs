@@ -392,20 +392,23 @@ impl Render for Shell {
 /// el, its width kept in into as it's laid out (the header's ends, for the title to keep clear of); the window drawn
 /// again when it changes.
 fn measured(el: impl IntoElement, into: std::rc::Rc<std::cell::Cell<f32>>) -> Div {
-    div().relative().h_full().flex().items_center().child(el).child(
-        gpui::canvas(
-            move |bounds, window, _| {
-                let w = f32::from(bounds.size.width);
-                if (into.get() - w).abs() > 0.5 {
-                    into.set(w);
-                    window.refresh();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0(),
+    div().relative().h_full().flex().items_center().child(el).child(track(into))
+}
+
+/// Over its parent, its width kept in into as it's laid out; the window drawn again when it changes.
+fn track(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let w = f32::from(bounds.size.width);
+            if (into.get() - w).abs() > 0.5 {
+                into.set(w);
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
     )
+    .absolute()
+    .inset_0()
 }
 
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
@@ -1001,23 +1004,7 @@ impl Shell {
                         .relative()
                         .size_full()
                         .justify_between()
-                        .child(
-                            gpui::canvas(
-                                {
-                                    let into = self.header_width.clone();
-                                    move |bounds, window, _| {
-                                        let w = f32::from(bounds.size.width);
-                                        if (into.get() - w).abs() > 0.5 {
-                                            into.set(w);
-                                            window.refresh();
-                                        }
-                                    }
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
+                        .child(track(self.header_width.clone()))
                         // (centred as libadwaita centres a title: clear of the wider end on both sides while that leaves it
                         // room, else in what's between the two ends; cut with "…" where it would reach either; the bar and
                         // its ends measured as they were last drawn)

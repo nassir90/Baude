@@ -128,8 +128,12 @@ impl RenderOnce for Header {
                     let bar = f32::from(end.right() - start.left());
                     let now = Ends { bar, start: f32::from(start.size.width), end: f32::from(end.size.width) };
                     if *measure.read(cx) != now {
-                        measure.update(cx, |e, _| *e = now);
-                        window.refresh();
+                        // (drawn again with it: refresh does nothing mid-draw, so the next frame's asked for)
+                        measure.update(cx, |e, cx| {
+                            *e = now;
+                            cx.notify();
+                        });
+                        window.on_next_frame(|window, _| window.refresh());
                     }
                 })
             })

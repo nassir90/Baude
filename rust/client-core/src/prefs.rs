@@ -553,3 +553,30 @@ mod tests {
         assert_eq!(fonts.last().map(String::as_str), Some("Hack"));
     }
 }
+
+/// Ctrl/⌘ + − 0 on the chat's text (windowview.set_zoom), for any head: from the zoom now and the Global Scale, a step
+/// (+0.1, −0.1) or None (0: back to the Global Scale) → the zoom to draw at and what settings.json keeps (None: the kept
+/// zoom let go of, the chat following the Global Scale again); None if nothing changes.
+pub fn zoom_step(now: f64, global: f64, step: Option<f64>) -> Option<(f64, Option<f64>)> {
+    let (low, high) = scale_range(Scale::Zoom);
+    let (zoom, kept) = match step {
+        Some(step) => {
+            let z = round2((now + step).clamp(low, high));
+            (z, Some(z))
+        }
+        None => (global, None),
+    };
+    ((zoom - now).abs() >= 0.001 || kept.is_none()).then_some((zoom, kept))
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    #[test]
+    fn zoom_steps_a_tenth_and_stays_in_range() {
+        use super::zoom_step;
+        assert_eq!(zoom_step(1.0, 1.0, Some(0.1)), Some((1.1, Some(1.1))));
+        assert_eq!(zoom_step(2.5, 1.0, Some(0.1)), None);
+        assert_eq!(zoom_step(0.6, 1.0, Some(-0.1)), None);
+        assert_eq!(zoom_step(1.3, 1.2, None), Some((1.2, None)));
+    }
+}

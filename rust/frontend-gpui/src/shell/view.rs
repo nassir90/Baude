@@ -56,6 +56,14 @@ pub(super) struct Metrics {
 }
 
 impl Metrics {
+    /// The chat's text at the zoom Ctrl/⌘ + − 0 set: its sizes in proportion (the sidebar's and header's left alone).
+    pub(super) fn zoomed(mut self, zoom: f32) -> Self {
+        self.body *= zoom;
+        self.caption *= zoom;
+        self.mono *= zoom;
+        self
+    }
+
     pub(super) fn of(theme: &baude_theme::Theme) -> Self {
         let n = |path, fallback| {
             theme
@@ -245,6 +253,9 @@ impl Render for Shell {
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_find))
+            .on_action(cx.listener(Self::on_zoom_in))
+            .on_action(cx.listener(Self::on_zoom_out))
+            .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
@@ -1570,6 +1581,12 @@ impl Shell {
         );
         super::lightbox::new_frame();
         let shown = Rc::clone(&self.shown);
+        // (the chat's messages, cards and code at the chat's zoom: client_core::prefs, Ctrl/⌘ + − 0)
+        let zoom = {
+            use client_core::prefs::GeneralSettings;
+            self.scene_zoom.unwrap_or_else(|| self.area.settings.zoom()) as f32
+        };
+        let item_metrics = metrics.zoomed(zoom);
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
         let dark = theme.mode.is_dark();
@@ -1588,7 +1605,7 @@ impl Shell {
                 return div().into_any_element();
             };
             let item = transcript_item(
-                &item_skin, block, index, &disclosed, &asks, &entity, metrics, dark, window, cx,
+                &item_skin, block, index, &disclosed, &asks, &entity, item_metrics, dark, window, cx,
             );
             match shades.get(&index) {
                 None => item,
@@ -2035,6 +2052,8 @@ pub(super) fn transcript_item(
         }
         let mut refinement = gpui::StyleRefinement::default();
         refinement.background = Some(code_bg.into());
+        // (code at the chat's size, its zoom too)
+        refinement.text.font_size = Some(px(metrics.mono).into());
         TextView::markdown(id, text.to_owned(), window, cx)
             .selectable(true)
             .style(style.code_block(refinement))
@@ -2291,7 +2310,7 @@ pub(super) fn transcript_item(
         .justify_center()
         .px(px(metrics.chat_h))
         .py(px(metrics.message / 2.))
-        .child(div().w_full().max_w(px(metrics.chat_max)).child(item))
+        .child(div().w_full().max_w(px(metrics.chat_max)).text_size(px(metrics.body)).child(item))
         .into_any_element()
 }
 

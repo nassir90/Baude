@@ -356,6 +356,8 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
+    scene_zoom: Option<f64>,
     /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
     /// change isn't typing), and what a send just took out of the box.
     host_draft: Option<host_draft::HostDraft>,
@@ -544,6 +546,7 @@ impl Shell {
                 Rc::new(blocks)
             })),
             attached: None,
+            scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
             draft_put: None,
             draft_putting: None,

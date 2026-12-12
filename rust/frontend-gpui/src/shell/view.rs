@@ -165,6 +165,10 @@ impl Render for Shell {
         if self.menu == Some(Menu::Account) && self.account_picker(cx).is_none() {
             self.menu = None;
         }
+        // (a double-clicked word, found as the views were last painted: selected, as a drag over it would)
+        if let Some((a, b)) = gpui_kit::text::take_word(window.window_handle().window_id()) {
+            self.chat_select_between(a, b, cx);
+        }
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()
@@ -173,7 +177,11 @@ impl Render for Shell {
             match since {
                 None => *since = Some(std::time::Instant::now()),
                 Some(at) if at.elapsed() > std::time::Duration::from_secs(7) && self.chat_sel.is_none() => {
-                    self.chat_select_between(from, to, cx);
+                    if from == to {
+                        gpui_kit::text::ask_word_at(window.window_handle().window_id(), from, false);
+                    } else {
+                        self.chat_select_between(from, to, cx);
+                    }
                 }
                 Some(at) if self.chat_sel.is_some() && (!gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty() || at.elapsed() > std::time::Duration::from_secs(12)) => {
                     eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());

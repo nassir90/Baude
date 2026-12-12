@@ -57,6 +57,49 @@ thread_local! {
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
     static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String)>>> = RefCell::default();
+    /// A word asked for under a window point (a double-click), and the word found there as the views were painted: its
+    /// ends as window points, a shared selection's (ask_word_at, take_word).
+    /// (the point, whether its whole paragraph's asked for, how many frames it's waited)
+    static WORD_ASKED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, bool, u8)>> = RefCell::default();
+    static WORD_FOUND: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
+}
+
+/// The word under a window point asked for (whole: its whole paragraph, a triple-click's): the shared view painted
+/// under it answers as it's next painted (take_word).
+pub fn ask_word_at(window: WindowId, at: Point<Pixels>, whole: bool) {
+    WORD_ASKED.with_borrow_mut(|w| w.insert(window, (at, whole, 0)));
+    WORD_FOUND.with_borrow_mut(|w| w.remove(&window));
+}
+
+/// The word asked for, found: its ends as window points, to set as the shared selection (a view drawn again with it
+/// once it's found). Called as each frame's drawn: an ask no view's answered by the frame after (a click off any
+/// text) is let go of, not answered later by whatever's drawn under that point then.
+pub fn take_word(window: WindowId) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let found = WORD_FOUND.with_borrow_mut(|w| w.remove(&window));
+    if found.is_none() {
+        WORD_ASKED.with_borrow_mut(|w| {
+            if let Some(ask) = w.get_mut(&window) {
+                ask.2 += 1;
+                if ask.2 > 1 {
+                    w.remove(&window);
+                }
+            }
+        });
+    }
+    found
+}
+
+/// The point a word's asked for under, if it's in bounds, and whether its whole paragraph's asked for (taken: one
+/// view answers).
+pub(super) fn word_asked_in(window: WindowId, bounds: &gpui::Bounds<Pixels>) -> Option<(Point<Pixels>, bool)> {
+    WORD_ASKED.with_borrow_mut(|w| {
+        let (at, whole, _) = *w.get(&window)?;
+        bounds.contains(&at).then(|| w.remove(&window)).flatten().map(|_| (at, whole))
+    })
+}
+
+pub(super) fn word_found(window: WindowId, ends: (Point<Pixels>, Point<Pixels>)) {
+    WORD_FOUND.with_borrow_mut(|w| w.insert(window, ends));
 }
 
 /// A window's shared selection now (None: none), set before the views under it are drawn; what they selected last is

@@ -718,7 +718,12 @@ impl Shell {
             chat_focus: cx.focus_handle(),
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
-                (n.len() == 4).then(|| (gpui::point(gpui::px(n[0]), gpui::px(n[1])), gpui::point(gpui::px(n[2]), gpui::px(n[3])), None))
+                // (drag:X,Y, one point: a double-click there, its word selected)
+                match n[..] {
+                    [x0, y0, x1, y1] => Some((gpui::point(gpui::px(x0), gpui::px(y0)), gpui::point(gpui::px(x1), gpui::px(y1)), None)),
+                    [x, y] => Some((gpui::point(gpui::px(x), gpui::px(y)), gpui::point(gpui::px(x), gpui::px(y)), None)),
+                    _ => None,
+                }
             }),
             scene_select_all: launch.scene.iter().any(|s| s == "select-all").then_some(None),
             applied_made_groups: None,

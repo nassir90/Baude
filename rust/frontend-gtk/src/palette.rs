@@ -279,12 +279,10 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
             let mark = s.borrow().mark.clone()?;
             let word = (!mark.is_deleted()).then(|| buffer.iter_at_mark(&mark).offset()).and_then(|a| {
                 let caret = buffer.iter_at_mark(&buffer.get_insert()).offset();
-                let typed = buffer.text(&buffer.iter_at_offset(a), &buffer.iter_at_offset(caret.max(a)), true).to_string();
                 let all = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
                 // (the buffer's places are characters; ref_search's, bytes. Not in code: an @ there is a decorator's,
                 // an address's: ref_search::at_word, both heads')
                 let byte = |chars: i32| all.char_indices().nth(chars as usize).map_or(all.len(), |(b, _)| b);
-                let _ = typed;
                 ref_search::at_word(&all, byte(a), byte(caret)).map(|word| (a, word))
             });
             // (once it's over, over for good: its @ deleted, a new line, the caret before it, a send)

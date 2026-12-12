@@ -117,6 +117,18 @@ impl Render for Shell {
         }
         self.scene_row_menu(window, cx);
         self.older_if_near_top(cx);
+        self.put_draft(window, cx);
+        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it)
+        if self.host_draft_open()
+            && self.scene_type.is_some()
+            && self.scene_type_since.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(3)
+            && let Some(text) = self.scene_type.take()
+        {
+            let composer = self.composer.clone();
+            composer.update(cx, |input, cx| input.set_value(text, window, cx));
+        } else if self.scene_type.is_some() {
+            window.request_animation_frame();
+        }
         let overlays = self.area_overlays(window, cx);
         let capture = self.capture_pending.then(|| {
             let look = super::prefs_kit::Look::of(cx);

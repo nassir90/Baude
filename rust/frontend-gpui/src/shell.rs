@@ -38,6 +38,7 @@ mod app_dialogs;
 mod area;
 mod capture;
 mod find;
+mod host_draft;
 mod inbox;
 mod lightbox;
 pub(crate) mod docs_pane;
@@ -346,6 +347,15 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
+    /// change isn't typing), and what a send just took out of the box.
+    host_draft: Option<host_draft::HostDraft>,
+    draft_put: Option<String>,
+    draft_putting: Option<String>,
+    draft_sent: Option<String>,
+    /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line).
+    scene_type: Option<String>,
+    scene_type_since: Option<std::time::Instant>,
     /// The scrollprobe scene, while it runs (scroll_probe.rs).
     probe: Option<scroll_probe::Probe>,
     /// The older pages asked for (chat, where what was held of it started): each asked once.
@@ -440,9 +450,18 @@ impl Shell {
         let model_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
         // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
-        cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
+        cx.subscribe_in(&composer, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { secondary: true }) {
                 this.send(window, cx);
+            }
+            // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                if this.draft_putting.take().is_some_and(|put| put == value) {
+                } else {
+                    let sent = this.draft_sent.take();
+                    this.draft_typed(sent.as_deref(), cx);
+                }
             }
             cx.notify();
         })
@@ -516,6 +535,12 @@ impl Shell {
                 Rc::new(blocks)
             })),
             attached: None,
+            host_draft: None,
+            draft_put: None,
+            draft_putting: None,
+            draft_sent: None,
+            scene_type_since: None,
+            scene_type: launch.scene.iter().find_map(|s| s.strip_prefix("type:")).map(|t| t.replace("\\n", "\n")),
             probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),
             older_failed: None,
@@ -770,6 +795,7 @@ impl Shell {
         }
         self.open_asked_runs();
         self.keep_attached(cx);
+        self.keep_draft(cx);
         self.fetch_bot_pictures(cx);
         if self.start_draft
             && let Some(local) = self.frame.local.clone()
@@ -1275,6 +1301,7 @@ impl Shell {
                 matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
             })
         {
+            self.draft_sent = Some(text.to_string());
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
@@ -1348,6 +1375,7 @@ impl Shell {
                 match result {
                     Ok(Ok(())) => {
                         if this.composer.read(cx).value() == text {
+                            this.draft_sent = Some(text.to_string());
                             let composer = this.composer.clone();
                             let _ = window.update(cx, |_, window, cx| {
                                 composer.update(cx, |input, cx| input.set_value("", window, cx));

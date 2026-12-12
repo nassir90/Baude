@@ -240,8 +240,6 @@ impl Multiplex {
         term_bots::bots(cx).update(cx, |b, _| b.close());
         cx.quit();
     }
-
-
 }
 
 struct WindowView {

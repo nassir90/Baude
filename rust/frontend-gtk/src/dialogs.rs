@@ -2243,6 +2243,8 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::settings::open(&shell, arg.as_deref());
             }
             "inbox" => shell.show_main("inbox"),
+            "shared" => shell.show_main("shared"),
+            "meta" => shell.show_main("meta"),
             "find" => shell.chat.find.open_with(&shell, arg.as_deref().unwrap_or_default()),
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),

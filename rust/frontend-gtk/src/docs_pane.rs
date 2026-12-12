@@ -317,6 +317,17 @@ impl DocsPane {
         self.draw(true);
     }
 
+    /// Read again, its host's reach looked at again (the page opened once more).
+    pub fn recheck(self: &Rc<Self>, network: &Network) {
+        let host = self.core.borrow().target().map(|t| t.host.clone());
+        if let Some(host) = host {
+            let alive = network.read(|app| client_core::side_panel::memory::alive(app, &host));
+            self.core.borrow_mut().set_alive(alive);
+        }
+        self.refresh();
+        self.draw(false);
+    }
+
     /// Read again (its agent's turn ended: it may have written in it).
     pub fn refresh(self: &Rc<Self>) {
         let asks = self.core.borrow_mut().refresh();

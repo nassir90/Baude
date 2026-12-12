@@ -327,6 +327,11 @@ pub struct Shell {
     controls: Controls,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
+    /// The Shared page: the Shared notebook, from the host that keeps it.
+    shared: Rc<crate::docs_pane::DocsPane>,
+    /// Which look for that host is the latest (an older one's answer let go).
+    shared_looking: Cell<u32>,
+    shared_target: RefCell<Option<client_core::docs::DocsTarget>>,
     pub chat: ChatPane,
     pub panel: SidePanel,
     /// The Inbox page (inbox.rs).
@@ -466,16 +471,14 @@ impl Shell {
         main_stack.add_named(&inside(&chat.root, true), Some("chat"));
         let inbox = crate::inbox::InboxPage::new();
         main_stack.add_named(&inside(&inbox.root, true), Some("inbox"));
+        // (the Shared notebook, as a Bot's Memory page shows a Bot's: shareddocs.SharedPage)
+        let shared = crate::docs_pane::DocsPane::new();
+        main_stack.add_named(&inside(&shared.root, true), Some("shared"));
         for (name, title, icon) in [
             (
                 "meta",
                 say("meta_settings.title", &[]),
                 "baude-meta-symbolic",
-            ),
-            (
-                "shared",
-                say("shared_docs.title", &[]),
-                "text-x-generic-symbolic",
             ),
         ] {
             let page = adw::StatusPage::builder()
@@ -565,6 +568,9 @@ impl Shell {
             controls,
             sidebar,
             main_stack,
+            shared,
+            shared_looking: Cell::new(0),
+            shared_target: RefCell::default(),
             chat,
             panel,
             inbox,
@@ -1824,9 +1830,60 @@ impl Shell {
         self.chat.input.grab_focus();
     }
 
-    pub fn show_main(&self, page: &str) {
+    pub fn show_main(self: &Rc<Self>, page: &str) {
         self.main_stack.set_visible_child_name(page);
         self.sidebar.main_shown(page);
+        if page == "shared" {
+            self.show_shared();
+        }
+    }
+
+    /// The Shared notebook shown from the host that keeps it (shareddocs.SharedPage.show): this machine's if its own
+    /// has pages, else the first host's that has, else this machine's; looked for again each time it's opened.
+    fn show_shared(self: &Rc<Self>) {
+        let hosts: Vec<(String, Option<client_core::connection::Client>)> = self.network.read(|app| {
+            let mut alive: Vec<(&String, &client_core::hosts::Remote)> = app.hosts.remotes.iter().filter(|(_, r)| r.alive()).collect();
+            alive.sort_by_key(|(_, r)| !r.mine());
+            alive.into_iter().map(|(k, r)| (k.clone(), r.client.clone())).collect()
+        });
+        if hosts.is_empty() {
+            return;
+        }
+        let looking = self.shared_looking.get().wrapping_add(1);
+        self.shared_looking.set(looking);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            // (every host asked at once, each for 5 s at most: one out of reach doesn't hold the page up)
+            let asked: Vec<_> = hosts
+                .iter()
+                .map(|(_, client)| {
+                    let client = client.clone();
+                    tokio::spawn(async move {
+                        let Some(c) = client else { return false };
+                        tokio::time::timeout(Duration::from_secs(5), client_core::docs::shared_has_pages(&c)).await.unwrap_or(false)
+                    })
+                })
+                .collect();
+            let mut has = Vec::new();
+            for task in asked {
+                has.push(task.await.unwrap_or(false));
+            }
+            let keys: Vec<String> = hosts.iter().map(|(k, _)| k.clone()).collect();
+            let Some(keeper) = client_core::docs::shared_keeper(&keys, &has).cloned() else { return };
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.shared_looking.get() != looking {
+                return;
+            }
+            let target = client_core::docs::DocsTarget { host: keeper, session: client_core::docs::SHARED.to_owned() };
+            let same = shell.shared_target.borrow().as_ref() == Some(&target);
+            if same {
+                shell.shared.recheck(&shell.network);
+            } else {
+                *shell.shared_target.borrow_mut() = Some(target.clone());
+                shell.shared.show(&shell.network, Some(target));
+                shell.shared.show_pages(true);
+            }
+        });
     }
 
     pub fn choose_folder(self: &Rc<Self>) {

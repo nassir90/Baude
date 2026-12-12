@@ -127,7 +127,9 @@ enum Kind {
 struct Base {
     text: String,
     seen: String,
-    mtime: Option<f64>,
+    /// Its mtime as the host said it, kept exact (nanoseconds don't survive a float: the host took every save as
+    /// written against another version, and none was ever saved).
+    mtime: Option<serde_json::Number>,
     theirs: Option<String>,
 }
 
@@ -521,7 +523,7 @@ impl DocsView {
             session: self.target_session(),
             text: Some(text),
             seen: Some(seen.clone()),
-            base_mtime: Some(base.mtime.and_then(json_number)),
+            base_mtime: Some(base.mtime.clone()),
         });
         self.ask(
             request,
@@ -616,7 +618,7 @@ impl DocsView {
                                 .mtime
                                 .as_ref()
                                 .and_then(Option::as_ref)
-                                .and_then(serde_json::Number::as_f64);
+                                .cloned();
                             let again = Base {
                                 text: base.text,
                                 seen: base.seen,
@@ -649,7 +651,7 @@ impl DocsView {
                             .mtime
                             .as_ref()
                             .and_then(Option::as_ref)
-                            .and_then(serde_json::Number::as_f64);
+                            .cloned();
                         let on = Base {
                             theirs: (text != ours).then(|| text.clone()),
                             text: ours,
@@ -848,7 +850,7 @@ impl DocsView {
                 .mtime
                 .as_ref()
                 .and_then(Option::as_ref)
-                .and_then(serde_json::Number::as_f64),
+                .cloned(),
             theirs: None,
         });
         if self.doc.is_some() {
@@ -936,7 +938,7 @@ impl DocsView {
                     session: self.target_session(),
                     text: Some(base.text),
                     seen: Some(Some(base.seen)),
-                    mtime: Some(base.mtime.and_then(json_number)),
+                    mtime: Some(base.mtime.clone()),
                     path: None,
                 });
             }

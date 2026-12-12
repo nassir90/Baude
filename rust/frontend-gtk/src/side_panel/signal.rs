@@ -535,7 +535,7 @@ pub fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::read
                     });
                 }
             }
-            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Fold { .. } | ChatBlock::Tools(_) | ChatBlock::Interrupted | ChatBlock::ApiError(_) | ChatBlock::InboxReply(_) => {}
+            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Note(_) | ChatBlock::Fold { .. } | ChatBlock::Tools(_) | ChatBlock::Interrupted | ChatBlock::ApiError(_) | ChatBlock::InboxReply(_) => {}
         }
     }
     out
@@ -811,7 +811,7 @@ fn open_schema(shell: &Rc<Shell>, signal: &Arc<Signal>, surface: &str, anchor: &
     );
 }
 
-fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
+pub(crate) fn show_git(shell: &Rc<Shell>, rev: Option<String>, sha: Option<String>, folder: Option<String>) {
     shell.panel.show(Page::Git);
     if let Some(frame) = shell.panel.frame.get() {
         frame.slide.set_shown(true);

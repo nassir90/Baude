@@ -2534,9 +2534,18 @@ fn queue_change(
         // (what's queued waits for the subscription: send_ready, as it's back)
         session.meta.queue_paused = true;
     }
-    if !session.busy
-        && (added && !session.queue_left && !paused
-            || msg["upto"].is_string() && !subscription_off(&session.meta))
+    // (a send-now while a turn's going, to a program that takes a message mid-turn: given to the turn now, not
+    // waiting for it to end; never an interrupt, which stops the tool call the agent's in and tells it to wait)
+    // (not while a rewind holds the queue: its turn's process is being restarted)
+    let steered = session.busy
+        && !session.queue_held
+        && msg["upto"].is_string()
+        && steers(session.meta.model.as_deref())
+        && !subscription_off(&session.meta);
+    if steered
+        || !session.busy
+            && (added && !session.queue_left && !paused
+                || msg["upto"].is_string() && !subscription_off(&session.meta))
     {
         // (none going: at once; its subscription out: once it's back, send_ready; a send-now goes while it's only
         // exhausted, its limit's reset maybe not known yet)

@@ -353,6 +353,12 @@ pub fn sidebar_groups_at(
             .or(chat.group.as_ref().and_then(Option::as_deref))
             .or(entry.host_group)
             .unwrap_or("");
+        // (a chat its host lists only, Claude Code's from a terminal or Claude Desktop: in the Desktop group, hidden
+        // till that's picked in the groups filter)
+        let listed_only = chat.taken_up == Some(false);
+        if view.sidebar_groups.is_empty() && listed_only {
+            continue;
+        }
         if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
             continue;
         }
@@ -417,7 +423,7 @@ pub fn sidebar_groups_at(
                 .fold(0.0f64, f64::max),
         };
         let (group_key, group_title, group_tooltip, start_in, current) =
-            if chat.desktop == Some(true) {
+            if chat.desktop == Some(true) || listed_only {
                 let name = say("sidebar.desktop_group", &[]);
                 ("desktop".to_owned(), name.clone(), name, None, false)
             } else {

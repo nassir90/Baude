@@ -710,6 +710,10 @@ impl Shell {
             async {}
         })
         .detach();
+        // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
+        if shell.ready_file.is_none() && !shell.scene_still {
+            shell.watch_rebuilds(window, cx);
+        }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
@@ -1861,5 +1865,57 @@ impl Drop for Shell {
         if let Some(id) = self.me {
             side_panel::signal::forget(id);
         }
+    }
+}
+
+impl Shell {
+    /// Settings' Restart on binary change (GTK's watch_rebuilds): the app's own program file looked at every 2 s, and
+    /// once a new build has replaced it and settled (client_core::restart::Rebuilt), the app restarts onto it as ☰ →
+    /// Restart Baude does (its window, chat and drafts put back), while the setting's on. One window watches: a restart
+    /// replaces the whole process.
+    fn watch_rebuilds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (the window watching: any window takes it up when none does, its own closing letting it go)
+        thread_local! {
+            static WATCHER: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) };
+            /// The process's one watch: the file as the app started from it (not as a later window found it).
+            static REBUILT: std::cell::RefCell<client_core::restart::Rebuilt> =
+                std::cell::RefCell::new(client_core::restart::Rebuilt::new(client_core::restart::program_stamp()));
+        }
+        REBUILT.with(|_| ());
+        let me = cx.entity_id();
+        cx.spawn_in(window, async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if WATCHER.with(|w| {
+                    let held = w.get().unwrap_or(me);
+                    w.set(Some(held));
+                    held != me
+                }) {
+                    if weak.upgrade().is_none() {
+                        return;
+                    }
+                    continue;
+                }
+                let now = cx.background_executor().spawn(async { client_core::restart::program_stamp() }).await;
+                let settled = REBUILT.with_borrow_mut(|r| r.seen(now));
+                let Ok(failed) = weak.update_in(cx, |this, window, cx| {
+                    // (not under a dialog the person has open: looked at again on the next tick once it's closed)
+                    if settled && this.area.overlays.is_empty() && this.area.settings.restart_on_rebuild == Some(true) {
+                        eprintln!("baude: the program was rebuilt, restarting onto it");
+                        this.restart_app(window, cx);
+                        // (still here: it failed, said in a toast; not tried again for this build)
+                        return true;
+                    }
+                    false
+                }) else {
+                    WATCHER.with(|w| w.set(None));
+                    return;
+                };
+                if failed {
+                    REBUILT.with_borrow_mut(|r| r.gave_up(now));
+                }
+            }
+        })
+        .detach();
     }
 }

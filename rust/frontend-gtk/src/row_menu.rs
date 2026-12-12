@@ -1,9 +1,9 @@
 //! A chat's row's right-click menu, Python's whole (sidebarmenu.SidebarMenu.show_menu, bot_menu, group_submenu), and
 //! the chats picked with Ctrl/⌘ or Shift and cut, to be pasted under a Bot (sessionsidebar's chosen and cut, #525).
 //!
-//! A chat on a host that's there: Rename…, New session, Promote (or a Bot's own menu), Move to Group ▸, Persist (a
-//! Bot's finished child on its archive clock), Archive or Unarchive (greyed at a turn), Stop (at a turn), Access…,
-//! Move to Trash…. A Bot's, in sections: Paste N Chats Here (chats cut) | New session, Bot Settings, Edit ▸ (Rename…,
+//! A chat on a host that's there, in sections: New session, Rename…, Promote (or a Bot's own menu) | Move to Group ▸,
+//! Access…, Stop (at a turn) | Persist (a Bot's finished child on its archive clock), Archive or Unarchive (greyed at
+//! a turn), Move to Trash…. A Bot's, in sections: Paste N Chats Here (chats cut) | New session, Bot Settings, Edit ▸ (Rename…,
 //! Change Photo), Turn Back into a Chat | Demote, Rotate (greyed at a turn) | Move to Group ▸, Access…, Stop |
 //! Archive, Move to Trash…. A chat whose host isn't there: Move to Group ▸, Delete (taken off the list). Several
 //! picked, one of them right-clicked: Archive N Chats, Move N Chats to Trash…, Cut.

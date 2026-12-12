@@ -165,6 +165,8 @@ impl InboxPage {
             let done = matches!(task.await, Ok(Ok(())));
             let (Some(me), Some(shell)) = (me.upgrade(), weak.upgrade()) else { return };
             if done {
+                // (asked for again if it's gone from the cache later)
+                me.fetching.borrow_mut().remove(&key);
                 // (drawn again with it: what was shown let go so the page isn't taken as unchanged)
                 me.shown.borrow_mut().take();
                 me.refresh(&shell);

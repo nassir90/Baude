@@ -233,19 +233,66 @@ pub fn web_image_ok(url: &str) -> bool {
     }
     .trim_end_matches('.')
     .to_ascii_lowercase();
-    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".lan")
+        || host.ends_with(".internal") || host.ends_with(".home.arpa")
+    {
         return false;
     }
     match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => {
+        Ok(ip) => on_the_web(ip),
+        // (a name: one with a dot in it (a bare one, "router", is the local network's), and not an address written
+        // another way (2130706433, 0x7f.1, 127.1), which the resolver takes as one)
+        Err(_) => {
+            host.contains('.')
+                && !host.split('.').all(|label| label.is_empty() || label.chars().all(|c| c.is_ascii_hexdigit() || c == 'x'))
+        }
+    }
+}
+
+/// Whether an address is on the web: not this machine's, the local network's, link-local, carrier NAT's or unspecified
+/// (an IPv4 one written as IPv6 judged as itself).
+pub fn on_the_web(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
             !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
+                || ip.octets()[0] == 0
                 || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
         }
-        Ok(std::net::IpAddr::V6(ip)) => {
+        std::net::IpAddr::V6(ip) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return on_the_web(v4.into());
+            }
             let seg = ip.segments()[0];
             !(ip.is_loopback() || ip.is_unspecified() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80)
         }
-        Err(_) => true,
+    }
+}
+
+/// Whether every address a web address's host has is on the web (looked up now): a name that leads to this machine or
+/// its network (127.0.0.1.nip.io) isn't fetched.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolves_to_web(url: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let https = url.starts_with("https://");
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (h, after) = v6.split_once(']').unwrap_or((v6, ""));
+            (h.to_owned(), after.strip_prefix(':').and_then(|p| p.parse().ok()))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_owned(), p.parse().ok()),
+            None => (authority.to_owned(), None),
+        },
+    };
+    let port = port.unwrap_or(if https { 443 } else { 80 });
+    match (host.as_str(), port).to_socket_addrs() {
+        Ok(addrs) => {
+            let addrs: Vec<_> = addrs.collect();
+            !addrs.is_empty() && addrs.iter().all(|a| on_the_web(a.ip()))
+        }
+        Err(_) => false,
     }
 }
 
@@ -274,7 +321,7 @@ pub fn fetch_web_image(url: &str) -> Result<Vec<u8>, String> {
         .into();
     let mut url = url.to_owned();
     for _ in 0..=5 {
-        if !web_image_ok(&url) {
+        if !web_image_ok(&url) || !resolves_to_web(&url) {
             return Err(format!("not fetched: {url} isn't an address on the web"));
         }
         let mut got = agent.get(&url).call().map_err(|e| e.to_string())?;
@@ -321,6 +368,17 @@ mod web_fetch_tests {
         assert_eq!(joined("https://a.com/x/y.png", "z.png"), "https://a.com/x/z.png");
         assert_eq!(joined("https://a.com", "z.png"), "https://a.com/z.png");
         assert_eq!(joined("https://a.com/x", "//c.com/q"), "https://c.com/q");
+    }
+
+    #[test]
+    fn addresses_that_lead_home_are_refused() {
+        use super::web_image_ok as ok;
+        for bad in ["http://2130706433/", "http://0x7f.1/", "http://127.1/", "http://router/", "http://nas.lan/x.png",
+                    "http://[::ffff:127.0.0.1]/", "http://[::ffff:10.0.0.1]/a.png", "http://0.0.0.0/"] {
+            assert!(!ok(bad), "{bad}");
+        }
+        assert!(ok("https://example.com/a.png"));
+        assert!(ok("https://[2606:4700::1111]/a.png"));
     }
 
     #[test]

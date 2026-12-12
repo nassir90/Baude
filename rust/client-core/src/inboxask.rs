@@ -99,6 +99,23 @@ pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Where asks' pictures are kept: the cache's baude/inbox. The one folder a head draws a Markdown picture of a file
+/// from (an ask's, pointed there by with_kept_pictures); never anywhere else on the machine.
+pub fn kept_root() -> std::path::PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("baude/inbox")
+}
+
+/// Whether path is one of the kept pictures (in kept_root, once links and ".." are followed): what a Markdown
+/// picture of a file may be.
+pub fn is_kept_picture(path: &std::path::Path) -> bool {
+    let (Ok(root), Ok(path)) = (kept_root().canonicalize(), path.canonicalize()) else { return false };
+    path.starts_with(&root) && path.is_file()
+}
+
 /// Where an ask's picture is kept once fetched from its host (its version n, 1 the first): the cache's
 /// baude/inbox/<host>/<ask>/<n>/<name>, a name made safe (a folder of it, or "..", is no way out).
 pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::path::PathBuf {
@@ -106,11 +123,7 @@ pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::p
         let s: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' { '_' } else { c }).collect();
         if s.is_empty() || s.chars().all(|c| c == '.') { "_".into() } else { s }
     };
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
-        .join("baude/inbox")
+    kept_root()
         .join(safe(host))
         .join(safe(ask))
         .join(version.to_string())

@@ -91,6 +91,9 @@ impl Pane {
         });
         self.subscriptions.push(sub);
         self.terms.push(term.clone());
+        // (Bots' terminal tools reach it: after this update, as a Bot's own open comes here from inside theirs)
+        let reached = term.clone();
+        cx.defer(move |cx| crate::term_bots::bots(cx).update(cx, |b, cx| b.add(reached, cx)));
         self.selected = self.terms.len() - 1;
         self.focus_current(cx);
         cx.emit(PaneEvent::Changed);
@@ -103,6 +106,8 @@ impl Pane {
         let Some(at) = self.terms.iter().position(|t| t == term) else { return };
         let term = self.terms.remove(at);
         term.update(cx, |t, _| t.stop());
+        let gone = term.clone();
+        cx.defer(move |cx| crate::term_bots::bots(cx).update(cx, |b, _| b.remove(&gone)));
         if self.selected >= self.terms.len() {
             self.selected = self.terms.len().saturating_sub(1);
         } else if at < self.selected {

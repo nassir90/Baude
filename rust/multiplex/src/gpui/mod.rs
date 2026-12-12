@@ -13,7 +13,6 @@ use std::{
 use baude_theme::Theme;
 use client_core::{
     copy::say,
-    terminal::link::{self, Call, CloseReply, InfoReply, ListReply, Op, Pending, ReadReply, Screen},
     wire::constants,
 };
 use frontend_gpui::{assets::Assets, theme as gpui_theme};
@@ -24,6 +23,7 @@ use gpui::{
 use gpui_kit::{ActiveTheme, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
 use frontend_gpui::{
     term::{self, Run, Terminal},
+    term_bots,
     term_pane::{self, Pane, PaneEvent},
 };
 
@@ -88,9 +88,6 @@ pub struct Multiplex {
     /// Its tabs (Baude's ☰ → Terminal's are the same: frontend_gpui::term_pane).
     pane: Entity<Pane>,
     window: Option<gpui::WindowHandle<Root>>,
-    pending: Vec<(Pending, Entity<Terminal>, Call)>,
-    checking: bool,
-    _server: Option<link::Server>,
     _subscriptions: Vec<Subscription>,
     /// The theme's look over its scene, and the scene's latest frame (themescene.window's).
     dress: frontend_gpui::scene::Dress,
@@ -102,28 +99,16 @@ pub struct Multiplex {
 
 impl Multiplex {
     fn new(launch: Launch, dress: frontend_gpui::scene::Dress, cx: &mut Context<Self>) -> Self {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        #[cfg(unix)]
-        let server = match link::Server::listen(tx) {
-            Ok(server) => Some(server),
-            Err(error) => {
-                eprintln!("multiplex: Bots can't reach its terminals: {error}");
-                None
-            }
-        };
-        #[cfg(not(unix))]
-        let server = {
-            drop(tx);
-            None
-        };
-        cx.spawn(async move |this, cx| {
-            while let Some(call) = rx.recv().await {
-                if this.update(cx, |this, cx| this.take(call, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        // (Bots reach its terminals as Multiplex's, from its start; a Bot's open makes one in its window)
+        let me = cx.entity().downgrade();
+        let opener: term_bots::Opener = std::rc::Rc::new(move |argv, cwd, title, show, cx| {
+            let me = me.upgrade().expect("Multiplex, while its app runs");
+            me.update(cx, |this, cx| this.open(argv, cwd, title, show, cx))
+        });
+        term_bots::bots(cx).update(cx, |b, cx| {
+            b.set_app("multiplex", Some(opener));
+            b.listen(cx);
+        });
         let pane = cx.new(|_| Pane::default());
         let sub = cx.subscribe(&pane, |this, _, event: &PaneEvent, cx| match event {
             PaneEvent::NewTab => {
@@ -131,7 +116,7 @@ impl Multiplex {
             }
             // (its last tab closed: Multiplex goes)
             PaneEvent::Empty => {
-                this._server.take();
+                term_bots::bots(cx).update(cx, |b, _| b.close());
                 cx.quit();
             }
             PaneEvent::Changed => cx.notify(),
@@ -140,9 +125,6 @@ impl Multiplex {
             launch,
             pane,
             window: None,
-            pending: Vec::new(),
-            checking: false,
-            _server: server,
             _subscriptions: vec![sub],
             backdrop: None,
             frame: None,
@@ -255,140 +237,11 @@ impl Multiplex {
 
     fn close_all(&mut self, cx: &mut Context<Self>) {
         self.pane.update(cx, |p, cx| p.stop_all(cx));
-        self._server.take();
+        term_bots::bots(cx).update(cx, |b, _| b.close());
         cx.quit();
     }
 
-    fn find(&self, id: &str, cx: &App) -> Result<Entity<Terminal>, String> {
-        self.pane.read(cx).find(id, cx)
-    }
 
-    fn take(&mut self, call: Call, cx: &mut Context<Self>) {
-        let request = match call.request.clone() {
-            Ok(request) => request,
-            Err(why) => return call.fail(why),
-        };
-        let bot = request.bot.clone();
-        let found = |this: &Self, id: &str, cx: &mut Context<Self>| {
-            let term = this.find(id, cx)?;
-            term.update(cx, |t, cx| t.touched(bot.as_ref(), cx));
-            Ok::<_, String>(term)
-        };
-        match request.op {
-            Op::Info => call.answer(&InfoReply {
-                pid: std::process::id(),
-                app: "multiplex".into(),
-                opens: true,
-            }),
-            Op::List { query } => {
-                let terms = self.pane.read(cx).terms.clone();
-                let out = terms
-                    .iter()
-                    .filter_map(|t| link::listed(t.read(cx) as &dyn Screen, "multiplex", &query))
-                    .collect();
-                call.answer(&ListReply { terminals: out });
-            }
-            Op::Open { argv, cwd, title, show } => {
-                let term = self.open(argv, cwd, title, show, cx);
-                term.update(cx, |t, cx| {
-                    t.touched(bot.as_ref(), cx);
-                    t.output_from = Some(0);
-                });
-                self.wait(Pending::settle(true, true, "multiplex"), term, call, cx);
-            }
-            Op::Read { terminal, above } => match found(self, &terminal, cx) {
-                Ok(term) => {
-                    let t = term.read(cx);
-                    call.answer(&ReadReply {
-                        info: link::info(t, "multiplex"),
-                        screen: link::screen(t, above),
-                    });
-                }
-                Err(why) => call.fail(why),
-            },
-            Op::Type { terminal, text, enter } => match found(self, &terminal, cx) {
-                Ok(term) => {
-                    let typed = term.update(cx, |t, _| {
-                        let row = (enter || text.ends_with(['\n', '\r'])).then(|| link::answer_row(t, &text)).flatten();
-                        t.output_from = row;
-                        t.type_bytes(&link::typed_bytes(&text, enter))
-                    });
-                    match typed {
-                        Ok(()) => self.wait(Pending::settle(false, false, "multiplex"), term, call, cx),
-                        Err(why) => call.fail(why),
-                    }
-                }
-                Err(why) => call.fail(why),
-            },
-            Op::Key { terminal, bytes } => match found(self, &terminal, cx) {
-                Ok(term) => {
-                    let typed = term.update(cx, |t, _| {
-                        t.output_from = None;
-                        t.type_bytes(bytes.as_bytes())
-                    });
-                    match typed {
-                        Ok(()) => self.wait(Pending::settle(false, false, "multiplex"), term, call, cx),
-                        Err(why) => call.fail(why),
-                    }
-                }
-                Err(why) => call.fail(why),
-            },
-            Op::Wait { terminal, pattern, quiet, timeout } => match found(self, &terminal, cx) {
-                Ok(term) => {
-                    let t = term.read(cx);
-                    let pending = Pending::wait(t, pattern.as_deref(), quiet, timeout, t.output_from);
-                    self.wait(pending, term, call, cx);
-                }
-                Err(why) => call.fail(why),
-            },
-            Op::Close { terminal } => match found(self, &terminal, cx) {
-                Ok(term) => {
-                    let id = term.read(cx).id.clone();
-                    call.answer(&CloseReply { closed: id });
-                    term.update(cx, |t, cx| t.close(cx));
-                }
-                Err(why) => call.fail(why),
-            },
-        }
-    }
-
-    fn wait(&mut self, pending: Pending, term: Entity<Terminal>, call: Call, cx: &mut Context<Self>) {
-        self.pending.push((pending, term, call));
-        if self.checking {
-            return;
-        }
-        self.checking = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-                let more = this
-                    .update(cx, |this, cx| {
-                        let all = std::mem::take(&mut this.pending);
-                        for (pending, term, call) in all {
-                            match pending.check(term.read(cx) as &dyn Screen) {
-                                Some(reply) => call.answer(&reply),
-                                None => {
-                                    term.update(cx, |t, cx| {
-                                        if t.bot.is_some() {
-                                            t.glow_on(None, cx);
-                                        }
-                                    });
-                                    this.pending.push((pending, term, call));
-                                }
-                            }
-                        }
-                        let more = !this.pending.is_empty();
-                        this.checking = more;
-                        more
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
 }
 
 struct WindowView {

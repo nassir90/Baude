@@ -974,8 +974,10 @@ fn restored(shell: &Rc<Shell>) {
     let Some(state) = restart::take() else { return };
     *shell.drafts.borrow_mut() = restart::drafts(&state);
     let selected = shell.view.borrow().selected_chat.clone();
-    if let Some(text) = shell.drafts.borrow().get(&selected) {
-        shell.chat.input.buffer().set_text(text);
+    // (not typing: its host's draft, if it has one, is newer)
+    let text = shell.drafts.borrow().get(&selected).cloned();
+    if let Some(text) = text {
+        crate::host_draft::shown(shell, &text);
     }
 }
 

@@ -979,6 +979,10 @@ pub fn markdown(source: &str) -> gtk::Box {
     let mut quotes = 0usize;
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut link_ends: Vec<String> = Vec::new();
+    // (a picture being read: its address and its alt text, drawn as a block of its own as it ends)
+    let mut image: Option<(String, String)> = None;
+    // (pictures read, drawn after the block they're in: a flush mid-line would split its markup, an open <b> or <a>)
+    let mut pictures: Vec<gtk::Widget> = Vec::new();
     let escape = gtk::glib::markup_escape_text;
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
@@ -1024,6 +1028,30 @@ pub fn markdown(source: &str) -> gtk::Box {
         container.append(&widget);
     };
     for event in pulldown_cmark::TextMergeStream::new(Parser::new_ext(source, options)) {
+        // (the block the pictures were in drawn: they go under it)
+        if !pictures.is_empty() && markup.is_empty() && image.is_none() {
+            for picture in pictures.drain(..) {
+                container.append(&picture);
+            }
+        }
+        if let Some((_, alt)) = image.as_mut() {
+            match event {
+                Event::End(TagEnd::Image) => {
+                    let (dest, alt) = image.take().unwrap_or_default();
+                    pictures.push(markdown_picture(&dest, &alt));
+                }
+                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                _ => {}
+            }
+            continue;
+        }
+        if let Event::Start(Tag::Image { dest_url, .. }) = &event
+            && table.is_none()
+            && code.is_none()
+        {
+            image = Some((dest_url.to_string(), String::new()));
+            continue;
+        }
         if let Some(rows) = table.as_mut() {
             match event {
                 Event::End(TagEnd::Table) => {
@@ -1178,6 +1206,9 @@ pub fn markdown(source: &str) -> gtk::Box {
         }
     }
     flush(&container, &mut markup, blocks.last(), quotes > 0);
+    for picture in pictures {
+        container.append(&picture);
+    }
     container
 }
 
@@ -1190,6 +1221,87 @@ fn inline_code(text: &str) -> String {
 }
 
 /// A table (markdownview.markdown_table): a grid, its header shaded, its rows ruled; wider than the chat, it scrolls.
+/// A Markdown picture: one of the Inbox's kept pictures (inboxask::is_kept_picture: never another file on the
+/// machine, whoever's text names it), or one on the web that may be fetched (links::web_image_ok, and where its name
+/// leads checked as it's fetched); read and decoded off the main thread, fitted to the column, kept for the next time
+/// it's drawn; else, or till it's read, its alt text.
+fn markdown_picture(dest: &str, alt: &str) -> gtk::Widget {
+    /// The most a file's read for one.
+    const FILE_MOST: u64 = 32 * 1024 * 1024;
+    /// Decoded no bigger than this (a card's width on a 2x screen, PICTURE_MAX_H tall at 2x).
+    const MOST: (u32, u32) = (1800, PICTURE_MAX_H as u32 * 2);
+    /// The last pictures drawn, by address: drawn again from here, not fetched again; and those being fetched.
+    type Kept = Vec<(String, Option<gtk::gdk::Texture>)>;
+    thread_local!(static KEPT: RefCell<Kept> = RefCell::default());
+    let slot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::Start).build();
+    let said = gtk::Label::builder().label(alt).xalign(0.0).wrap(true).css_classes(["dim-label"]).visible(!alt.is_empty()).build();
+    slot.append(&said);
+    let show = |slot: &gtk::Box, texture: &gtk::gdk::Texture| {
+        while let Some(child) = slot.first_child() {
+            slot.remove(&child);
+        }
+        slot.append(&crate::fit_picture::FitPicture::new(texture, PICTURE_MAX_H));
+    };
+    let url = dest.to_owned();
+    match KEPT.with_borrow(|k| k.iter().find(|(u, _)| *u == url).map(|(_, t)| t.clone())) {
+        Some(Some(texture)) => {
+            show(&slot, &texture);
+            return slot.upcast();
+        }
+        // (being fetched for another drawing of it: this one waits for the next)
+        Some(None) => return slot.upcast(),
+        None => {}
+    }
+    enum From {
+        File(std::path::PathBuf),
+        Web(String),
+    }
+    let from = match client_core::links::file_url_path(dest) {
+        Some(path) => client_core::inboxask::is_kept_picture(&path).then_some(From::File(path)),
+        None => client_core::links::web_image_ok(dest).then(|| From::Web(dest.to_owned())),
+    };
+    let Some(from) = from else { return slot.upcast() };
+    KEPT.with_borrow_mut(|k| {
+        k.push((url.clone(), None));
+        let len = k.len();
+        if len > 64 {
+            k.drain(..len - 64);
+        }
+    });
+    let weak = slot.downgrade();
+    gtk::glib::spawn_future_local(async move {
+        let decoded = gtk::gio::spawn_blocking(move || {
+            let bytes = match from {
+                From::File(path) => {
+                    use std::io::Read;
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&path).ok()?.take(FILE_MOST).read_to_end(&mut bytes).ok()?;
+                    bytes
+                }
+                From::Web(url) => client_core::links::fetch_web_image(&url).ok()?,
+            };
+            client_core::pictures::decoded_to_fit(&bytes, MOST.0, MOST.1)
+        })
+        .await
+        .ok()
+        .flatten();
+        let texture = decoded.map(|(w, h, rgba)| -> gtk::gdk::Texture {
+            gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &gtk::glib::Bytes::from_owned(rgba), w as usize * 4).upcast()
+        });
+        KEPT.with_borrow_mut(|k| {
+            k.retain(|(u, _)| *u != url);
+            // (one that couldn't be had isn't kept: asked again the next time it's drawn)
+            if let Some(texture) = &texture {
+                k.push((url.clone(), Some(texture.clone())));
+            }
+        });
+        if let (Some(slot), Some(texture)) = (weak.upgrade(), texture) {
+            show(&slot, &texture);
+        }
+    });
+    slot.upcast()
+}
+
 fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
     let grid = gtk::Grid::builder()
         .halign(gtk::Align::Start)
@@ -1576,10 +1688,12 @@ fn tool_texture(image: &client_core::history::ToolImage, done: impl FnOnce(gtk::
     });
 }
 
+/// The tallest a picture's drawn in the chat (a tool's, a Markdown one): taller ones fitted to it, their shape kept.
+const PICTURE_MAX_H: i32 = 360;
+
 /// A picture in a tool's card: at most as tall as `PICTURE_MAX_H` and as wide as the card, its shape kept (a wide or a
 /// long one shrunk to fit, never off the card's side).
 fn tool_picture(size: (i32, i32)) -> crate::fit_picture::FitPicture {
-    const PICTURE_MAX_H: i32 = 360;
     let picture = crate::fit_picture::FitPicture::sized(size, PICTURE_MAX_H);
     picture.add_css_class("tool-picture");
     // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth

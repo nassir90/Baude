@@ -99,6 +99,23 @@ pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Where asks' pictures are kept: the cache's baude/inbox. The one folder a head draws a Markdown picture of a file
+/// from (an ask's, pointed there by with_kept_pictures); never anywhere else on the machine.
+pub fn kept_root() -> std::path::PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("baude/inbox")
+}
+
+/// Whether path is one of the kept pictures (in kept_root, once links and ".." are followed): what a Markdown
+/// picture of a file may be.
+pub fn is_kept_picture(path: &std::path::Path) -> bool {
+    let (Ok(root), Ok(path)) = (kept_root().canonicalize(), path.canonicalize()) else { return false };
+    path.starts_with(&root) && path.is_file()
+}
+
 /// Where an ask's picture is kept once fetched from its host (its version n, 1 the first): the cache's
 /// baude/inbox/<host>/<ask>/<n>/<name>, a name made safe (a folder of it, or "..", is no way out).
 pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::path::PathBuf {
@@ -106,11 +123,7 @@ pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::p
         let s: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' { '_' } else { c }).collect();
         if s.is_empty() || s.chars().all(|c| c == '.') { "_".into() } else { s }
     };
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
-        .join("baude/inbox")
+    kept_root()
         .join(safe(host))
         .join(safe(ask))
         .join(version.to_string())
@@ -365,6 +378,23 @@ impl Client {
         base64::engine::general_purpose::STANDARD
             .decode(&reply.data)
             .map_err(|why| Error::Frame(why.to_string()))
+    }
+
+    /// One of an ask's pictures fetched and kept where kept_picture says (written whole, then put in place: a
+    /// half-written file is never drawn), for a head to draw from there (with_kept_pictures).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn keep_inbox_picture(&self, host: &str, ask: &str, version: usize, name: &str) -> Result<(), Error> {
+        let bytes = self.inbox_picture(ask, version, name).await?;
+        let path = kept_picture(host, ask, version, name);
+        let io = |why: std::io::Error| Error::Frame(why.to_string());
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(io)?;
+        }
+        let mut part = path.clone().into_os_string();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        std::fs::write(&part, bytes).map_err(io)?;
+        std::fs::rename(&part, &path).map_err(io)
     }
 
     /// The ask forwarded to a Bot, with a message (Forward…, BaudeInternal#436). A Bot on the ask's host is told

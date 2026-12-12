@@ -1031,6 +1031,7 @@ impl Shell {
             return;
         }
         self.chat.transcript.set_full_width(full);
+        self.inbox.set_full_width(full);
     }
 
     /// Chats taken off the list while their host was away brought back (sidebarmenu.unhide_remote): their host there
@@ -2986,7 +2987,12 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {
-                let adjustment = shell.chat.scroller.vadjustment();
+                // (the Inbox's page while it's shown, else the chat)
+                let adjustment = if shell.main_stack.visible_child_name().as_deref() == Some("inbox") {
+                    shell.inbox.root.vadjustment()
+                } else {
+                    shell.chat.scroller.vadjustment()
+                };
                 adjustment.set_value((adjustment.upper() - adjustment.page_size()) * fraction);
                 scrolled = true;
                 // (a scene's jitter: where the chat's scrolled to, every 50 ms for 6 s, as it settles: BaudeInternal#639)

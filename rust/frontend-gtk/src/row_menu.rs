@@ -202,7 +202,8 @@ fn build_menu(
                     let RowAction::MoveToGroup(group) = action else { continue };
                     // (one stateful action for them all, its state the chat's group: ticked)
                     if actions.lookup_action("move-group").is_none() {
-                        let act = gio::SimpleAction::new_stateful("move-group", Some(glib::VariantTy::STRING), &"".to_variant());
+                        // (no group's name to start: none ticked till one's the chat's, not No Group's "")
+                        let act = gio::SimpleAction::new_stateful("move-group", Some(glib::VariantTy::STRING), &"\u{1}".to_variant());
                         let (weak, run) = (Rc::downgrade(shell), run.clone());
                         act.connect_activate(move |act, target| {
                             let (Some(shell), Some(group)) = (weak.upgrade(), target.and_then(|t| t.get::<String>())) else { return };

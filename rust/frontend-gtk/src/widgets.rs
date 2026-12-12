@@ -246,6 +246,17 @@ pub fn pointer_cursors() {
                 if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
                     toggles_on_its_button(popover);
                 }
+                // (a button's popover made to toggle as the button shows, before it's ever up: its autohide can only
+                // change while it's not, see toggles_on_its_button)
+                if widget.is::<gtk::MenuButton>() || widget.is::<gtk::DropDown>() {
+                    let mut child = widget.first_child();
+                    while let Some(c) = child {
+                        if let Some(popover) = c.downcast_ref::<gtk::Popover>() {
+                            toggles_on_its_button(popover);
+                        }
+                        child = c.next_sibling();
+                    }
+                }
             }
         }
         glib::ffi::GTRUE
@@ -282,7 +293,20 @@ fn toggles_on_its_button(popover: &gtk::Popover) {
         }
         popover.set_data("baude-toggled", ());
     }
-    popover.set_autohide(false);
+    // (GTK makes a popover's window with its autohide: changed while it's up, the window's taken away under it and
+    // GTK goes on presenting nothing every frame, "gdk_popup_present: assertion 'GDK_IS_POPUP (popup)' failed", the
+    // app stuck. One first seen up keeps autohide this once and changes once it's closed.)
+    if popover.is_mapped() {
+        let once = std::cell::Cell::new(true);
+        popover.connect_unmap(move |popover| {
+            if once.replace(false) {
+                let popover = popover.clone();
+                glib::idle_add_local_once(move || popover.set_autohide(false));
+            }
+        });
+    } else {
+        popover.set_autohide(false);
+    }
     // (Escape closes it, as it does a popover that autohides)
     let keys = gtk::EventControllerKey::new();
     let weak = popover.downgrade();

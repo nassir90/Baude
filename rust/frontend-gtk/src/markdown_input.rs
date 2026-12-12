@@ -84,9 +84,17 @@ pub fn dress(view: &gtk::TextView) {
         inked: RefCell::default(),
     });
     let held = Rc::clone(&me);
+    // (bullets made once what was typed is in, not while GTK's still putting it in: an edit inside its insert left the
+    // iterators its own handlers go on with stale, "Invalid text buffer iterator" and
+    // "gtk_accessible_text_get_contents: assertion 'end >= start' failed")
     buffer.connect_changed(move |_| {
-        held.bullets();
         held.restyle();
+        let weak = Rc::downgrade(&held);
+        glib::idle_add_local_once(move || {
+            if let Some(me) = weak.upgrade() {
+                me.bullets();
+            }
+        });
     });
     let held = Rc::clone(&me);
     buffer.connect_notify_local(Some("cursor-position"), move |buffer, _| {
@@ -97,7 +105,13 @@ pub fn dress(view: &gtk::TextView) {
     for (step, after) in [("undo", false), ("undo", true), ("redo", false), ("redo", true)] {
         let held = Rc::clone(&me);
         buffer.connect_local(step, after, move |_| {
-            held.undoing.set(!after);
+            if after {
+                // (cleared after the bullets queued by the undo's own change have been skipped: idles run in turn)
+                let held = Rc::clone(&held);
+                glib::idle_add_local_once(move || held.undoing.set(false));
+            } else {
+                held.undoing.set(true);
+            }
             None
         });
     }
@@ -206,8 +220,8 @@ impl Dressed {
         buffer.iter_at_mark(&buffer.get_insert()).line()
     }
 
-    /// "- " made a real bullet as it's written (markdown_box::bullets_to_make): a character for a character, in the
-    /// same user action as what made it.
+    /// "- " made a real bullet as it's written (markdown_box::bullets_to_make): a character for a character, once what
+    /// made it is in (its own undo step).
     fn bullets(&self) {
         if self.undoing.get() || self.styling.get() {
             return;
@@ -230,6 +244,8 @@ impl Dressed {
         }
         buffer.end_user_action();
         self.styling.set(false);
+        // (its looks again, which the edits' own changes skipped while styling)
+        self.restyle();
     }
 
     /// The tags' colours, from the view's text colour now and the accent.

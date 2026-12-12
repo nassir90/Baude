@@ -150,6 +150,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
             crate::inbox::chat_gone(server, sid, false)
         }
         Request::Delete(_) if result.as_ref().is_some_and(|r| r.op() == "deleted") => {
+            crate::apptools::end(server, sid);
             crate::inbox::chat_gone(server, sid, true)
         }
         _ => {}
@@ -446,8 +447,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         if tools.len() > 4 || tools.iter().any(|t| !crate::state::is_id(t)) {
             return Err(invalid("app_tools is a list of up to 4 names"));
         }
-        if !tools.is_empty() {
-            return Err(invalid("app_tools require a provider adapter"));
+        if !tools.is_empty() && program != "claude" {
+            return Err(invalid("app_tools are a head's, for a claude here"));
         }
     }
     // A task's run's: nested under its Bot, kept in its record, judged as the member that ran it.
@@ -589,6 +590,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
         session.remote_bot_memory = Some(text);
     }
+    // (its head's own tools, run by its claude as relays to it: apptools.rs)
+    crate::apptools::begin(server, conn, session.session_id(), s.app_tools.as_deref().unwrap_or_default());
     if s.attach == Some(true) {
         session.viewers.insert(conn, true);
         if s.answers != Some(false) {
@@ -735,6 +738,10 @@ fn session_request(
                     session.environment = environment(env);
                 }
                 session.allowed.extend(tools.iter().cloned());
+            }
+            // (its head back: its app tools carried to it from now)
+            if writes && attach.app_tools == Some(true) {
+                crate::apptools::bind(server, conn, session.session_id());
             }
             if writes && attach.answers != Some(false) {
                 session.answerers.insert(conn);

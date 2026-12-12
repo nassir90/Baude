@@ -1962,6 +1962,28 @@ impl Shell {
             {
                 return glib::ControlFlow::Continue;
             }
+            // (a scene's queued message, queued:TEXT, \n a new line: put under the chat with its buttons shown as the
+            // pointer shows them, once, then the shot)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("queued:")).filter(|_| !sent) {
+                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, || {}, || {}, || {});
+                fn shown(w: &gtk::Widget) {
+                    if w.has_css_class("revert-turn")
+                        && let Some(row) = w.parent()
+                    {
+                        row.set_opacity(1.0);
+                    }
+                    let mut c = w.first_child();
+                    while let Some(child) = c {
+                        shown(&child);
+                        c = child.next_sibling();
+                    }
+                }
+                shown(&queued);
+                shell.chat.queued.append(&queued);
+                sent = true;
+                quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
             // (a scene's New session pressed, as a click does: new-session; once, then the shot of what it opened)
             if shell.scene.iter().any(|s| s == "new-session") && !sent {
                 shell.sidebar.new_btn.emit_clicked();

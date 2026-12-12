@@ -53,6 +53,9 @@ pub(super) struct Metrics {
     pub(super) card: f32,
     pub(super) code: f32,
     pub(super) composer: f32,
+    /// A code block's height at most (replies' and tool outputs'): 2/3 of the chat's visible height, at least 160
+    /// (CodeBlock.max_height, GTK's set_code_max_height); past it, it scrolls inside.
+    pub(super) code_max: f32,
 }
 
 impl Metrics {
@@ -86,6 +89,7 @@ impl Metrics {
             card: n("radius.card", 8.),
             code: n("radius.code", 6.),
             composer: n("radius.composer", 12.),
+            code_max: 600.,
         }
     }
 }
@@ -1618,7 +1622,15 @@ impl Shell {
             use client_core::prefs::GeneralSettings;
             self.scene_zoom.unwrap_or_else(|| self.area.settings.zoom()) as f32
         };
-        let item_metrics = metrics.zoomed(zoom);
+        let mut item_metrics = metrics.zoomed(zoom);
+        // (code blocks at most 2/3 of the chat's visible height, once it's known; the list measured again as it changes)
+        let seen = f32::from(self.list.viewport_bounds().size.height);
+        if seen > 0. {
+            item_metrics.code_max = (seen * 2. / 3.).max(160.).round();
+        }
+        if self.applied_code_max.replace(Some(item_metrics.code_max)) != Some(item_metrics.code_max) {
+            self.list.remeasure();
+        }
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();
         let dark = theme.mode.is_dark();
@@ -2118,6 +2130,9 @@ pub(super) fn transcript_item(
         refinement.background = Some(code_bg.into());
         // (code at the chat's size, its zoom too)
         refinement.text.font_size = Some(px(metrics.mono).into());
+        // (as tall as its lines, up to code_max; past that it scrolls inside)
+        refinement.max_size.height = Some(px(metrics.code_max).into());
+        refinement.overflow.y = Some(gpui::Overflow::Scroll);
         TextView::markdown(id, text.to_owned(), window, cx)
             .selectable(true)
             .style(style.code_block(refinement))

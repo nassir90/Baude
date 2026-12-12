@@ -1228,11 +1228,15 @@ impl Node {
         match self {
             Node::Root { children } => div()
                 .id("div")
-                .children(
-                    children
-                        .into_iter()
-                        .map(move |node| node.render_block(options, node_cx, window, cx)),
-                )
+                .children({
+                    // (each its own last or not: given the root's, every paragraph took itself for the last, and
+                    // none had a gap under it)
+                    let count = children.len();
+                    children.into_iter().enumerate().map(move |(index, node)| {
+                        let is_last = options.is_last && index + 1 == count;
+                        node.render_block(options.is_last(is_last), node_cx, window, cx)
+                    })
+                })
                 .into_any_element(),
             Node::Paragraph(paragraph) => div()
                 .id("p")

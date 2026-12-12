@@ -1038,6 +1038,10 @@ impl Shell {
     }
 
     fn model_menu(self: &Rc<Self>, models: &[ModelChoice], current: &str) {
+        // (not swapped while it's open: a new one put in its place closed it under the pointer)
+        if self.controls.model.popover().is_some_and(|p| p.is_visible()) {
+            return;
+        }
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .css_classes(["model-list"])

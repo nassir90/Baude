@@ -169,6 +169,15 @@ pub(crate) struct Paragraph {
     pub(crate) state: Arc<Mutex<InlineState>>,
 }
 
+impl Paragraph {
+    pub(crate) fn fresh_states(&mut self) {
+        self.state = super::inline::InlineState::fresh(&self.state);
+        for child in &mut self.children {
+            child.state = super::inline::InlineState::fresh(&child.state);
+        }
+    }
+}
+
 impl PartialEq for Paragraph {
     fn eq(&self, other: &Self) -> bool {
         self.span == other.span
@@ -518,6 +527,20 @@ pub(crate) enum Node {
 }
 
 impl Node {
+    /// Every paragraph's, run's and code block's state made its own (the same text, nothing selected): a parse kept
+    /// and handed to another view shares none with the views it came from.
+    pub(crate) fn fresh_states(&mut self) {
+        match self {
+            Node::Root { children } | Node::Blockquote { children } | Node::List { children, .. } | Node::ListItem { children, .. } => {
+                children.iter_mut().for_each(Node::fresh_states)
+            }
+            Node::Paragraph(p) | Node::Heading { children: p, .. } => p.fresh_states(),
+            Node::CodeBlock(c) => c.state = super::inline::InlineState::fresh(&c.state),
+            Node::Table(t) => t.children.iter_mut().flat_map(|r| r.children.iter_mut()).for_each(|c| c.children.fresh_states()),
+            _ => {}
+        }
+    }
+
     pub(super) fn is_list_item(&self) -> bool {
         matches!(self, Self::ListItem { .. })
     }

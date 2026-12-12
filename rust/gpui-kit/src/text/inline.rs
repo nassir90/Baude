@@ -38,6 +38,12 @@ pub(crate) struct InlineState {
 }
 
 impl InlineState {
+    /// A state of its own with the same text, nothing selected or hovered (a parse taken by another view).
+    pub(crate) fn fresh(state: &Arc<Mutex<InlineState>>) -> Arc<Mutex<InlineState>> {
+        let text = state.lock().map(|s| s.text.clone()).unwrap_or_default();
+        Arc::new(Mutex::new(InlineState { hovered_index: None, text, selection: None }))
+    }
+
     /// Save actually rendered text for selected text to use.
     pub(crate) fn set_text(&mut self, text: SharedString) {
         self.text = text;

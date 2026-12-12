@@ -508,6 +508,8 @@ impl Shell {
             view: RefCell::new(ViewState {
                 side_panel_open: launch.panel,
                 sidebar_grouping: SidebarGrouping::from_setting(&settings.current()),
+                chat_groups: settings.current().chat_groups.clone().unwrap_or_default(),
+                hidden_chats: settings.current().hidden_remote.clone().unwrap_or_default().into_keys().collect(),
                 ..ViewState::default()
             }),
             style,
@@ -704,9 +706,21 @@ impl Shell {
             while settings.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
                 shell.refresh_width();
-                let grouping = SidebarGrouping::from_setting(&shell.settings.current());
-                if shell.view.borrow().sidebar_grouping != grouping {
-                    shell.view.borrow_mut().sidebar_grouping = grouping;
+                let now = shell.settings.current();
+                let grouping = SidebarGrouping::from_setting(&now);
+                let chat_groups = now.chat_groups.clone().unwrap_or_default();
+                let hidden: std::collections::BTreeSet<String> = now.hidden_remote.clone().unwrap_or_default().into_keys().collect();
+                let changed = {
+                    let view = shell.view.borrow();
+                    view.sidebar_grouping != grouping || view.chat_groups != chat_groups || view.hidden_chats != hidden
+                };
+                if changed {
+                    {
+                        let mut view = shell.view.borrow_mut();
+                        view.sidebar_grouping = grouping;
+                        view.chat_groups = chat_groups;
+                        view.hidden_chats = hidden;
+                    }
                     shell.sidebar.refresh(&shell);
                 }
             }
@@ -763,6 +777,7 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
         let base = match self.current_chat() {
             Some(chat) if self.view.borrow().selected_chat.as_ref().is_some_and(|i| self.is_here(&i.host)) => {
@@ -897,6 +912,40 @@ impl Shell {
             return;
         }
         self.chat.transcript.set_full_width(full);
+    }
+
+    /// Chats taken off the list while their host was away brought back (sidebarmenu.unhide_remote): their host there
+    /// again, or the chat updated since, or at a turn.
+    fn unhide_returned(&self) {
+        let hidden = self.settings.current().hidden_remote.clone().unwrap_or_default();
+        if hidden.is_empty() {
+            return;
+        }
+        let back: Vec<String> = self.network.read(|app| {
+            hidden
+                .iter()
+                .filter(|(id, h)| {
+                    app.hosts.remotes.values().any(|r| {
+                        r.chats.iter().find(|c| &c.id == *id).is_some_and(|c| {
+                            let updated = c.updated.clone().flatten().and_then(|n| n.as_f64());
+                            r.alive()
+                                || updated.zip(h.updated).is_some_and(|(now, then)| now > then)
+                                || matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
+                        })
+                    })
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        });
+        if !back.is_empty() {
+            let _ = self.settings.update(|s| {
+                if let Some(h) = s.hidden_remote.as_mut() {
+                    for id in &back {
+                        h.remove(id);
+                    }
+                }
+            });
+        }
     }
 
     /// The open chat's permission asks, put in its running calls' cards (chat::set_asks) as they change.
@@ -1880,8 +1929,9 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>) {
-        // (its bullets "-" again: markdown_input)
-        let text = client_core::markdown_box::to_markdown(&self.draft());
+        // (its bullets "-" again: markdown_input; what's in the box kept as it is too, to know the box still holds it)
+        let typed = self.draft();
+        let text = client_core::markdown_box::to_markdown(&typed);
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question
@@ -1969,12 +2019,14 @@ impl Shell {
             task,
             move |shell, result: Option<(String, Session, ChatAsked)>| {
                 shell.pending.set(false);
-                if shell.drafts.borrow().get(&source) == Some(&text) {
+                // (the box and the draft cleared if they still hold what was sent: as typed, not as sent, its bullets
+                // "-" again: a message with a list compared unequal and stayed in the box)
+                if shell.drafts.borrow().get(&source) == Some(&typed) {
                     shell.drafts.borrow_mut().remove(&source);
                 }
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
-                let newer = (still_here && shell.draft() != text).then(|| shell.draft());
+                let newer = (still_here && shell.draft() != typed).then(|| shell.draft());
                 if still_here && newer.is_none() {
                     shell.chat.input.buffer().set_text("");
                 }

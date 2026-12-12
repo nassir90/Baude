@@ -634,6 +634,18 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
     Some(typed)
 }
 
+/// A chat taken off the list while its host was away (sidebarmenu.hide_remote): when it was last updated, that it
+/// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HiddenChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+}
+
 settings! {
     /// Full-width text: the chat's column as wide as the window.
     full_width: bool,
@@ -658,6 +670,12 @@ settings! {
     zoom_default: f64,
     /// The chat's text zoom now (Ctrl/⌘ + − 0), kept across restarts; unset: the Global Scale.
     zoom: f64,
+    /// The group each chat's been put in (Move to Group), by its id: "" for none (sessionlist.chat_groups).
+    chat_groups: std::collections::BTreeMap<String, String>,
+    /// The groups made (New Group…), empty or not (sessionlist.made_groups).
+    group_names: Vec<String>,
+    /// Chats of hosts not there, taken off the list (Delete), by id: as Python keeps them (sidebarmenu.hide_remote).
+    hidden_remote: std::collections::BTreeMap<String, HiddenChat>,
     /// How a file's link opens in the person's editor: a command with {path} and {line} (markdownview.editor_command).
     editor: String,
     /// How the sidebar groups regular chats.
@@ -906,6 +924,11 @@ pub struct ViewState {
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
     pub sidebar_groups: BTreeSet<String>,
+    /// The group each chat's been put in, by its id ("" for none), over the one it was started in (settings'
+    /// chat_groups, as the window last read them).
+    pub chat_groups: BTreeMap<String, String>,
+    /// Chats of hosts not there that were taken off the list (Delete): not listed while their host's away.
+    pub hidden_chats: BTreeSet<String>,
     pub sidebar_hosts: BTreeSet<String>,
     pub sidebar_grouping: SidebarGrouping,
     pub inbox_hosts: BTreeSet<String>,

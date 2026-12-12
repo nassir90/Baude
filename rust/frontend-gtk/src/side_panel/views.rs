@@ -10,7 +10,23 @@ use crate::app::Shell;
 
 /// A file at a line in a code tab beside the chat (markdownview.open_code). Until the code tab is built: the file in
 /// its own app (a picture in the large view).
-pub fn open_code(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str, _line: Option<i64>) {
+pub fn open_code(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str, line: Option<i64>) {
+    // (no code tabs here yet (ledger B-13): a file at a line opens in the person's editor at it, as Python's did
+    // without its code viewer; a picture large; anything else in its own app)
+    let line = line.and_then(|l| u32::try_from(l).ok());
+    let template = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
+    if !std::path::Path::new(path).is_dir()
+        && let Some(cmd) = client_core::links::editor_command(template.as_deref(), path, line)
+        && std::process::Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    {
+        return;
+    }
     super::files::open_file(widget, path);
 }
 

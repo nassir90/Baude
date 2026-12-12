@@ -597,6 +597,39 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
     mark
 }
 
+thread_local! {
+    /// The open chat's folder, on this machine: what paths in replies are looked for against (links::find). None: a
+    /// chat on another host (its files aren't here to link).
+    static LINK_BASE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The folder paths in replies are linked against (the open chat's, if it's on this machine).
+pub fn set_link_base(folder: Option<std::path::PathBuf>) {
+    LINK_BASE.with_borrow_mut(|b| *b = folder);
+}
+
+/// Plain text as markup, its web addresses and the paths in it that exist linked (markdownview.link_paths).
+fn linked_text(text: &str) -> String {
+    let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+    let found = LINK_BASE.with_borrow(|base| match base {
+        Some(base) => client_core::links::find(text, base),
+        // (a chat on another host: its paths aren't this machine's, only its web addresses linked)
+        None => client_core::links::find(text, std::path::Path::new("/"))
+            .into_iter()
+            .filter(|f| matches!(f.target, client_core::links::Target::Web(_)))
+            .collect(),
+    });
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for f in found {
+        out.push_str(&escape(&text[at..f.start]));
+        let _ = write!(out, "<a href=\"{}\">{}</a>", escape(&f.target.href()), escape(&text[f.start..f.end]));
+        at = f.end;
+    }
+    out.push_str(&escape(&text[at..]));
+    out
+}
+
 /// A paragraph's label (markdownview.sel_label): wrapped, selectable, its web links opened.
 fn sel_label(markup: &str) -> gtk::Label {
     let text = paragraph("");
@@ -604,6 +637,11 @@ fn sel_label(markup: &str) -> gtk::Label {
     text.connect_activate_link(|label, uri| {
         if uri.starts_with("https://") || uri.starts_with("http://") || uri.starts_with("mailto:") {
             return gtk::glib::Propagation::Proceed;
+        }
+        // (a file's link: shown in the side panel's code view, at its line: markdownview.open_code)
+        if let Some((path, line)) = client_core::links::parse_href(uri) {
+            crate::side_panel::views::open_code(label, &path.to_string_lossy(), line.map(i64::from));
+            return gtk::glib::Propagation::Stop;
         }
         crate::side_panel::signal::activate(label, uri);
         gtk::glib::Propagation::Stop
@@ -723,6 +761,8 @@ pub fn markdown(source: &str) -> gtk::Box {
                 }
             }
             Event::Text(text) if code.is_some() => code.as_mut().unwrap().push_str(&text),
+            // (outside a link of its own: its addresses and paths linked)
+            Event::Text(text) if link_ends.is_empty() => markup.push_str(&linked_text(&text)),
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 markup.push_str(&escape(&text));
             }
@@ -740,7 +780,15 @@ pub fn markdown(source: &str) -> gtk::Box {
                         link_ends.push(close);
                     }
                     None => {
-                        let _ = write!(markup, "<a href=\"{}\">", escape(&dest_url));
+                        // (a [link](path) to a file that exists, relative to the chat's folder: its absolute path)
+                        let file = LINK_BASE.with_borrow(|base| {
+                            client_core::links::resolve_link(&dest_url, base.as_deref()?)
+                        });
+                        let href = match file {
+                            Some((path, line)) => client_core::links::Target::File { path, line }.href(),
+                            None => dest_url.to_string(),
+                        };
+                        let _ = write!(markup, "<a href=\"{}\">", escape(&href));
                         link_ends.push("</a>".into());
                     }
                 }

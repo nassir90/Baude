@@ -148,6 +148,38 @@ pub fn parse_href(href: &str) -> Option<(PathBuf, Option<u32>)> {
     }
 }
 
+/// How to open path at line in the person's editor (markdownview.editor_command): template (settings.json's
+/// "editor", with {path} and {line}), else $VISUAL or $EDITOR if it's a graphical editor, else VS Code if it's
+/// installed (it can go to a line); None: the desktop's own app for the file.
+pub fn editor_command(template: Option<&str>, path: &str, line: Option<u32>) -> Option<Vec<String>> {
+    if let Some(template) = template.filter(|t| !t.trim().is_empty()) {
+        let line = line.unwrap_or(1).to_string();
+        return Some(template.split_whitespace().map(|a| a.replace("{path}", path).replace("{line}", &line)).collect());
+    }
+    const GUI: [&str; 10] = ["code", "codium", "cursor", "zed", "subl", "gedit", "gnome-text-editor", "kate", "kwrite", "geany"];
+    for var in ["VISUAL", "EDITOR"] {
+        let cmd: Vec<String> = std::env::var(var).unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+        if cmd.first().is_some_and(|c| GUI.contains(&c.rsplit('/').next().unwrap_or(c))) {
+            return Some(editor_args(cmd, path, line));
+        }
+    }
+    let on_path = |name: &str| {
+        std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+    };
+    on_path("code").then(|| editor_args(vec!["code".into()], path, line))
+}
+
+fn editor_args(mut cmd: Vec<String>, path: &str, line: Option<u32>) -> Vec<String> {
+    let name = cmd[0].rsplit('/').next().unwrap_or(&cmd[0]).to_owned();
+    match line {
+        None => cmd.push(path.into()),
+        Some(l) if ["code", "codium", "cursor"].contains(&name.as_str()) => cmd.extend(["-g".into(), format!("{path}:{l}")]),
+        Some(l) if ["zed", "subl"].contains(&name.as_str()) => cmd.push(format!("{path}:{l}")),
+        Some(l) => cmd.extend([format!("+{l}"), path.into()]),
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,5 +199,10 @@ mod tests {
         assert_eq!(parse_href(&found[0].target.href()), Some((dir.path().join("src/app.rs"), Some(42))));
         assert_eq!(resolve_link("src/app.rs#L7", dir.path()), Some((dir.path().join("src/app.rs"), Some(7))));
         assert_eq!(resolve_link("https://x.y", dir.path()), None);
+        assert_eq!(
+            editor_command(Some("myed --at {line} {path}"), "/a/b.rs", Some(3)),
+            Some(vec!["myed".into(), "--at".into(), "3".into(), "/a/b.rs".into()])
+        );
+        assert_eq!(editor_args(vec!["code".into()], "/a", Some(2)), ["code", "-g", "/a:2"]);
     }
 }

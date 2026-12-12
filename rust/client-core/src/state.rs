@@ -656,6 +656,8 @@ settings! {
     zoom_default: f64,
     /// The chat's text zoom now (Ctrl/⌘ + − 0), kept across restarts; unset: the Global Scale.
     zoom: f64,
+    /// How a file's link opens in the person's editor: a command with {path} and {line} (markdownview.editor_command).
+    editor: String,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
     /// The width the side panel was last dragged to.

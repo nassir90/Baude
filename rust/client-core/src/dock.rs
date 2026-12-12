@@ -22,3 +22,25 @@ pub fn set_icon(svg: &str) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn set_icon(_svg: &str) {}
+
+/// The app brought to the front with its windows, as an app opened from the Dock is. Asked only to activate, macOS
+/// (14 on) lets an app started by another (a terminal, a launcher, a restart) be left behind the window it was started
+/// from: its windows are put in front regardless, then it's activated. On the main thread, once its windows are open.
+#[cfg(target_os = "macos")]
+pub fn bring_to_front() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    for window in app.windows().iter() {
+        window.orderFrontRegardless();
+    }
+    app.activate();
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn bring_to_front() {}

@@ -1334,19 +1334,11 @@ fn tool_texture(image: &client_core::history::ToolImage) -> Option<gtk::gdk::Tex
     })
 }
 
-/// A picture in a tool's card: at most as tall as `PICTURE_MAX_H` and as wide as the card, its shape kept.
-fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
+/// A picture in a tool's card: at most as tall as `PICTURE_MAX_H` and as wide as the card, its shape kept (a wide or a
+/// long one shrunk to fit, never off the card's side).
+fn tool_picture(texture: &gtk::gdk::Texture) -> crate::fit_picture::FitPicture {
     const PICTURE_MAX_H: i32 = 360;
-    let (w, h) = (texture.width().max(1), texture.height().max(1));
-    let height = h.min(PICTURE_MAX_H);
-    let picture = gtk::Picture::builder()
-        .paintable(texture)
-        .content_fit(gtk::ContentFit::Contain)
-        .can_shrink(true)
-        .halign(gtk::Align::Start)
-        .height_request(height)
-        .width_request((w as f64 * height as f64 / h as f64).round() as i32)
-        .build();
+    let picture = crate::fit_picture::FitPicture::new(texture, PICTURE_MAX_H);
     picture.add_css_class("tool-picture");
     // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth
     // below its line, clear of the line's toggles)

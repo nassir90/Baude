@@ -34,6 +34,9 @@ case $target in
     else
       cargo packager -p "$crate" --release --formats app --out-dir "$stage"
       bundle="$stage/$product.app"
+      if [ "$app" = gpui ] || [ "$app" = gtk ]; then
+        plutil -replace NSMicrophoneUsageDescription -string "Talk to the assistant in the selected Baude chat." "$bundle/Contents/Info.plist"
+      fi
       [ "$app" = gtk ] && "$here/macos-gtk-runtime.sh" "$bundle"
       for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$bundle/Contents/MacOS/"; done
       ditto -c -k --keepParent "$bundle" "$dist/$stem.zip"

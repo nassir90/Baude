@@ -191,6 +191,7 @@ dropdown.choice > button, menubutton.choice > button { font-weight: normal; }
 dropdown.choice popover listview > row, menubutton.choice popover modelbutton, .model-palette row.model-row {
   min-height: 30px; padding-top: 0; padding-bottom: 0; }
 .model-palette row.model-row { padding-left: 8px; padding-right: 8px; border-radius: 6px; }
+.voice-palette row.model-row label { font-weight: normal; }
 .model-palette list.model-list { background: none; }
 .model-palette .model-family { font-size: 0.8em; font-weight: bold; margin: 8px 8px 2px; }
 /* a provider picker with one provider to pick (Baude's beside its model picker, Meta's in Settings): there, a little
@@ -454,3 +455,9 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .lightbox .dim-label { color: alpha(white, 0.7); }
 .lightbox button:not(.osd) { color: white; background-color: alpha(white, 0.1); }
 .lightbox button:not(.osd):hover { background-color: alpha(white, 0.18); }
+
+.composer-actions button.composer-send.voice-idle image { color: alpha(@view_fg_color, 0.68); }
+.composer-actions button.composer-send.voice-listening image { color: @accent_color; }
+.composer-actions button.composer-send.voice-listening { background: alpha(@accent_bg_color, 0.14); }
+.composer-actions button.composer-send.voice-stop { background: alpha(@destructive_bg_color, 0.14); }
+.composer-actions button.composer-send.voice-stop image { color: @destructive_color; }

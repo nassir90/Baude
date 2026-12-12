@@ -186,3 +186,7 @@ Bots, tasks and settings carry over.
 
 Auto-update is off unless it's asked for: `--auto-update`, or Settings → Auto restart on update in this machine's
 Baude. `BAUDE_UPDATE=0` turns it off. A head's Update (☰ → Mesh) asks for one look now.
+
+## Voice
+
+See [GTK and GPUI voice setup and tests](voice/README.md) for Codex and the optional local models.

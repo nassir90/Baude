@@ -106,7 +106,7 @@ jobs:
 
       - name: macOS GTK
         if: runner.os == 'macOS' && matrix.app == 'gtk'
-        run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkgconf
+        run: brew install gtk4 libadwaita adwaita-icon-theme vte3 dylibbundler pkgconf
 
       - name: macOS Metal shader compiler
         if: runner.os == 'macOS' && matrix.app == 'gpui'
@@ -154,11 +154,10 @@ jobs:
             gpui) cargo build --release -p frontend-gpui --features "${FEATURES:-gpui}" ;;
           esac
           # (the companion apps beside the desktop, drawn by the same frontend: Emission, Multiplex and Record on
-          # Linux and with GPUI on macOS; Emission with gtk-rs on macOS too (its pages WKWebView); not yet on Windows,
-          # nor Multiplex and Record with gtk-rs on macOS, which has no VTE)
+          # Linux and macOS (its VTE from brew; Emission's pages WKWebView there); not yet on Windows, which has no VTE)
           case "${{ matrix.app }}-${{ runner.os }}" in
             gtk-Linux) cargo build --release -p emission -p multiplex -p record --features emission/gtk,multiplex/gtk,record/gtk ;;
-            gtk-macOS) cargo build --release -p emission --features emission/gtk ;;
+            gtk-macOS) cargo build --release -p emission -p multiplex -p record --features emission/gtk,multiplex/gtk,record/gtk ;;
             gpui-Linux|gpui-macOS) cargo build --release -p emission -p multiplex -p record --features "emission/${FEATURES:-gpui},multiplex/${FEATURES:-gpui},record/${FEATURES:-gpui}" ;;
           esac
 

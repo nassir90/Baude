@@ -2419,6 +2419,8 @@ pub(super) fn transcript_item(
                 None => column().child(markdown("reply", text, window, cx)),
             }
         }
+        // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
+        ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),
         ChatBlock::Thinking(text) => column()
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),

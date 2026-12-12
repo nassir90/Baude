@@ -519,6 +519,8 @@ pub fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::read
     for b in blocks {
         match b {
             ChatBlock::User(t) => out.push(Event::You(t.clone())),
+            // (pictures sent: nothing Signal reads)
+            ChatBlock::Pictures(_) => {}
             ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),
             ChatBlock::Tool(call) => {
                 out.push(Event::Call {

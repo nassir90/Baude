@@ -57,6 +57,18 @@ fn anchor(rows: &[SidebarRow], at: usize, bots: bool) -> (f32, bool) {
     (base + START + row.depth as f32 * INDENT, false)
 }
 
+/// Half the height of what a row's children hang from: a Bot's picture, a sub-Bot's small one, else its name's line.
+fn half_anchor(rows: &[SidebarRow], at: usize, bots: bool) -> f32 {
+    let row = &rows[at];
+    if bots && row.depth == 0 {
+        AVATAR / 2.
+    } else if row.chat.bot.as_ref().is_some_and(Option::is_some) {
+        SUB_AVATAR / 2.
+    } else {
+        HALF_TEXT
+    }
+}
+
 impl Geometry {
     pub fn of(rows: &[SidebarRow], at: usize, bots: bool) -> Self {
         let depth = rows[at].depth;
@@ -75,11 +87,11 @@ impl Geometry {
                 downs.push((x, Down::ToMiddle));
             }
         }
-        let (own, picture) = anchor(rows, at, bots);
+        let (own, _) = anchor(rows, at, bots);
         let stem = rows
             .get(at + 1)
             .filter(|next| next.depth == depth + 1)
-            .map(|_| (own + LINE_X, if picture { AVATAR / 2. + 1. } else { HALF_TEXT }));
+            .map(|_| (own + LINE_X, half_anchor(rows, at, bots) + 1.));
         Self { downs, stem, corner_end: own - 4. }
     }
 

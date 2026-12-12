@@ -513,6 +513,8 @@ impl Shell {
                 id,
             });
         }
+        // (Archived folded till it's opened, as GTK's and the Python sidebar's)
+        view.folded_groups.insert("archived".to_owned());
         shell.view = view;
         shell.area.scene = launch.open.clone().map(|o| (o, std::time::Instant::now()));
         shell.follow_settings(cx);
@@ -1069,6 +1071,7 @@ impl Shell {
                             id: session.id,
                         };
                         this.view.open_chat(chat.clone());
+                        this.aside = None;
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;
                         this.list.reset(0);

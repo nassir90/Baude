@@ -1080,10 +1080,7 @@ impl Shell {
                 })
                 .when(self.view.inbox_open && aside.is_none(), |el| el.bg(lit))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.tip", &[])).build(window, cx))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.aside = None;
-                    this.show_inbox(cx)
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.show_inbox(cx))),
             )
             .child(
                 nav_row("meta", "baude/baude-meta-symbolic.svg", say("meta_settings.title", &[]))
@@ -1111,7 +1108,6 @@ impl Shell {
                     .items_center()
                     .rounded(px(8.))
                     .bg(theme.foreground.opacity(0.1))
-                    .text_size(px(metrics.body))
                     .child(
                         Input::new(&self.search)
                             .appearance(false)
@@ -1253,6 +1249,9 @@ impl Shell {
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
                 rows = rows.child(if dressed {
                     let kind = look.card_for(&chat.id, 0, group.bots);
+                    // (no tree lines across cards yet: GTK draws them in the card's ink, measured from the cards; the
+                    // indent says the nesting here)
+                    let _ = &geometry;
                     rowed(skin.card(&kind, &chat.id, active, div().h(px(height)).flex().child(line)).mx(px(12.)).id(id))
                         .into_any_element()
                 } else {
@@ -1273,8 +1272,6 @@ impl Shell {
                         .items_center()
                         .rounded(px(if is_bot { 10. } else { 6. }));
                     let inner = if css.rest.has_background() {
-                        let hover = css.rest.clone();
-                        let _ = hover;
                         let hover = css.hover.clone();
                         skin.dress(inner, &css.rest).hover(move |s| super::skin::refine(s, &hover))
                     } else {

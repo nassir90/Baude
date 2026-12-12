@@ -304,16 +304,32 @@ pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut A
 /// numbers so a heading, a #! or an indent still starts its line.
 fn read_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
+    // (opaque: a see-through colour in a highlight was drawn as the text's own)
+    let theme = cx.theme();
+    let dim = {
+        let (f, b) = (theme.foreground.to_rgb(), theme.background.to_rgb());
+        let mix = |f: f32, b: f32| b + (f - b) * 0.45;
+        gpui::Hsla::from(gpui::Rgba { r: mix(f.r, b.r), g: mix(f.g, b.g), b: mix(f.b, b.b), a: 1. })
+    };
+    let (shown, runs) = read_runs(text, lang, dark);
+    let highlights = runs
+        .into_iter()
+        .map(|(range, rgb)| (range, HighlightStyle { color: Some(rgb.map_or(dim, colour)), ..Default::default() }))
+        .collect();
+    styled_box(key, shown, highlights, text.to_owned(), m, cx)
+}
+
+/// A Read's output as drawn, and its coloured runs (byte ranges, sorted, apart): a gutter's (None: dim) and the code's.
+fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Range<usize>, Option<[u8; 3]>)>) {
     let lines = tool_view::read_lines(text.trim_end());
-    let (mut shown, mut code, mut highlights, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
-    let dim = cx.theme().muted_foreground.opacity(0.7);
+    let (mut shown, mut code, mut runs, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
     for (n, (gutter, line)) in lines.iter().enumerate() {
         if n > 0 {
             shown.push('\n');
             code.push('\n');
         }
         if !gutter.is_empty() {
-            highlights.push((shown.len()..shown.len() + gutter.len(), HighlightStyle { color: Some(dim), ..Default::default() }));
+            runs.push((shown.len()..shown.len() + gutter.len(), None));
         }
         shown.push_str(gutter);
         starts.push((code.len(), shown.len()));
@@ -328,12 +344,12 @@ fn read_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyE
         };
         for (a, b, rgb) in code::spans(&code, lang, dark) {
             if b > a {
-                highlights.push((to_shown(a)..to_shown(b - 1) + 1, HighlightStyle { color: Some(colour(rgb)), ..Default::default() }));
+                runs.push((to_shown(a)..to_shown(b - 1) + 1, Some(rgb)));
             }
         }
-        highlights.sort_by_key(|(r, _)| r.start);
+        runs.sort_by_key(|(r, _)| r.start);
     }
-    styled_box(key, shown, highlights, text.to_owned(), m, cx)
+    (shown, runs)
 }
 
 /// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
@@ -548,4 +564,17 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     .map(Arc::new)
     .collect();
     (blocks, open)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reads_numbers_are_a_dim_gutter_apart_from_its_code() {
+        let (shown, runs) = super::read_runs("     1→#!/usr/bin/env python3\n     2→def f(x):\n", "py", true);
+        eprintln!("{shown:?}\n{runs:?}");
+        assert!(runs.iter().any(|(r, c)| c.is_none() && &shown[r.clone()] == "     1→"));
+        for pair in runs.windows(2) {
+            assert!(pair[0].0.end <= pair[1].0.start, "{runs:?}");
+        }
+    }
 }

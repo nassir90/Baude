@@ -4,6 +4,8 @@
 #[cfg(feature = "gtk")]
 mod app;
 #[cfg(feature = "gtk")]
+mod attachments;
+#[cfg(feature = "gtk")]
 pub mod chat;
 #[cfg(feature = "gtk")]
 mod follow;

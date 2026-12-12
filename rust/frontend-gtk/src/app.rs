@@ -207,6 +207,10 @@ pub struct ChatPane {
     pub scroller: gtk::ScrolledWindow,
     pub input: gtk::TextView,
     pub send: gtk::Button,
+    /// The box's +: attach images, PDFs or files (attachments).
+    pub attach: gtk::Button,
+    /// What's attached, as chips over the box (attachments::strip).
+    pub attached: gtk::Box,
     pub status: gtk::Label,
     pub host: gtk::Label,
     pub cost: gtk::Label,
@@ -256,6 +260,8 @@ pub struct Shell {
     /// The working dots over time: when the open chat's agent last said something (client_core::dots).
     dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    /// What's attached to the message being written (attachments).
+    pub attachments: RefCell<Vec<client_core::inboxask::Attachment>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
@@ -491,6 +497,7 @@ impl Shell {
             was_busy: Cell::new(false),
             dots: RefCell::default(),
             drafts: RefCell::default(),
+            attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
@@ -557,6 +564,7 @@ impl Shell {
             }
         });
         shell.connect_controls();
+        crate::attachments::wire(&shell);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
         keys.connect_key_pressed(move |_, key, _, state| {
@@ -1745,12 +1753,14 @@ impl Shell {
             }
             return;
         }
-        if text.trim().is_empty() || self.pending.get() {
+        let attached = !self.attachments.borrow().is_empty();
+        if (text.trim().is_empty() && !attached) || self.pending.get() {
             return;
         }
         let source = self.view.borrow().selected_chat.clone();
-        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1)
-        if let Some(item) = source.clone().filter(|_| self.is_busy()) {
+        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
+        // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
+        if let Some(item) = source.clone().filter(|_| self.is_busy() && !attached) {
             let Some(client) = self.network.client(&item.host) else {
                 return;
             };
@@ -1783,6 +1793,7 @@ impl Shell {
                 .unwrap_or_else(|| "~".into())
         };
         let options = self.options.borrow().clone();
+        let attachments = crate::attachments::take(self);
         let origin = source.clone();
         let message = text.clone();
         let target = host.clone();
@@ -1791,15 +1802,18 @@ impl Shell {
         self.refresh_status();
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
-                let uuid = client.send_chat(&item.id, &message).await?;
+                let uuid = client.send_chat_with(&item.id, &message, &attachments).await?;
                 // (shown at once, as the host tells this chat's other windows, till its transcript has it)
                 network.said(&item.host, &item.id, &uuid, &message);
                 Ok(None)
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
-                let session = client
-                    .start_chat(Some(&cwd), &options, &message, Some(true))
-                    .await?;
+                // (with something attached: started empty, then sent the message with it, which a start can't carry)
+                let prompt = if attachments.is_empty() { message.as_str() } else { "" };
+                let session = client.start_chat(Some(&cwd), &options, prompt, Some(true)).await?;
+                if !attachments.is_empty() {
+                    client.send_chat_with(&session.id, &message, &attachments).await?;
+                }
                 client.read_chat(&session.id).await?;
                 let asked = ChatAsked::ask(&client, &session.id).await?;
                 Ok(Some((target, session, asked)))
@@ -1848,7 +1862,7 @@ impl Shell {
         self.finish(task, |_, _| {});
     }
 
-    fn finish<T: Send + 'static>(
+    pub(crate) fn finish<T: Send + 'static>(
         self: &Rc<Self>,
         task: tokio::task::JoinHandle<Result<T, Error>>,
         done: impl FnOnce(&Rc<Self>, T) + 'static,
@@ -1946,6 +1960,7 @@ impl Shell {
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
         let mut scrolled = false;
+        let mut attached_scene = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
         let mut churn_until = None::<std::time::Instant>;
@@ -2016,6 +2031,12 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            // (attach:PATH: a file attached, as the box's + would)
+            if !attached_scene {
+                attached_scene = true;
+                let paths: Vec<PathBuf> = shell.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(PathBuf::from).collect();
+                crate::attachments::add_paths(&shell, paths);
+            }
             if let Some(text) = shell
                 .scene
                 .iter()
@@ -2531,6 +2552,8 @@ fn chat_pane() -> ChatPane {
         .margin_end(12)
         .margin_bottom(6)
         .build();
+    let attached = crate::attachments::strip();
+    composer_column.append(&attached);
     composer_column.append(&composer);
     root.append(&composer_column);
 
@@ -2611,6 +2634,8 @@ fn chat_pane() -> ChatPane {
         scroller,
         input,
         send,
+        attach,
+        attached,
         status,
         host,
         cost,

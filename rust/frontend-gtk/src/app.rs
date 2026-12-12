@@ -208,11 +208,12 @@ type TranscriptCacheEntry = (
 );
 const TRANSCRIPT_CACHE_CAP: usize = 8;
 
-/// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 thread_local! {
     /// A scene's zoom (zoom:Z), drawn in place of the settings' without saving anything.
     static SCENE_ZOOM: Cell<Option<f64>> = const { Cell::new(None) };
 }
+
+/// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 
 pub struct ChatPane {
     pub root: gtk::Box,
@@ -771,6 +772,7 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         chat::set_link_base(base);
+        self.refresh_asks();
         self.refresh_width();
         self.refresh_health();
         self.refresh_header();
@@ -894,6 +896,28 @@ impl Shell {
             return;
         }
         self.chat.transcript.set_full_width(full);
+    }
+
+    /// The open chat's permission asks, put in its running calls' cards (chat::set_asks) as they change.
+    fn refresh_asks(self: &Rc<Self>) {
+        let item = self.view.borrow().selected_chat.clone();
+        let asks = self.current_chat().and_then(|c| c.asks.clone()).unwrap_or_default();
+        let ids: Vec<String> = asks.iter().map(|a| a.request_id.clone()).collect();
+        if !self.changed("asks", (&item, &ids)) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        chat::set_asks(
+            asks,
+            Rc::new(move |request: String, allow: bool| {
+                let Some(shell) = weak.upgrade() else { return };
+                let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+                let Some(client) = shell.network.client(&item.host) else { return };
+                let task = tokio::spawn(async move { client.answer_permission(&item.id, &request, allow).await });
+                shell.finish(task, |shell, ()| shell.refresh());
+            }),
+        );
+        self.chat.transcript.redraw_running();
     }
 
     /// The chat's text drawn at the zoom the settings keep (.zoomable's font size: widgets' text zoom).
@@ -2191,6 +2215,15 @@ impl Shell {
                     tool.name = "Read".into();
                     tool.input = serde_json::json!({"file_path": "/tmp/x.py"});
                     tool.output = Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n".into());
+                }
+                // (with "ask": a Bash call still running that waits on the person's say, asked in its card)
+                if shell.scene.iter().any(|s| s == "ask") {
+                    tool.name = "Bash".into();
+                    tool.output = None;
+                    tool.ended = false;
+                    let ask: client_core::wire::types::Ask =
+                        serde_json::from_value(serde_json::json!({"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}})).unwrap();
+                    chat::set_asks(vec![ask], Rc::new(|_, _| {}));
                 }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {

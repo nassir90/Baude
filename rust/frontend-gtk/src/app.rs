@@ -3349,7 +3349,12 @@ impl Shell {
             let browser = own
                 .then(crate::side_panel::browser::window_shown)
                 .flatten()
-                .or_else(|| own_terminal.then(crate::terminal::view::out_window).flatten());
+                .or_else(|| {
+                    #[cfg(not(windows))]
+                    return own_terminal.then(crate::terminal::view::out_window).flatten();
+                    #[cfg(windows)]
+                    None
+                });
             if start.elapsed() < Duration::from_secs(45)
                 && (((own || own_terminal) && browser.is_none()) || !shell.panel.pages.browser.scene_settled())
             {

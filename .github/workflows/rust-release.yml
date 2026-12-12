@@ -106,7 +106,7 @@ jobs:
 
       - name: macOS GTK
         if: runner.os == 'macOS' && matrix.app == 'gtk'
-        run: brew install gtk4 libadwaita adwaita-icon-theme dylibbundler pkgconf
+        run: brew install gtk4 libadwaita adwaita-icon-theme vte3 dylibbundler pkgconf
 
       - name: macOS Metal shader compiler
         if: runner.os == 'macOS' && matrix.app == 'gpui'

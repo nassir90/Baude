@@ -64,6 +64,7 @@ pub mod skin;
 #[cfg(feature = "gtk")]
 pub mod style;
 #[cfg(feature = "gtk")]
+#[cfg(not(windows))]
 pub mod terminal;
 #[cfg(feature = "gtk")]
 pub mod widgets;

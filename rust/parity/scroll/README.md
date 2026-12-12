@@ -42,5 +42,5 @@ newest page first, and older pages come as it's scrolled up.
 
 - Before (`baude-cold-before.png`): the content jumped 140–412 px each time older rows went in, 781 px in all. Frames
   stalled up to 67 ms, and plain scrolling dropped a frame every few tenths of a second (p95 33 ms).
-- After scroll anchoring (`baude-cold-after.png`): no jumps (worst 1 px), p95 16.9 ms. Two loads still stall a frame
-  over 50 ms. That's the next target.
+- After scroll anchoring (`baude-cold-after.png`): no jumps (worst 1 px), p95 16.8 ms. Still failing: loads cost one
+  dropped frame (33 ms), and a large picture's first paint took 83 ms. Those are the next targets.

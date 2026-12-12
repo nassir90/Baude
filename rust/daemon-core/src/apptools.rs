@@ -18,6 +18,9 @@ use crate::server::Server;
 /// Every relay's number, none the same as another's (agentproxy's are its own: these start far from them).
 static NUMBERS: AtomicU64 = AtomicU64::new(1 << 40);
 
+/// The host's own tool servers' names (agenttools.rs): not an app tool's.
+pub(crate) const RESERVED: &[&str] = &["chat", "emission", "mesh", "multiplex", "host", "notebooks"];
+
 /// What a call carried to the head answers when the head isn't there to answer it.
 const AWAY: &str = "the app these tools act on isn't connected to this host now";
 
@@ -56,6 +59,8 @@ pub(crate) fn begin(server: &mut Server, conn: u64, session: &str, names: &[Stri
     if names.is_empty() {
         return;
     }
+    // (one already there, the same chat started again: let go of first)
+    end(server, session);
     let id = token()[..16].to_owned();
     server.setup.apps.by_session.insert(session.to_owned(), id.clone());
     server.setup.apps.tools.insert(
@@ -153,9 +158,10 @@ pub(crate) fn relay_line(server: &mut Server, conn: u64, asked: &wire::McpLine) 
     Some(())
 }
 
-/// Whether conn is a head some chat's app tools are carried to (its mcp and mcp_close are theirs).
-pub(crate) fn heads(server: &Server, conn: u64) -> bool {
-    server.setup.apps.tools.values().any(|t| t.conn == Some(conn))
+/// Whether a line from conn for relay n is for one of the app tools carried to it (relay numbers are none the same as
+/// an agent run's, so a connection that's both is told apart by the number).
+pub(crate) fn owns(server: &Server, conn: u64, n: Option<u64>) -> bool {
+    n.is_some_and(|n| server.setup.apps.tools.values().any(|t| t.conn == Some(conn) && t.relays.contains_key(&n)))
 }
 
 /// From the head: mcp {conn, line} (an answer, or a call of its own) or mcp_close {conn}. A late answer, to a call
@@ -174,10 +180,13 @@ pub(crate) fn take(server: &mut Server, head: u64, msg: &Value) {
     match msg["op"].as_str() {
         Some("mcp") => {
             let Some(line) = msg["line"].as_str() else { return };
-            let rid = serde_json::from_str::<Value>(line).ok().and_then(|v| v.get("id").cloned()).filter(|v| !v.is_null());
+            let parsed = serde_json::from_str::<Value>(line).unwrap_or(Value::Null);
+            // (an answer: to a call carried to it, or late, to one answered as failed while it was away; a call or a
+            // notification of its own goes on to claude as it is)
+            let answer = parsed.get("method").is_none();
+            let rid = parsed.get("id").cloned().filter(|v| !v.is_null() && answer);
             let tools = server.setup.apps.tools.get_mut(&id).unwrap();
-            let late = rid.is_some_and(|rid| tools.asked.remove(&(n, rid.to_string())).is_none())
-                && serde_json::from_str::<Value>(line).ok().is_some_and(|v| v.get("method").is_none());
+            let late = rid.is_some_and(|rid| tools.asked.remove(&(n, rid.to_string())).is_none());
             if late {
                 send(server, head, json!({"op": "mcp_late", "conn": n, "line": line}));
                 return;
@@ -229,6 +238,9 @@ pub(crate) fn end(server: &mut Server, session: &str) {
     let Some(id) = server.setup.apps.by_session.remove(session) else { return };
     let Some(tools) = server.setup.apps.tools.remove(&id) else { return };
     for (n, relay) in tools.relays {
+        if let Some(to) = tools.conn {
+            send(server, to, json!({"op": "mcp_close", "conn": n}));
+        }
         server.setup.apps.relays.remove(&relay);
         server.setup.apps.relay_names.remove(&n);
         server.connections.remove(&relay);

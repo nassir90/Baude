@@ -63,16 +63,16 @@ pub(crate) fn handle(
     msg: &Value,
 ) -> Option<Option<Outgoing>> {
     let op = request.op();
+    // (a head's answer, or close, for one of its chats' app tools, by its relay's number: apptools.rs)
+    if matches!(op, "mcp" | "mcp_close") && crate::apptools::owns(server, conn, msg["conn"].as_u64()) {
+        crate::apptools::take(server, conn, msg);
+        return Some(None);
+    }
     // (an agent run here for this connection's caller: what it says to its program)
     if matches!(op, "in" | "close" | "kill" | "mcp" | "mcp_close")
         && crate::agentproxy::runs_on(server, conn)
     {
         crate::agentproxy::take(server, conn, msg);
-        return Some(None);
-    }
-    // (a head's answer, or close, for its chats' app tools: apptools.rs)
-    if matches!(op, "mcp" | "mcp_close") && crate::apptools::heads(server, conn) {
-        crate::apptools::take(server, conn, msg);
         return Some(None);
     }
     // (a relay of an agent run's program: its line carried to the run's caller; or of a chat's app tools, to its head)

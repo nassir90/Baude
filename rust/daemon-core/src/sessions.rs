@@ -450,6 +450,13 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         if !tools.is_empty() && program != "claude" {
             return Err(invalid("app_tools are a head's, for a claude here"));
         }
+        // (an ephemeral chat has no tool servers; and the host's own servers' names are theirs)
+        if !tools.is_empty() && s.ephemeral == Some(true) {
+            return Err(invalid("app_tools are for a chat that's kept, not an ephemeral one"));
+        }
+        if tools.iter().any(|t| crate::apptools::RESERVED.contains(&t.as_str())) {
+            return Err(invalid(format!("app_tools can't be named {}", crate::apptools::RESERVED.join(", "))));
+        }
     }
     // A task's run's: nested under its Bot, kept in its record, judged as the member that ran it.
     let came = match &s.task_run {
@@ -607,13 +614,15 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             &mut session,
             json!({"type":"user","message":{"role":"user","content":prompt},"parent_tool_use_id":null,"session_id":""}),
             true,
-        )?;
+        )
+        .inspect_err(|_| crate::apptools::end(server, &sid))?;
     }
-    session.save(&server.dir)?;
+    // (not started after all: its app tools let go of, as nothing will end them)
+    session.save(&server.dir).inspect_err(|_| crate::apptools::end(server, &sid))?;
     if let Some(source) = &source_id {
         let path = senders_path(&server.dir, source);
         if let Some(senders) = read_json(&path) {
-            write_json_indented(&senders_path(&server.dir, &sid), &senders)?;
+            write_json_indented(&senders_path(&server.dir, &sid), &senders).inspect_err(|_| crate::apptools::end(server, &sid))?;
         }
     }
     let listing = crate::bot::listing(server, &session);

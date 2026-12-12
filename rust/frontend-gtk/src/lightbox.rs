@@ -316,11 +316,9 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
             window.downgrade(),
             keys.downgrade(),
         );
+        // (its flight landed: taken off the window; OPEN and the keys were let go as it began to go)
+        let _ = (&win, &keys);
         Rc::new(move || {
-            OPEN.set(false);
-            if let (Some(win), Some(keys)) = (win.upgrade(), keys.upgrade()) {
-                win.remove_controller(&keys);
-            }
             if let (Some(host), Some(root)) = (host.upgrade(), root.upgrade())
                 && root.parent().is_some()
             {
@@ -334,10 +332,34 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     // (on its way in (true) or out, then done(): out of the picture clicked and back into it, while it's the one shown
     // and in sight (hidden meanwhile: the one image that moves), else out of the middle; what's behind it dimming and
     // coming back; at once with animations off)
+    // (the flight on its way now, and its picture: turned back part way, it goes back from where it's got to)
+    let flying: Rc<std::cell::RefCell<Option<(libadwaita::TimedAnimation, crate::lightbox_flight::Flight)>>> = Rc::default();
+    // (what a flight hid shown again, its picture let go: as it lands, is turned back, or the view goes before it lands)
+    let unhide = {
+        let (host, picture, source, flying) = (host.downgrade(), picture.downgrade(), source.clone(), flying.clone());
+        Rc::new(move || {
+            if let Some((animation, flight)) = flying.borrow_mut().take() {
+                animation.pause();
+                if let Some(host) = host.upgrade()
+                    && flight.parent().is_some()
+                {
+                    host.remove_overlay(&flight);
+                }
+            }
+            if let Some(p) = picture.upgrade() {
+                p.set_opacity(1.0);
+            }
+            if let Some(s) = &source {
+                s.set_opacity(1.0);
+            }
+        })
+    };
     let fly = {
-        let (host, root, picture, scroller, source, index, dims) =
-            (host.downgrade(), root.downgrade(), picture.downgrade(), scroller.downgrade(), source.clone(), index.clone(), dims.clone());
+        let (host, root, picture, scroller, source, index, dims, flying, unhide) =
+            (host.downgrade(), root.downgrade(), picture.downgrade(), scroller.downgrade(), source.clone(), index.clone(), dims.clone(), flying.clone(), unhide.clone());
         Rc::new(move |opening: bool, done: Rc<dyn Fn()>| {
+            let from_t = flying.borrow().as_ref().map(|(a, _)| a.value());
+            unhide();
             let (Some(host), Some(root), Some(picture), Some(scroller)) = (host.upgrade(), root.upgrade(), picture.upgrade(), scroller.upgrade()) else {
                 return done();
             };
@@ -371,34 +393,36 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
                 }
             };
             let target = libadwaita::CallbackAnimationTarget::new(frame);
-            let (a, b) = if opening { (0.0, 1.0) } else { (1.0, 0.0) };
+            let (a, b) = (from_t.unwrap_or(if opening { 0.0 } else { 1.0 }), if opening { 1.0 } else { 0.0 });
             let animation = libadwaita::TimedAnimation::new(&root, a, b, crate::lightbox_flight::fly_ms(), target);
             animation.set_easing(libadwaita::Easing::EaseInOutCubic);
-            let (host_w, flight_w, picture_w, source_w) = (host.downgrade(), flight.downgrade(), picture.downgrade(), source.clone());
+            let unhide_done = unhide.clone();
             animation.connect_done(move |_| {
-                if let (Some(host), Some(flight)) = (host_w.upgrade(), flight_w.upgrade()) {
-                    host.remove_overlay(&flight);
-                }
-                if let Some(p) = picture_w.upgrade() {
-                    p.set_opacity(1.0);
-                }
-                if let Some(s) = &source_w {
-                    s.set_opacity(1.0);
-                }
+                unhide_done();
                 done();
             });
+            *flying.borrow_mut() = Some((animation.clone(), flight));
             // (next frame: counted from a frame's time, laid out by then)
+            let weak = animation.downgrade();
             root.add_tick_callback(move |_, _| {
-                animation.play();
+                if let Some(a) = weak.upgrade() {
+                    a.play();
+                }
                 glib::ControlFlow::Break
             });
         })
     };
     let close = {
-        let (finish, fly, set_zoom, closing) = (close.clone(), fly.clone(), set_zoom.clone(), Rc::new(Cell::new(false)));
+        let (finish, fly, set_zoom, closing, win, keys) =
+            (close.clone(), fly.clone(), set_zoom.clone(), Rc::new(Cell::new(false)), window.downgrade(), keys.downgrade());
         Rc::new(move || {
             if closing.replace(true) {
                 return;
+            }
+            // (going: a click on a picture opens it again at once, and the keys are the window's again)
+            OPEN.set(false);
+            if let (Some(win), Some(keys)) = (win.upgrade(), keys.upgrade()) {
+                win.remove_controller(&keys);
             }
             set_zoom(1.0, 0.0, 0.0);
             let finish = finish.clone();
@@ -531,6 +555,9 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
     host.add_overlay(&root);
     OPEN.set(true);
     root.set_opacity(0.0);
+    // (gone before its flight lands (the window closed): what it hid shown again)
+    let u = unhide.clone();
+    root.connect_unrealize(move |_| u());
     root.grab_focus();
     fly(true, Rc::new(|| {}));
 }

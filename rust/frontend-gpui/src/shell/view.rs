@@ -1742,24 +1742,11 @@ impl Shell {
                 let mut options = Vec::new();
                 match menu {
                     Menu::Model => {
-                        entries = entries.child(Input::new(&self.model_search).small());
-                        let query = self.model_search.read(cx).value().to_lowercase();
-                        for model in self.frame.models.models.iter().filter(|m| {
-                            m.label.to_lowercase().contains(&query)
-                                || m.value.to_lowercase().contains(&query)
-                        }) {
-                            let picked = self
-                                .frame
-                                .models
-                                .find(picked_model.as_deref())
-                                .is_some_and(|choice| choice.value == model.value);
-                            options.push((
-                                model.value.clone(),
-                                model.label.clone(),
-                                picked,
-                                ChatSetting::Model(model.value.clone()),
-                            ));
-                        }
+                        // (Settings → Meta's palette too: model_palette; made as it opens, never an older one's)
+                        let picked = self.frame.models.find(picked_model.as_deref()).map(|c| c.value.clone());
+                        let ink = super::model_palette::Ink { fg: theme.popover_foreground, dim: theme.muted_foreground };
+                        let pick: super::model_palette::Pick = Rc::new(|this, value, _, cx| this.pick_header_model(value, cx));
+                        entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx));
                     }
                     Menu::Effort => {
                         if let Some(model) = self.frame.models.find(picked_model.as_deref()) {

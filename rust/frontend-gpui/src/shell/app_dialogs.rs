@@ -2771,6 +2771,27 @@ impl Shell {
                 self.menu = Some(super::Menu::Account);
                 cx.notify();
             }
+            // (meta-model[:Q]: Settings → Meta's Model opened, Q typed in its search: the same palette)
+            "meta-model" => {
+                self.open_settings(Some("meta"), window, cx);
+                self.area.drop = Some("meta-model".to_owned());
+                let words = arg.clone().unwrap_or_default();
+                self.model_search.update(cx, |input, cx| {
+                    input.set_value(words, window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
+            // (model-menu[:Q]: the header's model palette opened, Q typed in its search: model_palette.rs)
+            "model-menu" => {
+                self.menu = Some(super::Menu::Model);
+                let words = arg.clone().unwrap_or_default();
+                self.model_search.update(cx, |input, cx| {
+                    input.set_value(words, window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note; the side question's and the reply's made as their page is drawn, so filled after)
             "compose" => {

@@ -609,22 +609,6 @@ impl Shell {
         let picked = meta_settings::entry(&value, &offered).cloned();
         let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
         let mut rows = vec![];
-        let model_options: Vec<(String, Option<AnyElement>, bool, String)> = listed
-            .iter()
-            .map(|m| {
-                let icon = client_core::models::icon(&m.value, &m.label).map(|i| {
-                    kit::icon(kit::icon_path(&i), 16.)
-                        .text_color(look.fg)
-                        .into_any_element()
-                });
-                (
-                    meta_settings::ellipsize(&m.label, 40),
-                    icon,
-                    picked.as_ref().is_some_and(|p| p.value == m.value),
-                    m.value.clone(),
-                )
-            })
-            .collect();
         let face_icon = picked
             .as_ref()
             .and_then(|m| client_core::models::icon(&m.value, &m.label))
@@ -640,45 +624,33 @@ impl Shell {
             face_icon,
             look,
         )
-        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+        .cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
             this.area.drop = if this.area.drop.as_deref() == Some("meta-model") {
                 None
             } else {
+                // (the header's palette: its search emptied and typed into at once)
+                this.model_search.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
                 Some("meta-model".to_owned())
             };
             cx.notify();
         }));
         let list = open.then(|| {
-            let rows: Vec<AnyElement> = model_options
-                .into_iter()
-                .enumerate()
-                .map(|(i, (label, prefix, on, value))| {
-                    kit::option_row(
-                        SharedString::from(format!("meta-model-{i}")),
-                        label,
-                        prefix,
-                        on,
-                        look,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.area.drop = None;
-                        let value = value.clone();
-                        this.save_setting(|s| s.meta_model = Some(value));
-                        cx.notify();
-                    }))
-                    .into_any_element()
-                })
+            let entries: Vec<super::model_palette::Entry> = listed
+                .iter()
+                .map(|m| super::model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
                 .collect();
-            deferred(
-                anchored().snap_to_window_with_margin(px(8.)).child(
-                    div()
-                        .id("meta-model-list")
-                        .max_h(px(420.))
-                        .overflow_y_scroll()
-                        .child(kit::drop_list(rows, look, 300.)),
-                ),
-            )
-            .with_priority(2)
+            let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };
+            let pick: super::model_palette::Pick = std::rc::Rc::new(|this, value, _, cx| {
+                this.area.drop = None;
+                this.save_setting(|s| s.meta_model = Some(value));
+                cx.notify();
+            });
+            let body = self.model_palette("meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx);
+            deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body], look, 300.)))
+                .with_priority(2)
         });
         rows.push(
             kit::action_row(

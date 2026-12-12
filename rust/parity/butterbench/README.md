@@ -43,7 +43,9 @@ moved from that, so a jump shows as a spike and a stall as a long frame. A run p
 - no frame's rows off by more than 2 px (frames at the top or at the end, where the scroll can't go on, are left out);
 - p95 frame time of 20 ms or less;
 - no frame over 50 ms;
-- never stuck at the top while older messages exist.
+- never stuck at the top while older messages exist;
+- at least 30 frames (a covered window gets none on macOS: keep it in front), and no blind frame, where rows were in
+  sight in both frames but none of them the same (every row drawn again, so a jump there couldn't be seen).
 
 The graph shows three panels: content moved against the input, the per-frame error, and frame times. Orange lines
 mark where more of the chat was drawn or read. Frame times swing with what else the machine is doing (the owner's own

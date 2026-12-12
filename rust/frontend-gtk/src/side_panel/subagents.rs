@@ -128,6 +128,20 @@ impl View {
     }
 }
 
+/// Whether the open chat's subagents include the one its call tool_use_id started (a page of its own to open).
+pub fn knows(shell: &Rc<Shell>, tool_use_id: &str) -> bool {
+    lists::with(shell, |chat, listing, _| chat.work.agent_rows(listing).iter().any(|r| r.id == tool_use_id)).unwrap_or(false)
+}
+
+/// A subagent's card's View (sidepanel.link_card): the side panel opened on Subagents, on that subagent's page.
+pub fn view_agent(shell: &Rc<Shell>, tool_use_id: &str) {
+    // (one the panel doesn't list (yet): its list)
+    let known = knows(shell, tool_use_id);
+    lists::with(shell, |chat, _, _| chat.agent_shown = known.then(|| tool_use_id.to_owned()));
+    shell.panel.show_panel(shell, true, Some(client_core::side_panel::Page::Subagents));
+    shell.panel.refresh(shell);
+}
+
 /// The subagent shown, for its chat (None: the list).
 fn show(shell: &Rc<Shell>, id: Option<String>) {
     lists::with(shell, |chat, _, _| chat.agent_shown = id);

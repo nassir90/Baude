@@ -698,8 +698,19 @@ impl Shell {
                 self.reshape(None);
                 self.list.set_follow_mode(gpui::FollowMode::Tail);
             } else if self.history.rebuilds != rebuilds {
-                // (read again from the start: every block may differ)
+                // (read again from the start, an earlier page come: every block may differ, but the newest are as they
+                // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
+                // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
+                let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
+                let following = self.list.is_following_tail();
                 self.reshape(None);
+                if !following && old > 0 {
+                    let from_end = old.saturating_sub(top.item_ix);
+                    self.list.scroll_to(gpui::ListOffset {
+                        item_ix: self.shown.len().saturating_sub(from_end),
+                        offset_in_item: top.offset_in_item,
+                    });
+                }
             } else if grew {
                 // (the blocks streaming in again too: a reply grows in place)
                 self.reshape(Some(settled.min(before).min(now)));

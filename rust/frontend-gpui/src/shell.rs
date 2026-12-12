@@ -623,14 +623,28 @@ impl Shell {
                     .scene
                     .iter()
                     .filter_map(|s| s.strip_prefix("sent:"))
-                    .filter_map(|p| std::fs::read(p).ok())
-                    .map(|data| client_core::history::ToolImage { media_type: "image/png".into(), data: data.into() })
+                    .filter_map(|p| {
+                        let media_type = match p.rsplit('.').next().map(str::to_lowercase).as_deref() {
+                            Some("jpg" | "jpeg") => "image/jpeg",
+                            Some("gif") => "image/gif",
+                            Some("webp") => "image/webp",
+                            _ => "image/png",
+                        };
+                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::fs::read(p).ok()?.into() })
+                    })
                     .collect();
                 (!sent.is_empty()).then(|| {
-                    Rc::new(vec![
+                    let mut blocks = vec![
                         std::sync::Arc::new(client_core::history::ChatBlock::Pictures(sent)),
-                        std::sync::Arc::new(client_core::history::ChatBlock::User("These two, please".into())),
-                    ])
+                        std::sync::Arc::new(client_core::history::ChatBlock::User("Have a look at these".into())),
+                    ];
+                    // (with the tools scene too: its calls after, a picture a tool read among them, as C-76's chat)
+                    if launch.scene.iter().any(|s| s == "tools") {
+                        let (more, open) = tool_cards::scene_blocks();
+                        disclosed_scene.extend(open);
+                        blocks.extend(more);
+                    }
+                    Rc::new(blocks)
                 })
             }.or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])

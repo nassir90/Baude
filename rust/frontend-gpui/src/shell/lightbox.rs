@@ -604,12 +604,12 @@ impl Shell {
     }
 }
 
-/// A tool's picture as the large view shows it: named for the file it read, if it read one.
 /// A picture the person sent, as it's shown (it came with no file's name).
 pub fn shown_sent(image: &client_core::history::ToolImage) -> Shown {
     Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None }
 }
 
+/// A tool's picture as the large view shows it: named for the file it read, if it read one.
 pub fn shown_of(tool: &client_core::history::ToolCall, image: &client_core::history::ToolImage) -> Shown {
     let path = client_core::tool_view::read_path(tool);
     Shown {

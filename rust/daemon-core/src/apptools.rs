@@ -76,6 +76,11 @@ pub(crate) fn begin(server: &mut Server, conn: u64, session: &str, names: &[Stri
     );
 }
 
+/// Whether the chat has app tools here now.
+pub(crate) fn has(server: &Server, session: &str) -> bool {
+    server.setup.apps.by_session.contains_key(session)
+}
+
 /// The chat's claude's MCP servers for its app tools: name -> its relay's arguments to this program.
 pub(crate) fn servers(server: &Server, session: &str, socket: &str) -> Vec<(String, Vec<String>)> {
     let Some(id) = server.setup.apps.by_session.get(session) else { return Vec::new() };

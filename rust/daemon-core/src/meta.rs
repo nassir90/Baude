@@ -99,6 +99,10 @@ pub(crate) struct SessionMeta {
     pub bot_child_done: bool,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub bot_child_reused: bool,
+    /// Its head's own tool servers (start's app_tools: Meta's), kept so they're its again as its head attaches after
+    /// the host's restarted (apptools.rs keeps who they go to only while it runs).
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub app_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_child_archive_at: Option<f64>,
     /// The Shared notebook's chat.

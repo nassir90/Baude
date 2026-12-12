@@ -328,6 +328,31 @@ impl Client {
         attached.and(read)
     }
 
+    /// A chat started with this app's own tools (Meta's) attached again: its tools carried to this connection from now,
+    /// and its transcript read.
+    pub async fn attach_app_tools(&self, session: &str) -> Result<(), Error> {
+        let (attached, read) = tokio::join!(
+            async {
+                let _: Attached = self
+                    .call(&Attach {
+                        op: AttachOp::Value,
+                        req: None,
+                        trace: None,
+                        session: session.to_owned(),
+                        live: Some(true),
+                        answers: Some(true),
+                        app_tools: Some(true),
+                        always_allow: None,
+                        env: None,
+                    })
+                    .await?;
+                Ok::<(), Error>(())
+            },
+            self.read_chat(session)
+        );
+        attached.and(read)
+    }
+
     /// The chat attached (its live messages sent to this window; answers: this window answers what it asks).
     async fn attach_only(&self, session: &str, answers: bool) -> Result<(), Error> {
         let _: Attached = self

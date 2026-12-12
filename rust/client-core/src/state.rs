@@ -742,6 +742,9 @@ settings! {
     meta_effort: String,
     meta_code_mode: bool,
     meta_commands: bool,
+    /// Meta's conversations, on this machine's host, oldest first: the last is the one its page goes on with; none of
+    /// them listed in the left bar (they're Meta's page's).
+    meta_chats: Vec<String>,
     /// Each chat's Signal switches (on, links), the most recently changed last.
     signal_chats: SignalChats,
     /// Signal's reader: its model and budget (dollars).

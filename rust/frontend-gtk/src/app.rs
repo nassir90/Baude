@@ -811,12 +811,15 @@ impl Shell {
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
     /// among what's loaded.
     pub fn jump_to_tool(&self, id: &str) -> bool {
+        // (among what's drawn: a call folded into a run is its run's)
         let at = self
-            .parts
-            .borrow()
+            .chat
+            .transcript
+            .blocks()
             .iter()
             .rposition(|p| match p.as_ref() {
                 ChatBlock::Tool(t) => t.id == id,
+                ChatBlock::Tools(run) => run.iter().any(|t| t.id == id),
                 // (a scene's tool:compaction: the newest compaction's mark)
                 ChatBlock::Compaction(_) => id == "compaction",
                 _ => false,
@@ -825,6 +828,7 @@ impl Shell {
             return false;
         };
         self.chat.stick.set(false);
+        self.chat.transcript.open_run(at);
         self.chat.transcript.jump_to(at)
     }
 

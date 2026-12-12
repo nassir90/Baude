@@ -75,6 +75,9 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .api-error { margin-left: 11px; margin-right: 11px; }  /* (its text where a .tool-card's is: border and padding in) */
 .tool-card.error { border-color: @error_color; }
 .tool-card.asking { border-color: @warning_color; }
+/* (a run of calls' line, toolcards.ToolGroup: quiet, its text where a card's is) */
+.tool-group .group-toggle { padding: 2px 6px 2px 4px; min-height: 0; font-weight: normal; }
+.tool-group .group-toggle image { opacity: 0.6; }
 .tool-card.ask-call { border: none; padding: 0; }
 .inbox-reply-button { padding: 3px 10px; border-radius: 8px; background: alpha(currentColor, 0.1); font-weight: bold; }  /* (an ask of the person in its place: its card's the call's) */  /* (waiting for you to allow it: the approval's colour) */
 /* a subagent started on the mesh, or a chat there messaged (baude's MeshCard): its line a row, as a subagent's in the

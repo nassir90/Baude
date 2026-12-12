@@ -15,6 +15,7 @@ pub fn block_text(block: &ChatBlock) -> &str {
         ChatBlock::Compaction(c) => c.summary.as_deref().unwrap_or(""),
         ChatBlock::TaskNote(n) => &n.desc,
         ChatBlock::Fold { text, .. } => text,
+        ChatBlock::Tools(_) => "",
     }
 }
 

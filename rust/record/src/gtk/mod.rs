@@ -784,8 +784,11 @@ impl Win {
         };
         let weak = Rc::downgrade(self);
         let view = TerminalView::new(&self.window, hosts, move || {
-            if let Some(me) = weak.upgrade() {
-                me.tabs.grab_focus();
+            // (the notebook's tabs, or with none open the list of notebooks)
+            if let Some(me) = weak.upgrade()
+                && !(me.tabs.is_mapped() && me.tabs.grab_focus())
+            {
+                me.notebook_list.grab_focus();
             }
         });
         self.over.add_overlay(&view.root);

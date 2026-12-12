@@ -979,6 +979,8 @@ pub fn markdown(source: &str) -> gtk::Box {
     let mut quotes = 0usize;
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut link_ends: Vec<String> = Vec::new();
+    // (a picture being read: its address and its alt text, drawn as a block of its own as it ends)
+    let mut image: Option<(String, String)> = None;
     let escape = gtk::glib::markup_escape_text;
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
@@ -1024,6 +1026,25 @@ pub fn markdown(source: &str) -> gtk::Box {
         container.append(&widget);
     };
     for event in pulldown_cmark::TextMergeStream::new(Parser::new_ext(source, options)) {
+        if let Some((_, alt)) = image.as_mut() {
+            match event {
+                Event::End(TagEnd::Image) => {
+                    let (dest, alt) = image.take().unwrap_or_default();
+                    flush(&container, &mut markup, blocks.last(), quotes > 0);
+                    container.append(&markdown_picture(&dest, &alt));
+                }
+                Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                _ => {}
+            }
+            continue;
+        }
+        if let Event::Start(Tag::Image { dest_url, .. }) = &event
+            && table.is_none()
+            && code.is_none()
+        {
+            image = Some((dest_url.to_string(), String::new()));
+            continue;
+        }
         if let Some(rows) = table.as_mut() {
             match event {
                 Event::End(TagEnd::Table) => {
@@ -1190,6 +1211,42 @@ fn inline_code(text: &str) -> String {
 }
 
 /// A table (markdownview.markdown_table): a grid, its header shaded, its rows ruled; wider than the chat, it scrolls.
+/// A Markdown picture: a file on this machine (not in a tool's or the web's text, untrusted_markdown), or one on the web
+/// that may be fetched (links::web_image_ok), read off the main thread and drawn fitted to the column; else, or till
+/// it's read, its alt text.
+fn markdown_picture(dest: &str, alt: &str) -> gtk::Widget {
+    let slot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::Start).build();
+    let said = gtk::Label::builder().label(alt).xalign(0.0).wrap(true).css_classes(["dim-label"]).visible(!alt.is_empty()).build();
+    slot.append(&said);
+    enum From {
+        File(std::path::PathBuf),
+        Web(String),
+    }
+    let from = match client_core::links::file_url_path(dest).or_else(|| dest.starts_with('/').then(|| dest.into())) {
+        Some(path) if !UNTRUSTED.get() => Some(From::File(path)),
+        Some(_) => None,
+        None => client_core::links::web_image_ok(dest).then(|| From::Web(dest.to_owned())),
+    };
+    let Some(from) = from else { return slot.upcast() };
+    let weak = slot.downgrade();
+    gtk::glib::spawn_future_local(async move {
+        let read = gtk::gio::spawn_blocking(move || match from {
+            From::File(path) => std::fs::read(&path).map_err(|e| e.to_string()),
+            From::Web(url) => client_core::links::fetch_web_image(&url),
+        })
+        .await;
+        let Some(slot) = weak.upgrade() else { return };
+        let Ok(Ok(bytes)) = read else { return };
+        let Ok(texture) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from_owned(bytes)) else { return };
+        while let Some(child) = slot.first_child() {
+            slot.remove(&child);
+        }
+        let picture = crate::fit_picture::FitPicture::new(&texture, PICTURE_MAX_H);
+        slot.append(&picture);
+    });
+    slot.upcast()
+}
+
 fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
     let grid = gtk::Grid::builder()
         .halign(gtk::Align::Start)
@@ -1576,10 +1633,12 @@ fn tool_texture(image: &client_core::history::ToolImage, done: impl FnOnce(gtk::
     });
 }
 
+/// The tallest a picture's drawn in the chat (a tool's, a Markdown one): taller ones fitted to it, their shape kept.
+const PICTURE_MAX_H: i32 = 360;
+
 /// A picture in a tool's card: at most as tall as `PICTURE_MAX_H` and as wide as the card, its shape kept (a wide or a
 /// long one shrunk to fit, never off the card's side).
 fn tool_picture(size: (i32, i32)) -> crate::fit_picture::FitPicture {
-    const PICTURE_MAX_H: i32 = 360;
     let picture = crate::fit_picture::FitPicture::sized(size, PICTURE_MAX_H);
     picture.add_css_class("tool-picture");
     // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth

@@ -890,39 +890,57 @@ fn draw_tree_lines(
     area: &gtk::DrawingArea,
     cr: &gtk::cairo::Context,
 ) {
+    let rows: Vec<TreeRow> = shown
+        .iter()
+        .map(|(built, row, anchor)| TreeRow {
+            depth: match built {
+                Built::Header { .. } => None,
+                Built::Chat { depth, .. } => Some(*depth),
+            },
+            drawable: row.is_drawable(),
+            anchor: anchor.clone(),
+        })
+        .collect();
+    draw_tree(&rows, area, cr);
+}
+
+/// A row of a tree list as its lines need it: its depth (None: a heading, which ends every branch), whether it's
+/// drawn, and the widget its line hangs from and reaches (the sidebar's title, the Inbox's first line).
+pub(crate) struct TreeRow {
+    pub depth: Option<usize>,
+    pub drawable: bool,
+    pub anchor: Option<gtk::Widget>,
+}
+
+/// A tree list's lines, in area (over the rows): the sidebar's and the Inbox's (pickers.TreeList).
+pub(crate) fn draw_tree(rows: &[TreeRow], area: &gtk::DrawingArea, cr: &gtk::cairo::Context) {
     const LINE_X: f32 = 5.0;
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut last_child: BTreeMap<usize, usize> = BTreeMap::new();
-    for (idx, (built, row, _)) in shown.iter().enumerate() {
-        match built {
-            Built::Header { .. } => stack.clear(),
-            Built::Chat { depth, .. } => {
-                while stack.last().is_some_and(|(d, _)| *d >= *depth) {
-                    stack.pop();
-                }
-                if *depth > 0
-                    && let Some(&(_, parent_idx)) = stack.last()
-                    && row.is_drawable()
-                    && shown[parent_idx].1.is_drawable()
-                {
-                    last_child.insert(parent_idx, idx);
-                }
-                stack.push((*depth, idx));
-            }
+    for (idx, row) in rows.iter().enumerate() {
+        let Some(depth) = row.depth else {
+            stack.clear();
+            continue;
+        };
+        while stack.last().is_some_and(|(d, _)| *d >= depth) {
+            stack.pop();
         }
-    }
-    if last_child.is_empty() {
-        return;
+        if depth > 0
+            && let Some(&(_, parent_idx)) = stack.last()
+            && row.drawable
+            && rows[parent_idx].drawable
+        {
+            last_child.insert(parent_idx, idx);
+        }
+        stack.push((depth, idx));
     }
     for (parent_idx, child_idx) in last_child {
-        let (Some(p_anchor), Some(c_anchor)) = (&shown[parent_idx].2, &shown[child_idx].2) else {
+        let (Some(p_anchor), Some(c_anchor)) = (&rows[parent_idx].anchor, &rows[child_idx].anchor) else {
             continue;
         };
         // (where they are in the drawing area's own space, the lines' own: the list's is offset by its padding, and the
         // corner met its row 6 px above its text's middle, BaudeInternal#659)
-        let bounds = (p_anchor.compute_bounds(area), c_anchor.compute_bounds(area));
-        let (Some(pb), Some(cb)) = bounds
-        else {
+        let (Some(pb), Some(cb)) = (p_anchor.compute_bounds(area), c_anchor.compute_bounds(area)) else {
             continue;
         };
         let x = (pb.x() + LINE_X).round() as f64;

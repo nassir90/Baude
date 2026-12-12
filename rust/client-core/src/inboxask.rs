@@ -367,6 +367,23 @@ impl Client {
             .map_err(|why| Error::Frame(why.to_string()))
     }
 
+    /// One of an ask's pictures fetched and kept where kept_picture says (written whole, then put in place: a
+    /// half-written file is never drawn), for a head to draw from there (with_kept_pictures).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn keep_inbox_picture(&self, host: &str, ask: &str, version: usize, name: &str) -> Result<(), Error> {
+        let bytes = self.inbox_picture(ask, version, name).await?;
+        let path = kept_picture(host, ask, version, name);
+        let io = |why: std::io::Error| Error::Frame(why.to_string());
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(io)?;
+        }
+        let mut part = path.clone().into_os_string();
+        part.push(".part");
+        let part = std::path::PathBuf::from(part);
+        std::fs::write(&part, bytes).map_err(io)?;
+        std::fs::rename(&part, &path).map_err(io)
+    }
+
     /// The ask forwarded to a Bot, with a message (Forward…, BaudeInternal#436). A Bot on the ask's host is told
     /// by that host; one on another, by this head: the ask's host gives what to tell it (deliver), sent to its
     /// chat here, by `to`, that Bot's host's client.

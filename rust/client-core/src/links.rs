@@ -249,6 +249,90 @@ pub fn web_image_ok(url: &str) -> bool {
     }
 }
 
+/// A file:// address's path (percent-decoded), if it's one: a Markdown picture of a file on this machine.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn file_url_path(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    // (file://host/path: only this machine's, an empty host or localhost)
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    path.starts_with('/').then(|| std::path::PathBuf::from(percent_encoding::percent_decode_str(path).decode_utf8_lossy().into_owned()))
+}
+
+/// The most a picture fetched from the web may be.
+#[cfg(not(target_arch = "wasm32"))]
+const WEB_IMAGE_MOST: u64 = 32 * 1024 * 1024;
+
+/// A picture a reply names on the web fetched (blocking: off the main thread), its redirects followed while each stays
+/// on the web (web_image_ok), a minute at most, WEB_IMAGE_MOST at most (both heads').
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_web_image(url: &str) -> Result<Vec<u8>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build()
+        .into();
+    let mut url = url.to_owned();
+    for _ in 0..=5 {
+        if !web_image_ok(&url) {
+            return Err(format!("not fetched: {url} isn't an address on the web"));
+        }
+        let mut got = agent.get(&url).call().map_err(|e| e.to_string())?;
+        let status = got.status().as_u16();
+        if (300..400).contains(&status) {
+            let next = got.headers().get("location").and_then(|v| v.to_str().ok()).ok_or("a redirect to nowhere")?;
+            url = joined(&url, next);
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("{url}: {status}"));
+        }
+        return got.body_mut().with_config().limit(WEB_IMAGE_MOST).read_to_vec().map_err(|e| e.to_string());
+    }
+    Err("too many redirects".into())
+}
+
+/// A redirect's address against the one it came from: whole, from the host's root, or beside it.
+#[cfg(not(target_arch = "wasm32"))]
+fn joined(base: &str, next: &str) -> String {
+    if next.starts_with("http://") || next.starts_with("https://") {
+        return next.to_owned();
+    }
+    let scheme_end = base.find("://").map_or(0, |i| i + 3);
+    let root_end = base[scheme_end..].find('/').map_or(base.len(), |i| scheme_end + i);
+    if let Some(rest) = next.strip_prefix("//") {
+        return format!("{}{rest}", &base[..scheme_end]);
+    }
+    if next.starts_with('/') {
+        return format!("{}{next}", &base[..root_end]);
+    }
+    let dir_end = base[..base.find(['?', '#']).unwrap_or(base.len())].rfind('/').filter(|&i| i >= root_end).map_or(base.len(), |i| i + 1);
+    let dir = &base[..dir_end];
+    if dir.ends_with('/') { format!("{dir}{next}") } else { format!("{dir}/{next}") }
+}
+
+#[cfg(test)]
+mod web_fetch_tests {
+    #[test]
+    fn redirects_are_joined_to_where_they_came_from() {
+        use super::joined;
+        assert_eq!(joined("https://a.com/x/y.png", "https://b.com/z"), "https://b.com/z");
+        assert_eq!(joined("https://a.com/x/y.png", "/z.png"), "https://a.com/z.png");
+        assert_eq!(joined("https://a.com/x/y.png", "z.png"), "https://a.com/x/z.png");
+        assert_eq!(joined("https://a.com", "z.png"), "https://a.com/z.png");
+        assert_eq!(joined("https://a.com/x", "//c.com/q"), "https://c.com/q");
+    }
+
+    #[test]
+    fn file_addresses_read_back_as_paths() {
+        use super::file_url_path;
+        assert_eq!(file_url_path("file:///tmp/a%20b.png").unwrap().to_str(), Some("/tmp/a b.png"));
+        assert_eq!(file_url_path("file://localhost/tmp/a.png").unwrap().to_str(), Some("/tmp/a.png"));
+        assert!(file_url_path("file://elsewhere/tmp/a.png").is_none());
+        assert!(file_url_path("https://a.com/a.png").is_none());
+    }
+}
+
 #[cfg(test)]
 mod web_image_tests {
     #[test]

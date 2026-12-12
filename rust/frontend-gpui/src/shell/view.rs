@@ -301,7 +301,9 @@ impl Shell {
             baude_scene::Shot::Chat
         };
         let mut frost = Vec::new();
-        if self.sidebar {
+        // (a skin that draws the chats on cards of their own stands them on the scene itself, as GTK's: the column
+        // frosted whole was a slab behind them)
+        if self.sidebar && !self.skin.look.paper() {
             frost.push(baude_scene::Pane {
                 rect: rect(0., metrics.bar, SIDEBAR_WIDTH, h - metrics.bar),
                 radius: 0.,

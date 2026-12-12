@@ -57,6 +57,34 @@ thread_local! {
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
     static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String)>>> = RefCell::default();
+    /// A word asked for under a window point (a double-click), and the word found there as the views were painted: its
+    /// ends as window points, a shared selection's (ask_word_at, take_word).
+    static WORD_ASKED: RefCell<std::collections::HashMap<WindowId, Point<Pixels>>> = RefCell::default();
+    static WORD_FOUND: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
+}
+
+/// The word under a window point asked for: the view painted under it answers as it's next painted (take_word).
+pub fn ask_word_at(window: WindowId, at: Point<Pixels>) {
+    WORD_ASKED.with_borrow_mut(|w| w.insert(window, at));
+    WORD_FOUND.with_borrow_mut(|w| w.remove(&window));
+}
+
+/// The word asked for, found: its ends as window points, to set as the shared selection (a view drawn again with it
+/// once it's found).
+pub fn take_word(window: WindowId) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    WORD_FOUND.with_borrow_mut(|w| w.remove(&window))
+}
+
+/// The point a word's asked for under, if it's in bounds (taken: one view answers).
+pub(super) fn word_asked_in(window: WindowId, bounds: &gpui::Bounds<Pixels>) -> Option<Point<Pixels>> {
+    WORD_ASKED.with_borrow_mut(|w| {
+        let at = *w.get(&window)?;
+        bounds.contains(&at).then(|| w.remove(&window)).flatten()
+    })
+}
+
+pub(super) fn word_found(window: WindowId, ends: (Point<Pixels>, Point<Pixels>)) {
+    WORD_FOUND.with_borrow_mut(|w| w.insert(window, ends));
 }
 
 /// A window's shared selection now (None: none), set before the views under it are drawn; what they selected last is

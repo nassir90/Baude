@@ -1,5 +1,5 @@
 //! A one-line name that, too long for its place, is cut and fades out at the cut instead of ending in "…"
-//! (pickers.FadeLabel, snapshot_faded): its last CUT_FADE px (a third of its width at most) going from as it is to
+//! (pickers.FadeLabel, snapshot_faded; right-to-left text from the right, cut and faded at its left): its last CUT_FADE px (a third of its width at most) going from as it is to
 //! gone, whatever's behind it (a row hovered, picked, a theme's card) showing through, nothing painted over it. gpui
 //! has no alpha mask, so the fade is the line painted again in thin strips, each clipped to its strip and fainter
 //! than the last: a ramp, one strip FADE_STEP px wide. And a working chat's dot pulsing (PulseDot).
@@ -38,23 +38,33 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
                 };
                 window.text_system().shape_line(text.clone(), font_size, &[run], None)
             };
-            let origin = point(bounds.origin.x, bounds.origin.y + (bounds.size.height - line_height) / 2.);
             let line = shaped(1., window);
             let width = bounds.size.width;
+            // (right-to-left: its start at the right, as a label set right to left has it; cut and faded at its left)
+            let rtl = right_to_left(&text);
+            let x = if rtl { bounds.origin.x + width - line.width } else { bounds.origin.x };
+            let origin = point(x, bounds.origin.y + (bounds.size.height - line_height) / 2.);
             if line.width <= width {
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
                 return;
             }
             let fade = px(CUT_FADE).min(width / 3.);
-            let rest = Bounds::new(bounds.origin, size(width - fade, bounds.size.height));
+            let rest = if rtl {
+                Bounds::new(point(bounds.origin.x + fade, bounds.origin.y), size(width - fade, bounds.size.height))
+            } else {
+                Bounds::new(bounds.origin, size(width - fade, bounds.size.height))
+            };
             window.with_content_mask(Some(ContentMask { bounds: rest }), |window| {
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
             });
             let steps = (f32::from(fade) / FADE_STEP).ceil().max(1.) as usize;
             for i in 0..steps {
-                let from = width - fade + fade * (i as f32 / steps as f32);
-                let to = width - fade + fade * ((i + 1) as f32 / steps as f32);
-                let alpha = 1. - (i as f32 + 0.5) / steps as f32;
+                // (the ramp from the cut inwards: at the right end left to right, at the left end right to left)
+                let start = if rtl { px(0.) } else { width - fade };
+                let from = start + fade * (i as f32 / steps as f32);
+                let to = start + fade * ((i + 1) as f32 / steps as f32);
+                let t = (i as f32 + 0.5) / steps as f32;
+                let alpha = if rtl { t } else { 1. - t };
                 let strip = Bounds::new(point(bounds.origin.x + from, bounds.origin.y), size(to - from, bounds.size.height));
                 let faded = shaped(alpha, window);
                 window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
@@ -67,6 +77,25 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
     .min_w_0()
     // (room for the line's height at the sidebar's sizes: gpui's line is about 1.6 of the text's size)
     .h(rems(1.7))
+}
+
+/// Whether text reads right to left: its first letter of a strong direction is Hebrew's, Arabic's or another
+/// right-to-left script's (as Pango's auto direction finds it).
+fn right_to_left(text: &str) -> bool {
+    text.chars()
+        .find(|c| c.is_alphabetic())
+        .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hebrew_and_arabic_read_right_to_left_latin_doesnt() {
+        assert!(super::right_to_left("שלום עולם"));
+        assert!(super::right_to_left("123 مرحبا"));
+        assert!(!super::right_to_left("Hello שלום"));
+        assert!(!super::right_to_left("42"));
+    }
 }
 
 /// A working chat's dot, its opacity pulsing (client_core::desktop::pulse) PULSE_FPS times a second while its window's

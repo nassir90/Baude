@@ -48,7 +48,10 @@ fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx
         if !this.disclosed.remove(&key) {
             this.disclosed.insert(key);
         }
-        this.list.remeasure_items(index..index + 1);
+        // (the chat's list; a side panel transcript's cards are drawn again with the window)
+        if index < this.list.item_count() {
+            this.list.remeasure_items(index..index + 1);
+        }
         cx.notify();
     });
 }
@@ -175,12 +178,12 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
         InputView::Diff { note: said, hunks } => column()
             .gap(px(6.))
             .children(said.map(note))
-            .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &format!("{}:{n}", tool.id), m, cx)))
+            .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &format!("{}:in:{n}", tool.id), m, cx)))
             .into_any_element(),
         InputView::Write { note: said, text, lang } => column()
             .gap(px(6.))
             .child(note(said))
-            .child(code_box(&text, &lang, m, cx))
+            .child(code_box(&format!("{}:in", tool.id), &text, &lang, m, cx))
             .into_any_element(),
         InputView::Todos(todos) => column()
             .gap(px(2.))
@@ -194,8 +197,8 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
             .into_any_element(),
         InputView::Pattern { pattern, rest } => column()
             .gap(px(6.))
-            .child(code_box(&pattern, "", m, cx))
-            .children((!rest.is_empty()).then(|| kv_table(&rest, m, cx)))
+            .child(code_box(&format!("{}:in", tool.id), &pattern, "", m, cx))
+            .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, cx)))
             .into_any_element(),
         InputView::Fetch { url, web, prompt } => column()
             .gap(px(6.))
@@ -216,7 +219,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
         InputView::Prompt { prompt, rest } => column()
             .gap(px(6.))
             .child((c.markdown)(id("prompt"), &prompt, window, cx))
-            .children((!rest.is_empty()).then(|| kv_table(&rest, m, cx)))
+            .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, cx)))
             .into_any_element(),
         InputView::Questions(questions) => column()
             .gap(px(2.))
@@ -234,28 +237,28 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                     .children(q.answer.map(|a| div().pl(px(8.)).child(format!("→  {a}"))))
             }))
             .into_any_element(),
-        InputView::Shell(command) => code_box(&command, "bash", m, cx),
-        InputView::Table(rows) => kv_table(&rows, m, cx),
-        InputView::Json(json) => code_box(&json, "json", m, cx),
+        InputView::Shell(command) => code_box(&format!("{}:in", tool.id), &command, "bash", m, cx),
+        InputView::Table(rows) => kv_table(&tool.id, &rows, m, cx),
+        InputView::Json(json) => code_box(&format!("{}:in", tool.id), &json, "json", m, cx),
     }
 }
 
 /// A call's arguments as a table (toolcards._kv_rows): each name in words, dim, at the right of its column; its value
 /// at the left of the other, monospaced if it wasn't text, a block of its own if it's long.
-fn kv_table(rows: &[KvRow], m: Metrics, cx: &mut App) -> AnyElement {
+fn kv_table(id: &str, rows: &[KvRow], m: Metrics, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (the names' column as wide as its widest: measured by eye, a character's width each)
     let widest = rows.iter().map(|r| r.key.chars().count()).max().unwrap_or(0) as f32;
     let key_w = (widest * m.body * 0.55).clamp(40., 200.);
     column()
         .gap(px(4.))
-        .children(rows.iter().map(|r| {
+        .children(rows.iter().enumerate().map(|(n, r)| {
             row()
                 .gap(px(12.))
                 .items_start()
                 .child(div().flex_shrink_0().w(px(key_w)).text_right().text_color(theme.muted_foreground).child(r.key.clone()))
                 .child(div().flex_1().min_w_0().child(if r.block {
-                    code_box(&r.value, "", m, cx)
+                    code_box(&format!("{id}:arg:{n}"), &r.value, "", m, cx)
                 } else if r.mono {
                     div().font_family(theme.mono_font_family.clone()).text_size(px(m.mono)).child(r.value.clone()).into_any_element()
                 } else {
@@ -269,11 +272,11 @@ fn kv_table(rows: &[KvRow], m: Metrics, cx: &mut App) -> AnyElement {
 /// subagent's report or a search's prose as Markdown, anything else as it is.
 fn output_view(tool: &ToolCall, text: &str, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     match tool_view::output_view(tool) {
-        OutputView::Read { lang } => read_box(text, &lang, c.metrics, cx),
+        OutputView::Read { lang } => read_box(&format!("{}:out", tool.id), text, &lang, c.metrics, cx),
         OutputView::Markdown => {
             (c.markdown)(SharedString::from(format!("{}:{}:out", c.index, tool.id)).into(), text, window, cx)
         }
-        OutputView::Plain => code_box(text, "", c.metrics, cx),
+        OutputView::Plain => code_box(&format!("{}:out", tool.id), text, "", c.metrics, cx),
     }
 }
 
@@ -283,7 +286,7 @@ fn colour([r, g, b]: [u8; 3]) -> gpui::Hsla {
 
 /// A box of code (an output, a command, what was written): monospaced, coloured as lang if it's given, as tall as its
 /// text up to a cap and scrolled past it; Copy in its corner.
-pub(super) fn code_box(text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
+pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
     let text = text.trim_end();
     let highlights = if lang.is_empty() || text.len() > 100_000 {
@@ -294,12 +297,12 @@ pub(super) fn code_box(text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyE
             .map(|(a, b, rgb)| (a..b, HighlightStyle { color: Some(colour(rgb)), ..Default::default() }))
             .collect()
     };
-    styled_box(text.to_owned(), highlights, text.to_owned(), m, cx)
+    styled_box(key, text.to_owned(), highlights, text.to_owned(), m, cx)
 }
 
 /// A Read's output: its "   12→" numbers a dim gutter, its code coloured as its file's language, coloured without the
 /// numbers so a heading, a #! or an indent still starts its line.
-fn read_box(text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
+fn read_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
     let lines = tool_view::read_lines(text.trim_end());
     let (mut shown, mut code, mut highlights, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
@@ -330,12 +333,12 @@ fn read_box(text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
         }
         highlights.sort_by_key(|(r, _)| r.start);
     }
-    styled_box(shown, highlights, text.to_owned(), m, cx)
+    styled_box(key, shown, highlights, text.to_owned(), m, cx)
 }
 
 /// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
-fn diff_box(hunk: &tool_view::Hunk, _key: &str, m: Metrics, cx: &mut App) -> AnyElement {
+fn diff_box(hunk: &tool_view::Hunk, key: &str, m: Metrics, cx: &mut App) -> AnyElement {
     let (red, green) = (colour([0xe5, 0x53, 0x4b]).opacity(0.22), colour([0x57, 0xab, 0x5a]).opacity(0.22));
     let (mut text, mut highlights) = (String::new(), Vec::new());
     let mut line = |sign: char, body: &str, bg: gpui::Hsla| {
@@ -358,11 +361,12 @@ fn diff_box(hunk: &tool_view::Hunk, _key: &str, m: Metrics, cx: &mut App) -> Any
         text.push('\n');
         text.push_str(&say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]));
     }
-    styled_box(text, highlights, hunk.put_in(), m, cx)
+    styled_box(key, text, highlights, hunk.put_in(), m, cx)
 }
 
 /// The box code's drawn in: its text with its highlights, Copy (copying `copied`) in its corner.
 fn styled_box(
+    key: &str,
     text: String,
     highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     copied: String,
@@ -370,7 +374,8 @@ fn styled_box(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let key = fxhash(&text);
+    // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
+    let key = fxhash(key);
     let dim = theme.muted_foreground;
     div()
         .relative()

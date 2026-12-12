@@ -918,7 +918,12 @@ impl ChatHistory {
         if row.is_sidechain == Some(true) || row.parent_tool_use_id.is_some() || row.is_meta == Some(true) {
             return;
         }
+        let count = self.blocks.len();
         if self.compaction(&row) {
+            // (a mark changed in place, its state or its summary come: drawn again by a view that keeps the rest)
+            if self.blocks.len() == count && matches!(self.blocks.last(), Some(ChatBlock::Compaction(_))) {
+                self.touched.insert(count - 1);
+            }
             return;
         }
         if row.kind == "attachment" {

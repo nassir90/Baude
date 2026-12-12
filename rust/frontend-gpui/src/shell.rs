@@ -393,6 +393,10 @@ struct Shell {
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
     scene_still: bool,
+    /// The Shared page: the Shared notebook from the host that keeps it, the latest look for it, and its host now.
+    shared: Option<Entity<docs_pane::DocsPane>>,
+    shared_looking: u32,
+    shared_target: Option<client_core::docs::DocsTarget>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -602,6 +606,9 @@ impl Shell {
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
+            shared: None,
+            shared_looking: 0,
+            shared_target: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -678,6 +685,15 @@ impl Shell {
             this.leave_draft(cx);
             let timer = cx.background_executor().timer(Duration::from_millis(400));
             async move { timer.await }
+        })
+        .detach();
+        // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
+        cx.on_app_quit(|this, cx| {
+            if let Some(pane) = this.shared.clone() {
+                pane.update(cx, |p, cx| p.stop(cx));
+            }
+            side_panel::memory::stop(&this.side.memory, cx);
+            async {}
         })
         .detach();
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
@@ -903,6 +919,10 @@ impl Shell {
         side_panel::lists::with(self, cx, |_, _, _| ());
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
+        // (the Shared page open with no notebook found yet, a host come back: looked for again)
+        if self.aside == Some(Aside::Shared) && self.shared_target.is_none() && !self.frame.hosts.iter().all(|h| !h.alive) {
+            self.show_shared(cx);
+        }
         cx.notify();
     }
 
@@ -1271,7 +1291,83 @@ impl Shell {
     fn show_aside(&mut self, aside: Aside, cx: &mut Context<Self>) {
         self.aside = Some(aside);
         self.view.inbox_open = false;
+        if aside == Aside::Shared {
+            self.show_shared(cx);
+        }
         cx.notify();
+    }
+
+    /// The Shared notebook shown from the host that keeps it (shareddocs.SharedPage.show, as GTK's): this machine's if
+    /// its own has pages, else the first host's that has, else this machine's; looked for again each time it's opened.
+    fn show_shared(&mut self, cx: &mut Context<Self>) {
+        let hosts: Vec<(String, Option<client_core::connection::Client>)> = self.network.read(|app| {
+            let mut alive: Vec<_> = app.hosts.remotes.iter().filter(|(_, r)| r.alive()).collect();
+            alive.sort_by_key(|(_, r)| !r.mine());
+            alive.into_iter().map(|(k, r)| (k.clone(), r.client.clone())).collect()
+        });
+        // (the pane there at once, never a placeholder: this machine's notebook till the look says another host keeps it)
+        let (network, runtime) = (self.network.clone(), self.runtime.clone());
+        let pane = self.shared.get_or_insert_with(|| cx.new(|cx| docs_pane::DocsPane::new(network, runtime, cx))).clone();
+        if self.shared_target.is_none() {
+            let mine = self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()));
+            if let Some(host) = mine {
+                let target = client_core::docs::DocsTarget { host, session: client_core::docs::SHARED.to_owned() };
+                self.shared_target = Some(target.clone());
+                pane.update(cx, |p, cx| {
+                    p.show(Some(target), cx);
+                    p.show_pages(true, cx);
+                });
+            }
+        }
+        self.shared_looking = self.shared_looking.wrapping_add(1);
+        let looking = self.shared_looking;
+        if hosts.is_empty() {
+            return;
+        }
+        let clients: Vec<_> = hosts.iter().map(|(_, c)| c.clone()).collect();
+        // (every host asked at once, each for 5 s at most: one out of reach doesn't hold the page up)
+        let task = self.runtime.spawn(async move {
+            let asked: Vec<_> = clients
+                .into_iter()
+                .map(|client| {
+                    tokio::spawn(async move {
+                        let Some(c) = client else { return false };
+                        tokio::time::timeout(Duration::from_secs(5), client_core::docs::shared_has_pages(&c))
+                            .await
+                            .unwrap_or(false)
+                    })
+                })
+                .collect();
+            let mut has = Vec::new();
+            for task in asked {
+                has.push(task.await.unwrap_or(false));
+            }
+            has
+        });
+        let keys: Vec<String> = hosts.into_iter().map(|(k, _)| k).collect();
+        cx.spawn(async move |weak, cx| {
+            let has = task.await.unwrap_or_default();
+            let _ = weak.update(cx, |this, cx| {
+                if this.shared_looking != looking {
+                    return;
+                }
+                let Some(keeper) = client_core::docs::shared_keeper(&keys, &has).cloned() else { return };
+                let target = client_core::docs::DocsTarget { host: keeper, session: client_core::docs::SHARED.to_owned() };
+                let (network, runtime) = (this.network.clone(), this.runtime.clone());
+                let pane = this.shared.get_or_insert_with(|| cx.new(|cx| docs_pane::DocsPane::new(network, runtime, cx))).clone();
+                if this.shared_target.as_ref() == Some(&target) {
+                    pane.update(cx, |p, cx| p.recheck(cx));
+                } else {
+                    this.shared_target = Some(target.clone());
+                    pane.update(cx, |p, cx| {
+                        p.show(Some(target), cx);
+                        p.show_pages(true, cx);
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {

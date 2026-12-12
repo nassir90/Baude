@@ -200,7 +200,7 @@ impl Render for Shell {
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
         let body = if let Some(aside) = self.aside {
-            self.aside_page(aside, cx)
+            self.aside_page(aside, &skin, cx)
         } else if self.view.inbox_open {
             div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
         } else {
@@ -886,8 +886,21 @@ impl Shell {
     }
 
     /// Meta's or the Shared docs' page, as GTK's: its icon and its title, in the chat's place.
-    fn aside_page(&self, aside: super::Aside, cx: &mut Context<Self>) -> Div {
+    fn aside_page(&self, aside: super::Aside, skin: &Rc<Skin>, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
+        // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the theme's glass, the full-width
+        // setting): shareddocs.SharedPage)
+        if aside == super::Aside::Shared
+            && let Some(pane) = self.shared.clone()
+        {
+            let full = self.side.frame.settings.as_ref().is_none_or(|s| client_core::side_panel::memory::full_width(&s.current()));
+            let glass = skin.look.glass.filter(|_| skin.scened()).map(|g| (super::skin::hsla(g.edge), g.pane));
+            pane.update(cx, |p, _| {
+                p.set_full_width(full);
+                p.glass = glass;
+            });
+            return div().flex().flex_1().min_h_0().min_w_0().child(div().size_full().child(pane));
+        }
         let (icon_path, title) = match aside {
             super::Aside::Meta => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
             super::Aside::Shared => ("adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[])),

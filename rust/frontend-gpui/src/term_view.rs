@@ -94,7 +94,11 @@ impl TermView {
 
     /// A new tab on host (None: the last tab's host).
     pub fn tab(&mut self, host: Option<String>, cx: &mut Context<Self>) {
-        let Some(key) = host.or_else(|| self.host.clone()) else { return };
+        // (no host to put it on (the one picked isn't reached yet): said, not left an empty view)
+        let Some(key) = host.or_else(|| self.host.clone()) else {
+            cx.emit(TermViewEvent::Failed(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())])));
+            return;
+        };
         let Some(run) = (self.runs)(&key, cx) else {
             cx.emit(TermViewEvent::Failed(say("meta_prompt.host_away", &[("host", key.as_str().into())])));
             return;

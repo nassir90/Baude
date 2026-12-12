@@ -2042,6 +2042,10 @@ impl Render for Record {
             // (the window's keys, as the gtk-rs window's: Ctrl/⌘+N a notebook, +Shift+L the shown tab's link, +, Settings,
             // +W the tab closed)
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
+                if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
+                    return;
+                }
                 let m = ev.keystroke.modifiers;
                 let mine = if cfg!(target_os = "macos") {
                     m.platform && !m.control

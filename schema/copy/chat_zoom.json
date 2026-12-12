@@ -1,0 +1,6 @@
+{
+  "description": "The chat's text zoomed with Ctrl/⌘ + − 0: the toast saying how far.",
+  "messages": {
+    "toast": "Chat zoom {$percent}%"
+  }
+}

@@ -1027,7 +1027,10 @@ impl ChatHistory {
 
     fn take(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
+        // (a subagent's rows, in a folder of its own, aren't the chat's)
         if matches!(row.kind.as_str(), "user" | "assistant")
+            && row.is_sidechain != Some(true)
+            && row.parent_tool_use_id.is_none()
             && let Some(cwd) = row.cwd.as_deref().filter(|c| !c.is_empty())
         {
             self.cwd = Some(cwd.trim_end_matches('/').to_owned());
@@ -1808,6 +1811,7 @@ mod turn_tests {
         let mut transcript = Transcript::default();
         for row in [
             r#"{"type":"user","uuid":"u0","cwd":"/proj","message":{"role":"user","content":"go"}}"#,
+            r#"{"type":"assistant","uuid":"s0","isSidechain":true,"cwd":"/proj/.worktree","message":{"role":"assistant","content":"sub"}}"#,
             r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v1","kind":"push","branch":"main","cwd":"/proj/"}"#,
             r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v2","kind":"commit","branch":"","cwd":"/elsewhere"}"#,
             r#"{"type":"system","subtype":"agents_killed","uuid":"v3"}"#,

@@ -239,7 +239,7 @@ pub fn pointer_cursors() {
                     submit_on_primary_return(dialog);
                 }
                 if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
-                    closes_on_its_button(popover);
+                    toggles_on_its_button(popover);
                 }
             }
         }
@@ -257,95 +257,103 @@ pub fn pointer_cursors() {
     }
 }
 
-/// A popover's button (a dropdown, a menu button, a button it hangs from) closing it when pressed again, rather than
-/// closing it and opening it straight back (BaudeInternal#662). The press that lands on the button while its popover
-/// is up first hides the popover (autohide: a press outside it), then reaches the button, which sees it closed and
-/// opens it again; on macOS, where a popover is a window of its own, that's every such press. So a press on the
-/// button while its popover is up, or in the moment it was closed by that same press, is the button's to swallow:
-/// taken before the button's own click (capture phase) and claimed. Once a button.
-fn closes_on_its_button(popover: &gtk::Popover) {
-    use std::{cell::Cell, time::Instant};
-    /// How soon after the popover closed a press on its button is still the press that closed it.
-    const SAME_PRESS: std::time::Duration = std::time::Duration::from_millis(250);
-    /// When the button's popover last closed (any of them: a button may make a new one each time).
-    type Closed = std::rc::Rc<Cell<Option<Instant>>>;
+/// A dropdown's or menu button's popover closed by its button when pressed again, never closed and opened straight
+/// back (BaudeInternal#662). GTK's autohide closes a popover on a press outside it; on macOS, where a popover is a window
+/// of its own, that same press then reaches the button, which sees it closed and opens it again. So these popovers
+/// don't autohide: their button toggles them (GtkMenuButton's and GtkDropDown's own toggle), and a press anywhere else
+/// in the window, or the window losing focus, closes them (closes_elsewhere). Other popovers (context menus, ones
+/// anchored to rows) keep GTK's autohide. Once a popover.
+fn toggles_on_its_button(popover: &gtk::Popover) {
     let Some(button) = popover.parent() else {
         return;
     };
-    // SAFETY: only this function sets or reads these keys, each always as the one type.
-    let closed: Closed = unsafe {
-        match button.data::<Closed>("baude-popover-closed") {
-            Some(closed) => closed.as_ref().clone(),
-            None => {
-                let closed: Closed = Default::default();
-                button.set_data("baude-popover-closed", closed.clone());
-                let press = gtk::GestureClick::new();
-                press.set_propagation_phase(gtk::PropagationPhase::Capture);
-                let (weak, seen) = (button.downgrade(), closed.clone());
-                press.connect_pressed(move |gesture, _, x, y| {
-                    let Some(button) = weak.upgrade() else {
-                        return;
-                    };
-                    // (only a press on the button itself: the popover is the button's child, so a press on one of
-                    // its items, picking it, comes through here first and must be left alone)
-                    if !on_button_itself(&button, x, y) {
-                        return;
-                    }
-                    let up = popover_up(&button);
-                    let just_closed = seen.get().is_some_and(|at| at.elapsed() < SAME_PRESS);
-                    if up.is_some() || just_closed {
-                        if let Some(popover) = up {
-                            popover.popdown();
-                        }
-                        seen.set(None);
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                    }
-                });
-                button.add_controller(press);
-                closed
+    if !(button.is::<gtk::MenuButton>() || button.is::<gtk::DropDown>()) {
+        return;
+    }
+    // SAFETY: only this function sets or reads the key, and always as a unit.
+    unsafe {
+        if popover.data::<()>("baude-toggled").is_some() {
+            return;
+        }
+        popover.set_data("baude-toggled", ());
+    }
+    popover.set_autohide(false);
+    // (Escape closes it, as it does a popover that autohides)
+    let keys = gtk::EventControllerKey::new();
+    let weak = popover.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape
+            && let Some(popover) = weak.upgrade()
+        {
+            popover.popdown();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    popover.add_controller(keys);
+    if let Some(window) = button.root().and_downcast::<gtk::Window>() {
+        closes_elsewhere(&window);
+    }
+}
+
+/// The window's toggled popovers (toggles_on_its_button) closed by a press outside them and their buttons, or by the
+/// window going inactive, as autohide would have. Once a window.
+fn closes_elsewhere(window: &gtk::Window) {
+    // SAFETY: only this function sets or reads the key, and always as a unit.
+    unsafe {
+        if window.data::<()>("baude-closes-elsewhere").is_some() {
+            return;
+        }
+        window.set_data("baude-closes-elsewhere", ());
+    }
+    let press = gtk::GestureClick::new();
+    press.set_button(0);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = window.downgrade();
+    press.connect_pressed(move |gesture, _, x, y| {
+        let Some(window) = weak.upgrade() else { return };
+        let surface = gesture.current_event().and_then(|e| e.surface());
+        for popover in toggled_open(window.upcast_ref()) {
+            // (a press in the popover itself is its own; one on its button, the button's toggle)
+            let inside = surface.is_some() && popover.surface() == surface;
+            let on_button = popover
+                .parent()
+                .and_then(|b| b.compute_bounds(&window))
+                .is_some_and(|r| r.contains_point(&gtk::graphene::Point::new(x as f32, y as f32)));
+            if !inside && !on_button {
+                popover.popdown();
             }
         }
-    };
-    // SAFETY: as above.
-    unsafe {
-        if popover.data::<()>("baude-popover-watched").is_none() {
-            popover.set_data("baude-popover-watched", ());
-            popover.connect_closed(move |_| closed.set(Some(Instant::now())));
+    });
+    window.add_controller(press);
+    window.connect_is_active_notify(|window| {
+        if !window.is_active() {
+            for popover in toggled_open(window.upcast_ref()) {
+                popover.popdown();
+            }
         }
-    }
+    });
 }
 
-/// Whether a press at (x, y), in button's own space, is on the button, not on a popover hanging from it.
-fn on_button_itself(button: &gtk::Widget, x: f64, y: f64) -> bool {
-    if !button.contains(x, y) {
-        return false;
-    }
-    let Some(hit) = button.pick(x, y, gtk::PickFlags::DEFAULT) else {
-        return true;
-    };
-    let mut at = Some(hit);
-    while let Some(w) = at {
-        if w.is::<gtk::Popover>() {
-            return false;
+/// Every toggled popover (toggles_on_its_button) under widget that's up.
+fn toggled_open(widget: &gtk::Widget) -> Vec<gtk::Popover> {
+    fn walk(widget: &gtk::Widget, out: &mut Vec<gtk::Popover>) {
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            if let Some(p) = c.downcast_ref::<gtk::Popover>()
+                && p.is_visible()
+                // SAFETY: as toggles_on_its_button reads it.
+                && unsafe { p.data::<()>("baude-toggled").is_some() }
+            {
+                out.push(p.clone());
+            }
+            walk(&c, out);
+            child = c.next_sibling();
         }
-        if &w == button {
-            return true;
-        }
-        at = w.parent();
     }
-    true
-}
-
-/// The popover hanging from button that's up, if one is.
-fn popover_up(button: &gtk::Widget) -> Option<gtk::Popover> {
-    let mut child = button.first_child();
-    while let Some(c) = child {
-        if let Some(p) = c.downcast_ref::<gtk::Popover>().filter(|p| p.is_visible()) {
-            return Some(p.clone());
-        }
-        child = c.next_sibling();
-    }
-    None
+    let mut out = Vec::new();
+    walk(widget, &mut out);
+    out
 }
 
 /// ⌘↩ (Ctrl+Enter elsewhere) in a dialog pressing its main button (the suggested-action one shown and usable), as

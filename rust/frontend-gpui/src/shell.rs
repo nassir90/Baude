@@ -1698,20 +1698,71 @@ impl Shell {
         cx.notify();
     }
 
-    fn folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The folder at the foot of the chat clicked: another picked (windowdrafts.change_cwd, as GTK's change_folder).
+    /// A New session's is where it starts; a chat's on this machine moves there from its next message on (its host's
+    /// set_cwd), the conversation kept. Another machine's chat stays in its folder there; not at a turn.
+    pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.view.selected_chat.clone();
+        if let Some(item) = &item {
+            let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+            if here.as_deref() != Some(item.host.as_str()) {
+                let host = self.frame.hosts.iter().find(|h| h.remote == item.host).map_or_else(|| item.host.clone(), |h| h.name.to_string());
+                self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", host.into())]));
+                return cx.notify();
+            }
+            if self.chat_busy() {
+                self.failure = Some(say("slash_commands.cd_busy", &[]));
+                return cx.notify();
+            }
+        }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(say("feedback.open_folder", &[]).into()),
+            prompt: Some(say("status_bar.folder_tip", &[]).into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await
-                && let Some(path) = paths.first()
-            {
-                let cwd = path.to_string_lossy().into_owned();
-                let _ = weak.update(cx, |this, cx| this.start(Some(cwd), None, cx));
-            }
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.first() else { return };
+            let cwd = path.to_string_lossy().into_owned();
+            let _ = weak.update(cx, |this, cx| {
+                // (the chat it was asked for, still: another opened meanwhile isn't moved)
+                if this.view.selected_chat != item {
+                    return;
+                }
+                let Some(item) = item else {
+                    this.cwd = Some(cwd);
+                    return cx.notify();
+                };
+                let Some(client) = this.network.client(&item.host) else { return };
+                let message = client_core::wire::types::SetCwd {
+                    op: Default::default(),
+                    req: None,
+                    trace: None,
+                    session: item.id.clone(),
+                    cwd: Some(cwd),
+                };
+                let task = this.runtime.spawn(async move {
+                    client.call_or_error::<_, client_core::wire::types::CwdSet>(&message).await
+                });
+                cx.spawn(async move |weak, cx| {
+                    let reply = task.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        match reply {
+                            Ok(Ok(Ok(_))) => this.refresh(cx),
+                            Ok(Ok(Err(why))) => {
+                                this.failure = Some(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())]))
+                            }
+                            Ok(Err(error)) => {
+                                this.failure = Some(say("chat_notes.folder_not_changed", &[("why", error.to_string().into())]))
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            });
         })
         .detach();
     }

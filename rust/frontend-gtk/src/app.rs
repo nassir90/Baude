@@ -715,6 +715,20 @@ impl Shell {
             shell.sidebar.root.upcast_ref(),
             &sidebar_btn,
         );
+        // (the folder at its foot: click to work in another, as ☰'s Open folder did)
+        {
+            let status = &shell.chat.status;
+            status.set_cursor_from_name(Some("pointer"));
+            status.set_tooltip_text(Some(&say("status_bar.folder_tip", &[])));
+            let click = gtk::GestureClick::new();
+            let weak = Rc::downgrade(&shell);
+            click.connect_released(move |_, _, _, _| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.change_folder();
+                }
+            });
+            status.add_controller(click);
+        }
         clicked(&shell.chat.tasks, &shell, |shell| {
             shell.panel.show_panel(shell, true, None);
         });
@@ -2029,17 +2043,55 @@ impl Shell {
         });
     }
 
-    pub fn choose_folder(self: &Rc<Self>) {
+    /// The folder at the foot of the chat clicked: another picked (windowdrafts.change_cwd). A New session's is where
+    /// it starts; a chat's on this machine moves there from its next message on (its host's set_cwd), the conversation
+    /// kept. Another machine's chat stays in its folder there; not at a turn.
+    pub fn change_folder(self: &Rc<Self>) {
+        let item = self.view.borrow().selected_chat.clone();
+        if let Some(item) = &item {
+            if !self.is_here(&item.host) {
+                return self.failed(say("slash_commands.cd_elsewhere", &[("host", self.host_name(&item.host).into())]));
+            }
+            if self.is_busy() {
+                return self.failed(say("slash_commands.cd_busy", &[]));
+            }
+        }
         let dialog = gtk::FileDialog::builder()
-            .title(say("feedback.open_folder", &[]))
+            .title(say("status_bar.folder_tip", &[]))
+            .initial_folder(&gio::File::for_path(&*self.cwd.borrow()))
             .build();
         let weak = Rc::downgrade(self);
         dialog.select_folder(Some(&self.window), gio::Cancellable::NONE, move |result| {
-            if let (Some(shell), Ok(file)) = (weak.upgrade(), result)
-                && let Some(path) = file.path()
-            {
-                shell.new_chat(path);
+            let (Some(shell), Ok(file)) = (weak.upgrade(), result) else { return };
+            let Some(path) = file.path() else { return };
+            // (the chat it was asked for, still: another opened meanwhile isn't moved)
+            if shell.view.borrow().selected_chat != item {
+                return;
             }
+            let Some(item) = item else {
+                *shell.cwd.borrow_mut() = path;
+                return shell.refresh();
+            };
+            let Some(client) = shell.network.client(&item.host) else { return };
+            let message = client_core::wire::types::SetCwd {
+                op: Default::default(),
+                req: None,
+                trace: None,
+                session: item.id.clone(),
+                cwd: Some(path.to_string_lossy().into_owned()),
+            };
+            let task = tokio::spawn(async move {
+                Ok(client.call_or_error::<_, client_core::wire::types::CwdSet>(&message).await?)
+            });
+            shell.finish(task, move |shell, reply| match reply {
+                Ok(_) => {
+                    if shell.view.borrow().selected_chat.as_ref() == Some(&item) {
+                        *shell.cwd.borrow_mut() = path;
+                    }
+                    shell.refresh();
+                }
+                Err(why) => shell.failed(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())])),
+            });
         });
     }
 

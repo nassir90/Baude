@@ -1440,6 +1440,8 @@ impl Shell {
 
     /// A new chat on the host picked beside New session, in cwd; prompt sent once it's there.
     fn start(&mut self, cwd: Option<String>, prompt: Option<SharedString>, cx: &mut Context<Self>) {
+        // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
+        let child = self.new_child.take();
         if self.pending {
             return;
         }
@@ -1465,7 +1467,7 @@ impl Shell {
         // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
         // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
         // another by now)
-        let child = self.new_child.take().filter(|c| c.host == host);
+        let child = child.filter(|c| c.host == host);
         if let Some(c) = &child {
             options.model = c.model.clone().or(options.model.take());
             options.effort = c.effort.clone().or(options.effort.take());
@@ -1928,5 +1930,13 @@ impl Shell {
             }
         })
         .detach();
+    }
+}
+
+impl Shell {
+    /// Ctrl+N: a new chat, as the sidebar's New session.
+    pub(super) fn on_new_session(&mut self, _: &main_menu::NewSession, _: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.cwd.clone();
+        self.start(cwd, None, cx);
     }
 }

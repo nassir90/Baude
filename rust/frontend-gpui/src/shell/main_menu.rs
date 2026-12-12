@@ -30,7 +30,8 @@ actions!(
         ZoomOut,
         ZoomReset,
         OpenPalette,
-        NewWindow
+        NewWindow,
+        NewSession
     ]
 );
 
@@ -55,6 +56,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("cmd-n", NewWindow, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-n", NewWindow, None),
+        // (a new chat: Ctrl+N, as the sidebar's New session says)
+        KeyBinding::new("ctrl-n", NewSession, Some("BaudeShell")),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
         KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),

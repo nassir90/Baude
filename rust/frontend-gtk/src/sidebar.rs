@@ -49,7 +49,7 @@ pub struct Sidebar {
     /// Hierarchy connector lines overlaid on `list` (pickers.TreeList).
     lines: gtk::DrawingArea,
     /// The top (New session, Open folder, the Inbox, the search): a skin's glass.
-    top: gtk::Box,
+    pub(crate) top: gtk::Box,
     /// The rows as last shown, each chat's as a skin's cards need it (a folder's heading: None).
     rows: RefCell<Vec<(gtk::ListBoxRow, Option<RowInfo>)>>,
     /// The chats listed, in order, for a theme's scene's presents.

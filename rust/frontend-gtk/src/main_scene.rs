@@ -223,7 +223,13 @@ fn follow(shell: &Shell) {
             frost.push(Pane { rect, radius });
         }
     };
-    glass(shell.sidebar.root.upcast_ref(), 0.0);
+    // (the sidebar frosted whole, as Python's #457; but where a skin draws its chats on cards of their own they stand
+    // on the scene itself, and only its top box, glass, is frosted)
+    if crate::skin::paper().is_some() {
+        glass(shell.sidebar.top.upcast_ref(), 14.0);
+    } else {
+        glass(shell.sidebar.root.upcast_ref(), 0.0);
+    }
     match shot {
         Shot::Chat | Shot::Inbox if pane > 0.0 => glass(shell.main_stack.upcast_ref(), 0.0),
         Shot::Home => glass(

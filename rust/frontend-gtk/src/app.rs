@@ -2192,6 +2192,12 @@ impl Shell {
                     tool.input = serde_json::json!({"file_path": "/tmp/x.py"});
                     tool.output = Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n".into());
                 }
+                // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
+                if shell.scene.iter().any(|s| s == "mcp") {
+                    tool.name = "mcp__mesh__start_session".into();
+                    tool.input = serde_json::json!({"host": "naza-cache", "model": "opus", "waitForReply": false, "prompt": "Do the thing.\nThen the other.", "cwd": ""});
+                    shell.chat.transcript.open_input("scene-tool");
+                }
                 // (with "todo": a TodoWrite, its input opened: its checklist)
                 if shell.scene.iter().any(|s| s == "todo") {
                     tool.name = "TodoWrite".into();

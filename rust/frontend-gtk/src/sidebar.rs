@@ -952,7 +952,12 @@ pub(crate) fn draw_tree(rows: &[TreeRow], area: &gtk::DrawingArea, cr: &gtk::cai
         }
         // (in the ink of the row it reaches, not the list's: on a skin's card, white say, the list's light ink at a
         // third was all but invisible; the card's own text colour reads on the card)
-        let color = c_anchor.color();
+        // (a sub-Bot's picture has its own ink, near white: its row's instead)
+        let color = if c_anchor.is::<adw::Avatar>() {
+            c_anchor.parent().map_or_else(|| c_anchor.color(), |p| p.color())
+        } else {
+            c_anchor.color()
+        };
         cr.set_source_rgba(
             f64::from(color.red()),
             f64::from(color.green()),
@@ -1015,14 +1020,16 @@ fn sub_bot_row(
     dead: bool,
     asleep: bool,
 ) -> (gtk::ListBoxRow, gtk::Widget, adw::Avatar) {
-    let (row, label) = chat_row(title, depth, dot, dead, asleep);
+    let (row, _label) = chat_row(title, depth, dot, dead, asleep);
     let avatar = adw::Avatar::builder().size(px("gap.sub-avatar")).text(title).show_initials(true).build();
     avatar.set_valign(gtk::Align::Center);
     if let Some(line) = row.child().and_downcast::<gtk::Box>() {
         line.prepend(&avatar);
     }
     row.add_css_class("sub-bot-row");
-    (row, label, avatar)
+    // (its tree lines hang from its picture, and its parent's reaches it there: from its name, after the picture, the
+    // line down to its own chats (indented less than that) would run backwards, and wasn't drawn)
+    (row, avatar.clone().upcast(), avatar)
 }
 
 /// The zzz of a chat whose subscription is disabled (BaudeInternal#625), muted with the row it's on.

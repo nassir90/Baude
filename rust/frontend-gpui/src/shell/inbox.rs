@@ -42,6 +42,7 @@ pub(super) struct InboxInputs {
 impl Shell {
     pub(super) fn show_inbox(&mut self, cx: &mut Context<Self>) {
         self.view.inbox_open = true;
+        self.aside = None;
         cx.notify();
     }
 

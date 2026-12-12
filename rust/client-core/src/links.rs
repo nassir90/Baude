@@ -216,3 +216,59 @@ mod tests {
         assert_eq!(editor_args(vec!["code".into()], "/a", Some(2)), ["code", "-g", "/a:2"]);
     }
 }
+
+/// Whether a picture a reply names on the web may be fetched (any head): an http(s) address whose host isn't this
+/// machine or the local network's (loopback, private, link-local), with no login in it. A reply's text can come from
+/// anywhere, and fetching what it names mustn't reach into the machine or its network.
+pub fn web_image_ok(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || url.chars().any(|c| c.is_control() || c == ' ') {
+        return false;
+    }
+    // (the host without its port; an IPv6 one in brackets)
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+        return false;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast()
+                || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            let seg = ip.segments()[0];
+            !(ip.is_loopback() || ip.is_unspecified() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80)
+        }
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod web_image_tests {
+    #[test]
+    fn only_the_web_s_pictures_are_fetched() {
+        use super::web_image_ok as ok;
+        assert!(ok("https://avatars.githubusercontent.com/u/1?s=64"));
+        assert!(ok("http://example.com/a.png"));
+        for bad in [
+            "file:///etc/passwd",
+            "http://localhost:8080/x",
+            "http://127.0.0.1/x",
+            "http://10.0.0.5/x",
+            "http://192.168.1.1/x",
+            "http://169.254.169.254/latest",
+            "http://[::1]/x",
+            "https://user:pw@example.com/x",
+            "http://printer.local/x",
+            "reports",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+    }
+}

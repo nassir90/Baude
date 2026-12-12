@@ -1,0 +1,28 @@
+[package]
+name = "emission-gtk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Emission's window in gtk-rs: tabs of pages (WebKitGTK 6.0, WKWebView on macOS) on a profile, driven by a Bot's tools; for the Emission app and for Baude hosting a Bot's browser in its own process"
+
+[dependencies]
+client-core.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+gtk4 = { workspace = true, features = ["v4_16"] }
+libadwaita = { workspace = true, features = ["v1_6"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit6 = { version = "0.6", features = ["v2_44"] }
+x11-dl = "2"
+gdk4-x11 = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
+objc2-app-kit = { version = "0.3", features = ["NSImage", "NSBitmapImageRep", "NSImageRep"] }
+block2 = "0.6"

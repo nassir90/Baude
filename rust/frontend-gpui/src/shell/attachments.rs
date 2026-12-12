@@ -22,6 +22,8 @@ use super::{
 /// One thing attached, its bytes shared with the large view.
 #[derive(Clone)]
 pub(super) struct Held {
+    /// Which one it is: what a send took off, and what ✕ removes (an index goes stale as others come and go).
+    pub(super) id: u64,
     name: String,
     media_type: String,
     data: Arc<[u8]>,
@@ -29,7 +31,9 @@ pub(super) struct Held {
 
 impl Held {
     fn of(attachment: Attachment) -> Self {
-        Held { name: attachment.name, media_type: attachment.media_type, data: attachment.data.into() }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Held { id, name: attachment.name, media_type: attachment.media_type, data: attachment.data.into() }
     }
 
     pub(super) fn attachment(&self) -> Attachment {
@@ -46,6 +50,11 @@ impl Held {
 }
 
 impl Shell {
+    /// Whose box it is: the open chat, or None, a new chat's (a chat no host has is sent as a new one).
+    pub(super) fn box_key(&self) -> Option<HostItem> {
+        self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty())
+    }
+
     /// The box's +: files picked in a dialog, attached.
     pub(super) fn attach_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -104,7 +113,7 @@ impl Shell {
     /// What's picked, read and made ready off the window's thread (an image scaled down takes a while), then attached
     /// to the chat it was picked in, even if another's opened before it's ready.
     fn attach_with(&mut self, pick: impl FnOnce() -> Vec<Result<Picked, String>> + Send + 'static, cx: &mut Context<Self>) {
-        let chat = self.view.selected_chat.clone();
+        let chat = self.box_key();
         let task = self.runtime.spawn_blocking(pick);
         cx.spawn(async move |weak, cx| {
             let picked = task.await.unwrap_or_default();
@@ -114,8 +123,9 @@ impl Shell {
     }
 
     fn attach_picked(&mut self, chat: Option<HostItem>, picked: Vec<Result<Picked, String>>, cx: &mut Context<Self>) {
-        let here = self.view.selected_chat == chat;
+        let here = self.box_key() == chat;
         let mut paths = String::new();
+        let mut over = false;
         for picked in picked {
             match picked {
                 Ok(Picked::Attached(attachment)) => {
@@ -123,8 +133,7 @@ impl Shell {
                     if held.len() < Attachment::MOST {
                         held.push(Held::of(attachment));
                     } else {
-                        self.failure =
-                            Some(say("attachments.too_many", &[("most", (Attachment::MOST as i64).into())]));
+                        over = true;
                     }
                 }
                 // (a file that isn't one: its path in what's written, at the caret, while its chat's still open)
@@ -132,6 +141,9 @@ impl Shell {
                 Ok(Picked::Path(_)) => {}
                 Err(error) => self.failure = Some(error),
             }
+        }
+        if over {
+            self.failure = Some(say("attachments.too_many", &[("most", (Attachment::MOST as i64).into())]));
         }
         if !paths.is_empty() {
             let composer = self.composer.clone();
@@ -142,10 +154,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Sent: the first `count` of chat's taken off (any attached since stay).
-    pub(super) fn attachments_sent(&mut self, chat: &Option<HostItem>, count: usize) {
+    /// Sent: those of chat's that went taken off (any attached since stay).
+    pub(super) fn attachments_sent(&mut self, chat: &Option<HostItem>, sent: &[u64]) {
         if let Some(held) = self.attachments.get_mut(chat) {
-            held.drain(..count.min(held.len()));
+            held.retain(|h| !sent.contains(&h.id));
             if held.is_empty() {
                 self.attachments.remove(chat);
             }
@@ -155,11 +167,12 @@ impl Shell {
     /// The chips over the box, while anything's attached: an image's thumbnail (clicked, the large view stepping
     /// through what's attached), a PDF's icon and name; each with ✕.
     pub(super) fn attach_strip(&self, card_radius: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let held = self.attachments.get(&self.view.selected_chat).filter(|h| !h.is_empty())?;
+        let held = self.attachments.get(&self.box_key()).filter(|h| !h.is_empty())?;
         let theme = cx.theme().clone();
         let pictures: Vec<Shown> = held.iter().filter(|h| h.picture()).map(Held::shown).collect();
         let shell = cx.entity().downgrade();
         let chips = held.iter().enumerate().map(|(at, h)| {
+            let id = h.id;
             let remove = div()
                 .id(("attach-remove", at))
                 .size(px(24.))
@@ -173,11 +186,8 @@ impl Shell {
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.remove", &[])).build(window, cx))
                 .child(tinted("adwaita/window-close-symbolic.svg", theme.foreground))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let chat = this.view.selected_chat.clone();
-                    if let Some(held) = this.attachments.get_mut(&chat)
-                        && at < held.len()
-                    {
-                        held.remove(at);
+                    if let Some(held) = this.attachments.get_mut(&this.box_key()) {
+                        held.retain(|h| h.id != id);
                     }
                     cx.notify();
                 }));

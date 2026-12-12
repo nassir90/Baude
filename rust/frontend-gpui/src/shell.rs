@@ -1309,9 +1309,13 @@ impl Shell {
                         this.history_key = None;
                         this.reshape(None);
                         this.refresh(cx);
-                        // (what was attached before it started goes with its first message)
+                        // (what was attached before it started goes with its first message: kept as the new chat's,
+                        // shown in its box till it's sent, so a send that fails leaves it there to send again)
                         if let Some(prompt) = prompt {
-                            this.deliver(chat, None, prompt, cx);
+                            if let Some(held) = this.attachments.remove(&None) {
+                                this.attachments.entry(Some(chat.clone())).or_default().extend(held);
+                            }
+                            this.deliver(chat.clone(), Some(chat), prompt, cx);
                         }
                     }
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
@@ -1342,7 +1346,7 @@ impl Shell {
         if self.pending {
             return;
         }
-        let attached = self.attachments.get(&self.view.selected_chat).is_some_and(|h| !h.is_empty());
+        let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
         if text.trim().is_empty() && !attached {
             return;
         }
@@ -1419,7 +1423,8 @@ impl Shell {
             .get(&source)
             .map(|held| held.iter().map(attachments::Held::attachment).collect())
             .unwrap_or_default();
-        let sent_with = attachments.len();
+        let sent_with: Vec<u64> =
+            self.attachments.get(&source).map(|held| held.iter().map(|h| h.id).collect()).unwrap_or_default();
         let task = self.runtime.spawn(async move {
             let said = sent.trim().to_owned();
             let uuid = client.send_chat_with(&id, &said, &attachments).await?;
@@ -1434,7 +1439,7 @@ impl Shell {
                 this.pending = false;
                 match result {
                     Ok(Ok(())) => {
-                        this.attachments_sent(&source, sent_with);
+                        this.attachments_sent(&source, &sent_with);
                         if this.composer.read(cx).value() == text {
                             this.draft_sent = Some(text.to_string());
                             let composer = this.composer.clone();

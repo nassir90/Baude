@@ -93,9 +93,13 @@ impl Dot {
         if dead {
             return Self::Inactive;
         }
+        // (at work: a turn going, or its agent's jobs running in the background, background tasks or commands)
+        let jobs = chat.running_tasks.as_ref().is_some_and(|t| !t.is_empty())
+            || chat.commands.as_ref().is_some_and(|c| !c.is_empty());
         match chat.state {
             Some(SessionState::Working) => Self::Working,
             Some(SessionState::Waiting) => Self::Waiting,
+            _ if jobs => Self::Working,
             _ if chat.cut.as_ref().is_some_and(Option::is_some) => Self::Waiting,
             _ if unseen(chat) => Self::Done,
             _ => Self::Inactive,

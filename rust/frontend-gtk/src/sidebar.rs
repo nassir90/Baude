@@ -871,6 +871,9 @@ pub(crate) fn status_dot(dot: Dot) -> gtk::Image {
         .css_classes(["status-dot", dot.css()])
         .visible(dot != Dot::Inactive)
         .build();
+    if dot == Dot::Working {
+        pulse(&image);
+    }
     image.set_tooltip_text(Some(&match dot {
         Dot::Working => say("common.working", &[]),
         Dot::Waiting => say("asks.waiting", &[]),
@@ -957,12 +960,8 @@ fn chat_row(
         .margin_start(px("rows.start") + depth as i32 * px("rows.indent"))
         .margin_end(px("rows.end"))
         .build();
-    let label = gtk::Label::builder()
-        .label(title)
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
+    // (a title too long for the row fades out where it's cut: pickers.FadeLabel, never "…")
+    let label = crate::fade_label::FadeLabel::new(title);
     if depth > 0 {
         label.add_css_class("fork-title");
     }
@@ -1042,14 +1041,12 @@ fn bot_row(name: &str, dot: Dot, asleep: bool) -> (gtk::ListBoxRow, adw::Avatar,
     frame.add_overlay(&shade);
     line.append(&frame);
     line.append(
-        &gtk::Label::builder()
-            .label(name)
-            .xalign(0.0)
-            .hexpand(true)
-            .valign(gtk::Align::Center)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(["bot-name"])
-            .build(),
+        &{
+            let l = crate::fade_label::FadeLabel::new(name);
+            l.set_valign(gtk::Align::Center);
+            l.label().add_css_class("bot-name");
+            l
+        },
     );
     if asleep {
         // (greyed as a whole, title to dot, as the theme dims what's inactive)
@@ -1217,4 +1214,42 @@ fn filter_popover(
         .child(&content)
         .css_classes(["model-palette"])
         .build()
+}
+
+
+thread_local! {
+    /// The working dots pulsing (widgets.Ticker's): one timer for them all, in the same frames.
+    static PULSING: RefCell<Vec<glib::WeakRef<gtk::Image>>> = RefCell::default();
+    static PULSE_TIMER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A working chat's dot pulsing (widgets.Ticker.pulse): its opacity eased between 1 and 0.25 over the theme's pulse
+/// (motion.pulse), ten frames a second, held at 0.6 where the window isn't the one looked at; nothing ticks once no
+/// dot's left pulsing.
+fn pulse(dot: &gtk::Image) {
+    const LOW: f64 = 0.25;
+    const STILL: f64 = 0.6;
+    PULSING.with_borrow_mut(|dots| dots.push(dot.downgrade()));
+    if PULSE_TIMER.replace(true) {
+        return;
+    }
+    let period = crate::widgets::seconds("motion.pulse").unwrap_or(0.9).max(0.1);
+    let start = std::time::Instant::now();
+    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+        let phase = (start.elapsed().as_secs_f64() / period) % 2.0;
+        let ease = (1.0 - (std::f64::consts::PI * if phase < 1.0 { phase } else { 2.0 - phase }).cos()) / 2.0;
+        let level = 1.0 - (1.0 - LOW) * ease;
+        let left = PULSING.with_borrow_mut(|dots| {
+            dots.retain(|d| d.upgrade().is_some_and(|d| d.parent().is_some()));
+            for dot in dots.iter().filter_map(glib::WeakRef::upgrade) {
+                let seen = dot.is_mapped() && dot.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active());
+                dot.set_opacity(if seen { level } else { STILL });
+            }
+            !dots.is_empty()
+        });
+        if !left {
+            PULSE_TIMER.set(false);
+        }
+        if left { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+    });
 }

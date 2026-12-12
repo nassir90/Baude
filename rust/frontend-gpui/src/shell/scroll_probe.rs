@@ -107,6 +107,7 @@ fn key_of(block: &ChatBlock) -> u64 {
         ChatBlock::Fold { title, text } => (title, text).hash(&mut h),
         ChatBlock::Compaction(c) => format!("{:?}", c.summary).hash(&mut h),
         ChatBlock::TaskNote(n) => (&n.what, &n.desc, &n.ending).hash(&mut h),
+        ChatBlock::Note(n) => n.text.hash(&mut h),
         ChatBlock::InboxReply(r) => (&r.title, &r.wrote, &r.pressed).hash(&mut h),
         ChatBlock::Interrupted => {}
         ChatBlock::Pictures(images) => images.iter().map(|i| i.data.len()).collect::<Vec<_>>().hash(&mut h),

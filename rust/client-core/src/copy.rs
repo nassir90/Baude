@@ -211,6 +211,14 @@ impl Parser<'_> {
     }
 
     fn word(&mut self) -> String {
+        // (a quoted literal, |…|: what's between the bars, || the empty string)
+        if let Some(rest) = self.rest().strip_prefix('|')
+            && let Some(close) = rest.find('|')
+        {
+            let word = rest[..close].to_owned();
+            self.at += close + 2;
+            return word;
+        }
         let end = self
             .rest()
             .find(|c: char| c.is_whitespace() || c == '{' || c == '}')

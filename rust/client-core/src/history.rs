@@ -35,12 +35,37 @@ pub enum ChatBlock {
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
     /// stopped says so itself (windowview's stopped note).
     Interrupted,
+    /// One of Claude Code's own events said as a quiet line (claude_events: a commit, a push, background agents stopped,
+    /// a warning…), a commit's or a push's with where to see it on the Git page.
+    Note(Note),
     /// The pictures sent with a message (pasted or attached), in order, beside its text: drawn on the person's side, stepped through
     /// with the chat's other pictures in the large view.
     Pictures(Vec<ToolImage>),
     /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
     /// made as it's drawn (grouped), never read from a transcript.
     Tools(ToolRun),
+}
+
+/// A note of Claude Code's own event: what it says, and (the repository changed) where to see it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub git: Option<GitAt>,
+}
+
+/// Where the Git page shows a repository change: its branch ("" none said), and its folder if it isn't the chat's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitAt {
+    pub branch: String,
+    pub folder: Option<String>,
+}
+
+/// Words if what was given is a string, else none (an event's text or content, which may be anything).
+fn words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) => Some(s),
+        _ => None,
+    })
 }
 
 /// A run's calls: the blocks themselves, shared, not copies (a run's made again every time the chat's drawn).
@@ -527,6 +552,21 @@ struct TranscriptRow {
     compact_output_chars: Option<u64>,
     #[serde(default, rename = "permissionMode")]
     permission_mode: Option<String>,
+    /// A vcs_state_changed's: what changed (commit, push, merge, rebase), on which branch, in which folder.
+    #[serde(default, rename = "kind", alias = "vcs_kind")]
+    vcs_kind: Option<String>,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    /// Another event's level (warning, error) and what it said.
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default, deserialize_with = "words")]
+    text: Option<String>,
+    /// An event's message, when it's words (another row's content is its message's, not this).
+    #[serde(default, deserialize_with = "words")]
+    content: Option<String>,
     /// A reply that's Claude Code's word that the API failed, not the model's.
     #[serde(default, rename = "isApiErrorMessage")]
     is_api_error: Option<bool>,
@@ -669,6 +709,8 @@ pub struct ChatHistory {
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
     pages: BTreeMap<u64, u64>,
     live: usize,
+    /// The chat's own folder, as its messages' rows give it: a repository change there isn't pinned to a folder.
+    cwd: Option<String>,
     /// A persisted page's last line, cut where the page ended: read with the next page.
     partial: Vec<u8>,
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
@@ -811,6 +853,43 @@ impl ChatHistory {
         true
     }
 
+    /// One of Claude Code's own events (a system row of a subtype not drawn otherwise) said as a note, once
+    /// (claude_events): the repository changing (vcs_state_changed) with where to see it on the Git page; background
+    /// agents stopped, the disk full, a warning's or an error's own words; nothing for the rest. True if it was one.
+    fn event_note(&mut self, row: &TranscriptRow) -> bool {
+        if row.kind != "system" {
+            return false;
+        }
+        let Some(event) = row.subtype.as_deref() else { return false };
+        if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
+            return true;
+        }
+        if event == "vcs_state_changed" {
+            let branch = row.branch.clone().unwrap_or_default();
+            let text = say(
+                "claude_events.repository",
+                &[("kind", row.vcs_kind.clone().unwrap_or_default().as_str().into()), ("branch", branch.as_str().into())],
+            );
+            // (the folder it was in, if not the chat's: chatwindow's repository_changed)
+            let folder = row.cwd.as_deref().map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty() && self.cwd.as_deref() != Some(c)).map(str::to_owned);
+            self.blocks.push(ChatBlock::Note(Note { text, git: Some(GitAt { branch, folder }) }));
+            return true;
+        }
+        let words = row.content.clone().or_else(|| row.text.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_default();
+        let text = say(
+            "claude_events.said",
+            &[
+                ("event", event.into()),
+                ("level", row.level.clone().unwrap_or_default().as_str().into()),
+                ("text", words.as_str().into()),
+            ],
+        );
+        if !text.trim().is_empty() {
+            self.blocks.push(ChatBlock::Note(Note { text, git: None }));
+        }
+        true
+    }
+
     /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
     /// older than what's streaming in, so they don't end it).
     /// A row of a compaction's (chatparts.compact_said; transcripts' compact_boundary and isCompactSummary), taken
@@ -948,6 +1027,14 @@ impl ChatHistory {
 
     fn take(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
+        // (a subagent's rows, in a folder of its own, aren't the chat's)
+        if matches!(row.kind.as_str(), "user" | "assistant")
+            && row.is_sidechain != Some(true)
+            && row.parent_tool_use_id.is_none()
+            && let Some(cwd) = row.cwd.as_deref().filter(|c| !c.is_empty())
+        {
+            self.cwd = Some(cwd.trim_end_matches('/').to_owned());
+        }
         if row.kind == "_said" {
             let (text, pictures) = match row.message.and_then(|m| m.content) {
                 Some(RowContent::Text(text)) => (text, Vec::new()),
@@ -986,6 +1073,9 @@ impl ChatHistory {
             if self.blocks.len() == count && matches!(self.blocks.last(), Some(ChatBlock::Compaction(_))) {
                 self.touched.insert(count - 1);
             }
+            return;
+        }
+        if self.event_note(&row) {
             return;
         }
         if row.kind == "attachment" {
@@ -1714,6 +1804,34 @@ mod turn_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn claude_codes_own_events_are_notes() {
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"u0","cwd":"/proj","message":{"role":"user","content":"go"}}"#,
+            r#"{"type":"assistant","uuid":"s0","isSidechain":true,"cwd":"/proj/.worktree","message":{"role":"assistant","content":"sub"}}"#,
+            r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v1","kind":"push","branch":"main","cwd":"/proj/"}"#,
+            r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v2","kind":"commit","branch":"","cwd":"/elsewhere"}"#,
+            r#"{"type":"system","subtype":"agents_killed","uuid":"v3"}"#,
+            r#"{"type":"system","subtype":"something_new","uuid":"v4","level":"warning","content":"Watch out"}"#,
+            r#"{"type":"system","subtype":"something_quiet","uuid":"v5"}"#,
+            r#"{"type":"system","subtype":"init","uuid":"v6"}"#,
+        ] {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        let history = ChatHistory::read(&transcript);
+        let notes: Vec<&Note> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n), _ => None }).collect();
+        assert_eq!(notes.len(), 4, "{:?}", history.blocks);
+        assert_eq!(notes[0].text, "Pushed main");
+        assert_eq!(notes[0].git.as_ref().unwrap().branch, "main");
+        assert_eq!(notes[0].git.as_ref().unwrap().folder, None, "the chat's own folder isn't pinned");
+        assert_eq!(notes[1].text, "Committed");
+        assert_eq!(notes[1].git.as_ref().unwrap().folder.as_deref(), Some("/elsewhere"));
+        assert_eq!(notes[2].text, "Background agents stopped");
+        assert!(notes[2].git.is_none());
+        assert_eq!(notes[3].text, "Watch out");
     }
 
     #[test]

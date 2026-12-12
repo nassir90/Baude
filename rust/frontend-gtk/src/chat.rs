@@ -737,6 +737,28 @@ fn render_linked_with(
             }
             line.upcast()
         }
+        // (Claude Code's own event, a commit or push among them: one quiet line, a repository change's "Show in Git"
+        // beside it, the Git page at its branch)
+        ChatBlock::Note(note) => {
+            let line = gtk::Label::builder().label(note.text.as_str()).xalign(0.0).wrap(true).selectable(true).css_classes(["sysnote"]).build();
+            let Some(git) = note.git.clone() else { return line.upcast() };
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.append(&line);
+            let show = gtk::Button::builder()
+                .label(say("signal.show_in_git", &[]))
+                .tooltip_text(say("signal.show_in_git_tip", &[]))
+                .css_classes(["flat", "sysnote-action"])
+                .valign(gtk::Align::Center)
+                .build();
+            show.connect_clicked(move |_| {
+                if let Some(shell) = crate::app::active_shell() {
+                    let rev = (!git.branch.is_empty()).then(|| git.branch.clone());
+                    crate::side_panel::signal::show_git(&shell, rev, None, git.folder.clone());
+                }
+            });
+            row.append(&show);
+            row.upcast()
+        }
         // (a CI event: folded under its title, quiet)
         ChatBlock::Fold { title, text } => {
             let fold = gtk::Expander::builder().label(title.as_str()).build();

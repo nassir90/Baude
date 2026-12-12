@@ -340,11 +340,17 @@ pub fn sidebar_groups_at(
         if parent_of(entry.chat, &listed, &archived_ids).is_some() {
             continue;
         }
+        // (one taken off the list while its host was away: not listed till its host's back)
+        if entry.dead && view.hidden_chats.contains(&entry.chat.id) {
+            continue;
+        }
         let chat = entry.chat;
-        let group = chat
-            .group
-            .as_ref()
-            .and_then(Option::as_deref)
+        // (the group it's been put in, else the one it was started in, else its host's)
+        let group = view
+            .chat_groups
+            .get(&chat.id)
+            .map(String::as_str)
+            .or(chat.group.as_ref().and_then(Option::as_deref))
             .or(entry.host_group)
             .unwrap_or("");
         if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {

@@ -365,6 +365,14 @@ impl Sidebar {
                 .collect();
             (hosts, app.hosts.groups())
         });
+        // (and the groups made, empty or not, and those chats were put in: Move to Group's)
+        let groups = {
+            let settings = shell.settings.current();
+            let mut all: BTreeSet<String> = groups.into_iter().collect();
+            all.extend(settings.group_names.clone().unwrap_or_default());
+            all.extend(settings.chat_groups.clone().unwrap_or_default().into_values().filter(|g| !g.is_empty()));
+            all.into_iter().collect::<Vec<_>>()
+        };
         let view = shell.view.borrow();
         let label = |picked: &BTreeSet<String>, names: &BTreeMap<String, String>, all: &str| {
             if picked.is_empty() {
@@ -715,7 +723,10 @@ impl Sidebar {
                 if !tooltip.is_empty() {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                 }
+                crate::row_menu::mark(&row, &item);
                 unsafe { row.set_data("item", item) };
+                // SAFETY: "depth" is only set here and read by row_menu, always a usize.
+                unsafe { row.set_data("depth", depth) };
                 (row, Some(anchor))
             }
         }

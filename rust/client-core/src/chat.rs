@@ -819,4 +819,40 @@ impl Client {
             self.call(&baude_wire::types::Delete { session: session.to_owned(), ..Default::default() }).await?;
         Ok(trashed.trashed.unwrap_or_default())
     }
+
+    /// A chat made a Bot, its name and picture changed, or (None) turned back into a chat: its host's answer.
+    pub async fn set_bot(&self, session: &str, bot: Option<baude_wire::types::BotFields>) -> Result<(), Error> {
+        let _: baude_wire::types::BotSetReply =
+            self.call(&baude_wire::types::Bot { session: session.to_owned(), bot: Some(bot), ..Default::default() }).await?;
+        Ok(())
+    }
+
+    /// A Bot's conversation archived as a past thread and the Bot carried on afresh (demote: that conversation a
+    /// chat of its own under it); anyway: even while it's listed as running something.
+    pub async fn rotate_bot(&self, session: &str, demote: bool, anyway: bool) -> Result<(), Error> {
+        let _: baude_wire::types::Rotated = self
+            .call(&baude_wire::types::Rotate {
+                session: session.to_owned(),
+                demote: demote.then_some(Some(true)),
+                anyway: anyway.then_some(Some(true)),
+                ..Default::default()
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// A Bot's finished child kept off its archive clock.
+    pub async fn persist_chat(&self, session: &str) -> Result<(), Error> {
+        let _: baude_wire::types::Persisted =
+            self.call(&baude_wire::types::Persist { session: session.to_owned(), ..Default::default() }).await?;
+        Ok(())
+    }
+
+    /// A chat put under a Bot (cut from where it was, pasted under it).
+    pub async fn nest_chat(&self, session: &str, under: &str) -> Result<(), Error> {
+        let _: baude_wire::types::Nested = self
+            .call(&baude_wire::types::Nest { session: session.to_owned(), under: under.to_owned(), ..Default::default() })
+            .await?;
+        Ok(())
+    }
 }

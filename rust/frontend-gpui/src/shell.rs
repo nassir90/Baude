@@ -38,6 +38,7 @@ mod app_dialogs;
 mod area;
 mod attachments;
 mod capture;
+mod fade_text;
 mod find;
 mod host_draft;
 mod inbox;
@@ -389,6 +390,9 @@ struct Shell {
     me: Option<gpui::EntityId>,
     /// The new-window scene: ⌘N pressed once the window's settled.
     scene_new_window: bool,
+    /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
+    pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
+    scene_still: bool,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -596,6 +600,8 @@ impl Shell {
             bullets_making: false,
             me: Some(cx.entity_id()),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
+            pulse_dots: std::cell::RefCell::default(),
+            scene_still: !launch.scene.is_empty(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

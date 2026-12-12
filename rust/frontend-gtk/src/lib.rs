@@ -6,6 +6,8 @@ mod app;
 #[cfg(feature = "gtk")]
 mod attachments;
 #[cfg(feature = "gtk")]
+mod fade_label;
+#[cfg(feature = "gtk")]
 mod fit_picture;
 #[cfg(feature = "gtk")]
 mod palette;

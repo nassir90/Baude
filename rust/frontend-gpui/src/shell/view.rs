@@ -1280,15 +1280,17 @@ impl Shell {
                 };
                 let line = line
                     .child(
+                        // (cut where it's too long, faded out there, never "…": pickers.FadeLabel)
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .flex()
+                            .items_center()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
-                            .child(title.clone()),
+                            .child(super::fade_text::fade_text(title.clone())),
                     )
                     .when(chat_row.dead, |el| {
                         el.child(
@@ -1314,10 +1316,26 @@ impl Shell {
                     })
                     .children(dot.map(|(colour, tip)| {
                         let colour = if chat_row.asleep { dim } else { colour };
+                        // (a working chat's pulsing, as Python's StatusDot: a view of its own, so its frames draw it
+                        // alone, not the window)
+                        let pulsing = chat_row.dot == Dot::Working && !chat_row.asleep;
+                        let drawn: AnyElement = if pulsing {
+                            let still = self.scene_still;
+                            let pulse = self
+                                .pulse_dots
+                                .borrow_mut()
+                                .entry(chat.clone())
+                                .or_insert_with(|| gpui::AppContext::new(cx, |_| super::fade_text::PulseDot::new(colour, still)))
+                                .clone();
+                            pulse.update(cx, |p, _| p.colour = colour);
+                            pulse.into_any_element()
+                        } else {
+                            tinted("baude/baude-dot-symbolic.svg", colour).into_any_element()
+                        };
                         div()
                             .id(SharedString::from(format!("dot:{}:{}", chat.host, chat.id)))
                             .flex_shrink_0()
-                            .child(tinted("baude/baude-dot-symbolic.svg", colour))
+                            .child(drawn)
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     }));
                 let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));

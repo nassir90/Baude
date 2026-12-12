@@ -12,6 +12,15 @@ pub fn px(path: &str) -> i32 {
         .map_or(0, |n| n.round() as i32)
 }
 
+/// A duration token's seconds (baudelib.tokens.seconds): "900ms" or "0.9s"; None if it isn't one.
+pub fn seconds(path: &str) -> Option<f64> {
+    let value = baude_theme::css_template(&format!("{{{path}}}")).ok()?;
+    match value.strip_suffix("ms") {
+        Some(ms) => ms.trim().parse::<f64>().ok().map(|n| n / 1000.0),
+        None => value.strip_suffix('s')?.trim().parse::<f64>().ok(),
+    }
+}
+
 pub fn column(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }

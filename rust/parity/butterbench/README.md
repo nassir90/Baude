@@ -21,11 +21,13 @@ start, as on first click) and scrolls it by the profile's input, one step per fr
 
 Each frame it writes, to `$BAUDE_SCROLL_PROBE` (a CSV):
 
-    F,t_ms,dt_ms,input_px,value,upper,page,start/total
+    F,t_ms,dt_ms,input_px,value,upper,page,start/total[,layout_ms,paint_ms]
     R,t_ms,key,y,height
 
 - `F`: the frame's time, its interval, the scroll asked for so far (up is negative), the scroller's value, the content
-  height, the page height, and where what's drawn starts among the chat's blocks.
+  height, the page height, and where what's drawn starts among the chat's blocks. Optionally, the last frame's layout
+  and paint times, so the judge can say where a long frame went (layout, paint, or the rest: work between frames, or
+  waiting on the screen). The graph's frame bars are split that way.
 - `R`: one line per row in sight. `key` is the row's widget, the same until it's drawn again. Don't use an index: it
   shifts as older blocks come in. `y` is the row's top in the scroller.
 
@@ -48,7 +50,8 @@ moved from that, so a jump shows as a spike and a stall as a long frame. A run p
   sight in both frames but none of them the same (every row drawn again, so a jump there couldn't be seen).
 
 The graph shows three panels: content moved against the input, the per-frame error, and frame times. Orange lines
-mark where more of the chat was drawn or read. Frame times swing with what else the machine is doing (the owner's own
+mark where more of the chat was drawn or read. Keep the probe's window in front: macOS slows a covered window to
+30 fps or less, and every frame then reads 33 ms. Frame times swing with what else the machine is doing (the owner's own
 app, builds), so `run.sh` reports each profile's median run.
 
 ## The case study: the Baude chat

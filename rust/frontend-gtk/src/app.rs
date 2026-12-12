@@ -2539,6 +2539,26 @@ impl Shell {
                 let secs = profile.seconds();
                 let profile = Rc::new(profile);
                 let state = Rc::new(Cell::new((None::<i64>, 0.0f64, 0.0f64)));
+                // (each frame's phases, for the judge to say where a long one went: its layout, its paint (the
+                // snapshot and its render), and the rest (work between frames, waiting on the screen))
+                let phases = Rc::new(Cell::new((std::time::Instant::now(), 0.0f64, 0.0f64)));
+                if let Some(clock) = shell.chat.scroller.frame_clock() {
+                    let mark = |phases: &Rc<Cell<(std::time::Instant, f64, f64)>>, which: u8| {
+                        let p = Rc::clone(phases);
+                        move |_: &gtk::gdk::FrameClock| {
+                            let (at, layout, paint) = p.get();
+                            let ms = at.elapsed().as_secs_f64() * 1000.0;
+                            p.set(match which {
+                                0 => (std::time::Instant::now(), layout, paint),
+                                1 => (at, ms, paint),
+                                _ => (at, layout, ms - layout),
+                            });
+                        }
+                    };
+                    clock.connect_layout(mark(&phases, 0));
+                    clock.connect_after_paint(mark(&phases, 2));
+                    clock.connect_paint(mark(&phases, 1));
+                }
                 let weak = Rc::downgrade(&shell);
                 shell.chat.scroller.add_tick_callback(move |scroller, clock| {
                     let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
@@ -2552,7 +2572,8 @@ impl Shell {
                     let step = profile.position(t / 1000.0) - input;
                     let (start, total) = shell.chat.transcript.probe_window();
                     let mut w = out.borrow_mut();
-                    let _ = writeln!(w, "F,{t:.2},{dt:.2},{input:.2},{:.2},{:.2},{:.2},{start}/{total}", adj.value(), adj.upper(), adj.page_size());
+                    let (_, layout, paint) = phases.get();
+                    let _ = writeln!(w, "F,{t:.2},{dt:.2},{input:.2},{:.2},{:.2},{:.2},{start}/{total},{layout:.2},{paint:.2}", adj.value(), adj.upper(), adj.page_size());
                     for (key, y, h) in shell.chat.transcript.probe_rows(scroller.upcast_ref()) {
                         let _ = writeln!(w, "R,{t:.2},{key},{y:.2},{h:.2},,,");
                     }

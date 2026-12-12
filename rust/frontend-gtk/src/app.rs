@@ -1249,6 +1249,18 @@ impl Shell {
             }
             client_core::account_picker::picker(program, Some(&chat), None, &accounts)
         });
+        // (a New session draft under another chat, a Bot's above all: the subscription it'll start on, its parent's at
+        // first, picked here (windowdrafts.sync_accounts' agent_draft); nothing's moved till it's sent)
+        let account = account.or_else(|| {
+            if item.is_some() {
+                return None;
+            }
+            let child = self.new_child.borrow().clone()?;
+            let value = shown.as_ref().map(|s| s.value.clone()).or_else(|| child.model.clone()).unwrap_or_default();
+            let program = client_core::account_picker::program_of(&value)?;
+            let accounts = self.accounts_of(&child.host)?;
+            client_core::account_picker::picker(program, None, Some(child.account.as_deref().unwrap_or("")), &accounts)
+        });
         if !self.changed(
             "header",
             (&title, &models, &shown, &effort, &mode, options.fast, &account, self.account_rev.get()),
@@ -1415,6 +1427,15 @@ impl Shell {
 
     /// The chat goes on under the subscription picked (accounts' use), said in a note as it does.
     fn use_account(self: &Rc<Self>, choice: client_core::account_picker::Choice) {
+        // (a New session draft's: the one it'll start on, nothing asked of its host yet)
+        if self.view.borrow().selected_chat.is_none() {
+            if let Some(child) = self.new_child.borrow_mut().as_mut() {
+                child.account = Some(choice.id.clone());
+            }
+            self.account_rev.set(self.account_rev.get().wrapping_add(1));
+            self.refresh_header();
+            return;
+        }
         let Some(item) = self.view.borrow().selected_chat.clone() else { return };
         let (client, weak) = (self.network.client(&item.host), Rc::downgrade(self));
         glib::spawn_future_local(async move {

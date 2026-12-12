@@ -63,7 +63,8 @@ impl ChildOf {
             group: chat.group.clone().flatten(),
             model: chat.model.clone().flatten(),
             effort: chat.effort.clone().flatten(),
-            account: chat.account.clone().flatten().map(|a| a.id),
+            // ("" its CLI's own sign-in: said, not left to the host's default for new chats)
+            account: Some(chat.account.clone().flatten().map(|a| a.id).unwrap_or_default()),
         })
     }
 }
@@ -287,7 +288,16 @@ impl Client {
             r#as: None,
             bot: None,
         };
-        let reply: Started = self.call(&request).await?;
+        // (a host from before it took a subscription at the start refuses one named: started on its default then, as
+        // it was before children took their parent's)
+        let reply: Started = match self.call(&request).await {
+            Err(e) if request.account.as_deref().is_some_and(|a| !a.is_empty()) && e.to_string().contains("no subscription account") => {
+                let mut again = request.clone();
+                again.account = None;
+                self.call(&again).await?
+            }
+            other => other?,
+        };
         reply
             .session
             .ok_or_else(|| Error::Protocol("host started no session".into()))
@@ -959,5 +969,6 @@ mod child_tests {
         let p = of("plain");
         assert_eq!(p.spawned_by, "plain");
         assert!(p.bot_of.is_none());
+        assert_eq!(p.account.as_deref(), Some(""), "the CLI's own sign-in, said");
     }
 }

@@ -95,6 +95,11 @@ pub struct Window {
     /// Baude's Browser pages watching it: its frames and state streamed to each.
     hub: RefCell<WatchHub>,
     watching: Cell<bool>,
+    /// In another app's process (Baude's, its Browser page drawing its pages: emission.py's hosted): what that app
+    /// does as it'd have gone (idle, asked to quit, its last tab closed), in place of quitting.
+    released: RefCell<Option<Box<dyn Fn()>>>,
+    /// Made to be hosted (Open's): its keys, quitting and idling are its host's.
+    hosted: bool,
 }
 
 /// How the Emission app dresses its window (Baude's frame and its theme's scene): none for a Bot's, which is never seen.
@@ -111,11 +116,14 @@ impl Window {
         let profile = launch.profile.clone();
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         let window = adw::ApplicationWindow::builder()
-            .application(app)
             .title("Emission")
             .default_width(launch.size.map_or(1280, |s| s.0))
             .default_height(launch.size.map_or(900, |s| s.1))
             .build();
+        // (hosted: not the hosting app's window: it'd keep the app running after its own last window, be among its windows)
+        if !launch.hosted {
+            window.set_application(Some(app));
+        }
         let chrome = Chrome::new(&profile);
         let view = adw::TabView::builder().vexpand(true).build();
         chrome.tab_bar.set_view(Some(&view));
@@ -190,6 +198,8 @@ impl Window {
             events: RefCell::new(None),
             hub: RefCell::new(WatchHub::new()),
             watching: Cell::new(false),
+            released: RefCell::new(None),
+            hosted: launch.hosted,
         });
         *me.control.borrow_mut() = Some(Control::new(Rc::clone(&me)));
         *me.events.borrow_mut() = Some(Rc::new(Events(Rc::downgrade(&me))));
@@ -212,6 +222,57 @@ impl Window {
             }
         });
         me
+    }
+
+    /// Hosted in another app's process: release is what it does as this goes (its tabs written down, its profile's
+    /// socket and lock let go of), in place of quitting the app.
+    pub fn host(&self, release: impl Fn() + 'static) {
+        *self.released.borrow_mut() = Some(Box::new(release));
+    }
+
+    /// Whether it's hosted (made so: Open's hosted).
+    pub fn hosted(&self) -> bool {
+        self.hosted
+    }
+
+    /// How long since the Bot's tools last used it (its host lets it go once it's been long, out of sight).
+    pub fn idle_for(&self) -> Duration {
+        self.used.get().elapsed()
+    }
+
+    /// Let go of by its host (idle, out of sight): as it'd go itself.
+    pub fn let_go(self: &Rc<Self>) {
+        self.leave();
+    }
+
+    /// Its pages and their bar, taken out of its own window (never shown, hosted) for the app hosting it to show.
+    pub fn take_content(&self) -> Option<gtk::Widget> {
+        let content = self.window.content();
+        self.window.set_content(None::<&gtk::Widget>);
+        content
+    }
+
+    /// As it goes: hosted, its tabs written down, its socket let go of now and its lock a moment on (its pages'
+    /// store let go of first, as emission.py's Here.release), then its host told; else the app quits.
+    fn leave(self: &Rc<Self>) {
+        // (once: a second quit, a timer still pending, never acts again; hosted, never the app's quit)
+        if self.done.get() {
+            return;
+        }
+        self.closing_window();
+        if !self.hosted {
+            if let Some(app) = self.window.application() {
+                app.quit();
+            }
+            return;
+        }
+        // (its socket let go of now; its lock its host's to let go of, a moment on, unless it's taken again)
+        let pid = self.profile_id.borrow().clone();
+        self.sockets.borrow_mut().remove(&pid);
+        if let Some(release) = self.released.borrow_mut().take() {
+            release();
+        }
+        self.window.destroy();
     }
 
     fn wire(self: &Rc<Self>, app: &adw::Application) {
@@ -285,7 +346,13 @@ impl Window {
                 && me.tabs.borrow().is_empty()
                 && !me.switching.get()
             {
-                me.window.close();
+                // (hosted: a blank page in place of the last, as emission.py's: its host lets it go; else its window
+                // closes, and the app with it)
+                if me.hosted() {
+                    me.open(Some("about:blank"), None);
+                } else {
+                    me.window.close();
+                }
             }
             glib::Propagation::Stop
         });
@@ -323,7 +390,10 @@ impl Window {
                 }
             });
             self.window.add_action(&act);
-            app.set_accels_for_action(&format!("win.{name}"), keys);
+            // (hosted: no keys of its own on its host's app)
+            if !self.hosted {
+                app.set_accels_for_action(&format!("win.{name}"), keys);
+            }
         }
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
@@ -412,7 +482,7 @@ impl Window {
                 };
                 return asked.answer_typed(&InfoReply {
                     agent: self.agent,
-                    hosted: false,
+                    hosted: self.hosted(),
                     profile: self.profile.borrow().clone(),
                     pid: std::process::id(),
                     tabs: self.tabs.borrow().len(),
@@ -440,10 +510,7 @@ impl Window {
                 let weak = Rc::downgrade(self);
                 glib::timeout_add_local_once(Duration::from_millis(100), move || {
                     if let Some(me) = weak.upgrade() {
-                        me.closing_window();
-                        if let Some(app) = me.window.application() {
-                            app.quit();
-                        }
+                        me.leave();
                     }
                 });
                 return;
@@ -623,7 +690,10 @@ impl Window {
         for url in urls {
             self.open(Some(url), None);
         }
-        self.window.present();
+        // (hosted: shown in its host's page, never a window of its own)
+        if !self.hosted {
+            self.window.present();
+        }
     }
 
     fn show_body(&self, why: Option<&str>) {
@@ -1676,15 +1746,14 @@ impl Window {
         if self.done.get() {
             return false;
         }
+        // (hosted: its host lets it go when idle and out of sight)
         if self.agent
+            && !self.hosted
             && self.used.get().elapsed() > Duration::from_secs(AGENT_IDLE_S)
             && self.waiting.borrow().is_empty()
         {
             *self.leaving.borrow_mut() = Some("idle".into());
-            self.closing_window();
-            if let Some(app) = self.window.application() {
-                app.quit();
-            }
+            self.leave();
             return false;
         }
         let current = self.current();

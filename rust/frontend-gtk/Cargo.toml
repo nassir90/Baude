@@ -12,7 +12,7 @@ identifier = "ie.mpts.baude.gtk"
 formats = ["app"]
 
 [features]
-gtk = ["baude-theme/pictures", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera", "dep:vte4"]
+gtk = ["dep:emission-gtk", "emission-gtk/gtk", "baude-theme/pictures", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera", "dep:vte4"]
 # Hot patching under `dx serve --hot-patch` (Dioxus's subsecond): an edit to the window's drawing code is patched into
 # the running app, which redraws. See rust/frontend-gtk/HOTPATCH.md.
 hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]
@@ -40,3 +40,7 @@ vte4 = { version = "0.10", optional = true, features = ["v0_76"] }
 name = "transcript_bench"
 harness = false
 required-features = ["gtk"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# (a Bot's browser hosted in Baude's own process: emission_host.rs)
+emission-gtk = { path = "../emission-gtk", optional = true }

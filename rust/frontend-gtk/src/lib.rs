@@ -5,6 +5,8 @@
 mod app;
 #[cfg(feature = "gtk")]
 mod attachments;
+#[cfg(all(feature = "gtk", target_os = "macos"))]
+mod emission_host;
 #[cfg(feature = "gtk")]
 mod fade_label;
 #[cfg(feature = "gtk")]

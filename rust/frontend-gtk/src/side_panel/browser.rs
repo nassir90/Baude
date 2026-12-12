@@ -67,6 +67,8 @@ pub struct Inner {
     /// The window it's out in (the side panel's page's).
     out_window: RefCell<Option<(adw::Window, Rc<Inner>)>>,
     scened: Cell<bool>,
+    /// Where a hosted Bot's browser's pages are put (the body's "here").
+    here: gtk::Box,
 }
 
 pub struct View {
@@ -186,6 +188,9 @@ impl Inner {
             .css_classes(["dim-label", "title-3"])
             .build();
         body.add_named(&disembodied, Some("out"));
+        // (a Bot of this Mac's browser hosted in Baude: its pages themselves, native, nothing streamed: emission_host)
+        let here = gtk::Box::builder().vexpand(true).hexpand(true).build();
+        body.add_named(&here, Some("here"));
         let over = gtk::Overlay::builder().child(&body).vexpand(true).build();
         let said = gtk::Label::builder()
             .wrap(true)
@@ -300,6 +305,7 @@ impl Inner {
             shell: RefCell::new(Weak::new()),
             out_window: RefCell::new(None),
             scened: Cell::new(false),
+            here,
         });
         inner.hook();
         inner
@@ -694,6 +700,41 @@ impl Inner {
     }
 
     /// The page drawn again from its Pane.
+    /// Whether the pane's Bot's browser is hosted in Baude (macOS, a Bot of this Mac's host): its pages put in the
+    /// pane's "here", the takeover asked for if it isn't yet (emission_host::want).
+    #[cfg(target_os = "macos")]
+    fn hosted(&self, pane: &Pane) -> bool {
+        let Some(shell) = self.shell.borrow().upgrade() else { return false };
+        let Some(whose) = pane.whose.as_ref().filter(|w| !w.default) else { return false };
+        // (only this Mac's own host's Bots: another host's browser is its own machine's)
+        if pane.remote.as_deref().is_none_or(|r| Some(r) != shell.here().as_deref()) {
+            return false;
+        }
+        let name = Some(whose.name.as_str()).filter(|n| !n.is_empty());
+        let Some(here) = crate::emission_host::here(&whose.id, name) else {
+            if let Some(app) = shell.window.application().and_downcast::<adw::Application>() {
+                crate::emission_host::want(&app, &whose.id, name);
+            }
+            return false;
+        };
+        // (shown in one pane at a time: one already showing it keeps it, this one streams)
+        let parent = here.content.parent();
+        if parent.as_ref() != Some(self.here.upcast_ref()) {
+            if parent.is_some() {
+                return false;
+            }
+            self.here.append(&here.content);
+            here.content.set_hexpand(true);
+            here.content.set_vexpand(true);
+        }
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn hosted(&self, _pane: &Pane) -> bool {
+        false
+    }
+
     fn draw(self: &Rc<Self>) {
         let pane_ref = self.pane.borrow();
         let Some(pane) = pane_ref.as_ref() else {
@@ -772,7 +813,10 @@ impl Inner {
             *self.prompt_ids.borrow_mut() = Some(ids);
             self.show_prompts(&cards);
         }
+        // (a Bot of this Mac's: its browser hosted here and shown itself, whatever the stream says: emission_host)
+        let hosted = !matches!(pane.body, Body::Out) && self.hosted(pane);
         match &pane.body {
+            _ if hosted => self.body.set_visible_child_name("here"),
             Body::Status { title, text } => {
                 self.status.set_title(title);
                 self.status
@@ -781,6 +825,16 @@ impl Inner {
             }
             Body::Page => self.body.set_visible_child_name("page"),
             Body::Out => self.body.set_visible_child_name("out"),
+        }
+        // (not showing it now: a hosted Bot's pages given up, for another page to show)
+        if !hosted {
+            while let Some(child) = self.here.first_child() {
+                self.here.remove(&child);
+            }
+        }
+        // (hosted here: its streamed frames not drawn nor asked for again, its pages shown themselves)
+        if self.body.visible_child_name().as_deref() == Some("here") {
+            return;
         }
         // (a new frame drawn; the next asked for once it's on screen)
         match &pane.frame {

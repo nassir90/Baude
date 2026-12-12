@@ -46,6 +46,8 @@ struct Launch {
     scene: Vec<String>,
     dark: bool,
     scroll: Option<f64>,
+    /// --fuzz SEED:STEPS: the deterministic scroll fuzzer (crate::fuzz).
+    fuzz: Option<(u64, u32)>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
     /// A dialog, page or menu opened once the window's up (scenes): settings[:page], changelog, mesh, feedback, menu…
@@ -78,6 +80,11 @@ impl Launch {
                     if launch.size.is_none() {
                         return Err("Use --size WIDTHxHEIGHT".into());
                     }
+                }
+                Some("--fuzz") => {
+                    let value = value()?.to_string_lossy().into_owned();
+                    let (seed, steps) = value.split_once(':').unwrap_or((value.as_str(), "40"));
+                    launch.fuzz = Some((seed.parse().map_err(|_| "Use --fuzz SEED:STEPS")?, steps.parse().map_err(|_| "Use --fuzz SEED:STEPS")?));
                 }
                 Some("--scroll") => {
                     launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
@@ -167,6 +174,15 @@ pub fn run() -> ExitCode {
                 }
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, path, launch.scroll, Rc::clone(&result));
+                }
+                // (the fuzzer once the window's listed its chats and opened the one asked for)
+                if let Some((seed, steps)) = launch.fuzz {
+                    let weak = Rc::downgrade(&shell);
+                    glib::timeout_add_local_once(Duration::from_secs(8), move || {
+                        if let Some(shell) = weak.upgrade() {
+                            crate::fuzz::run(&shell, seed, steps);
+                        }
+                    });
                 }
             }
             Err(error) => {
@@ -815,6 +831,15 @@ impl Shell {
     pub fn current_chat(&self) -> Option<Session> {
         let item = self.view.borrow().selected_chat.clone()?;
         self.network.read(|app| app.session(&item).cloned())
+    }
+
+    /// The model menu opened or closed (the scroll fuzzer's step).
+    pub fn fuzz_model_menu(&self, open: bool) {
+        if open {
+            self.controls.model.popup();
+        } else {
+            self.controls.model.popdown();
+        }
     }
 
     pub fn here(&self) -> Option<String> {
@@ -1972,6 +1997,7 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let mut attached_scene = false;
+        let mut md_drawn = false;
         let mut row_menu_opened = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
@@ -2047,6 +2073,14 @@ impl Shell {
             if shell.scene.iter().any(|s| s == "row-menu") && !row_menu_opened && start.elapsed() > Duration::from_millis(2500) {
                 row_menu_opened = true;
                 shell.sidebar.open_row_menu(&shell);
+            }
+            // (md:TEXT: a reply drawn into the chat as it is, \n a new line, for a shot of how Markdown's drawn)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("md:")).filter(|_| !md_drawn) {
+                md_drawn = true;
+                let blocks = std::sync::Arc::new(vec![std::sync::Arc::new(ChatBlock::Reply(text.replace("\\n", "\n")))]);
+                shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
             }
             // (attach:PATH: a file attached, as the box's + would)
             if !attached_scene {

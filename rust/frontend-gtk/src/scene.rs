@@ -158,6 +158,11 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
         let Some(hooked) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
+        // (held still while the scroll fuzzer compares two shots of the window: crate::fuzz)
+        if FROZEN.load(std::sync::atomic::Ordering::Relaxed) {
+            while frames.try_recv().is_ok() {}
+            return glib::ControlFlow::Continue;
+        }
         follow(&hooked);
         let mut last = None;
         loop {
@@ -246,6 +251,9 @@ fn detach(hooked: &Rc<RefCell<Hooked>>) {
 /// megabytes a second for GTK's GL renderer to upload and drop, and after hours of that it drew tiles of the window
 /// with the wrong cached textures (a sidebar's card stretched over the chat), worst while the sidebar scrolled. As an
 /// update of the texture before it, GTK keeps one texture and writes the new frame into it.
+/// The scene's frames held (the last one left drawn), for the scroll fuzzer's shots.
+pub static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn show_frame(picture: &gtk::Picture, width: u32, height: u32, rgba: Vec<u8>) {
     let (w, h) = (width as i32, height as i32);
     let bytes = glib::Bytes::from_owned(rgba);

@@ -32,6 +32,8 @@ type BotPictureKey = (String, String, String);
 pub struct Sidebar {
     pub root: gtk::Box,
     pub(crate) new_btn: gtk::Button,
+    /// The chats' list's scroller (the scroll fuzzer moves it).
+    pub(crate) scroller: gtk::ScrolledWindow,
     new_host: gtk::DropDown,
     /// The new-session host picker's keys, in its list's order.
     new_hosts: RefCell<Vec<String>>,
@@ -197,6 +199,7 @@ impl Sidebar {
         Self {
             root,
             new_btn,
+            scroller,
             new_host,
             new_hosts: RefCell::default(),
             folder_btn,
@@ -258,6 +261,24 @@ impl Sidebar {
                 shell.open(item);
             }
         });
+    }
+
+    /// The nth chat's row (of those listed, counting round) opened, as a click on it would (the scroll fuzzer's step).
+    pub fn activate_nth(&self, n: u64) {
+        let mut rows = Vec::new();
+        let mut child = self.list.first_child();
+        while let Some(widget) = child {
+            if let Some(row) = widget.downcast_ref::<gtk::ListBoxRow>()
+                // SAFETY: "item" is only set by Sidebar::row, always a HostItem.
+                && unsafe { row.data::<HostItem>("item").is_some() }
+            {
+                rows.push(row.clone());
+            }
+            child = widget.next_sibling();
+        }
+        if !rows.is_empty() {
+            rows[(n % rows.len() as u64) as usize].emit_activate();
+        }
     }
 
     /// The open chat's row's menu, opened (the row-menu scene).

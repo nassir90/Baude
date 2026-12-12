@@ -109,6 +109,8 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
         while let Some(event) = received.recv().await {
             let Some(shell) = weak.upgrade() else { return };
             match event {
+                // (held still while the scroll fuzzer compares two shots: scene::FROZEN)
+                Event::Frame(_) if crate::scene::FROZEN.load(std::sync::atomic::Ordering::Relaxed) => {}
                 Event::Frame(frame) => {
                     let (w, h) = frame.dimensions();
                     let rgba = frame.into_raw();

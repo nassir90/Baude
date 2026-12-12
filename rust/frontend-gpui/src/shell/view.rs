@@ -2040,10 +2040,12 @@ impl Shell {
         );
         // (the box's send button, GTK's .composer-send: a button's 28 px square, filled as a plain button is; while
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
-        let stopping = working || self.scene_busy;
+        let stopping = if self.voice.call.is_some() {self.voice.controls.stopping} else {working || self.scene_busy};
+        let voice = !stopping && (!self.pending || self.voice.call.is_some()) && self.composer.read(cx).value().trim().is_empty()
+            && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
         let send = div()
-            .id(if stopping { "stop" } else { "send" })
+            .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
             .size(px(button_side))
             .flex()
@@ -2059,7 +2061,19 @@ impl Shell {
                         .tooltip(|window, cx| {
                             gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| this.setting(ChatSetting::Interrupt, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.voice_cancel(cx)))
+                } else if voice {
+                    let active = self.voice.call.is_some();
+                    let color = if active { theme.primary } else { theme.muted_foreground };
+                    let strength = if active { self.voice.controls.pulse() } else { 1. };
+                    el.bg(color.opacity(0.14 * strength))
+                        .hover(move |s| s.bg(color.opacity(0.22)))
+                        .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color.opacity(strength)))
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(if active { "Turn microphone off" } else { "Start voice · Hold to choose default" }).build(window, cx))
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.voice_press(window,cx)))
+                        .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
+                        .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
+                        .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
                 } else {
                     let tip = say("composer.send", &[("key", send_key.as_str().into())]);
                     el.bg(theme.foreground.opacity(0.1))
@@ -2123,7 +2137,14 @@ impl Shell {
                         .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
                 ),
             )
-            .child(row().gap(px(4.)).child(attach).child(send));
+            .child(row().gap(px(4.)).child(attach).child(
+                div().relative().child(send).when(self.voice.menu && voice, |el| {
+                    el.child(div().absolute().bottom(px(button_side)).right_0().child(
+                        deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
+                            .child(self.voice_picker(cx))).with_priority(2)
+                    ))
+                })
+            ));
         let attached = self.attach_strip(metrics.card, cx);
         let at_list = self.at_list_view(cx);
         let chip = |text: String| {
@@ -2258,6 +2279,15 @@ impl Shell {
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .child(transcript),
                     )
+                    .when(!self.voice.controls.preview.text().is_empty(), |el| {
+                        el.child(row().w_full().justify_center().px(px(12.)).pb(px(8.)).child(
+                            row().w_full().max_w(px(metrics.chat_max)).justify_end().child(
+                                div().max_w(relative(0.86)).rounded(px(metrics.bubble))
+                                    .bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.))
+                                    .opacity(0.55).child(self.voice.controls.preview.text().to_owned())
+                            )
+                        ))
+                    })
                     .when(!queued_rows.is_empty(), |el| {
                         // (the chat's end padding under the last of them: gap.chat-v under the bubble, as GTK's)
                         el.child(column().w_full().pb(px((metrics.chat_v - metrics.message / 2.).max(0.))).children(queued_rows))

@@ -2,6 +2,9 @@
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    if let Some(code) = baude_voice::dependencies::install_command() {
+        std::process::exit(code);
+    }
     // (Signal's reader's tools: Claude Code starts this binary as their MCP server, relaying to the window's Signal)
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--signal-mcp") && args.len() > 2 {

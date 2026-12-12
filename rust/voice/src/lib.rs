@@ -1,0 +1,298 @@
+//! Single-chat voice transport. Dropping Call releases the microphone and the
+//! subscription process. No Baude session or permission policy lives here.
+use anyhow::{Context, Result, bail};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::collections::VecDeque;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+mod controls;
+pub use controls::{Controls, Preview};
+pub mod dependencies;
+mod local;
+mod mlx;
+mod narration;
+pub mod picker;
+pub use realtime::account_voices;
+mod realtime;
+mod streaming;
+mod turns;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Engine {
+    #[default]
+    Codex,
+    Pocket,
+    Mlx,
+}
+impl Engine {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex Voice",
+            Self::Pocket => "CPU / Pocket TTS",
+            Self::Mlx => "MLX / Pocket TTS",
+        }
+    }
+}
+#[derive(Debug)]
+pub enum Event {
+    SpeechStarted,
+    Status(String),
+    Said(String),
+    Caption(String),
+    Partial(String),
+    Failed(String),
+}
+type Events = UnboundedSender<Event>;
+pub struct Call {
+    narration: narration::Narration,
+    pub engine: Engine,
+    turns: turns::Turns,
+    speak: UnboundedSender<(u64, String)>,
+    events: UnboundedReceiver<Event>,
+    output: Playback,
+}
+impl Call {
+    pub fn start(runtime: &tokio::runtime::Handle, settings: picker::Settings) -> Result<Self> {
+        let engine = settings.output;
+        let (tx, events) = mpsc::unbounded_channel();
+        let (speak, rx) = mpsc::unbounded_channel();
+        let (mic, frames) = mpsc::channel(24);
+        let output = Playback::default();
+        let sink = output.clone();
+        let handle = runtime.clone();
+        std::thread::Builder::new()
+            .name("baude-voice".into())
+            .spawn(move || {
+                let result = (|| -> Result<()> {
+                    if engine != Engine::Codex {
+                        local::check(settings)?
+                    }
+                    let service =
+                        if engine != Engine::Codex && settings.input == picker::Input::WhisperMlx {
+                            let _ = tx.send(Event::Status("Starting MLX…".into()));
+                            Some(mlx::Service::start(&tx)?)
+                        } else {
+                            None
+                        };
+                    if tx.is_closed() {
+                        return Ok(());
+                    }
+                    let _audio = devices(mic, sink.clone(), tx.clone())?;
+                    handle.block_on(async {
+                        match engine {
+                            Engine::Pocket | Engine::Mlx => {
+                                local::run(
+                                    frames,
+                                    sink,
+                                    rx,
+                                    tx.clone(),
+                                    settings,
+                                    service.as_ref().map(|s| s.endpoint.clone()),
+                                )
+                                .await
+                            }
+                            Engine::Codex => realtime::run(frames, sink, rx, tx.clone()).await,
+                        }
+                    })
+                })();
+                if let Err(e) = result {
+                    let _ = tx.send(Event::Failed(format!("{e:#}")));
+                }
+            })?;
+        Ok(Self {
+            narration: Default::default(),
+            engine,
+            turns: Default::default(),
+            speak,
+            events,
+            output,
+        })
+    }
+    pub fn say(&self, text: String) {
+        let ticket = self.output.ticket();
+        if !self.output.muted.load(Ordering::SeqCst) {
+            let _ = self.speak.send((ticket, text));
+        }
+    }
+    pub fn reply(&mut self, text: &str, settled: bool) {
+        if (settled || self.engine != Engine::Codex)
+            && let Some(part) = self.narration.next(text, settled, self.output.ticket())
+        {
+            self.say(part);
+        }
+    }
+    pub fn speaking(&self) -> bool {
+        if self.engine != Engine::Codex {
+            return !self.output.buffer.lock().unwrap().is_empty();
+        }
+        self.output
+            .audible
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350))
+    }
+    pub fn cancel(&mut self) {
+        self.output.interrupt();
+    }
+    pub fn resume(&mut self) {
+        self.output.muted.store(false, Ordering::SeqCst);
+        self.narration = Default::default();
+    }
+    pub fn silence(&self) {
+        self.output.clear()
+    }
+}
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.silence()
+    }
+}
+#[derive(Default, Clone)]
+struct Playback {
+    buffer: Arc<Mutex<VecDeque<f32>>>,
+    epoch: Arc<AtomicU64>,
+    muted: Arc<std::sync::atomic::AtomicBool>,
+    audible: Arc<Mutex<Option<std::time::Instant>>>,
+}
+impl Playback {
+    fn interrupt(&self) {
+        self.muted.store(true, Ordering::SeqCst);
+        self.clear()
+    }
+    fn clear(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.buffer.lock().unwrap().clear();
+        self.audible.lock().unwrap().take();
+    }
+    fn ticket(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+    fn push(&self, ticket: u64, audio: &[f32], rate: u32) -> bool {
+        let mut buf = self.buffer.lock().unwrap();
+        if ticket != self.ticket() || self.muted.load(Ordering::SeqCst) {
+            return false;
+        }
+        if rate == 48000 && audio.iter().any(|x| x.abs() > 0.008) {
+            *self.audible.lock().unwrap() = Some(std::time::Instant::now());
+        }
+        let mut phase = 0;
+        resample(audio, rate, 48000, &mut phase, |x| buf.push_back(x));
+        true
+    }
+}
+fn resample(input: &[f32], from: u32, to: u32, phase: &mut u32, mut out: impl FnMut(f32)) {
+    for &x in input {
+        *phase += to;
+        while *phase >= from {
+            *phase -= from;
+            out(x)
+        }
+    }
+}
+type Frames = mpsc::Receiver<Vec<f32>>;
+type Commands = UnboundedReceiver<(u64, String)>;
+fn devices(
+    mic: mpsc::Sender<Vec<f32>>,
+    output: Playback,
+    events: Events,
+) -> Result<(cpal::Stream, cpal::Stream)> {
+    use cpal::SampleFormat;
+    let host = cpal::default_host();
+    let input = host.default_input_device().context("No microphone")?;
+    let speaker = host.default_output_device().context("No audio output")?;
+    let ic = input.default_input_config()?;
+    let oc = speaker.default_output_config()?;
+    if ic.sample_format() != SampleFormat::F32 || oc.sample_format() != SampleFormat::F32 {
+        bail!("Select a floating-point audio device")
+    }
+    let (ir, or) = (ic.sample_rate().0, oc.sample_rate().0);
+    let (inch, outch) = (ic.channels() as usize, oc.channels() as usize);
+    let err = move |e: cpal::StreamError| {
+        let _ = events.send(Event::Failed(e.to_string()));
+    };
+    let mut pending = Vec::with_capacity(960);
+    let mut phase = 0;
+    let capture = input
+        .build_input_stream(
+            &ic.config(),
+            move |data: &[f32], _| {
+                for frame in data.chunks_exact(inch) {
+                    resample(&frame[..1], ir, 48000, &mut phase, |x| {
+                        pending.push(x);
+                        if pending.len() == 960 {
+                            let _ = mic
+                                .try_send(std::mem::replace(&mut pending, Vec::with_capacity(960)));
+                        }
+                    });
+                }
+            },
+            err.clone(),
+            None,
+        )
+        .context("Microphone unavailable. Check microphone access for Baude")?;
+    let mut read = 0;
+    let play = speaker.build_output_stream(
+        &oc.config(),
+        move |dst: &mut [f32], _| {
+            let Ok(mut buf) = output.buffer.try_lock() else {
+                dst.fill(0.);
+                return;
+            };
+            for f in dst.chunks_exact_mut(outch) {
+                f.fill(buf.front().copied().unwrap_or_default());
+                read += 48000;
+                while read >= or {
+                    buf.pop_front();
+                    read -= or;
+                }
+            }
+        },
+        err,
+        None,
+    )?;
+    play.play()?;
+    capture.play()?;
+    Ok((capture, play))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interruption_invalidates_late_audio() {
+        let play = Playback::default();
+        let old = play.ticket();
+        assert!(play.push(old, &[0.2; 120], 24000));
+        assert_eq!(play.buffer.lock().unwrap().len(), 240);
+        play.clear();
+        assert!(!play.push(old, &[0.5], 24000));
+        assert!(play.buffer.lock().unwrap().is_empty());
+    }
+}
+
+pub fn decision(text: &str) -> Option<bool> {
+    match text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "approve request" | "approve this request" => Some(true),
+        "deny request" | "deny this request" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn prose(text: &str) -> String {
+    text.split("```")
+        .step_by(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['*', '`', '#'], "")
+        .trim()
+        .chars()
+        .take(1000)
+        .collect()
+}

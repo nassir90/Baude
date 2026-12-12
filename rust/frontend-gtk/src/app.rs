@@ -2048,13 +2048,12 @@ impl Shell {
     /// kept. Another machine's chat stays in its folder there; not at a turn.
     pub fn change_folder(self: &Rc<Self>) {
         let item = self.view.borrow().selected_chat.clone();
-        if let Some(item) = &item {
-            if !self.is_here(&item.host) {
-                return self.failed(say("slash_commands.cd_elsewhere", &[("host", self.host_name(&item.host).into())]));
-            }
-            if self.is_busy() {
-                return self.failed(say("slash_commands.cd_busy", &[]));
-            }
+        // (a chat's host, or the one a New session starts on: another machine's folders aren't this one's to pick)
+        if let Some(host) = self.selection_host().filter(|host| !self.is_here(host)) {
+            return self.noted(say("slash_commands.cd_elsewhere", &[("host", self.host_name(&host).into())]));
+        }
+        if item.is_some() && self.is_busy() {
+            return self.noted(say("slash_commands.cd_busy", &[]));
         }
         let dialog = gtk::FileDialog::builder()
             .title(say("status_bar.folder_tip", &[]))
@@ -2090,7 +2089,7 @@ impl Shell {
                     }
                     shell.refresh();
                 }
-                Err(why) => shell.failed(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())])),
+                Err(why) => shell.noted(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())])),
             });
         });
     }

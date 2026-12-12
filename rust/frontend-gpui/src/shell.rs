@@ -1703,17 +1703,17 @@ impl Shell {
     /// set_cwd), the conversation kept. Another machine's chat stays in its folder there; not at a turn.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.view.selected_chat.clone();
-        if let Some(item) = &item {
-            let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
-            if here.as_deref() != Some(item.host.as_str()) {
-                let host = self.frame.hosts.iter().find(|h| h.remote == item.host).map_or_else(|| item.host.clone(), |h| h.name.to_string());
-                self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", host.into())]));
-                return cx.notify();
-            }
-            if self.chat_busy() {
-                self.failure = Some(say("slash_commands.cd_busy", &[]));
-                return cx.notify();
-            }
+        // (a chat's host, or the one a New session starts on: another machine's folders aren't this one's to pick)
+        let host = item.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
+            let name = self.frame.hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", name.into())]));
+            return cx.notify();
+        }
+        if item.is_some() && self.chat_busy() {
+            self.failure = Some(say("slash_commands.cd_busy", &[]));
+            return cx.notify();
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,

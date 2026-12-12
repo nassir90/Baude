@@ -333,6 +333,10 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// Permission asks answered here, by request id, till they're gone from the chat (both buttons let go of).
+    answered_asks: BTreeSet<String>,
+    /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
+    scene_asks: Vec<client_core::wire::types::Ask>,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     /// A row's right-click menu, open where it was asked for (row_menu.rs).
@@ -486,6 +490,14 @@ impl Shell {
                 Rc::new(blocks)
             }),
             attached: None,
+            answered_asks: BTreeSet::new(),
+            // (the tools scene: its running Bash call waits on the person's say)
+            scene_asks: if launch.scene.iter().any(|s| s == "tools") {
+                serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             picks: Default::default(),
             row_menu_open: None,
             scene_row_menu: launch.scene.iter().find_map(|s| {
@@ -953,6 +965,39 @@ impl Shell {
 
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
+    }
+
+    /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
+    fn chat_asks(&self) -> tool_cards::Asks {
+        let list = if self.scene_asks.is_empty() {
+            self.current().and_then(|c| c.asks.clone()).unwrap_or_default()
+        } else {
+            self.scene_asks.clone()
+        };
+        // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
+        let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
+        tool_cards::Asks { list, answered }
+    }
+
+    /// A permission answered in its call's card: Allow lets the call run, Deny refuses it (on the chat it came from).
+    fn answer_ask(&mut self, request: String, allow: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.view.selected_chat.clone() else { return };
+        let Some(client) = self.network.client(&chat.host) else { return };
+        self.answered_asks.insert(request.clone());
+        let task = self.runtime.spawn(async move { client.answer_permission(&chat.id, &request, allow).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                match result {
+                    Ok(Err(e)) => this.failure = Some(e.to_string()),
+                    Err(e) => this.failure = Some(e.to_string()),
+                    Ok(Ok(())) => {}
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Meta's or the Shared docs' page in the chat's place (the Inbox closed).

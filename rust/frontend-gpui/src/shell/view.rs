@@ -1564,12 +1564,14 @@ impl Shell {
             .filter_map(|i| self.find_shade(i).map(|c| (i, c)))
             .collect();
         let accent = theme.primary;
+        // (the open chat's permission asks, put in its running calls' cards)
+        let asks = Rc::new(self.chat_asks());
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
             let item = transcript_item(
-                &item_skin, block, index, &disclosed, &entity, metrics, dark, window, cx,
+                &item_skin, block, index, &disclosed, &asks, &entity, metrics, dark, window, cx,
             );
             match shades.get(&index) {
                 None => item,
@@ -1987,6 +1989,7 @@ pub(super) fn transcript_item(
     item: &ChatBlock,
     index: usize,
     disclosed: &BTreeSet<(String, bool)>,
+    asks: &super::tool_cards::Asks,
     shell: &gpui::WeakEntity<Shell>,
     metrics: Metrics,
     dark: bool,
@@ -2045,7 +2048,7 @@ pub(super) fn transcript_item(
     };
     let markdown_any =
         |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| markdown_as(id, text, window, cx).into_any_element();
-    let cards = super::tool_cards::Ctx { skin, disclosed, shell, index, metrics, markdown: &markdown_any };
+    let cards = super::tool_cards::Ctx { skin, disclosed, asks, shell, index, metrics, markdown: &markdown_any };
     let item = match item {
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)

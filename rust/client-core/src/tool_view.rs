@@ -398,6 +398,21 @@ mod tests {
     }
 
     #[test]
+    fn a_running_call_finds_the_ask_it_waits_on() {
+        let mut bash = call("Bash", serde_json::json!({"command": "rm -rf build/and/a/long/path"}));
+        bash.ended = false;
+        let ask = |tool: &str, input: Value| -> crate::wire::types::Ask {
+            serde_json::from_value(serde_json::json!({"request_id": "r", "tool": tool, "input": input})).unwrap()
+        };
+        let asks = [ask("Bash", serde_json::json!({"command": "rm -rf build/and…"}))];
+        assert!(ask_for(&bash, &asks).is_some());
+        assert!(ask_for(&bash, &[ask("Bash", serde_json::json!({"command": "ls"}))]).is_none());
+        assert!(ask_for(&bash, &[ask("Edit", serde_json::json!({}))]).is_none());
+        bash.ended = true;
+        assert!(ask_for(&bash, &asks).is_none());
+    }
+
+    #[test]
     fn a_plain_read_has_no_input_and_its_output_is_numbered_code() {
         let mut read = call("Read", serde_json::json!({"file_path": "/a/x.py"}));
         assert!(input_redundant(&read));
@@ -406,4 +421,26 @@ mod tests {
         assert_eq!(output_view(&read), OutputView::Read { lang: "py".into() });
         assert_eq!(read_lines("     1→def f():\nplain"), vec![("     1→", "def f():"), ("", "plain")]);
     }
+}
+
+/// The permission ask a call still running waits on, among its chat's (Session.asks): one of its tool's whose input
+/// is its input. An ask names its tool, not its call, and its long strings come cut short, so a value matches if it
+/// starts as the call's does. A question the model asks the person (AskUserQuestion) isn't a permission: none for it.
+pub fn ask_for<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Option<&'a crate::wire::types::Ask> {
+    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
+        return None;
+    }
+    // (the ask's input, the tool's own, free form: compared, not read)
+    let fits = |ask: &crate::wire::types::Ask| {
+        let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
+        asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
+            (Value::String(a), Some(Value::String(t))) => {
+                let a = a.trim_end_matches('…');
+                t.starts_with(a) || a.starts_with(t.as_str())
+            }
+            (a, Some(t)) => a == t,
+            (_, None) => false,
+        })
+    };
+    asks.iter().rev().find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))
 }

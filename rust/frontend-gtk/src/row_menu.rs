@@ -21,7 +21,7 @@ pub fn wire(shell: &Rc<Shell>, list: &gtk::ListBox) {
         let Some(item) = (unsafe { row.data::<HostItem>("item").map(|i| i.as_ref().clone()) }) else { return };
         gesture.set_state(gtk::EventSequenceState::Claimed);
         let (rx, ry) = list.translate_coordinates(&row, x, y).unwrap_or((x, y));
-        show(&shell, &row, item, rx, ry);
+        show(&shell, &list, &row, item, rx, ry);
     });
     list.add_controller(click);
 }
@@ -35,14 +35,16 @@ pub fn open_selected(shell: &Rc<Shell>, list: &gtk::ListBox) {
             // SAFETY: as in wire.
             && unsafe { row.data::<HostItem>("item").is_some_and(|i| *i.as_ref() == selected) }
         {
-            show(shell, row, selected, 40.0, 10.0);
+            show(shell, list, row, selected, 40.0, 10.0);
             return;
         }
         child = widget.next_sibling();
     }
 }
 
-fn show(shell: &Rc<Shell>, row: &gtk::ListBoxRow, item: HostItem, x: f64, y: f64) {
+/// The menu, at the row where it was clicked; its actions on the list, which outlives the row (the sidebar puts a new
+/// row in a changed chat's place, which may be while the menu's open: the menu's then closed and let go).
+fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: HostItem, x: f64, y: f64) {
     let Some((title, cwd, archived, busy, alive)) = shell.network.read(|app| {
         let chat = app.session(&item)?;
         let alive = app.hosts.remotes.get(&item.host).is_some_and(|r| r.client.is_some());
@@ -72,6 +74,9 @@ fn show(shell: &Rc<Shell>, row: &gtk::ListBoxRow, item: HostItem, x: f64, y: f64
     if alive {
         let (it, t) = (item.clone(), title.clone());
         add(say("common.rename", &[]), "rename", Box::new(move |shell| rename(shell, &it, &t)));
+        // (a folder of this machine's that's gone: the chat's host's home, as the heading's + does)
+        let mine = shell.here().as_deref() == Some(item.host.as_str());
+        let cwd = cwd.filter(|folder| !mine || std::path::Path::new(folder).is_dir());
         let (host, folder) = (item.host.clone(), cwd.clone());
         add(say("sidebar.new_session", &[]), "new-session", Box::new(move |shell| {
             shell.new_chat_on(&host, folder.clone().map(PathBuf::from).unwrap_or_default());
@@ -95,16 +100,29 @@ fn show(shell: &Rc<Shell>, row: &gtk::ListBoxRow, item: HostItem, x: f64, y: f64
     if menu.n_items() == 0 {
         return;
     }
-    row.insert_action_group("row", Some(&actions));
+    list.insert_action_group("row", Some(&actions));
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_parent(row);
+    let held = popover.downgrade();
+    row.connect_unrealize(move |_| {
+        if let Some(popover) = held.upgrade()
+            && popover.parent().is_some()
+        {
+            popover.popdown();
+            popover.unparent();
+        }
+    });
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     popover.connect_closed(|popover| {
         let popover = popover.clone();
         // (unparented once it's closed and its item's action has run)
-        glib::idle_add_local_once(move || popover.unparent());
+        glib::idle_add_local_once(move || {
+            if popover.parent().is_some() {
+                popover.unparent();
+            }
+        });
     });
     popover.popup();
 }

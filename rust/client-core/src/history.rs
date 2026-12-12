@@ -456,7 +456,7 @@ fn content_images(content: Option<&ToolResultContent>) -> Vec<ToolImage> {
     parts
         .iter()
         .filter_map(|p| p.source.as_ref())
-        .filter(|s| s.kind == "base64")
+        .filter(|s| s.kind == "base64" && s.media_type.starts_with("image/"))
         .filter_map(|s| {
             let data = base64::engine::general_purpose::STANDARD.decode(s.data.as_bytes()).ok()?;
             Some(ToolImage { media_type: s.media_type.clone(), data: data.into() })

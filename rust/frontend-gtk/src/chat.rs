@@ -281,6 +281,7 @@ impl TranscriptView {
     ) {
         // (runs of tool calls folded, as they're drawn: toolcards.ToolGroup)
         let blocks = &client_core::history::grouped(blocks)[..];
+        crate::lightbox::set_conversation(pictures(blocks));
         let mut all = self.all_blocks.borrow_mut();
         let old_start = self.window_start.get().min(all.len());
         let mut rows = self.rows.borrow_mut();
@@ -968,9 +969,36 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)
     for (n, image) in tool.images.iter().enumerate() {
         let Some(texture) = tool_texture(image) else { continue };
-        grid.attach(&tool_picture(&texture), 0, 3 + n as i32, 1, 1);
+        let picture = tool_picture(&texture);
+        crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
+        grid.attach(&picture, 0, 3 + n as i32, 1, 1);
     }
     card
+}
+
+/// A tool's picture as the large view shows it: named for the file it read, if it read one.
+fn picture_shown(tool: &ToolCall, image: &client_core::history::ToolImage) -> crate::lightbox::Shown {
+    // (the tool's input, free form: only its file_path read)
+    let path = tool.input.get("file_path").and_then(serde_json::Value::as_str).map(str::to_owned);
+    crate::lightbox::Shown {
+        data: Arc::clone(&image.data),
+        name: path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()).unwrap_or_else(|| say("images.untitled", &[])),
+        path,
+    }
+}
+
+/// Every picture of what's drawn, in order (the large view steps through them).
+fn pictures(blocks: &[Arc<ChatBlock>]) -> Vec<crate::lightbox::Shown> {
+    let mut out = Vec::new();
+    let mut take = |tool: &ToolCall| out.extend(tool.images.iter().map(|i| picture_shown(tool, i)));
+    for block in blocks {
+        match block.as_ref() {
+            ChatBlock::Tool(tool) => take(tool),
+            ChatBlock::Tools(run) => run.iter().for_each(&mut take),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A tool's picture decoded once, not each time its card's built again as the list scrolls: the last few kept, by
@@ -1011,6 +1039,11 @@ fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
         .width_request((w as f64 * height as f64 / h as f64).round() as i32)
         .build();
     picture.add_css_class("tool-picture");
+    // (as far from the card's bottom as from its side, and as far below its line: the card's own padding is less
+    // tall than wide)
+    let (side, bottom) = (crate::widgets::px("gap.card-h"), crate::widgets::px("gap.card-v"));
+    picture.set_margin_top(side - bottom);
+    picture.set_margin_bottom(side - bottom);
     picture
 }
 

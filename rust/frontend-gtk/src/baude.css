@@ -438,3 +438,8 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .inbox-row { padding: 4px 8px; }
 .inbox-row label { font-weight: normal; }
 .inbox-ongoing .row-tag { padding: 0 5px; }
+/* (a picture opened large over the window, lightbox.Lightbox: what's behind shaded nearly away) */
+.lightbox { background-color: alpha(black, 0.94); color: white; }
+.lightbox .dim-label { color: alpha(white, 0.7); }
+.lightbox button:not(.osd) { color: white; background-color: alpha(white, 0.1); }
+.lightbox button:not(.osd):hover { background-color: alpha(white, 0.18); }

@@ -1707,7 +1707,20 @@ impl Shell {
             if let Err(error) = read {
                 shell.fetching_older.borrow_mut().remove(&(item, first));
                 shell.failed(error);
+                return;
             }
+            // (a page that showed nothing new (all inside one long line: an image a tool read) grows nothing, so
+            // nothing asks again: looked at once it's drawn, and the page before asked for while the chat still
+            // doesn't fill its view, or is scrolled to its top)
+            let weak = Rc::downgrade(shell);
+            glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                let Some(shell) = weak.upgrade() else { return };
+                let adj = shell.chat.scroller.vadjustment();
+                let still = shell.view.borrow().selected_chat.as_ref() == Some(&item);
+                if still && (adj.upper() <= adj.page_size() + 1.0 || adj.value() <= 0.0) {
+                    shell.fetch_older();
+                }
+            });
         });
     }
 
@@ -2001,6 +2014,7 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let mut attached_scene = false;
+        let mut lightbox_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
@@ -2083,6 +2097,17 @@ impl Shell {
                 md_drawn = true;
                 let blocks = std::sync::Arc::new(vec![std::sync::Arc::new(ChatBlock::Reply(text.replace("\\n", "\n")))]);
                 shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            // (lightbox: the conversation's newest picture opened large)
+            if shell.scene.iter().any(|s| s == "lightbox") && !lightbox_opened {
+                lightbox_opened = true;
+                let all = crate::lightbox::conversation();
+                if !all.is_empty() {
+                    let at = all.len() - 1;
+                    crate::lightbox::open(&shell.window, all, at);
+                }
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }

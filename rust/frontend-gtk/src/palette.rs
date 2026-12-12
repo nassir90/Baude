@@ -112,8 +112,10 @@ fn open(shell: &Rc<Shell>, item: &RefItem) {
 /// a click opens it, Esc closes; "matched out of total" at its foot (pickers.RefPalette).
 pub fn open_palette(shell: &Rc<Shell>) {
     // (one at a time: ⌘K in it again just leaves it be)
-    thread_local!(static OPEN: RefCell<glib::WeakRef<adw::Dialog>> = RefCell::default());
-    if OPEN.with(|o| o.borrow().upgrade().is_some()) {
+    // (one at a time in each window)
+    thread_local!(static OPEN: RefCell<Vec<glib::WeakRef<adw::Dialog>>> = RefCell::default());
+    let here = shell.window.upcast_ref::<gtk::Window>().clone();
+    if OPEN.with(|o| o.borrow().iter().filter_map(glib::WeakRef::upgrade).any(|d| d.root().and_downcast::<gtk::Window>().as_ref() == Some(&here))) {
         return;
     }
     let (items, host) = space(shell);
@@ -198,7 +200,11 @@ pub fn open_palette(shell: &Rc<Shell>) {
         glib::Propagation::Stop
     });
     entry.add_controller(keys);
-    OPEN.with(|o| o.borrow().set(Some(&dialog)));
+    OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        o.retain(|d| d.upgrade().is_some());
+        o.push(dialog.downgrade());
+    });
     dialog.present(Some(&shell.window));
     entry.grab_focus();
 }

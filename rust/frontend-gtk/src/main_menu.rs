@@ -23,7 +23,6 @@ pub type ViewOpener = Rc<dyn Fn(&Rc<Shell>, Option<String>)>;
 
 thread_local! {
     static VIEWS: RefCell<Vec<(Action, ViewOpener)>> = const { RefCell::new(Vec::new()) };
-    static USAGE: RefCell<Option<Rc<UsageView>>> = const { RefCell::new(None) };
 }
 
 /// How a view over the window is opened (its page's own code registers it).
@@ -212,9 +211,8 @@ pub fn install(shell: &Rc<Shell>) {
         }
         let usage = UsageView::new(shell, &popover);
         popover.add_child(&usage.button, "usage");
-        let u = Rc::clone(&usage);
-        popover.connect_show(move |_| u.refresh());
-        USAGE.with(|v| *v.borrow_mut() = Some(usage));
+        // (kept alive by its own window's menu: each window has its own)
+        popover.connect_show(move |_| usage.refresh());
     }
     let weak = Rc::downgrade(shell);
     let mut changes = shell.network.changes();

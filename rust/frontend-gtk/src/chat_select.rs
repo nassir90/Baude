@@ -33,7 +33,10 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
         pressed: false,
     }));
     marks.set_can_target(false);
-    MAIN.with_borrow_mut(|m| *m = Rc::downgrade(&state));
+    MAIN.with_borrow_mut(|m| {
+        m.retain(|s| s.upgrade().is_some());
+        m.push(Rc::downgrade(&state));
+    });
     let held = Rc::downgrade(&state);
     marks.set_draw_func(move |_, cr, _, _| {
         if let Some(state) = held.upgrade() {
@@ -99,18 +102,30 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
     });
 }
 
-thread_local!(static MAIN: RefCell<std::rc::Weak<RefCell<State>>> = RefCell::new(std::rc::Weak::new()));
+// (each window's chat's: the one in the window being used is what ⌘A and ⌘C take)
+thread_local!(static MAIN: RefCell<Vec<std::rc::Weak<RefCell<State>>>> = const { RefCell::new(Vec::new()) });
+
+/// The main chat's selection in the window being used (else the last one made).
+fn main_state() -> Option<Rc<RefCell<State>>> {
+    MAIN.with_borrow(|states| {
+        let live: Vec<Rc<RefCell<State>>> = states.iter().filter_map(std::rc::Weak::upgrade).collect();
+        live.iter()
+            .find(|s| s.borrow().root.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active()))
+            .or_else(|| live.last())
+            .cloned()
+    })
+}
 
 /// The whole chat selected, as ⌘A does (the select-all scene).
 pub fn select_all_main() {
-    if let Some(state) = MAIN.with_borrow(std::rc::Weak::upgrade) {
+    if let Some(state) = main_state() {
         select_all(&state);
     }
 }
 
 /// What ⌘C would copy now (the select-all scene says it on stderr).
 pub fn main_text() -> String {
-    MAIN.with_borrow(std::rc::Weak::upgrade).map(|s| selected_text(&s.borrow())).unwrap_or_default()
+    main_state().map(|s| selected_text(&s.borrow())).unwrap_or_default()
 }
 
 /// The label under (x, y) of area, and the byte in its text there.

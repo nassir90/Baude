@@ -60,11 +60,51 @@ struct Win {
 }
 
 thread_local! {
-    static WIN: RefCell<Win> = RefCell::default();
+    /// Each window's Signal, by its shell (a window of its own each: Baude's ⌘N).
+    static WIN: RefCell<std::collections::HashMap<usize, Win>> = RefCell::default();
+    /// The window whose Signal's being worked on now (its redraw), over the one being used.
+    static CURRENT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn key_of(shell: &Rc<Shell>) -> usize {
+    Rc::as_ptr(shell) as usize
+}
+
+/// The window's whose Signal's meant: the one being redrawn, else the one being used.
+fn key_now() -> usize {
+    CURRENT.get().or_else(|| crate::app::active_shell().map(|s| key_of(&s))).unwrap_or(0)
+}
+
+/// A window closed: its Signal let go (its watcher stops at its next change).
+pub fn forget(shell: &Rc<Shell>) {
+    let key = key_of(shell);
+    WIN.with(|w| w.borrow_mut().remove(&key));
+}
+
+/// shell's window's Signal, whichever window's in use.
+fn with_of<R>(shell: &Rc<Shell>, f: impl FnOnce(&mut Win) -> R) -> R {
+    let _here = Working::on(shell);
+    with(f)
 }
 
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> R {
-    WIN.with(|w| f(&mut w.borrow_mut()))
+    let key = key_now();
+    WIN.with(|w| f(w.borrow_mut().entry(key).or_default()))
+}
+
+/// While it's alive, Signal's the window's of shell (its redraw), then back.
+struct Working(Option<usize>);
+
+impl Working {
+    fn on(shell: &Rc<Shell>) -> Self {
+        Self(CURRENT.replace(Some(key_of(shell))))
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        CURRENT.set(self.0);
+    }
 }
 
 fn shell() -> Option<Rc<Shell>> {
@@ -83,6 +123,7 @@ fn chat_id() -> String {
 /// The window's Signal as the chat shown says (apply_chat_signal): called as the window's drawn again; does
 /// something only when the chat or its folder changed.
 pub fn window(shell: &Rc<Shell>) {
+    let _here = Working::on(shell);
     let item = shell.view.borrow().selected_chat.clone();
     let cwd = shell
         .current_chat()
@@ -323,12 +364,15 @@ fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
     glib::spawn_future_local(async move {
         let mut seen_names = 0usize;
         while changes.changed().await.is_ok() {
-            if with(|w| w.watched != Some(id)) {
+            let Some(shell) = weak.upgrade() else { break };
+            // (its own window's Signal looked at: never held over an await, where another window's code runs)
+            if with_of(&shell, |w| w.watched != Some(id)) {
                 break;
             }
-            let Some(shell) = weak.upgrade() else { break };
             glib::timeout_future(Duration::from_millis(120)).await;
             let _ = changes.borrow_and_update();
+            // (each pass is its own window's Signal's, whichever window's in use)
+            let _here = Working::on(&shell);
             let Some(signal) = with(|w| w.signal.clone()) else {
                 continue;
             };

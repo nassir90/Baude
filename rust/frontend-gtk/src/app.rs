@@ -275,6 +275,45 @@ struct Controls {
 type HostAccounts = RefCell<std::collections::HashMap<String, (std::time::Instant, Option<client_core::wire::types::AccountsReply>)>>;
 const ACCOUNTS_S: u64 = 30;
 
+thread_local! {
+    /// The app's network, shared by its windows.
+    static APP_NETWORK: RefCell<Option<Network>> = const { RefCell::new(None) };
+    /// The app's windows (their shells), as they're opened.
+    static SHELLS: RefCell<Vec<std::rc::Weak<Shell>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The window w is in, as its shell; else the one being used (active), else the first.
+pub fn shell_for(w: &impl IsA<gtk::Widget>) -> Option<Rc<Shell>> {
+    let root = w.as_ref().root().and_downcast::<gtk::Window>();
+    SHELLS.with_borrow(|shells| {
+        let live: Vec<Rc<Shell>> = shells.iter().filter_map(std::rc::Weak::upgrade).collect();
+        live.iter()
+            .find(|s| root.as_ref().is_some_and(|r| r == s.window.upcast_ref::<gtk::Window>()))
+            .or_else(|| live.iter().find(|s| s.window.is_active()))
+            .or_else(|| live.first())
+            .cloned()
+    })
+}
+
+/// The window being used, as its shell; else the first.
+pub fn active_shell() -> Option<Rc<Shell>> {
+    SHELLS.with_borrow(|shells| {
+        let live: Vec<Rc<Shell>> = shells.iter().filter_map(std::rc::Weak::upgrade).collect();
+        live.iter().find(|s| s.window.is_active()).or_else(|| live.first()).cloned()
+    })
+}
+
+/// A new Baude window (⌘N on a Mac, Ctrl+Shift+N elsewhere): the same hosts and chats, a new chat in it.
+pub fn new_window(app: &adw::Application) {
+    match Shell::new(app, &Launch::default()) {
+        Ok(shell) => {
+            shell.watch();
+            shell.window.present();
+        }
+        Err(e) => eprintln!("baude: no new window: {e}"),
+    }
+}
+
 pub struct Shell {
     /// The chat a new one's to be started as a child of (a row's right-click → New session), till it's sent.
     new_child: RefCell<Option<client_core::chat::ChildOf>>,
@@ -363,7 +402,15 @@ impl Shell {
             }
             Err(error) => return Err(error),
         };
-        let network = Network::start(NetworkOptions::default())?;
+        // (one network for every window: their lists the same, the hosts reached once)
+        let network = match APP_NETWORK.with_borrow(Clone::clone) {
+            Some(network) => network,
+            None => {
+                let network = Network::start(NetworkOptions::default())?;
+                APP_NETWORK.with_borrow_mut(|n| *n = Some(network.clone()));
+                network
+            }
+        };
         let settings = SettingsFile::open_default()?;
         let (width, height) = launch.size.unwrap_or((1150, 800));
         let window = adw::ApplicationWindow::builder()
@@ -580,9 +627,16 @@ impl Shell {
             signal_btn: signal_btn.clone(),
             toasts: toasts.clone(),
         });
+        SHELLS.with_borrow_mut(|shells| {
+            shells.retain(|s| s.upgrade().is_some());
+            shells.push(Rc::downgrade(&shell));
+        });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
-        shell.window.connect_close_request(move |_| {
-            owner.borrow_mut().take();
+        shell.window.connect_close_request(move |window| {
+            if let Some(shell) = owner.borrow_mut().take() {
+                crate::side_panel::signal::forget(&shell);
+            }
+            crate::lightbox::forget(window.upcast_ref());
             glib::Propagation::Proceed
         });
         shell.actions();
@@ -630,7 +684,6 @@ impl Shell {
         });
         shell.connect_controls();
         crate::attachments::wire(&shell);
-        crate::chat::set_shell(&shell);
         crate::palette::attach_at_list(&shell, &shell.chat.input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
@@ -648,6 +701,16 @@ impl Shell {
                 gdk::Key::_0 | gdk::Key::KP_0 => shell.zoom_by(None),
                 // (⌘K / Ctrl+K: every name, searched: pickers.RefPalette)
                 gdk::Key::k | gdk::Key::K => crate::palette::open_palette(&shell),
+                // (a new window: ⌘N on a Mac, Ctrl+Shift+N elsewhere; Ctrl+N a new chat, as Python's)
+                gdk::Key::n | gdk::Key::N
+                    if (cfg!(target_os = "macos") && state.contains(gdk::ModifierType::META_MASK))
+                        || (!cfg!(target_os = "macos")
+                            && state.contains(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)) =>
+                {
+                    if let Some(app) = shell.window.application().and_downcast::<adw::Application>() {
+                        new_window(&app);
+                    }
+                }
                 gdk::Key::n => {
                     let cwd = shell.cwd.borrow().clone();
                     shell.new_chat(cwd)
@@ -826,7 +889,7 @@ impl Shell {
             Some(_) => None,
             None => Some(self.cwd.borrow().clone()),
         };
-        chat::set_link_base(base);
+        self.chat.transcript.set_link_base(base);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();
@@ -990,7 +1053,7 @@ impl Shell {
         }
     }
 
-    /// The open chat's permission asks, put in its running calls' cards (chat::set_asks) as they change.
+    /// The open chat's permission asks, put in its running calls' cards (TranscriptView::set_asks) as they change.
     fn refresh_asks(self: &Rc<Self>) {
         let item = self.view.borrow().selected_chat.clone();
         let asks = self.current_chat().and_then(|c| c.asks.clone()).unwrap_or_default();
@@ -999,7 +1062,7 @@ impl Shell {
             return;
         }
         let (weak, asked_in) = (Rc::downgrade(self), item.clone());
-        chat::set_asks(
+        self.chat.transcript.set_asks(
             asks,
             Rc::new(move |request: String, allow: bool| {
                 let Some(shell) = weak.upgrade() else { return };
@@ -2632,7 +2695,7 @@ impl Shell {
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =
                         serde_json::from_value(serde_json::json!({"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}})).unwrap();
-                    chat::set_asks(vec![ask], Rc::new(|_, _| {}));
+                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _| {}));
                 }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {
@@ -3553,12 +3616,18 @@ fn read_from(path: &std::path::Path, start: u64, end: Option<u64>) -> std::io::R
 /// Settings' Restart on binary change: the app's own program file looked at every 2 s, and once a new build has replaced
 /// it and settled, the app restarts onto it the way ☰ → Restart Baude does (dialogs::restart_app: the window, its chat
 /// and drafts put back), while the setting's on.
-fn watch_rebuilds(shell: &Rc<Shell>) {
+/// One timer for the whole app (a second window doesn't start another): it restarts from the window in use.
+fn watch_rebuilds(_first: &Rc<Shell>) {
+    thread_local! {
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+    }
+    if WATCHING.replace(true) {
+        return;
+    }
     let rebuilt = RefCell::new(client_core::restart::Rebuilt::new(client_core::restart::program_stamp()));
-    let weak = Rc::downgrade(shell);
     glib::timeout_add_local(Duration::from_secs(2), move || {
-        let Some(shell) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
+        let Some(shell) = active_shell() else {
+            return glib::ControlFlow::Continue;
         };
         let now = client_core::restart::program_stamp();
         // (not under a dialog the person has open: looked at again on the next tick once it's closed)

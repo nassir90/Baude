@@ -111,6 +111,11 @@ fn open(shell: &Rc<Shell>, item: &RefItem) {
 /// ⌘K / Ctrl+K: every name, searched as you type (each word, any order, best first), Up/Down/Page keys pick, Enter or
 /// a click opens it, Esc closes; "matched out of total" at its foot (pickers.RefPalette).
 pub fn open_palette(shell: &Rc<Shell>) {
+    // (one at a time: ⌘K in it again just leaves it be)
+    thread_local!(static OPEN: RefCell<glib::WeakRef<adw::Dialog>> = RefCell::default());
+    if OPEN.with(|o| o.borrow().upgrade().is_some()) {
+        return;
+    }
     let (items, host) = space(shell);
     let items = Rc::new(items);
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_start(12).margin_end(12).margin_top(12).margin_bottom(8).build();
@@ -170,7 +175,7 @@ pub fn open_palette(shell: &Rc<Shell>) {
     });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let l = list.clone();
+    let (l, sc) = (list.clone(), scroll.clone());
     keys.connect_key_pressed(move |_, key, _, _| {
         let step = match key {
             gdk::Key::Up => -1,
@@ -188,11 +193,12 @@ pub fn open_palette(shell: &Rc<Shell>) {
             && let Some(row) = l.row_at_index((at + step).clamp(0, n - 1))
         {
             l.select_row(Some(&row));
-            row.grab_focus();
+            show_row(&sc, &row);
         }
         glib::Propagation::Stop
     });
     entry.add_controller(keys);
+    OPEN.with(|o| o.borrow().set(Some(&dialog)));
     dialog.present(Some(&shell.window));
     entry.grab_focus();
 }
@@ -244,8 +250,10 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
     struct At {
         mark: Option<gtk::TextMark>,
         shown: Vec<RefItem>,
+        /// The arrows have moved the pick (Enter then takes it, even past a space).
+        moved: bool,
     }
-    let state = Rc::new(RefCell::new(At { mark: None, shown: Vec::new() }));
+    let state = Rc::new(RefCell::new(At { mark: None, shown: Vec::new(), moved: false }));
     // (an @ at a word's start: its place marked)
     let s = state.clone();
     buffer.connect_insert_text(move |buf, at, text| {
@@ -260,6 +268,7 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
                 buf.delete_mark(&m);
             }
             st.mark = Some(buf.create_mark(None, at, true));
+            st.moved = false;
         }
     });
     // (the @word now: its start, what's typed after the @; None once it's not on)
@@ -267,16 +276,23 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
         let (s, buffer) = (state.clone(), buffer.clone());
         Rc::new(move || -> Option<(i32, String)> {
             let mark = s.borrow().mark.clone()?;
-            if mark.is_deleted() {
-                return None;
+            let word = (!mark.is_deleted()).then(|| buffer.iter_at_mark(&mark).offset()).and_then(|a| {
+                let caret = buffer.iter_at_mark(&buffer.get_insert()).offset();
+                let typed = buffer.text(&buffer.iter_at_offset(a), &buffer.iter_at_offset(caret.max(a)), true).to_string();
+                let all = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+                // (not in code: an @ there is a decorator's, an address's)
+                (caret > a && typed.starts_with('@') && !typed.contains('\n') && !ref_search::in_code(&all, a as usize))
+                    .then(|| (a, typed[1..].trim_start_matches('{').to_owned()))
+            });
+            // (once it's over, over for good: its @ deleted, a new line, the caret before it, a send)
+            if word.is_none() {
+                if let Some(m) = s.borrow_mut().mark.take() {
+                    if !m.is_deleted() {
+                        buffer.delete_mark(&m);
+                    }
+                }
             }
-            let a = buffer.iter_at_mark(&mark).offset();
-            let caret = buffer.iter_at_mark(&buffer.get_insert()).offset();
-            let typed = buffer.text(&buffer.iter_at_offset(a), &buffer.iter_at_offset(caret.max(a)), true).to_string();
-            if caret <= a || !typed.starts_with('@') || typed.contains('\n') {
-                return None;
-            }
-            Some((a, typed[1..].trim_start_matches('{').to_owned()))
+            word
         })
     };
     let refresh = {
@@ -342,9 +358,21 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
     list.connect_row_activated(move |_, _| a());
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (pop_k, list_k, s_k, buf_k) = (pop.clone(), list.clone(), state.clone(), buffer.clone());
-    keys.connect_key_pressed(move |_, key, _, _| {
+    let scroll_k = scroll.clone();
+    let (pop_k, list_k, s_k, buf_k, word_k) = (pop.clone(), list.clone(), state.clone(), buffer.clone(), word.clone());
+    keys.connect_key_pressed(move |_, key, _, mods| {
         if !pop_k.is_visible() {
+            return glib::Propagation::Proceed;
+        }
+        // (⌘Enter / Ctrl+Enter always sends, Shift+Enter is a new line, and Enter is a new line while what's typed
+        // after the @ is more than a word, till the arrows move to a pick: chatinput.ChatRefCompleter)
+        let sends = mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+        let words = !s_k.borrow().moved && word_k().is_some_and(|(_, q)| q.trim().contains(' '));
+        if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && (sends || mods.contains(gdk::ModifierType::SHIFT_MASK) || words) {
+            if let Some(m) = s_k.borrow_mut().mark.take() {
+                buf_k.delete_mark(&m);
+            }
+            pop_k.popdown();
             return glib::Propagation::Proceed;
         }
         let step = match key {
@@ -372,8 +400,24 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
         }
         if let Some(row) = list_k.row_at_index((at + step).clamp(0, (n - 1).max(0))) {
             list_k.select_row(Some(&row));
+            show_row(&scroll_k, &row);
         }
+        s_k.borrow_mut().moved = true;
         glib::Propagation::Stop
     });
     view.add_controller(keys);
+    let p = pop.clone();
+    view.connect_destroy(move |_| p.unparent());
+}
+
+/// The picked row scrolled into sight, the focus left where it is (in the search, in the box).
+fn show_row(scroll: &gtk::ScrolledWindow, row: &gtk::ListBoxRow) {
+    let Some(bounds) = row.compute_bounds(&scroll.child().unwrap_or_else(|| row.clone().upcast())) else { return };
+    let adj = scroll.vadjustment();
+    let (top, bottom) = (bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
+    if top < adj.value() {
+        adj.set_value(top);
+    } else if bottom > adj.value() + adj.page_size() {
+        adj.set_value(bottom - adj.page_size());
+    }
 }

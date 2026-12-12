@@ -115,8 +115,10 @@ fn at_word_start(name: &str, w: &str, mut i: usize) -> bool {
         if i == 0 || name[..i].chars().next_back().is_some_and(|c| WORD_SEPS.contains(c)) {
             return true;
         }
-        match name[i + 1..].find(w) {
-            Some(j) => i = i + 1 + j,
+        // (past the char it was found at, whole: a byte in the middle of one is no place to slice)
+        let next = i + name[i..].chars().next().map_or(1, char::len_utf8);
+        match name[next..].find(w) {
+            Some(j) => i = next + j,
             None => return false,
         }
     }
@@ -150,7 +152,7 @@ fn rank(item: &RefItem, words: &[&str], joined: &str, now: f64) -> Option<(u8, u
     if words.is_empty() {
         let step = recency(item.at, now);
         let newest = if step < RECENT_STEPS.len() { -(item.at.unwrap_or(0.0) as i64) } else { 0 };
-        return Some((0, 0, 0, 0, step, newest, name.len()));
+        return Some((0, 0, 0, 0, step, newest, name.chars().count()));
     }
     let canon = item.canonical.to_lowercase();
     let extra = format!("{} {}", item.place, item.what).to_lowercase();
@@ -167,7 +169,7 @@ fn rank(item: &RefItem, words: &[&str], joined: &str, now: f64) -> Option<(u8, u
         u8::from(!in_order),
         recency(item.at, now),
         0,
-        name.len(),
+        name.chars().count(),
     ))
 }
 
@@ -193,10 +195,12 @@ pub fn search(items: &[RefItem], q: &str, limit: usize, host: &str) -> (Vec<RefI
 /// Where what was typed is in text (any case), as character ranges, merged (lookup.find_spans); letters: a word not in
 /// it whole found letter by letter, in order (as ⌘K matches).
 pub fn find_spans(text: &str, words: &[&str], letters: bool) -> Vec<(usize, usize)> {
-    let low: Vec<char> = text.to_lowercase().chars().collect();
+    // (a char for a char, so the spans index the text's own chars: "İ" lowercases to two)
+    let lower = |t: &str| -> Vec<char> { t.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect() };
+    let low = lower(text);
     let mut spans = Vec::new();
     for w in words {
-        let w: Vec<char> = w.to_lowercase().chars().collect();
+        let w = lower(w);
         if w.is_empty() {
             continue;
         }
@@ -266,5 +270,40 @@ mod tests {
         let (shown, _) = search(&items, "relay", 10, "h");
         assert_eq!(shown.last().unwrap().surface, "Relay", "another host's after the open chat's host's");
         assert_eq!(find_spans("Relay gen job", &["job", "rgj"], true), vec![(0, 1), (6, 7), (10, 13)]);
+    }
+}
+
+/// Whether char offset `at` in text is in code (a ``` block, or a `span` on its line): an @ there is a decorator's,
+/// an address's, not a name's (markdownview.in_code, tildes not counted).
+pub fn in_code(text: &str, at: usize) -> bool {
+    let before: String = text.chars().take(at).collect();
+    let mut fenced = false;
+    let mut line = "";
+    for l in before.split('\n') {
+        if l.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        line = l;
+    }
+    fenced || line.matches('`').count() % 2 == 1
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_names_dont_panic() {
+        assert!(word_rank("xéé", "", "", "é").is_some());
+        let spans = find_spans("İstanbul İzmir", &["iz"], true);
+        assert!(spans.iter().all(|&(_, b)| b <= "İstanbul İzmir".chars().count()));
+    }
+
+    #[test]
+    fn code_is_code() {
+        assert!(in_code("```\n@x", 6));
+        assert!(!in_code("```\na\n```\n@x", 12));
+        assert!(in_code("a `@x", 4));
+        assert!(!in_code("a @x", 3));
     }
 }

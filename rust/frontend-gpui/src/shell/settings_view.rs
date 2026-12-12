@@ -81,6 +81,12 @@ impl Shell {
             }
         }
         let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
+        // (a group made, or a chat moved into one: the Groups filter lists it now, not at the next refresh)
+        let made = desktop_made(&self.area.settings);
+        if self.applied_made_groups.as_ref() != Some(&made) {
+            self.applied_made_groups = Some(made);
+            self.refresh(cx);
+        }
         if self.view.sidebar_grouping != grouping {
             self.view.sidebar_grouping = grouping;
             self.refresh(cx);
@@ -787,4 +793,12 @@ fn dot(colour: Hsla) -> AnyElement {
 pub fn accent_hsla(name: Option<&str>) -> Option<Hsla> {
     let [r, g, b] = prefs::accent_rgb(name?)?;
     Some(gpui::Rgba { r, g, b, a: 1. }.into())
+}
+
+/// The groups made in settings (and those chats were moved into), as the Groups filter adds them.
+fn desktop_made(settings: &client_core::state::Settings) -> (Vec<String>, Vec<String>) {
+    (
+        settings.group_names.clone().unwrap_or_default(),
+        settings.chat_groups.clone().unwrap_or_default().into_values().collect(),
+    )
 }

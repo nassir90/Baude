@@ -226,6 +226,15 @@ pub fn health_item_label(item: &HealthItem) -> String {
     }
 }
 
+/// The sidebar's Groups filter's groups: those the hosts have (hosts.groups: their chats', each connected host's own),
+/// and those made in settings, empty or not, and those chats were put in (Move to Group's), in order.
+pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {
+    let mut all: std::collections::BTreeSet<String> = app.hosts.groups().into_iter().collect();
+    all.extend(settings.group_names.clone().unwrap_or_default());
+    all.extend(settings.chat_groups.clone().unwrap_or_default().into_values().filter(|g| !g.is_empty()));
+    all.into_iter().collect()
+}
+
 /// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
 /// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
 /// local host where it doesn't list them itself.
@@ -582,6 +591,15 @@ pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_groups_filter_has_the_groups_made_too() {
+        let app = AppState::default();
+        let mut settings = crate::state::Settings::default();
+        settings.group_names = Some(vec!["Made".into(), "Both".into()]);
+        settings.chat_groups = Some([("a".to_owned(), "Both".to_owned()), ("b".to_owned(), String::new()), ("c".to_owned(), "Moved".to_owned())].into());
+        assert_eq!(filter_groups(&app, &settings), vec!["Both".to_owned(), "Made".into(), "Moved".into()]);
+    }
 
     #[test]
     fn a_working_dot_pulses_between_bright_and_faint() {

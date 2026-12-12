@@ -2099,19 +2099,6 @@ pub(super) fn transcript_item(
         .into_any_element()
 }
 
-fn code_box(text: &str, metrics: Metrics, theme: &gpui_kit::Theme) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("code:{:x}", fxhash(text))))
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .rounded(px(metrics.code))
-        .bg(theme.foreground.opacity(0.06))
-        .p(px(8.))
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(metrics.mono))
-        .child(text.to_owned())
-}
-
 /// A short id for a piece of text (element ids for code boxes and their copy buttons).
 fn fxhash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};

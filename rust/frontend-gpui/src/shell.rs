@@ -199,7 +199,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .detach(),
             }
-            cx.activate(true);
         });
     Ok(())
 }
@@ -1342,34 +1341,3 @@ fn dialogs_running_font() -> String {
         .clone()
 }
 
-/// What a claude Baude starts inherits of this process's environment (baudelib.claude.claude_env): all but what
-/// would make it take the session Baude runs inside (a terminal's claude, Claude Desktop's) for its own: its
-/// transcript's label, its id, its messaging socket, its login and account, its claude's path, effort and --bare.
-fn claude_env() -> std::collections::BTreeMap<String, String> {
-    const HOST_SESSION_ENV: &[&str] = &[
-        "CLAUDECODE",
-        "CLAUDE_CODE_ENTRYPOINT",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_CODE_HOST_SESSION_ID",
-        "CLAUDE_CODE_CHILD_SESSION",
-        "CLAUDE_CODE_MESSAGING_SOCKET",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        "CLAUDE_PID",
-        "CLAUDE_CODE_DESKTOP_APP_VERSION",
-        "CLAUDE_CODE_SESSION_ATTENDED",
-        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
-        "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
-        "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
-        "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH",
-        "CLAUDE_CODE_OAUTH_SCOPES",
-        "CLAUDE_CODE_ACCOUNT_UUID",
-        "CLAUDE_CODE_ORGANIZATION_UUID",
-        "CLAUDE_CODE_USER_EMAIL",
-        "CLAUDE_CODE_EXECPATH",
-        "CLAUDE_EFFORT",
-        "CLAUDE_CODE_SIMPLE",
-    ];
-    std::env::vars()
-        .filter(|(key, _)| !HOST_SESSION_ENV.contains(&key.as_str()))
-        .collect()
-}

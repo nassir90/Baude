@@ -41,6 +41,7 @@ mod area;
 mod capture;
 mod find;
 mod inbox;
+mod lightbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
@@ -318,6 +319,10 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// A chat picture opened large (lightbox.rs).
+    lightbox: Option<lightbox::Lightbox>,
+    /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
+    scene_lightbox: bool,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
     failure: Option<String>,
@@ -485,6 +490,8 @@ impl Shell {
                 Rc::new(blocks)
             }),
             attached: None,
+            lightbox: None,
+            scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
             failure: None,
             pending: false,

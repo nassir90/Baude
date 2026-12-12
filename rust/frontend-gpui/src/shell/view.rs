@@ -108,6 +108,13 @@ impl Render for Shell {
         if let Some(path) = self.scene_path.take() {
             self.area_ready(path, window, cx);
         }
+        // (the lightbox scene: the newest picture opened large, as a click on it would)
+        if self.scene_lightbox
+            && let Some(last) = self.pictures().pop()
+        {
+            self.scene_lightbox = false;
+            self.open_picture(&last, None, window, cx);
+        }
         let overlays = self.area_overlays(window, cx);
         let capture = self.capture_pending.then(|| {
             let look = super::prefs_kit::Look::of(cx);
@@ -217,6 +224,7 @@ impl Render for Shell {
             )
             .children(dismiss)
             .children(super::side_panel::files::lightbox(self, window, cx))
+            .children(self.lightbox_view(window, cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))

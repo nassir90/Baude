@@ -1411,60 +1411,45 @@ impl Shell {
         controls.syncing.set(false);
     }
 
+    /// The header's model palette (model_palette's, Settings → Meta's too): the chat's own models first, then every
+    /// other the hosts offer; in a chat already going, one of another kind than its own greyed (its host won't carry
+    /// the conversation on with it: start a session with it), in a new one any.
     fn model_menu(self: &Rc<Self>, models: &[ModelChoice], current: &str) {
         // (not swapped while it's open: a new one put in its place closed it under the pointer)
         if self.controls.model.popover().is_some_and(|p| p.is_visible()) {
             return;
         }
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["model-list"])
-            .build();
-        let popover = gtk::Popover::builder()
-            .css_classes(["model-palette"])
-            .build();
-        for model in models {
-            let (value, name) = (&model.value, &model.label);
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let icon = model.icon();
-            match icon {
-                Some(icon) => {
-                    line.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build())
-                }
-                None => line.append(&gtk::Box::builder().width_request(16).build()),
+        let item = self.view.borrow().selected_chat.clone();
+        let host = self.selection_host();
+        let offered = self.network.read(|app| client_core::models::ModelChoices::offered(app, host.as_deref()));
+        let mut all: Vec<ModelChoice> = models.to_vec();
+        for m in offered.models {
+            if !all.iter().any(|a| a.value.eq_ignore_ascii_case(&m.value)) {
+                all.push(m);
             }
-            let label = gtk::Label::builder()
-                .label(name.as_str())
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            line.append(&label);
-            let tick = gtk::Image::from_icon_name("object-select-symbolic");
-            tick.set_opacity(if value.as_str() == current { 1.0 } else { 0.0 });
-            line.append(&tick);
-            let row = gtk::ListBoxRow::builder()
-                .child(&line)
-                .css_classes(["model-row"])
-                .cursor(&gtk::gdk::Cursor::from_name("pointer", None).expect("a named cursor"))
-                .build();
-            list.append(&row);
-            let weak = Rc::downgrade(self);
-            let popover_ref = popover.downgrade();
-            let value = value.clone();
-            let click = gtk::GestureClick::new();
-            click.connect_released(move |_, _, _, _| {
-                if let Some(popover) = popover_ref.upgrade() {
-                    popover.popdown();
-                }
+        }
+        let going = item.is_some();
+        let own = client_core::models::program(current);
+        let entries: Vec<crate::model_palette::Entry> = all
+            .iter()
+            .map(|m| crate::model_palette::Entry {
+                value: m.value.clone(),
+                label: m.label.clone(),
+                not_here: (going && !current.is_empty() && client_core::models::program(&m.value) != own)
+                    .then(|| say("host_errors.other_model", &[])),
+            })
+            .collect();
+        let weak = Rc::downgrade(self);
+        let popover = crate::model_palette::palette(
+            &entries,
+            Some(current),
+            Rc::new(move |value| {
                 if let Some(shell) = weak.upgrade() {
-                    shell.control(ChatSetting::Model(value.clone()));
+                    shell.control(ChatSetting::Model(value));
                     shell.refresh_header();
                 }
-            });
-            row.add_controller(click);
-        }
-        popover.set_child(Some(&list));
+            }),
+        );
         self.controls.model.set_popover(Some(&popover));
     }
 
@@ -2771,6 +2756,19 @@ impl Shell {
             if let Some(nth) = row_menu.filter(|_| !row_menu_opened && start.elapsed() > Duration::from_millis(2500)) {
                 row_menu_opened = true;
                 shell.sidebar.open_row_menu(&shell, nth);
+            }
+            // (model-menu: the header's model palette opened)
+            // (model-menu:Q: Q typed in its search)
+            let model_menu = shell.scene.iter().find_map(|s| if s == "model-menu" { Some("") } else { s.strip_prefix("model-menu:") }).map(str::to_owned);
+            if let Some(query) = model_menu.filter(|_| !palette_scene && start.elapsed() > Duration::from_millis(2500)) {
+                palette_scene = true;
+                shell.refresh_header();
+                shell.controls.model.popup();
+                if let Some(search) = shell.controls.model.popover().and_then(|p| p.child()).and_then(|c| c.first_child()).and_downcast::<gtk::SearchEntry>() {
+                    let search = search.clone();
+                    glib::idle_add_local_once(move || search.set_text(&query));
+                }
+                quiet_since = Some(std::time::Instant::now());
             }
             // (palette:Q: ⌘K opened, Q typed in its search; at:TEXT: TEXT typed key by key in the box, its @ list up)
             if !palette_scene && start.elapsed() > Duration::from_millis(2500) {

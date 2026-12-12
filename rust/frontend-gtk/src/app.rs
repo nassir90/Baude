@@ -661,10 +661,17 @@ impl Shell {
         shell.chat.find.connect(&shell);
         // (a right-click → New session being written: its grey row in the sidebar titled as it's typed)
         let weak = Rc::downgrade(&shell);
+        // (drawn again only as its would-be title changes: a word typed, not each letter)
+        let titled = RefCell::new(None::<String>);
         shell.chat.input.buffer().connect_changed(move |_| {
-            if let Some(shell) = weak.upgrade()
-                && shell.new_child.borrow().is_some()
-            {
+            let Some(shell) = weak.upgrade() else { return };
+            let Some((_, typed)) = shell.pending_child() else {
+                titled.borrow_mut().take();
+                return;
+            };
+            let title = client_core::desktop::pending_title(&typed);
+            if titled.borrow().as_deref() != Some(title.as_str()) {
+                *titled.borrow_mut() = Some(title);
                 shell.sidebar.fill(&shell);
             }
         });
@@ -2066,6 +2073,8 @@ impl Shell {
     }
 
     fn select(self: &Rc<Self>, item: HostItem) {
+        // (another chat opened: a New session that wasn't sent is let go, its grey row with it)
+        self.new_child.borrow_mut().take();
         let chat = self.network.read(|app| app.session(&item).cloned());
         *self.options.borrow_mut() = chat
             .as_ref()
@@ -2335,6 +2344,8 @@ impl Shell {
         // (a new chat picked as another's child: started as its)
         // (its host changed in the header since: not that chat's child)
         let child = if source.is_none() { self.new_child.borrow_mut().take().filter(|c| c.host == host) } else { None };
+        // (its grey row gone with it: the chat itself is listed there once it's started)
+        self.sidebar.fill(self);
         self.pending.set(true);
         self.refresh_status();
         let task = tokio::spawn(async move {

@@ -556,6 +556,8 @@ impl Sidebar {
                 .iter()
                 .map(|(built, row, _)| {
                     let info = match built {
+                        // (the grey row of a New session not sent yet: on no card)
+                        Built::Chat { item, .. } if item.id.is_empty() => None,
                         Built::Chat { item, bot, dead, depth, .. } => {
                             Some(RowInfo { id: item.id.clone(), bot: *bot, dead: *dead, depth: *depth })
                         }
@@ -567,6 +569,7 @@ impl Sidebar {
             let chats = shown
                 .iter()
                 .filter_map(|(built, _, _)| match built {
+                    Built::Chat { item, .. } if item.id.is_empty() => None,
                     Built::Chat { item, title, bot, .. } => Some((item.clone(), title.clone(), *bot)),
                     Built::Header { .. } => None,
                 })
@@ -737,6 +740,7 @@ impl Sidebar {
                     row.add_css_class("dim-label");
                     row.set_activatable(false);
                     row.set_selectable(false);
+                    row.set_focusable(false);
                     return (row, Some(anchor));
                 }
                 crate::row_menu::mark(&row, &item);

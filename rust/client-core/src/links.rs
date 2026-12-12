@@ -34,11 +34,14 @@ impl Target {
             Target::Web(url) => url.clone(),
             Target::File { path, line } => {
                 let path = path.to_string_lossy();
-                line.map_or_else(|| path.to_string(), |l| format!("{path}:{l}"))
+                format!("{FILE}{}", line.map_or_else(|| path.to_string(), |l| format!("{path}:{l}")))
             }
         }
     }
 }
+
+/// A file link's scheme, as made here: only these are opened as files (a [link](/x) to nothing stays a link).
+pub const FILE: &str = "baude-file:";
 
 static URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:https?|file)://[^\s<>()\[\]`*\x00]+[^\s<>()\[\]`*.,;:!?'"\x00]"#).unwrap()
@@ -95,6 +98,14 @@ fn absolute(raw: &str, base: &Path) -> PathBuf {
     out
 }
 
+/// The web addresses in text, in order.
+pub fn find_web(text: &str) -> Vec<Found> {
+    URL.find_iter(text)
+        .filter(|m| !text[..m.start()].ends_with(|c: char| c.is_alphanumeric() || c == '/'))
+        .map(|m| Found { start: m.start(), end: m.end(), target: Target::Web(m.as_str().to_owned()) })
+        .collect()
+}
+
 /// The links in text, in order, not overlapping: web addresses, and paths that exist (base: the chat's folder).
 pub fn find(text: &str, base: &Path) -> Vec<Found> {
     let mut found: Vec<Found> = URL
@@ -125,7 +136,7 @@ pub fn find(text: &str, base: &Path) -> Vec<Found> {
 /// Where a [link](target) points, if at a file or folder that exists (markdownview.resolve_link): relative to base,
 /// a :12 or #L12 after it its line; None for a web address.
 pub fn resolve_link(target: &str, base: &Path) -> Option<(PathBuf, Option<u32>)> {
-    if target.contains("://") && !target.starts_with("file://") {
+    if target.trim().is_empty() || target == "." || (target.contains("://") && !target.starts_with("file://")) {
         return None;
     }
     let written = target.strip_prefix("file://").unwrap_or(target);
@@ -139,9 +150,7 @@ pub fn resolve_link(target: &str, base: &Path) -> Option<(PathBuf, Option<u32>)>
 
 /// A file link's href taken apart again: its path and line (the label's link handler's).
 pub fn parse_href(href: &str) -> Option<(PathBuf, Option<u32>)> {
-    if !href.starts_with('/') {
-        return None;
-    }
+    let href = href.strip_prefix(FILE)?;
     match href.rsplit_once(':') {
         Some((path, n)) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => Some((PathBuf::from(path), n.parse().ok())),
         _ => Some((PathBuf::from(href), None)),
@@ -195,7 +204,8 @@ mod tests {
         assert_eq!(&text[found[0].start..found[0].end], "src/app.rs:42");
         assert_eq!(found[0].target, Target::File { path: dir.path().join("src/app.rs"), line: Some(42) });
         assert_eq!(found[1].target, Target::Web("https://example.com/x".into()));
-        assert_eq!(found[0].target.href(), format!("{}:42", dir.path().join("src/app.rs").display()));
+        assert_eq!(found[0].target.href(), format!("baude-file:{}:42", dir.path().join("src/app.rs").display()));
+        assert_eq!(parse_href("/etc/hosts"), None, "only links made here are files");
         assert_eq!(parse_href(&found[0].target.href()), Some((dir.path().join("src/app.rs"), Some(42))));
         assert_eq!(resolve_link("src/app.rs#L7", dir.path()), Some((dir.path().join("src/app.rs"), Some(7))));
         assert_eq!(resolve_link("https://x.y", dir.path()), None);

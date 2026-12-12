@@ -15,16 +15,19 @@ pub fn open_code(widget: &impl gtk::prelude::IsA<gtk::Widget>, path: &str, line:
     // without its code viewer; a picture large; anything else in its own app)
     let line = line.and_then(|l| u32::try_from(l).ok());
     let template = client_core::state::Settings::load_default().ok().and_then(|s| s.editor);
-    if !std::path::Path::new(path).is_dir()
+    // (a picture large, in the lightbox; a folder in its own app)
+    let text = !std::path::Path::new(path).is_dir() && !client_core::side_panel::files::is_picture(path);
+    if text
         && let Some(cmd) = client_core::links::editor_command(template.as_deref(), path, line)
-        && std::process::Command::new(&cmd[0])
+        && let Ok(mut child) = std::process::Command::new(&cmd[0])
             .args(&cmd[1..])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .is_ok()
     {
+        // (waited for off the window's thread, so it doesn't stay a zombie)
+        std::thread::spawn(move || child.wait());
         return;
     }
     super::files::open_file(widget, path);

@@ -614,10 +614,7 @@ fn linked_text(text: &str) -> String {
     let found = LINK_BASE.with_borrow(|base| match base {
         Some(base) => client_core::links::find(text, base),
         // (a chat on another host: its paths aren't this machine's, only its web addresses linked)
-        None => client_core::links::find(text, std::path::Path::new("/"))
-            .into_iter()
-            .filter(|f| matches!(f.target, client_core::links::Target::Web(_)))
-            .collect(),
+        None => client_core::links::find_web(text),
     });
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -716,7 +713,7 @@ pub fn markdown(source: &str) -> gtk::Box {
         };
         container.append(&widget);
     };
-    for event in Parser::new_ext(source, options) {
+    for event in pulldown_cmark::TextMergeStream::new(Parser::new_ext(source, options)) {
         if let Some(rows) = table.as_mut() {
             match event {
                 Event::End(TagEnd::Table) => {

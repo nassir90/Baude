@@ -2594,6 +2594,35 @@ pub(super) fn transcript_item(
                     .child(div().font_weight(FontWeight::BOLD).child(note.what.clone()))
                     .child(format!("\u{a0}· {} — {}", note.desc, note.ending)),
             ),
+        // (Claude Code's own event, a commit or push among them: one quiet line, a repository change's "Show in Git"
+        // beside it, the Git page at its branch)
+        ChatBlock::Note(note) => {
+            let git = note.git.clone();
+            div().text_size(px(metrics.body * 0.85)).child(
+                row()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(div().opacity(0.6).child(note.text.clone()))
+                    .when_some(git, |el, git| {
+                        let shell = shell.clone();
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("note-git:{index}")))
+                                .px(px(6.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.foreground.opacity(0.1)))
+                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("signal.show_in_git_tip", &[])).build(window, cx))
+                                .child(say("signal.show_in_git", &[]))
+                                .on_click(move |_, _, cx| {
+                                    let rev = (!git.branch.is_empty()).then(|| git.branch.clone());
+                                    let folder = git.folder.clone();
+                                    let _ = shell.update(cx, |this, cx| super::side_panel::signal::show_git(this, rev, None, folder, cx));
+                                }),
+                        )
+                    }),
+            )
+        }
         // (a CI event and its like: folded under its title, quiet)
         ChatBlock::Fold { title, text } => column().child(fold(
             title.clone(),

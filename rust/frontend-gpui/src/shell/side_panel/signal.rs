@@ -102,7 +102,7 @@ fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::
                     });
                 }
             }
-            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Fold { .. } | ChatBlock::Tools(_) | ChatBlock::Interrupted | ChatBlock::ApiError(_) | ChatBlock::InboxReply(_) => {}
+            ChatBlock::Thinking(_) | ChatBlock::Compaction(_) | ChatBlock::TaskNote(_) | ChatBlock::Note(_) | ChatBlock::Fold { .. } | ChatBlock::Tools(_) | ChatBlock::Interrupted | ChatBlock::ApiError(_) | ChatBlock::InboxReply(_) => {}
         }
     }
     out
@@ -1078,7 +1078,7 @@ fn open_schema(shell: &mut Shell, surface: &str, at: Point<Pixels>, cx: &mut Con
     .detach();
 }
 
-fn show_git(
+pub(crate) fn show_git(
     shell: &mut Shell,
     rev: Option<String>,
     sha: Option<String>,

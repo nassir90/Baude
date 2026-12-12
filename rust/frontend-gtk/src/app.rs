@@ -2270,6 +2270,15 @@ impl Shell {
                     tool.input = serde_json::json!({"file_path": "/tmp/x.py"});
                     tool.output = Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n".into());
                 }
+                // (with image:PATH, once or more: a Read whose result is those pictures)
+                for path in shell.scene.iter().filter_map(|s| s.strip_prefix("image:")) {
+                    tool.name = "Read".into();
+                    tool.input = serde_json::json!({"file_path": path});
+                    tool.output = None;
+                    if let Ok(data) = std::fs::read(path) {
+                        tool.images.push(client_core::history::ToolImage { media_type: "image/png".into(), data: data.into() });
+                    }
+                }
                 // (with "ask": a Bash call still running that waits on the person's say, asked in its card)
                 if shell.scene.iter().any(|s| s == "ask") {
                     tool.name = "Bash".into();

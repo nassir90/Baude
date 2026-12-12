@@ -29,6 +29,8 @@ pub(super) type Markdown<'a> = dyn Fn(ElementId, &str, &mut Window, &mut App) ->
 /// The open chat's permission asks (Session.asks), and those answered here and not yet gone from it.
 #[derive(Default)]
 pub(super) struct Asks {
+    /// The chat they're of: an answer goes to it, whichever's open by then.
+    pub chat: Option<client_core::state::HostItem>,
     pub list: Vec<client_core::wire::types::Ask>,
     pub answered: BTreeSet<String>,
 }
@@ -69,9 +71,8 @@ fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx
 pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     let key = tool_view::run_key(run);
-    // (a call in it waiting on the person's say: open, so its ask's in sight)
-    let open = c.disclosed.contains(&(key.clone(), false))
-        || run.calls().any(|t| tool_view::ask_for(t, &c.asks.list).is_some());
+    // (opened by itself when a call in it asks the person, and left open after: Shell::open_asked_runs)
+    let open = c.disclosed.contains(&(key.clone(), false));
     let running = run.calls().any(ToolCall::running);
     let (shell, index) = (c.shell.clone(), c.index);
     let toggle_key = (key.clone(), false);
@@ -188,7 +189,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, cx: &m
     let theme = cx.theme().clone();
     let answered = c.asks.answered.contains(&ask.request_id);
     let button = |id: &str, word: String, allow: bool| {
-        let (shell, request) = (c.shell.clone(), ask.request_id.clone());
+        let (shell, request, chat) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone());
         div()
             .id(SharedString::from(format!("ask-{id}:{}", ask.request_id)))
             .h(px(28.))
@@ -200,13 +201,15 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, cx: &m
                 if allow {
                     el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD)
                 } else {
-                    el.hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    el.when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.08))))
                 }
             })
             .when(answered, |el| el.opacity(0.5))
             .when(!answered, |el| {
                 el.cursor_pointer().on_click(move |_, _, cx| {
-                    let _ = shell.update(cx, |this, cx| this.answer_ask(request.clone(), allow, cx));
+                    if let Some(chat) = chat.clone() {
+                        let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), allow, cx));
+                    }
                 })
             })
             .child(word)

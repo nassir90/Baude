@@ -725,6 +725,7 @@ impl Shell {
                 self.reshape(Some(settled.min(before).min(now)));
             }
         }
+        self.open_asked_runs();
         self.keep_attached(cx);
         self.fetch_bot_pictures(cx);
         if self.start_draft
@@ -976,22 +977,43 @@ impl Shell {
         };
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
-        tool_cards::Asks { list, answered }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered }
+    }
+
+    /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
+    fn open_asked_runs(&mut self) {
+        let asks = self.chat_asks();
+        if asks.list.is_empty() {
+            return;
+        }
+        for (ix, block) in self.shown.iter().enumerate() {
+            if let client_core::history::ChatBlock::Tools(run) = block.as_ref()
+                && run.calls().any(|t| client_core::tool_view::ask_for(t, &asks.list).is_some())
+                && self.disclosed.insert((client_core::tool_view::run_key(run), false))
+            {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
     }
 
     /// A permission answered in its call's card: Allow lets the call run, Deny refuses it (on the chat it came from).
-    fn answer_ask(&mut self, request: String, allow: bool, cx: &mut Context<Self>) {
-        let Some(chat) = self.view.selected_chat.clone() else { return };
+    fn answer_ask(&mut self, chat: HostItem, request: String, allow: bool, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&chat.host) else { return };
         self.answered_asks.insert(request.clone());
+        let asked = request.clone();
         let task = self.runtime.spawn(async move { client.answer_permission(&chat.id, &request, allow).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
-                match result {
-                    Ok(Err(e)) => this.failure = Some(e.to_string()),
-                    Err(e) => this.failure = Some(e.to_string()),
-                    Ok(Ok(())) => {}
+                let failed = match result {
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                    Ok(Ok(())) => None,
+                };
+                // (not answered after all: its buttons live again, what went wrong said)
+                if let Some(why) = failed {
+                    this.answered_asks.remove(&asked);
+                    this.failure = Some(why);
                 }
                 this.refresh(cx);
             });

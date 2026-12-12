@@ -350,6 +350,28 @@ pub fn read_path(tool: &ToolCall) -> Option<String> {
     str_of(&tool.input, "file_path").map(str::to_owned)
 }
 
+/// The permission ask a call still running waits on, among its chat's (Session.asks): one of its tool's whose input
+/// is its input. An ask names its tool, not its call, and its long strings come cut short, so a value matches if it
+/// starts as the call's does. A question the model asks the person (AskUserQuestion) isn't a permission: none for it.
+pub fn ask_for<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Option<&'a crate::wire::types::Ask> {
+    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
+        return None;
+    }
+    // (the ask's input, the tool's own, free form: compared, not read)
+    let fits = |ask: &crate::wire::types::Ask| {
+        let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
+        asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
+            (Value::String(a), Some(Value::String(t))) => {
+                let a = a.trim_end_matches('…');
+                t.starts_with(a) || a.starts_with(t.as_str())
+            }
+            (a, Some(t)) => a == t,
+            (_, None) => false,
+        })
+    };
+    asks.iter().rev().find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,24 +445,3 @@ mod tests {
     }
 }
 
-/// The permission ask a call still running waits on, among its chat's (Session.asks): one of its tool's whose input
-/// is its input. An ask names its tool, not its call, and its long strings come cut short, so a value matches if it
-/// starts as the call's does. A question the model asks the person (AskUserQuestion) isn't a permission: none for it.
-pub fn ask_for<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Option<&'a crate::wire::types::Ask> {
-    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
-        return None;
-    }
-    // (the ask's input, the tool's own, free form: compared, not read)
-    let fits = |ask: &crate::wire::types::Ask| {
-        let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
-        asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
-            (Value::String(a), Some(Value::String(t))) => {
-                let a = a.trim_end_matches('…');
-                t.starts_with(a) || a.starts_with(t.as_str())
-            }
-            (a, Some(t)) => a == t,
-            (_, None) => false,
-        })
-    };
-    asks.iter().rev().find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))
-}

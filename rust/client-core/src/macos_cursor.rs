@@ -1,0 +1,86 @@
+//! macOS's cursor shown for GTK's name for it (pointers.show's), and the magnifying glass over images. GDK tells macOS
+//! a new cursor only for the window it was last told the pointer came into, and any leave (a popover's too) clears
+//! that: from then on a widget's cursor changes and macOS still shows the old one, till the pointer leaves the window
+//! and comes back. A head shows GTK's cursor through here on each move of the pointer. Nothing elsewhere.
+
+/// macOS's cursor for GTK's name (None: one it has no cursor for) shown now, if it isn't already. On the main thread.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // (the left-right and up-down arrows: what a divider and GTK's names want, on every macOS)
+pub fn show(name: &str) {
+    use objc2_app_kit::NSCursor;
+    if objc2::MainThreadMarker::new().is_none() {
+        return;
+    }
+    let cursor = match name {
+        "pointer" => NSCursor::pointingHandCursor(),
+        "text" => NSCursor::IBeamCursor(),
+        "default" => NSCursor::arrowCursor(),
+        "grab" => NSCursor::openHandCursor(),
+        "grabbing" => NSCursor::closedHandCursor(),
+        "crosshair" => NSCursor::crosshairCursor(),
+        "ew-resize" | "col-resize" => NSCursor::resizeLeftRightCursor(),
+        "ns-resize" | "row-resize" => NSCursor::resizeUpDownCursor(),
+        "zoom-in" => match zoom_in() {
+            Some(c) => c,
+            None => return,
+        },
+        _ => return,
+    };
+    if cursor != NSCursor::currentCursor() {
+        cursor.set();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show(_name: &str) {}
+
+/// The magnifying glass: macOS's own (NSCursor.zoomInCursor, macOS 15 on), else the one it keeps as a file (vectors
+/// and its hot spot, the lens's centre); made once.
+#[cfg(target_os = "macos")]
+fn zoom_in() -> Option<objc2::rc::Retained<objc2_app_kit::NSCursor>> {
+    use objc2::{AllocAnyThread, ClassType, rc::Retained, sel};
+    use objc2_app_kit::{NSCursor, NSImage};
+    use objc2_foundation::{NSPoint, NSString};
+    thread_local!(static MADE: Option<Retained<NSCursor>> = {
+        if NSCursor::class().responds_to(sel!(zoomInCursor)) {
+            Some(NSCursor::zoomInCursor())
+        } else {
+            const FOLDER: &str = "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/Resources/cursors/zoomin";
+            let info = std::fs::read_to_string(format!("{FOLDER}/info.plist")).unwrap_or_default();
+            // (its info.plist's hotx, hoty: <key>hotx</key> <integer>12</integer>)
+            let hot = |key: &str, or: f64| {
+                info.split(&format!("<key>{key}</key>")).nth(1)
+                    .and_then(|rest| rest.split('>').nth(1)?.split('<').next()?.trim().parse::<f64>().ok())
+                    .unwrap_or(or)
+            };
+            NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&format!("{FOLDER}/cursor.pdf")))
+                .map(|image| NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, NSPoint::new(hot("hotx", 12.0), hot("hoty", 11.0))))
+        }
+    });
+    MADE.with(Clone::clone)
+}
+
+/// GDK asks macOS for the zoom-in cursor by a private number that shows the arrow now (+[gdkCoreCursor
+/// gdkZoomInCursor]): that method made to give the magnifying glass. Once, with GTK loaded (the method's in it).
+#[cfg(target_os = "macos")]
+pub fn mend_zoom_cursor() {
+    use objc2::{ffi, runtime::{AnyClass, Imp, Sel}, sel};
+    let Some(core) = AnyClass::get(c"gdkCoreCursor") else { return };
+    if zoom_in().is_none() {
+        return;
+    }
+    extern "C-unwind" fn glass(_class: *mut AnyClass, _sel: Sel) -> *mut objc2_app_kit::NSCursor {
+        // (kept alive by zoom_in's thread_local for as long as the app runs)
+        zoom_in().map_or(std::ptr::null_mut(), |c| objc2::rc::Retained::as_ptr(&c) as *mut _)
+    }
+    // SAFETY: a class method taking no arguments and returning an object (types "@@:"), replaced with a function of
+    // that shape; the metaclass is where class methods are.
+    unsafe {
+        let meta = ffi::object_getClass((core as *const AnyClass).cast());
+        let imp: Imp = std::mem::transmute(glass as extern "C-unwind" fn(*mut AnyClass, Sel) -> *mut objc2_app_kit::NSCursor);
+        ffi::class_replaceMethod(meta as *mut AnyClass, sel!(gdkZoomInCursor), imp, c"@@:".as_ptr());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn mend_zoom_cursor() {}

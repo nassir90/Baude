@@ -499,7 +499,7 @@ struct Shell {
     /// Meta's page (meta_page): its conversation, its tools' link and actions, its box.
     meta: meta_page::MetaPage,
     /// ☰ → Terminal (terminal_view): its tabs, over the window or out in their own.
-    terminal: Option<terminal_view::TerminalView>,
+    terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
     scene_terminal: Option<String>,
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.

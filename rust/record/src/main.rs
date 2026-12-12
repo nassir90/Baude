@@ -25,6 +25,10 @@ pub struct Launch {
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
+    /// --snapshot PATH: the window's frame saved there once it's settled, then the app quits (the snapshot feature).
+    pub snapshot: Option<PathBuf>,
+    /// --scene NAME (again for more): terminal[:TEXT], ☰ → Terminal opened, TEXT typed with Enter.
+    pub scene: Vec<String>,
 }
 
 impl Launch {
@@ -46,6 +50,8 @@ impl Launch {
                     unsafe { std::env::set_var("BAUDE_NO_THEME", "1") };
                 }
                 "--theme" => launch.theme = Some(value()?.into()),
+                "--snapshot" => launch.snapshot = Some(value()?.into()),
+                "--scene" => launch.scene.push(value()?),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
                 "--size" => {

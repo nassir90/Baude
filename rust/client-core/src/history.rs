@@ -709,6 +709,8 @@ pub struct ChatHistory {
     /// The persisted pages read (by offset, with where each ended), and how many live frames.
     pages: BTreeMap<u64, u64>,
     live: usize,
+    /// The chat's own folder, as its messages' rows give it: a repository change there isn't pinned to a folder.
+    cwd: Option<String>,
     /// A persisted page's last line, cut where the page ended: read with the next page.
     partial: Vec<u8>,
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
@@ -868,7 +870,8 @@ impl ChatHistory {
                 "claude_events.repository",
                 &[("kind", row.vcs_kind.clone().unwrap_or_default().as_str().into()), ("branch", branch.as_str().into())],
             );
-            let folder = row.cwd.clone().filter(|c| !c.is_empty());
+            // (the folder it was in, if not the chat's: chatwindow's repository_changed)
+            let folder = row.cwd.as_deref().map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty() && self.cwd.as_deref() != Some(c)).map(str::to_owned);
             self.blocks.push(ChatBlock::Note(Note { text, git: Some(GitAt { branch, folder }) }));
             return true;
         }
@@ -1024,6 +1027,11 @@ impl ChatHistory {
 
     fn take(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
+        if matches!(row.kind.as_str(), "user" | "assistant")
+            && let Some(cwd) = row.cwd.as_deref().filter(|c| !c.is_empty())
+        {
+            self.cwd = Some(cwd.trim_end_matches('/').to_owned());
+        }
         if row.kind == "_said" {
             let (text, pictures) = match row.message.and_then(|m| m.content) {
                 Some(RowContent::Text(text)) => (text, Vec::new()),
@@ -1799,7 +1807,8 @@ mod turn_tests {
     fn claude_codes_own_events_are_notes() {
         let mut transcript = Transcript::default();
         for row in [
-            r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v1","kind":"push","branch":"main"}"#,
+            r#"{"type":"user","uuid":"u0","cwd":"/proj","message":{"role":"user","content":"go"}}"#,
+            r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v1","kind":"push","branch":"main","cwd":"/proj/"}"#,
             r#"{"type":"system","subtype":"vcs_state_changed","uuid":"v2","kind":"commit","branch":"","cwd":"/elsewhere"}"#,
             r#"{"type":"system","subtype":"agents_killed","uuid":"v3"}"#,
             r#"{"type":"system","subtype":"something_new","uuid":"v4","level":"warning","content":"Watch out"}"#,
@@ -1813,6 +1822,7 @@ mod turn_tests {
         assert_eq!(notes.len(), 4, "{:?}", history.blocks);
         assert_eq!(notes[0].text, "Pushed main");
         assert_eq!(notes[0].git.as_ref().unwrap().branch, "main");
+        assert_eq!(notes[0].git.as_ref().unwrap().folder, None, "the chat's own folder isn't pinned");
         assert_eq!(notes[1].text, "Committed");
         assert_eq!(notes[1].git.as_ref().unwrap().folder.as_deref(), Some("/elsewhere"));
         assert_eq!(notes[2].text, "Background agents stopped");

@@ -572,6 +572,8 @@ impl Shell {
             .groups
             .iter()
             .flat_map(|group| group.rows.iter().map(move |row| (group.bots, &row.chat)))
+            // (not a New session's grey row: no present of its own)
+            .filter(|(_, chat)| !chat.id.is_empty())
             .take(14)
             .map(|(bot, session)| baude_scene::Item {
                 key: session.id.clone(),
@@ -1521,7 +1523,12 @@ impl Shell {
                 let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
                 let scene_rows = self.scene_row_menu.is_some();
                 let menu_item = chat.clone();
+                // (a right-click → New session not sent yet: grey where it'll be, nothing to open or right-click)
+                let pending = chat.id.is_empty();
                 let rowed = |el: gpui::Stateful<Div>| {
+                    if pending {
+                        return el.opacity(0.5);
+                    }
                     el.when_some(tip.clone(), |el, tip| {
                         el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     })

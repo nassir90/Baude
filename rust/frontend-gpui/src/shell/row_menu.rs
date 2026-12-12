@@ -94,6 +94,10 @@ impl Shell {
                 self.new_host = Some(item.host.clone());
                 self.new_child = self.network.read(|app| client_core::chat::ChildOf::of(app, &item));
                 self.start(folder, None, cx);
+                // (its grey row under item till it's sent: Shell::refresh)
+                self.pending_parent = Some(item.clone());
+                self.pending_title.clear();
+                self.refresh(cx);
             }
             RowAction::Rename => {
                 let now = f.bot.clone().unwrap_or_else(|| f.title.clone());

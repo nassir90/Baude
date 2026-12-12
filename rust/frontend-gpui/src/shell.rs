@@ -430,6 +430,9 @@ struct Shell {
     header_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// What each block drawn keeps its views by (rekey).
     shown_keys: Rc<Vec<usize>>,
+    /// A right-click → New session being written: the chat it's under (its grey row's), and the title it last had.
+    pending_parent: Option<HostItem>,
+    pending_title: String,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -548,6 +551,14 @@ impl Shell {
             // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
             if matches!(event, InputEvent::Change) {
                 let value = input.read(cx).value().to_string();
+                // (a New session's grey row retitled as its first words change, only as they change it)
+                if this.pending_parent.is_some() {
+                    let title = desktop::pending_title(&value);
+                    if title != this.pending_title {
+                        this.pending_title = title;
+                        this.refresh(cx);
+                    }
+                }
                 if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
                 } else {
                     let sent = this.draft_sent.take();
@@ -700,6 +711,9 @@ impl Shell {
             header_right: std::rc::Rc::default(),
             header_width: std::rc::Rc::default(),
             shown_keys: Rc::default(),
+            // (pending:ID, a scene: a New session under the local chat ID, grey where it'll be)
+            pending_parent: launch.scene.iter().find_map(|s| s.strip_prefix("pending:")).map(|id| HostItem { host: String::new(), id: id.to_owned() }),
+            pending_title: String::new(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -958,6 +972,28 @@ impl Shell {
         });
         let (before, settled, rebuilds) = before;
         self.frame = frame;
+        // (a right-click → New session being written: grey where it'll be, titled as its first words will title it,
+        // till it's sent and its host lists it: desktop::place_pending, as GTK's)
+        // (the pending scene's parent named by id alone: on this machine's host)
+        if let Some(p) = self.pending_parent.as_mut().filter(|p| p.host.is_empty())
+            && let Some(local) = self.frame.local.clone()
+        {
+            p.host = local;
+        }
+        if let Some(parent) = self.pending_parent.clone() {
+            // (gone once the chat it began is listed as sent; while it's starting the parent's still the one open)
+            let draft_listed = self.view.selected_chat.as_ref().filter(|open| **open != parent).is_some_and(|open| {
+                self.network.read(|app| {
+                    app.hosts.remotes.get(&open.host).and_then(|r| r.chats.iter().find(|c| c.id == open.id)).is_some_and(|c| c.draft != Some(true))
+                })
+            });
+            if draft_listed {
+                self.pending_parent = None;
+            } else {
+                let typed = self.composer.read(cx).value().to_string();
+                desktop::place_pending(&mut self.frame.groups, &parent, &typed);
+            }
+        }
         if let Some((fresh, grew)) = taken {
             let now = self.history.blocks.len();
             if fresh {
@@ -1538,6 +1574,8 @@ impl Shell {
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        // (another chat opened: a New session being written isn't shown grey any more)
+        self.pending_parent = None;
         // (a chat picked shows the chat again, the one already open too; another's pictures aren't stepped through)
         self.aside = None;
         if self.view.selected_chat.as_ref() != Some(&chat) {

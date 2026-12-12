@@ -84,14 +84,28 @@ glib::wrapper! {
 
 impl FitPicture {
     pub fn new(texture: &gtk::gdk::Texture, max_height: i32) -> Self {
+        let me = Self::sized((texture.width(), texture.height()), max_height);
+        me.set_texture(texture);
+        me
+    }
+
+    /// One of size (the picture's own, from its header) whose pixels come later (set_texture): laid out as it'll be.
+    pub fn sized(size: (i32, i32), max_height: i32) -> Self {
         let me: Self = glib::Object::new();
-        let picture = gtk::Picture::builder().paintable(texture).content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
+        let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).build();
         picture.set_parent(&me);
         *me.imp().picture.borrow_mut() = Some(picture);
-        me.imp().size.set((texture.width(), texture.height()));
+        me.imp().size.set(size);
         me.imp().max_height.set(max_height);
         // (its own width, or the room's if less: the room beside a narrow one not its to click)
         me.set_halign(gtk::Align::Start);
         me
+    }
+
+    /// Its pixels (decoded at the size it's shown at, or the file's own): its size stays the picture's own.
+    pub fn set_texture(&self, texture: &gtk::gdk::Texture) {
+        if let Some(picture) = self.imp().picture.borrow().as_ref() {
+            picture.set_paintable(Some(texture));
+        }
     }
 }

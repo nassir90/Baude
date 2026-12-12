@@ -1446,8 +1446,21 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     }
     // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)
     for (n, image) in tool.images.iter().enumerate() {
-        let Some(texture) = tool_texture(image) else { continue };
-        let picture = tool_picture(&texture);
+        // (laid out from its header at once; its pixels as they're decoded)
+        // (a header it can't read: GDK's decoder for its size, as before)
+        let Some((w, h)) = client_core::pictures::size(&image.data).or_else(|| {
+            let t = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&image.data[..])).ok()?;
+            Some((t.width() as u32, t.height() as u32))
+        }) else {
+            continue;
+        };
+        let picture = tool_picture((w as i32, h as i32));
+        let weak = picture.downgrade();
+        tool_texture(image, move |texture| {
+            if let Some(p) = weak.upgrade() {
+                p.set_texture(&texture);
+            }
+        });
         crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
         grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
@@ -1479,35 +1492,75 @@ fn pictures(blocks: &[Arc<ChatBlock>]) -> Vec<crate::lightbox::Shown> {
     out
 }
 
-/// A tool's picture decoded once, not each time its card's built again as the list scrolls: the last few kept, by
-/// the bytes they're from (an image is shared, not copied, between a chat's blocks).
-fn tool_texture(image: &client_core::history::ToolImage) -> Option<gtk::gdk::Texture> {
-    const KEPT: usize = 24;
+/// A tool's picture decoded off the main thread at the size it's shown at (client_core::pictures), once, not each time
+/// its card's built again as the list scrolls: the last few kept, by the bytes they're from (an image is shared, not
+/// copied, between a chat's blocks). done(texture) once it's decoded (at once if it's kept).
+fn tool_texture(image: &client_core::history::ToolImage, done: impl FnOnce(gtk::gdk::Texture) + 'static) {
+    const KEPT: usize = 48;
+    // (what a card shows it at, on a 2× screen: PICTURE_MAX_H tall, a wide chat across)
+    const MOST: (u32, u32) = (1800, 720);
     type Kept = Vec<(std::sync::Weak<[u8]>, gtk::gdk::Texture)>;
     thread_local!(static DECODED: RefCell<Kept> = RefCell::default());
-    DECODED.with(|decoded| {
+    let kept = DECODED.with(|decoded| {
         let mut decoded = decoded.borrow_mut();
-        if let Some(at) = decoded.iter().position(|(bytes, _)| bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &image.data))) {
-            let kept = decoded.remove(at);
-            let texture = kept.1.clone();
-            decoded.push(kept);
-            return Some(texture);
-        }
-        let texture = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&image.data[..])).ok()?;
-        decoded.retain(|(bytes, _)| bytes.strong_count() > 0);
-        if decoded.len() >= KEPT {
-            decoded.remove(0);
-        }
-        decoded.push((Arc::downgrade(&image.data), texture.clone()));
+        let at = decoded.iter().position(|(bytes, _)| bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &image.data)))?;
+        let kept = decoded.remove(at);
+        let texture = kept.1.clone();
+        decoded.push(kept);
         Some(texture)
-    })
+    });
+    if let Some(texture) = kept {
+        return done(texture);
+    }
+    // (one being decoded already, for a card drawn again meanwhile: told too, not decoded twice)
+    type Waiting = Vec<(std::sync::Weak<[u8]>, Vec<Box<dyn FnOnce(gtk::gdk::Texture)>>)>;
+    thread_local!(static DECODING: RefCell<Waiting> = RefCell::default());
+    let mut done = Some(done);
+    DECODING.with_borrow_mut(|waiting| {
+        waiting.retain(|(bytes, _)| bytes.strong_count() > 0);
+        match waiting.iter_mut().find(|(bytes, _)| bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &image.data))) {
+            Some((_, those)) => those.push(Box::new(done.take().expect("not taken yet"))),
+            None => waiting.push((Arc::downgrade(&image.data), Vec::new())),
+        }
+    });
+    let Some(done) = done else { return };
+    let data = Arc::clone(&image.data);
+    gtk::glib::spawn_future_local(async move {
+        let bytes = Arc::clone(&data);
+        let decoded = gtk::gio::spawn_blocking(move || client_core::pictures::decoded_to_fit(&bytes, MOST.0, MOST.1)).await.ok().flatten();
+        let texture: Option<gtk::gdk::Texture> = match decoded {
+            Some((w, h, rgba)) => Some(
+                gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &gtk::glib::Bytes::from_owned(rgba), w as usize * 4)
+                    .upcast(),
+            ),
+            // (a format the decoder here doesn't read, GDK's may: its own, whole)
+            None => gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&data[..])).ok(),
+        };
+        let others = DECODING.with_borrow_mut(|waiting| {
+            let at = waiting.iter().position(|(bytes, _)| bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &data)))?;
+            Some(waiting.remove(at).1)
+        });
+        let Some(texture) = texture else { return };
+        DECODED.with(|decoded| {
+            let mut decoded = decoded.borrow_mut();
+            decoded.retain(|(bytes, _)| bytes.strong_count() > 0);
+            if decoded.len() >= KEPT {
+                decoded.remove(0);
+            }
+            decoded.push((Arc::downgrade(&data), texture.clone()));
+        });
+        for other in others.into_iter().flatten() {
+            other(texture.clone());
+        }
+        done(texture);
+    });
 }
 
 /// A picture in a tool's card: at most as tall as `PICTURE_MAX_H` and as wide as the card, its shape kept (a wide or a
 /// long one shrunk to fit, never off the card's side).
-fn tool_picture(texture: &gtk::gdk::Texture) -> crate::fit_picture::FitPicture {
+fn tool_picture(size: (i32, i32)) -> crate::fit_picture::FitPicture {
     const PICTURE_MAX_H: i32 = 360;
-    let picture = crate::fit_picture::FitPicture::new(texture, PICTURE_MAX_H);
+    let picture = crate::fit_picture::FitPicture::sized(size, PICTURE_MAX_H);
     picture.add_css_class("tool-picture");
     // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth
     // below its line, clear of the line's toggles)

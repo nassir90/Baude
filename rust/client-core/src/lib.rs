@@ -6,6 +6,8 @@ pub mod access_rules;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_list;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pictures;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;
 pub mod botmemory;
 pub mod boxdraft;

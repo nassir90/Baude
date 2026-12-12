@@ -1647,19 +1647,23 @@ impl Shell {
         let (network, host, id) = (self.network.clone(), item.host.clone(), item.id.clone());
         let task = tokio::spawn(async move {
             let start = first.saturating_sub(client_core::chat::TRANSCRIPT_PAGE);
-            match local_path {
-                Some(path) => {
-                    if let Ok(Ok((bytes, size))) =
-                        tokio::task::spawn_blocking(move || read_from(&path, start, Some(first))).await
-                    {
-                        network.seed_transcript(&host, &id, start, size, bytes);
-                    }
-                    Ok(None::<()>)
-                }
-                None => client.read_chat_before(&id, first).await.map(|()| None),
+            // (a read that fails is forgotten, so the next scroll up asks again rather than the chat stopping there)
+            let read: Result<(), String> = match local_path {
+                Some(path) => match tokio::task::spawn_blocking(move || read_from(&path, start, Some(first))).await {
+                    Ok(Ok((bytes, size))) => Ok(network.seed_transcript(&host, &id, start, size, bytes)),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                },
+                None => client.read_chat_before(&id, first).await.map_err(|e| e.to_string()),
+            };
+            Ok::<_, Error>(read)
+        });
+        self.finish(task, move |shell, read| {
+            if let Err(error) = read {
+                shell.fetching_older.borrow_mut().remove(&(item, first));
+                shell.failed(error);
             }
         });
-        self.finish(task, |_, _| {});
     }
 
     /// The open chat's queued messages drawn under its conversation, again only as they change.

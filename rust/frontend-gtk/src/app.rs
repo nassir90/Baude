@@ -2380,6 +2380,13 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (lightbox: the conversation's newest picture opened large)
+            // (lightbox-click: the first picture opened as a click would, flying out of it)
+            if shell.scene.iter().any(|s| s == "lightbox-click") && !lightbox_opened && start.elapsed() > Duration::from_millis(2000) {
+                lightbox_opened = true;
+                crate::lightbox::click_first(shell.window.upcast_ref());
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
             if shell.scene.iter().any(|s| s == "lightbox") && !lightbox_opened {
                 lightbox_opened = true;
                 let all = crate::lightbox::conversation();

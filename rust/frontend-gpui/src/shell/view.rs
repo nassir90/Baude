@@ -191,7 +191,8 @@ impl Render for Shell {
         // (the menu-cycle scene, C-13: once the chat's drawn, each menu opened a frame and closed the next, as clicks on
         // their buttons would, round after round; then how many and the longest frame said on stderr)
         if let Some((step, rounds, began, longest, last)) = self.scene_menu_cycle.as_mut()
-            && (!self.shown.is_empty() || last.elapsed() > std::time::Duration::from_secs(8))
+            // (begun, it goes on a frame a step; a chat that never draws, begun 8 s on)
+            && (began.is_some() || !self.shown.is_empty() || last.elapsed() > std::time::Duration::from_secs(8))
         {
             const MENUS: [Menu; 9] =
                 [Menu::Main, Menu::Model, Menu::Effort, Menu::Mode, Menu::Account, Menu::Host, Menu::Hosts, Menu::Groups, Menu::Health];

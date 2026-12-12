@@ -27,6 +27,9 @@ pub enum ChatBlock {
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
+    /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
+    /// stopped says so itself (windowview's stopped note).
+    Interrupted,
     /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
     /// made as it's drawn (grouped), never read from a transcript.
     Tools(Vec<ToolCall>),
@@ -752,6 +755,8 @@ impl ChatHistory {
                         }
                     }
                 });
+        // (calls still running as this comes: a stop's ends them, and they say it, not a note)
+        let open_calls = self.tools.values().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()));
         if role == "result" || prompt {
             self.end_open();
         }
@@ -764,10 +769,19 @@ impl ChatHistory {
         let user = role == "user";
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
+                RowContent::Text(text) if user && stopped_mark(&text) => {
+                    if !open_calls {
+                        self.blocks.push(ChatBlock::Interrupted);
+                    }
+                }
                 RowContent::Text(text) if user => self.blocks.extend(said(&text)),
                 RowContent::Text(text) if !text.is_empty() => self.blocks.push(ChatBlock::Reply(text)),
                 RowContent::Blocks(blocks) => {
                     for block in &blocks {
+                        if user && !open_calls && block.kind == "text" && block.text.as_deref().is_some_and(stopped_mark) {
+                            self.blocks.push(ChatBlock::Interrupted);
+                            continue;
+                        }
                         self.block(block, user);
                     }
                 }
@@ -1210,6 +1224,26 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn a_stop_is_one_note_unless_a_call_it_stopped_says_so() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"u1","message":{"content":"go"}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"text","text":"ok"}]}}"#,
+            r#"{"type":"user","uuid":"s1","message":{"content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"assistant","uuid":"a2","message":{"id":"m2","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 9"}}]}}"#,
+            r#"{"type":"user","uuid":"s2","message":{"content":[{"type":"text","text":"[Request interrupted by user for tool use]"}]}}"#,
+        ] {
+            transcript.push_live(v(row));
+        }
+        let history = ChatHistory::read(&transcript);
+        let notes = history.blocks.iter().filter(|b| matches!(b, ChatBlock::Interrupted)).count();
+        assert_eq!(notes, 1, "{:?}", history.blocks);
+        let Some(ChatBlock::Tool(t)) = history.blocks.iter().find(|b| matches!(b, ChatBlock::Tool(_))) else { panic!() };
+        assert!(t.ended && t.output.is_none(), "the call says it was stopped: {t:?}");
+    }
 
     #[test]
     fn what_isnt_typed_isnt_drawn_as_yours() {

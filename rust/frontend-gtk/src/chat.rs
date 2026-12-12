@@ -519,6 +519,10 @@ fn render_linked_with(
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
         ChatBlock::Tools(tools) => tool_group(tools, disclosed).upcast(),
+        ChatBlock::Interrupted => {
+            let note = gtk::Label::builder().label(say("chat_notes.interrupted", &[])).xalign(0.0).css_classes(["sysnote"]).build();
+            note.upcast()
+        }
         ChatBlock::Compaction(compaction) => compact_mark(compaction).upcast(),
         // (a background task's ending: one quiet line, chatparts.task_note_line)
         ChatBlock::TaskNote(note) => {
@@ -1015,6 +1019,12 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     if failed {
         card.add_css_class("error");
     }
+    // (its turn stopped before it gave anything back: marked red, "· interrupted" after its line, toolcards'
+    // interrupted state, not left spinning or looking done)
+    let interrupted = !failed && tool.output.is_none() && tool.ended;
+    if interrupted {
+        card.add_css_class("interrupted");
+    }
     let grid = gtk::Grid::new();
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = gtk::Label::builder().xalign(0.0).build();
@@ -1060,6 +1070,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             disclosed,
             move || code_block("", &text).upcast(),
         );
+    } else if interrupted {
+        line.append(&gtk::Label::builder().label(format!("· {}", say("meta.interrupted", &[]))).css_classes(["interrupted-tag"]).build());
     } else if tool.running() {
         let spinner = gtk::Spinner::builder()
             .spinning(true)

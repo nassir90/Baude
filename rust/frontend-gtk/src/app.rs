@@ -598,6 +598,7 @@ impl Shell {
         });
         shell.connect_controls();
         crate::attachments::wire(&shell);
+        crate::chat::set_shell(&shell);
         crate::palette::attach_at_list(&shell, &shell.chat.input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
@@ -2331,8 +2332,15 @@ impl Shell {
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {
                     tool.name = "mcp__mesh__start_session".into();
-                    tool.input = serde_json::json!({"host": "naza-cache", "model": "opus", "waitForReply": false, "prompt": "Do the thing.\nThen the other.", "cwd": ""});
-                    shell.chat.transcript.open_input("scene-tool");
+                    tool.input = serde_json::json!({"host": "cache", "model": "opus", "title": "Fix the build", "prompt": "Do the thing.\nThen the other.", "cwd": ""});
+                    tool.output = Some(r#"{"session":"scene-child","host_name":"cache","answer":"Fixed: the **build** passes again."}"#.into());
+                }
+                // (with "message": a message_chat to another chat, waited on)
+                if shell.scene.iter().any(|s| s == "message") {
+                    tool.name = "mcp__mesh__message_chat".into();
+                    tool.input = serde_json::json!({"session": "0123456789abcdef", "text": "Can you look at the **failing test** in `ci.yml`?"});
+                    tool.output = None;
+                    tool.ended = false;
                 }
                 // (with "todo": a TodoWrite, its input opened: its checklist)
                 if shell.scene.iter().any(|s| s == "todo") {

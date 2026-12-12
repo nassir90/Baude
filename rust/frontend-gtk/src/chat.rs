@@ -1173,6 +1173,9 @@ pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
 /// what came back (Output once there's some, Error for a failed one), a line on what it's for (summarize_tool), and a
 /// spinner while it runs; what the toggles open goes under it. A failed one's border is red.
 fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
+    if let Some(card) = mesh_card(tool, disclosed) {
+        return card;
+    }
     let (name, failed) = (tool.name.as_str(), tool.failed);
     let card = column(0);
     card.add_css_class("tool-card");
@@ -1922,4 +1925,195 @@ pub fn queued_turn(
         .tightening_threshold(tighten)
         .build()
         .upcast()
+}
+
+thread_local! {
+    /// The window's shell: what a mesh call's card reads its chat's listing from, and opens it through.
+    static SHELL: RefCell<std::rc::Weak<crate::app::Shell>> = RefCell::new(std::rc::Weak::new());
+}
+
+/// The shell mesh calls' cards read and open chats through (set once, as the window's made).
+pub fn set_shell(shell: &Rc<crate::app::Shell>) {
+    SHELL.with_borrow_mut(|s| *s = Rc::downgrade(shell));
+}
+
+/// A mesh call's 16px mark (widgets._status_icon): a spinner while it runs, a stop sign dimmed for one cut short,
+/// ✗ red for a failed one, ✓ green for one done.
+fn mesh_mark(mark: client_core::mesh_card::Mark) -> gtk::Widget {
+    use client_core::mesh_card::Mark;
+    let icon = |name: &str, class: &str| -> gtk::Widget {
+        gtk::Image::builder().icon_name(name).pixel_size(16).valign(gtk::Align::Center).css_classes([class]).build().upcast()
+    };
+    match mark {
+        Mark::Running => gtk::Spinner::builder().spinning(true).width_request(16).height_request(16).valign(gtk::Align::Center).build().upcast(),
+        Mark::Interrupted => icon("process-stop-symbolic", "dim-label"),
+        Mark::Error => icon("window-close-symbolic", "error"),
+        Mark::Done => icon("object-select-symbolic", "success"),
+    }
+}
+
+/// A call of the mesh's tools that starts a session on a host or messages a chat there (windowremote.MeshCard), else
+/// None. A start: a line as a subagent's row is, [mark] its title over its host and model and what became of it, its
+/// Prompt toggle, ›, the whole line opening that chat as the sidebar does; under the card, once it's come, what the
+/// chat said back. A message: drawn as the chat it went to draws it, the same grey bubble, "to <chat> on <host>" at
+/// its top, at the left where this chat's agent's words are.
+fn mesh_card(tool: &ToolCall, disclosed: &Disclosed) -> Option<gtk::Box> {
+    use client_core::mesh_card::{Kind, Mark};
+    client_core::mesh_card::kind(&tool.name)?;
+    let shell = SHELL.with_borrow(std::rc::Weak::upgrade);
+    let me = shell.as_ref().and_then(|s| s.view.borrow().selected_chat.as_ref().map(|c| c.id.clone()));
+    let line = match &shell {
+        Some(shell) => shell.network.read(|app| client_core::mesh_card::line(tool, me.as_deref(), app)),
+        None => client_core::mesh_card::line(tool, me.as_deref(), &client_core::state::AppState::default()),
+    }?;
+    let open = {
+        let (item, title, host, weak) = (line.open.clone(), line.title.clone(), line.host.clone(), shell.as_ref().map(Rc::downgrade));
+        let has_chat = line.tip.is_some();
+        Rc::new(move |from: &gtk::Widget| {
+            let Some(shell) = weak.as_ref().and_then(std::rc::Weak::upgrade) else { return };
+            match &item {
+                Some(item) => shell.open(item.clone()),
+                None if has_chat => {
+                    let tip = match &host {
+                        Some(h) => say("mesh_card.not_listed_on", &[("host", h.as_str().into())]),
+                        None => say("mesh_card.not_listed", &[]),
+                    };
+                    crate::dialogs::toast(from, &format!("{title}: {tip}"));
+                }
+                None => {}
+            }
+        })
+    };
+    let card = column(0);
+    card.add_css_class("mesh-card");
+    if line.kind == Kind::Message {
+        // (the bubble: who it went to at its top, a link to that chat; its words cut CUT px down, Show more under them)
+        const CUT: i32 = 160;
+        let bubble = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .halign(gtk::Align::Start)
+            .css_classes(["user-bubble", "sender-bubble", "agent-bubble"])
+            .build();
+        let esc = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+        let to = say("senders.to_who", &[("who", format!("<a href=\"chat\">{}</a>", esc(&line.title)).into())]);
+        let mut who = vec![match &line.host {
+            Some(h) => say("senders.on", &[("who", to.into()), ("where", esc(h).into())]),
+            None => to,
+        }];
+        let lead = line.host.iter().count();
+        who.extend(line.sub.split(" · ").skip(lead).filter(|b| !b.is_empty()).map(esc));
+        if tool.failed {
+            who.push(esc(&say("senders.not_sent", &[])));
+        } else if tool.running() {
+            // (the message tool's own wait argument: free form, read as a bool)
+            let waits = tool.input.get("wait").and_then(serde_json::Value::as_bool) != Some(false);
+            who.push(esc(&say(if waits { "senders.waiting_answer" } else { "senders.sending" }, &[])));
+        }
+        let head = gtk::Label::builder().xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).css_classes(["sender-from"]).build();
+        head.set_markup(&who.join(" · "));
+        let o = open.clone();
+        head.connect_activate_link(move |label, _| {
+            o(label.upcast_ref());
+            gtk::glib::Propagation::Stop
+        });
+        bubble.append(&head);
+        let body = markdown(&line.said);
+        let clip = gtk::ScrolledWindow::builder()
+            .child(&body)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .max_content_height(CUT)
+            .build();
+        bubble.append(&clip);
+        let more = gtk::Button::builder().label(say("git.show_more", &[])).css_classes(["flat"]).halign(gtk::Align::Start).visible(false).build();
+        // (Show more only where it's cut: its words taller than CUT, as they're laid out; or opened)
+        let (m, c) = (more.downgrade(), clip.downgrade());
+        clip.vadjustment().connect_changed(move |adj| {
+            if let (Some(m), Some(c)) = (m.upgrade(), c.upgrade()) {
+                m.set_visible(adj.upper() > f64::from(CUT) + 1.0 || c.max_content_height() > CUT);
+            }
+        });
+        let c = clip.downgrade();
+        more.connect_clicked(move |button| {
+            let Some(clip) = c.upgrade() else { return };
+            let open = clip.max_content_height() <= CUT;
+            clip.set_max_content_height(if open { i32::MAX } else { CUT });
+            button.set_label(&say(if open { "inbox.show_less" } else { "git.show_more" }, &[]));
+        });
+        bubble.append(&more);
+        card.append(&bubble);
+        if let Some(text) = tool.output.clone().filter(|_| tool.failed) {
+            card.append(&gtk::Label::builder().label(text.split_whitespace().collect::<Vec<_>>().join(" ")).xalign(0.0).wrap(true).selectable(true).wrap_mode(gtk::pango::WrapMode::WordChar).css_classes(["error", "caption"]).margin_start(4).build());
+        }
+        return Some(card);
+    }
+    if line.mark == Mark::Error {
+        card.add_css_class("error");
+    }
+    let frame = column(0);
+    frame.add_css_class("tool-card");
+    let head = gtk::Box::builder().spacing(10).css_classes(["mesh-head"]).build();
+    head.append(&mesh_mark(line.mark));
+    let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).valign(gtk::Align::Center).build();
+    let title = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    title.set_markup(&format!("<b>{}</b>", gtk::glib::markup_escape_text(&line.title)));
+    texts.append(&title);
+    let sub = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).label(&line.sub).css_classes(["dim-label", "caption"]).build();
+    sub.set_tooltip_text(line.slug.as_deref());
+    sub.set_visible(!line.sub.is_empty());
+    texts.append(&sub);
+    head.append(&texts);
+    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    toggles.set_valign(gtk::Align::Center);
+    head.append(&toggles);
+    let chevron = gtk::Image::builder().icon_name("go-next-symbolic").css_classes(["soft-icon"]).visible(line.tip.is_some()).build();
+    head.append(&chevron);
+    if line.tip.is_some() {
+        head.add_css_class("openable");
+        head.set_cursor_from_name(Some("pointer"));
+        head.set_tooltip_text(line.tip.as_deref());
+        let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_PRIMARY).build();
+        let o = open.clone();
+        click.connect_released(move |g, _, x, y| {
+            if let Some(w) = g.widget()
+                && w.contains(x, y)
+            {
+                o(&w);
+            }
+        });
+        head.add_controller(click);
+    }
+    frame.append(&head);
+    let grid = gtk::Grid::builder().margin_start(10).margin_end(10).column_homogeneous(true).build();
+    frame.append(&grid);
+    card.append(&frame);
+    let shown = tool.clone();
+    disclosure(&toggles, &grid, 1, &say("common.prompt", &[]), (tool.id.clone(), false), disclosed, move || {
+        let view = input_view(&shown);
+        view.set_margin_bottom(8);
+        view
+    });
+    // (a reply it couldn't read as one, or a refusal: under Output / Error, as the tool said it)
+    let read = tool.output.as_deref().is_some_and(|t| !tool.failed && serde_json::from_str::<client_core::mesh_card::Reply>(t).is_ok());
+    if let Some(text) = tool.output.clone().filter(|_| !read) {
+        let word = say(if tool.failed { "meta.error" } else { "meta.output" }, &[]);
+        let tool = tool.clone();
+        disclosure(&toggles, &grid, 2, &word, (tool.id.clone(), true), disclosed, move || {
+            let view = output_view(&tool, &text);
+            view.set_margin_bottom(8);
+            view
+        });
+    }
+    if let Some((said, whole)) = &line.answer {
+        let answer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(6).css_classes(["mesh-answer"]).build();
+        if !whole {
+            answer.append(&sel_label(&format!("<span alpha='60%'>{}</span>", gtk::glib::markup_escape_text(&say("mesh_card.said_so_far", &[])))));
+        }
+        answer.append(&untrusted_markdown(said));
+        card.append(&answer);
+    }
+    Some(card)
 }

@@ -359,6 +359,8 @@ pub struct Shell {
     /// The working dots over time: when the open chat's agent last said something (client_core::dots).
     dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    /// The open chat's box kept by its host (host_draft): every head's the same, on any machine.
+    pub host_draft: RefCell<Option<crate::host_draft::HostDraft>>,
     /// What's attached to the message being written (attachments).
     /// What's attached to the message being written, a chat's own as its draft is (attachments).
     pub attachments: RefCell<BTreeMap<Option<HostItem>, Vec<client_core::inboxask::Attachment>>>,
@@ -613,6 +615,7 @@ impl Shell {
             was_busy: Cell::new(false),
             dots: RefCell::default(),
             drafts: RefCell::default(),
+            host_draft: RefCell::default(),
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             parts: RefCell::new(Arc::new(Vec::new())),
@@ -667,6 +670,7 @@ impl Shell {
         let titled = RefCell::new(None::<String>);
         shell.chat.input.buffer().connect_changed(move |_| {
             let Some(shell) = weak.upgrade() else { return };
+            crate::host_draft::changed(&shell);
             let Some((_, typed)) = shell.pending_child() else {
                 titled.borrow_mut().take();
                 return;
@@ -916,6 +920,7 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
         let base = match self.current_chat() {
@@ -1938,17 +1943,13 @@ impl Shell {
 
     pub fn new_chat(self: &Rc<Self>, cwd: PathBuf) {
         self.save_draft();
+        crate::host_draft::leave(self);
         self.new_child.borrow_mut().take();
         self.view.borrow_mut().selected_chat = None;
         *self.options.borrow_mut() = ChatOptions::new_chat();
         *self.cwd.borrow_mut() = cwd;
-        self.chat.input.buffer().set_text(
-            self.drafts
-                .borrow()
-                .get(&None)
-                .map(String::as_str)
-                .unwrap_or(""),
-        );
+        let kept = self.drafts.borrow().get(&None).cloned().unwrap_or_default();
+        crate::host_draft::shown(self, &kept);
         crate::attachments::redraw(self);
         self.show_main("chat");
         self.chat.transcript.clear_disclosed();
@@ -2090,14 +2091,10 @@ impl Shell {
         if let Some(cwd) = chat.and_then(|chat| chat.cwd.flatten()) {
             *self.cwd.borrow_mut() = cwd.into();
         }
+        crate::host_draft::leave(self);
         self.view.borrow_mut().open_chat(item.clone());
-        self.chat.input.buffer().set_text(
-            self.drafts
-                .borrow()
-                .get(&Some(item))
-                .map(String::as_str)
-                .unwrap_or(""),
-        );
+        let kept = self.drafts.borrow().get(&Some(item)).cloned().unwrap_or_default();
+        crate::host_draft::shown(self, &kept);
         crate::attachments::redraw(self);
         self.show_main("chat");
         self.chat.transcript.clear_disclosed();
@@ -2291,7 +2288,7 @@ impl Shell {
             if let Some(question) = question
                 && self.view.borrow().selected_chat.is_some()
             {
-                self.chat.input.buffer().set_text("");
+                crate::host_draft::sent(self);
                 crate::side_panel::side_questions::ask(self, &question);
                 self.panel.show_panel(
                     self,
@@ -2312,7 +2309,7 @@ impl Shell {
             let Some(client) = self.network.client(&item.host) else {
                 return;
             };
-            self.chat.input.buffer().set_text("");
+            crate::host_draft::sent(self);
             self.drafts.borrow_mut().remove(&source);
             let network = self.network.clone();
             let task = tokio::spawn(async move {
@@ -2389,7 +2386,7 @@ impl Shell {
                 let still_here = shell.view.borrow().selected_chat == source;
                 let newer = (still_here && shell.draft() != typed).then(|| shell.draft());
                 if still_here && newer.is_none() {
-                    shell.chat.input.buffer().set_text("");
+                    crate::host_draft::sent(&shell);
                 }
                 if let Some((host, session, asked)) = result {
                     let item = HostItem {

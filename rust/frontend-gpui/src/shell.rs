@@ -335,6 +335,9 @@ struct Shell {
     attached: Option<HostItem>,
     /// The older pages asked for (chat, where what was held of it started): each asked once.
     fetching_older: BTreeSet<(HostItem, u64)>,
+    /// When an older page's read last failed: not asked again for a few seconds (asked as the window's drawn, it
+    /// was asked again on every frame).
+    older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -491,6 +494,7 @@ impl Shell {
             }),
             attached: None,
             fetching_older: BTreeSet::new(),
+            older_failed: None,
             scene_to_top: launch.scene.iter().find_map(|s| {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
             }),
@@ -714,8 +718,19 @@ impl Shell {
                 self.reshape(None);
                 self.list.set_follow_mode(gpui::FollowMode::Tail);
             } else if self.history.rebuilds != rebuilds {
-                // (read again from the start: every block may differ)
+                // (read again from the start, an earlier page come: every block may differ, but the newest are as they
+                // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
+                // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
+                let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
+                let following = self.list.is_following_tail();
                 self.reshape(None);
+                if !following && old > 0 {
+                    let from_end = old.saturating_sub(top.item_ix);
+                    self.list.scroll_to(gpui::ListOffset {
+                        item_ix: self.shown.len().saturating_sub(from_end),
+                        offset_in_item: top.offset_in_item,
+                    });
+                }
             } else if grew {
                 // (the blocks streaming in again too: a reply grows in place)
                 self.reshape(Some(settled.min(before).min(now)));
@@ -972,6 +987,9 @@ impl Shell {
             .network
             .read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
             .map_or(0, |(first, _)| first);
+        if self.older_failed.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
         if first == 0 || !self.fetching_older.insert((item.clone(), first)) {
             return;
         }
@@ -987,9 +1005,11 @@ impl Shell {
                 };
                 if let Some(why) = failed {
                     this.fetching_older.remove(&(item.clone(), first));
+                    this.older_failed = Some(std::time::Instant::now());
                     this.failure = Some(why);
                     return cx.notify();
                 }
+                this.older_failed = None;
                 cx.spawn(async move |weak, cx| {
                     cx.background_executor().timer(Duration::from_millis(150)).await;
                     let _ = weak.update(cx, |this, cx| {
@@ -1025,7 +1045,11 @@ impl Shell {
                 self.scene_to_top = None;
             }
         }
-        if !self.shown.is_empty() && !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2 {
+        // (and while the chat doesn't fill its view, its newest page short: the list's still following its end then)
+        let unfilled = self.list.viewport_bounds().size.height > px(1.)
+            && f32::from(self.list.max_offset_for_scrollbar().y) <= 1.;
+        let near_top = !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2;
+        if !self.shown.is_empty() && (unfilled || near_top) {
             self.fetch_older(cx);
         }
     }

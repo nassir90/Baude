@@ -206,6 +206,9 @@ pub fn start() {
     let ty: glib::Type = gtk::Widget::static_type();
     // SAFETY: realize is GtkWidget's; the hook is a plain function with no data to free.
     unsafe {
+        // (its class made first: before a widget's been, realize isn't there to look up, and the hook was never added,
+        // so nothing here ever ran: the stuck pointer this was for, reported again and again)
+        glib::gobject_ffi::g_type_class_ref(ty.into_glib());
         let id = glib::gobject_ffi::g_signal_lookup(c"realize".as_ptr(), ty.into_glib());
         if id != 0 {
             glib::gobject_ffi::g_signal_add_emission_hook(id, 0, Some(hook), std::ptr::null_mut(), None);

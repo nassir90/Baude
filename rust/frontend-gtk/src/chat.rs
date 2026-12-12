@@ -411,6 +411,22 @@ impl TranscriptView {
         self.disclosed.borrow_mut().insert((id.to_owned(), true));
     }
 
+    /// The drawn rows of calls still running drawn again (their asks changed).
+    pub fn redraw_running(&self) {
+        let start = self.window_start.get();
+        let count = self.rows.borrow().len();
+        for index in start..start + count {
+            let running = match self.all_blocks.borrow().get(index).map(|b| b.as_ref().clone()) {
+                Some(ChatBlock::Tool(t)) => t.output.is_none() && !t.ended,
+                Some(ChatBlock::Tools(run)) => run.calls().any(|t| t.output.is_none() && !t.ended),
+                _ => false,
+            };
+            if running {
+                self.redraw_at(index);
+            }
+        }
+    }
+
     /// Every drawn call's output, and every run, opened (the open-outputs scene).
     pub fn open_all_outputs(&self) {
         let start = self.window_start.get();
@@ -629,6 +645,46 @@ thread_local! {
 /// The folder paths in replies are linked against (the open chat's, if it's on this machine).
 pub fn set_link_base(folder: Option<std::path::PathBuf>) {
     LINK_BASE.with_borrow_mut(|b| *b = folder);
+}
+
+thread_local! {
+    /// The open chat's permission asks and how they're answered (a request's id, allowed): what a running call's card
+    /// asks in itself (toolcards' ask; the Inbox answers them too).
+    static ASKS: std::cell::RefCell<(Vec<client_core::wire::types::Ask>, Option<Rc<dyn Fn(String, bool)>>)> =
+        std::cell::RefCell::new((Vec::new(), None));
+}
+
+/// The open chat's permission asks, and what answers one.
+pub fn set_asks(asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(String, bool)>) {
+    ASKS.with_borrow_mut(|a| *a = (asks, Some(answer)));
+}
+
+/// The ask a call still running waits on: one of its tool's whose input is its input (an ask names its tool, not its
+/// call; its long strings cut short, so a value matches if it starts as the call's does). A question the model asks
+/// the person (AskUserQuestion) isn't a permission: no Allow / Deny for it.
+fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, Rc<dyn Fn(String, bool)>)> {
+    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
+        return None;
+    }
+    // (the ask's input, the tool's own, free form: compared, not read)
+    let fits = |ask: &client_core::wire::types::Ask| {
+        let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
+        asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
+            (serde_json::Value::String(a), Some(serde_json::Value::String(t))) => {
+                let a = a.trim_end_matches('…');
+                t.starts_with(a) || a.starts_with(t.as_str())
+            }
+            (a, Some(t)) => a == t,
+            (_, None) => false,
+        })
+    };
+    ASKS.with_borrow(|(asks, answer)| {
+        let ask = asks
+            .iter()
+            .rev()
+            .find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))?;
+        Some((ask.clone(), answer.clone()?))
+    })
 }
 
 thread_local! {
@@ -1191,12 +1247,40 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             .build();
         line.append(&spinner);
     }
+    // (waiting on the person's say: asked here, in its own card, amber, Allow / Deny: toolcards' ask)
+    if let Some((ask, answer)) = ask_for(tool) {
+        card.add_css_class("asking");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.set_margin_top(6);
+        let what = gtk::Label::builder()
+            .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .build();
+        row.append(&what);
+        // (answered once: both buttons let go of as either's pressed)
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for (word, allow, class) in [(say("common.deny", &[]), false, "flat"), (say("common.allow", &[]), true, "suggested-action")] {
+            let button = gtk::Button::builder().label(word).css_classes([class]).build();
+            let (answer, id, both) = (answer.clone(), ask.request_id.clone(), buttons.downgrade());
+            button.connect_clicked(move |_| {
+                if let Some(both) = both.upgrade() {
+                    both.set_sensitive(false);
+                }
+                answer(id.clone(), allow);
+            });
+            buttons.append(&button);
+        }
+        row.append(&buttons);
+        grid.attach(&row, 0, 4, 1, 1);
+    }
     // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)
     for (n, image) in tool.images.iter().enumerate() {
         let Some(texture) = tool_texture(image) else { continue };
         let picture = tool_picture(&texture);
         crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
-        grid.attach(&picture, 0, 3 + n as i32, 1, 1);
+        grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
     card
 }
@@ -1600,6 +1684,10 @@ fn tool_group(run: &client_core::history::ToolRun, disclosed: &Disclosed) -> gtk
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     group.attach(&line, 0, 0, 1, 1);
     let key = (run_key(run), false);
+    // (a call in it waiting on the person's say: open, so its ask's in sight)
+    if tools.iter().any(|t| ask_for(t).is_some()) {
+        disclosed.borrow_mut().insert(key.clone());
+    }
     // (opened by itself once, the first time it has a picture: closed after, it stays closed)
     if tools.iter().any(|t| !t.images.is_empty()) && disclosed.borrow_mut().insert((key.0.clone(), true)) {
         disclosed.borrow_mut().insert(key.clone());

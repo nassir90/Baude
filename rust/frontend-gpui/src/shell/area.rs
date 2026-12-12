@@ -97,6 +97,8 @@ impl Choice {
 /// What's open over the window.
 pub enum Overlay {
     Settings,
+    /// ⌘K (palette.rs: its state is the shell's palette).
+    Palette,
     Changelog {
         commit: Option<String>,
         all: bool,
@@ -506,7 +508,9 @@ impl Shell {
     }
 
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
-        self.area.overlays.pop();
+        if matches!(self.area.overlays.pop(), Some(Overlay::Palette)) {
+            self.palette = None;
+        }
         self.area.drop = None;
         cx.notify();
     }

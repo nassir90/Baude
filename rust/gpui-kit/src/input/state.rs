@@ -656,6 +656,26 @@ impl InputState {
         self.selected_range = (self.selected_range.end..self.selected_range.end).into();
     }
 
+    /// Replace the text in `range` (UTF-8 byte offsets) with `text`, as typing it would (undoable, Change emitted), the
+    /// cursor left after it.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text: SharedString = text.into();
+        let range_utf16 = self.range_to_utf16(&range);
+        <Self as EntityInputHandler>::replace_text_in_range(self, Some(range_utf16), &text, window, cx);
+        self.selected_range = (self.selected_range.end..self.selected_range.end).into();
+    }
+
+    /// Where the text at byte `offset` was last drawn (window coordinates): a line's height tall, no wider.
+    pub fn bounds_for_offset(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        self.range_to_bounds(&(offset..offset))
+    }
+
     /// Replace text at the current cursor position.
     ///
     /// And the cursor will be moved to the end of replaced text.

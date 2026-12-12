@@ -84,6 +84,46 @@ pub fn chat_items(app: &AppState) -> Vec<RefItem> {
     out
 }
 
+/// What ⌘K and the @ list search now: every host's chats, then the open chat's folder's names (when its folder is on
+/// this machine); and the host ranked first, the open chat's (else this machine's).
+pub fn space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) {
+    let mut items = chat_items(app);
+    let mine = app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default();
+    let host = open.map_or_else(|| mine.clone(), |i| i.host.clone());
+    let folder = open.filter(|i| !mine.is_empty() && i.host == mine).and_then(|i| {
+        app.hosts.remotes.get(&i.host)?.chats.iter().find(|c| c.id == i.id)?.cwd.clone().flatten()
+    });
+    if let Some(folder) = folder.filter(|f| !f.is_empty()) {
+        items.extend(name_items(&folder, &host));
+    }
+    (items, host)
+}
+
+/// The text an item goes in the box as: @name, or @{a name} when it has spaces; a space after.
+pub fn mention(item: &RefItem) -> String {
+    if item.surface.contains(char::is_whitespace) {
+        format!("@{{{}}} ", item.surface)
+    } else {
+        format!("@{} ", item.surface)
+    }
+}
+
+/// The @word the caret is in, if a list's on: `at` (where its @ is, a byte offset in text) still an @ at or before
+/// the caret, no new line between, not in code; what's typed after it (a { opening a spaced name dropped).
+pub fn at_word(text: &str, at: usize, caret: usize) -> Option<String> {
+    let typed = text.get(at..caret.max(at))?;
+    let chars = text[..at].chars().count();
+    (caret > at && typed.starts_with('@') && !typed.contains('\n') && !in_code(text, chars))
+        .then(|| typed[1..].trim_start_matches('{').to_owned())
+}
+
+/// Whether an @ just typed at byte `at` starts a word (a line's start, after a space or an opening bracket or quote):
+/// only then does the @ list come up.
+pub fn at_starts_word(text: &str, at: usize) -> bool {
+    text.get(at..).is_some_and(|t| t.starts_with('@'))
+        && text[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c))
+}
+
 /// The names the open chat's folder's glossary has looked up (lookup.items' refs: found ones only).
 pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
     let mut glossary = crate::side_panel::signal::glossary::Glossary::new(crate::side_panel::signal::glossary::place(folder));
@@ -306,4 +346,18 @@ mod code_tests {
         assert!(in_code("a `@x", 4));
         assert!(!in_code("a @x", 3));
     }
+
+    #[test]
+    fn an_at_word_is_what_is_typed_after_its_at_till_a_new_line_or_code() {
+        assert!(at_starts_word("hi @", 3));
+        assert!(at_starts_word("@", 0));
+        assert!(at_starts_word("(@", 1));
+        assert!(!at_starts_word("me@", 2));
+        assert_eq!(at_word("hi @ba", 3, 6).as_deref(), Some("ba"));
+        assert_eq!(at_word("hi @{a b", 3, 8).as_deref(), Some("a b"));
+        assert_eq!(at_word("hi @ba\nx", 3, 8), None);
+        assert_eq!(at_word("hi @ba", 3, 3), None);
+        assert_eq!(at_word("`x @ba", 3, 6), None);
+    }
 }
+

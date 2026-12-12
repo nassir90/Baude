@@ -126,6 +126,31 @@ impl Render for Shell {
         self.scene_row_menu(window, cx);
         self.older_if_near_top(cx);
         self.put_draft(window, cx);
+        // (the palette:Q scene: ⌘K opened once the window's settled, Q typed in its search; at:TEXT: TEXT typed into
+        // the box a key at a time once it's its host's, its @ list up)
+        if let Some(q) = self.scene_palette.as_ref()
+            && self.scene_type_since.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_millis(2500)
+        {
+            let q = q.clone();
+            self.scene_palette = None;
+            self.open_palette(&q, window, cx);
+        } else if self.scene_palette.is_some() {
+            window.request_animation_frame();
+        }
+        let box_ready = self.view.selected_chat.is_none() || self.host_draft_open();
+        if let Some((text, at)) = self.scene_at.as_mut()
+            && box_ready
+        {
+            if let Some(ch) = text.get(*at).copied() {
+                *at += 1;
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                window.request_animation_frame();
+            } else {
+                self.scene_at = None;
+            }
+        }
+        self.at_list_follow(cx);
         // (the attach:PATH scene: once the chat's box is its host's, files attached as the box's + would)
         if !self.scene_attach.is_empty() && (self.view.selected_chat.is_none() || self.host_draft_open()) {
             let paths = std::mem::take(&mut self.scene_attach);
@@ -261,6 +286,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
+            .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
@@ -1775,7 +1801,9 @@ impl Shell {
             .child(tinted("adwaita/list-add-symbolic.svg", theme.foreground))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("attachments.attach_tip", &[])).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.attach_dialog(window, cx)));
-        let composer = row()
+        // (the @ list's keys caught before the box's own: palette.rs)
+        let composer = self
+            .at_keys(row(), cx)
             .id("composer")
             .items_end()
             .gap(px(6.))
@@ -1815,6 +1843,7 @@ impl Shell {
             )
             .child(row().gap(px(4.)).child(attach).child(send));
         let attached = self.attach_strip(metrics.card, cx);
+        let at_list = self.at_list_view(cx);
         let chip = |text: String| {
             div()
                 .px(px(5.))
@@ -2011,7 +2040,7 @@ impl Shell {
                     .pt(px(4.))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        c.when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip))).child(composer)
+                        c.when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip))).child(composer).children(at_list)
                     })
                     .child(status),
             );

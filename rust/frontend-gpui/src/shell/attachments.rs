@@ -229,7 +229,7 @@ impl Shell {
 }
 
 /// text cut to n letters in its middle (Pango's middle ellipsizing: a file's name keeps its start and its extension).
-fn middle(text: &str, n: usize) -> String {
+pub(super) fn middle(text: &str, n: usize) -> String {
     let letters: Vec<char> = text.chars().collect();
     if letters.len() <= n {
         return text.to_owned();

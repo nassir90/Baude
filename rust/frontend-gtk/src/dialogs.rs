@@ -48,6 +48,7 @@ pub fn install(shell: &Rc<Shell>) {
     let _ = prefs_running_font();
     crate::settings::follow_app(shell);
     crate::main_menu::install(shell);
+    #[cfg(not(windows))]
     crate::terminal::view::register(shell);
     restored(shell);
     feedback::keep_filing();
@@ -974,8 +975,10 @@ fn restored(shell: &Rc<Shell>) {
     let Some(state) = restart::take() else { return };
     *shell.drafts.borrow_mut() = restart::drafts(&state);
     let selected = shell.view.borrow().selected_chat.clone();
-    if let Some(text) = shell.drafts.borrow().get(&selected) {
-        shell.chat.input.buffer().set_text(text);
+    // (not typing: its host's draft, if it has one, is newer)
+    let text = shell.drafts.borrow().get(&selected).cloned();
+    if let Some(text) = text {
+        crate::host_draft::shown(shell, &text);
     }
 }
 
@@ -2271,6 +2274,7 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             "health" => shell.open_health(),
             // (☰ → Terminal on this machine's host, arg typed into it and Enter; the scene terminal-window: then
             // moved out to a window of its own)
+            #[cfg(not(windows))]
             "terminal" => crate::terminal::view::scene(&shell, arg.as_deref()),
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note)

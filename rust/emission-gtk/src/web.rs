@@ -151,7 +151,7 @@ pub fn add_cookies(profile: &str, cookies: Vec<Cookie>, events: &Rc<dyn PageEven
         let n = cookies.len();
         for c in cookies {
             let path = if c.path.is_empty() { "/" } else { c.path.as_str() };
-            let made = soup::Cookie::new(&c.name, &c.value, &c.domain, path, -1);
+            let mut made = soup::Cookie::new(&c.name, &c.value, &c.domain, path, -1);
             if let Some(e) = c.expires.and_then(|e| glib::DateTime::from_unix_utc(e).ok()) {
                 made.set_expires(&e);
             }

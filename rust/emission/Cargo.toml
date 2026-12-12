@@ -18,7 +18,7 @@ gpui = ["dep:gpui", "dep:gpui-kit", "gpui-kit/webview", "dep:gpui_platform", "de
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the GPUI window's own frame read back into a PNG once it's settled (its bar and tab strip; the pages
 # are the system's web views, not in it), as frontend-gpui's
-snapshot = ["gpui", "gpui/test-support", "gpui_platform/test-support"]
+snapshot = ["gpui", "frontend-gpui/snapshot"]
 
 [dependencies]
 client-core.workspace = true

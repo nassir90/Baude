@@ -81,40 +81,6 @@ pub struct Model {
     contexts: RefCell<std::collections::HashMap<String, wry::WebContext>>,
 }
 
-/// --snapshot: the window drawn a few times a second for SNAPSHOT_S (its tabs opened, its bar laid out and measured),
-/// then its own frame saved to path and the app quit.
-fn snapshot_once_settled(window: gpui::AnyWindowHandle, path: std::path::PathBuf, cx: &mut gpui::AsyncApp) {
-    const SNAPSHOT_S: u64 = 6;
-    cx.spawn(async move |cx| {
-        for _ in 0..SNAPSHOT_S * 10 {
-            let _ = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-        }
-        let shot = cx.update_window(window, |_, window, _| snapshot_image(window));
-        match shot {
-            Ok(Ok(image)) => {
-                if let Err(error) = image.save(&path) {
-                    eprintln!("emission: --snapshot {}: {error}", path.display());
-                }
-            }
-            Ok(Err(error)) => eprintln!("emission: --snapshot: {error}"),
-            Err(error) => eprintln!("emission: --snapshot: {error}"),
-        }
-        let _ = cx.update(|cx| cx.quit());
-    })
-    .detach();
-}
-
-#[cfg(feature = "snapshot")]
-fn snapshot_image(window: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
-    window.render_to_image()
-}
-
-#[cfg(not(feature = "snapshot"))]
-fn snapshot_image(_: &mut gpui::Window) -> gpui::Result<image::RgbaImage> {
-    Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
-}
-
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
     let package = match load_theme(launch.theme.as_deref()) {
@@ -219,7 +185,7 @@ pub fn run(launch: Launch) -> ExitCode {
             cx.spawn(async move |cx| {
                 let handle = opening.await.expect("open the Emission window");
                 if let Some(path) = launch.snapshot.clone() {
-                    snapshot_once_settled(handle.into(), path, cx);
+                    frontend_gpui::snapshot::once_settled(handle.into(), path, "emission", cx);
                 }
                 cx.update(|cx| {
                     *model.handle.borrow_mut() = Some(handle);

@@ -175,7 +175,7 @@ impl Render for Shell {
             && let Some(text) = self.scene_terminal.take()
         {
             self.open_terminal(None, window, cx);
-            if let Some(term) = self.terminal.as_ref().and_then(|v| v.pane.read(cx).current())
+            if let Some(term) = self.terminal.as_ref().and_then(|v| v.read(cx).pane.read(cx).current())
                 && !text.is_empty()
             {
                 let _ = term.update(cx, |t, _| t.type_bytes(format!("{text}\r").as_bytes()));
@@ -352,7 +352,7 @@ impl Render for Shell {
                     .children(capture),
             )
             .children(dismiss)
-            .children(self.terminal_view(window, cx))
+            .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))

@@ -47,8 +47,7 @@ impl Shell {
     }
 
     pub(super) fn find_look(&mut self, words: &str, cx: &mut Context<Self>) {
-        let blocks: Vec<std::sync::Arc<client_core::history::ChatBlock>> =
-            self.history.blocks.iter().cloned().map(std::sync::Arc::new).collect();
+        let blocks = std::rc::Rc::clone(&self.shown);
         if let Some(f) = &mut self.find {
             f.matches = find::matches(&blocks, words);
             f.at = f.matches.len().checked_sub(1);

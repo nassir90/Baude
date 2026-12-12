@@ -92,6 +92,7 @@ pub mod telemetry_page;
 pub mod terminal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod themes;
+pub mod tool_view;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_report;
 pub mod when;

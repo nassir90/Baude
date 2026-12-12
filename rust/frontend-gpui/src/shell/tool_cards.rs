@@ -1,0 +1,580 @@
+//! A tool call's card and a run of calls folded into a line, as the Python chat draws them (toolcards.ToolCard,
+//! ToolGroup, tool_input_view): what each kind of input and output reads as is client_core::tool_view's; this draws it.
+
+use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
+
+use client_core::{
+    copy::say,
+    history::{self, ToolCall, ToolImage, ToolRun},
+    side_panel::code,
+    tool_view::{self, InputView, KvRow, OutputView, TodoState},
+};
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, img, prelude::FluentBuilder, px, rgb,
+};
+use gpui_kit::{ActiveTheme, Sizable};
+
+use super::{
+    Shell,
+    skin::Skin,
+    view::{FRAME, INSIDE, Metrics, column, icon, row},
+};
+use baude_theme::stylesheet::Node;
+
+/// Draws Markdown (the chat's own: selectable, its code coloured) under an element id.
+pub(super) type Markdown<'a> = dyn Fn(ElementId, &str, &mut Window, &mut App) -> AnyElement + 'a;
+
+/// What a card needs from where it's drawn.
+pub(super) struct Ctx<'a> {
+    pub skin: &'a Skin,
+    pub disclosed: &'a BTreeSet<(String, bool)>,
+    pub shell: &'a gpui::WeakEntity<Shell>,
+    /// The list item it's in (measured again as a card opens or closes).
+    pub index: usize,
+    pub metrics: Metrics,
+    pub markdown: &'a Markdown<'a>,
+}
+
+/// A picture in a card: at most this tall, and as wide as the card.
+const PICTURE_MAX_H: f32 = 360.;
+/// A card's padding: top and bottom, and sides (gap.card-v, gap.card-h).
+const CARD_V: f32 = 6.;
+const CARD_H: f32 = 10.;
+
+/// key's open state flipped in the window, its list item measured again.
+fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
+    let _ = shell.update(cx, |this, cx| {
+        if !this.disclosed.remove(&key) {
+            this.disclosed.insert(key);
+        }
+        // (the chat's list; a side panel transcript's cards are drawn again with the window)
+        if index < this.list.item_count() {
+            this.list.remeasure_items(index..index + 1);
+        }
+        cx.notify();
+    });
+}
+
+/// A run of calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it while one
+/// runs; opened (⌄), the calls' cards under it. No shading, open or pointed at: an arrow and its words.
+pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let key = tool_view::run_key(run);
+    let open = c.disclosed.contains(&(key.clone(), false));
+    let running = run.calls().any(ToolCall::running);
+    let (shell, index) = (c.shell.clone(), c.index);
+    let toggle_key = (key.clone(), false);
+    let line = row()
+        .child(
+            row()
+                .id(SharedString::from(format!("run-line:{key}")))
+                .gap(px(6.))
+                .pl(px(4.))
+                .pr(px(6.))
+                .py(px(2.))
+                .cursor_pointer()
+                .child(
+                    icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
+                        .text_color(theme.foreground.opacity(0.6)),
+                )
+                .child(div().opacity(0.8).child(history::run_line(run)))
+                .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx)),
+        )
+        .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)));
+    column()
+        .w_full()
+        .py(px(2.))
+        .child(line)
+        .when(open, |el| {
+            el.child(column().w_full().gap(px(4.)).pt(px(4.)).children(run.calls().map(|t| tool_card(t, c, window, cx))))
+        })
+        .into_any_element()
+}
+
+/// A call's card (toolcards.ToolCard): its name in bold, its Input and Output toggles, the line on what it's for; a
+/// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
+/// carried under it, no toggle to open.
+pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let m = c.metrics;
+    let interrupted = tool_view::interrupted(tool);
+    let output = tool_view::shown_output(tool);
+    let has_input = !tool_view::input_redundant(tool);
+    let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
+    let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
+    let pill = |word: String, out: bool, open: bool| {
+        let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
+        div()
+            .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
+            .flex_shrink_0()
+            .px(px(7.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .text_size(px(m.body * 0.85))
+            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .bg(theme.foreground.opacity(if open { 0.18 } else { 0.1 }))
+            .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+            .child(word)
+            .on_click(move |_, _, cx| toggle(&shell, key.clone(), index, cx))
+    };
+    let label = history::tool_label(&tool.name);
+    let line = row()
+        .gap(px(8.))
+        .min_w_0()
+        .child(div().flex_shrink_0().max_w(px(m.body * 22.)).truncate().font_weight(FontWeight::BOLD).child(label))
+        .when(has_input, |el| el.child(pill(history::input_word(&tool.name), false, input_open)))
+        .when(output.is_some(), |el| {
+            el.child(pill(say(if tool.failed { "meta.error" } else { "meta.output" }, &[]), true, output_open))
+        })
+        .when(!tool.description.is_empty(), |el| {
+            el.child(div().flex_1().min_w_0().truncate().child(tool.description.clone()))
+        })
+        .when(output.is_none() && interrupted, |el| {
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme.danger.opacity(0.85))
+                    .child(format!("· {}", say("meta.interrupted", &[]))),
+            )
+        })
+        .when(output.is_none() && !interrupted && tool.running(), |el| {
+            el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
+        });
+    let border = if tool.failed {
+        theme.danger
+    } else if interrupted {
+        theme.danger.opacity(0.7)
+    } else {
+        theme.border
+    };
+    let id = &tool.id;
+    column()
+        .w_full()
+        .min_w_0()
+        .px(px(CARD_H))
+        .py(px(CARD_V))
+        .border_1()
+        .border_color(border)
+        .rounded(px(m.card))
+        .map(|el| c.skin.dress(el, &c.skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])])))
+        .child(line)
+        .when(input_open, |el| el.child(div().pt(px(6.)).child(input_view(tool, c, window, cx))))
+        .when_some(output.filter(|_| output_open), |el, text| {
+            el.child(div().pt(px(6.)).child(output_view(tool, text, c, window, cx)))
+        })
+        .children(tool.images.iter().enumerate().map(|(n, image)| picture(image, id, n, m, cx)))
+        .into_any_element()
+}
+
+/// What a call was given, as its kind reads best (tool_view::input_view).
+fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let m = c.metrics;
+    let note = |text: String| div().text_size(px(m.caption)).text_color(theme.muted_foreground).child(text);
+    let id = |part: &str| ElementId::from(SharedString::from(format!("{}:{}:{part}", c.index, tool.id)));
+    match tool_view::input_view(tool) {
+        InputView::Diff { note: said, hunks } => column()
+            .gap(px(6.))
+            .children(said.map(note))
+            .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &format!("{}:in:{n}", tool.id), m, cx)))
+            .into_any_element(),
+        InputView::Write { note: said, text, lang } => column()
+            .gap(px(6.))
+            .child(note(said))
+            .child(code_box(&format!("{}:in", tool.id), &text, &lang, m, cx))
+            .into_any_element(),
+        InputView::Todos(todos) => column()
+            .gap(px(2.))
+            .children(todos.into_iter().map(|t| {
+                row()
+                    .gap(px(8.))
+                    .items_start()
+                    .child(div().flex_shrink_0().child(t.state.mark()))
+                    .child(div().flex_1().min_w_0().when(t.state == TodoState::Done, |el| el.line_through()).child(t.text))
+            }))
+            .into_any_element(),
+        InputView::Pattern { pattern, rest } => column()
+            .gap(px(6.))
+            .child(code_box(&format!("{}:in", tool.id), &pattern, "", m, cx))
+            .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, cx)))
+            .into_any_element(),
+        InputView::Fetch { url, web, prompt } => column()
+            .gap(px(6.))
+            .child(if web {
+                let to = url.clone();
+                div()
+                    .id(id("url"))
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .child(url)
+                    .on_click(move |_, _, cx| cx.open_url(&to))
+                    .into_any_element()
+            } else {
+                div().child(url).into_any_element()
+            })
+            .when(!prompt.is_empty(), |el| el.child((c.markdown)(id("prompt"), &prompt, window, cx)))
+            .into_any_element(),
+        InputView::Prompt { prompt, rest } => column()
+            .gap(px(6.))
+            .child((c.markdown)(id("prompt"), &prompt, window, cx))
+            .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, cx)))
+            .into_any_element(),
+        InputView::Questions(questions) => column()
+            .gap(px(2.))
+            .children(questions.into_iter().map(|q| {
+                column()
+                    .gap(px(2.))
+                    .child(div().font_weight(FontWeight::BOLD).child(q.question))
+                    .children(q.options.into_iter().map(|(label, desc)| {
+                        row()
+                            .gap(px(8.))
+                            .pl(px(8.))
+                            .child(format!("•  {label}"))
+                            .when(!desc.is_empty(), |el| el.child(div().opacity(0.6).child(desc)))
+                    }))
+                    .children(q.answer.map(|a| div().pl(px(8.)).child(format!("→  {a}"))))
+            }))
+            .into_any_element(),
+        InputView::Shell(command) => code_box(&format!("{}:in", tool.id), &command, "bash", m, cx),
+        InputView::Table(rows) => kv_table(&tool.id, &rows, m, cx),
+        InputView::Json(json) => code_box(&format!("{}:in", tool.id), &json, "json", m, cx),
+    }
+}
+
+/// A call's arguments as a table (toolcards._kv_rows): each name in words, dim, at the right of its column; its value
+/// at the left of the other, monospaced if it wasn't text, a block of its own if it's long.
+fn kv_table(id: &str, rows: &[KvRow], m: Metrics, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    // (the names' column as wide as its widest: measured by eye, a character's width each)
+    let widest = rows.iter().map(|r| r.key.chars().count()).max().unwrap_or(0) as f32;
+    let key_w = (widest * m.body * 0.55).clamp(40., 200.);
+    column()
+        .gap(px(4.))
+        .children(rows.iter().enumerate().map(|(n, r)| {
+            row()
+                .gap(px(12.))
+                .items_start()
+                .child(div().flex_shrink_0().w(px(key_w)).text_right().text_color(theme.muted_foreground).child(r.key.clone()))
+                .child(div().flex_1().min_w_0().child(if r.block {
+                    code_box(&format!("{id}:arg:{n}"), &r.value, "", m, cx)
+                } else if r.mono {
+                    div().font_family(theme.mono_font_family.clone()).text_size(px(m.mono)).child(r.value.clone()).into_any_element()
+                } else {
+                    div().child(r.value.clone()).into_any_element()
+                }))
+        }))
+        .into_any_element()
+}
+
+/// What a call gave back, as its kind reads best (tool_view::output_view): a Read's file numbered and coloured, a
+/// subagent's report or a search's prose as Markdown, anything else as it is.
+fn output_view(tool: &ToolCall, text: &str, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    match tool_view::output_view(tool) {
+        OutputView::Read { lang } => read_box(&format!("{}:out", tool.id), text, &lang, c.metrics, cx),
+        OutputView::Markdown => {
+            (c.markdown)(SharedString::from(format!("{}:{}:out", c.index, tool.id)).into(), text, window, cx)
+        }
+        OutputView::Plain => code_box(&format!("{}:out", tool.id), text, "", c.metrics, cx),
+    }
+}
+
+fn colour([r, g, b]: [u8; 3]) -> gpui::Hsla {
+    rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into()
+}
+
+/// A box of code (an output, a command, what was written): monospaced, coloured as lang if it's given, as tall as its
+/// text up to a cap and scrolled past it; Copy in its corner.
+pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
+    let dark = cx.theme().mode.is_dark();
+    let text = text.trim_end();
+    let highlights = if lang.is_empty() || text.len() > 100_000 {
+        Vec::new()
+    } else {
+        code::spans(text, lang, dark)
+            .into_iter()
+            .map(|(a, b, rgb)| (a..b, HighlightStyle { color: Some(colour(rgb)), ..Default::default() }))
+            .collect()
+    };
+    styled_box(key, text.to_owned(), highlights, text.to_owned(), m, cx)
+}
+
+/// A Read's output: its "   12→" numbers a dim gutter, its code coloured as its file's language, coloured without the
+/// numbers so a heading, a #! or an indent still starts its line.
+fn read_box(key: &str, text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
+    let dark = cx.theme().mode.is_dark();
+    // (opaque: a see-through colour in a highlight was drawn as the text's own)
+    let theme = cx.theme();
+    let dim = {
+        let (f, b) = (theme.foreground.to_rgb(), theme.background.to_rgb());
+        let mix = |f: f32, b: f32| b + (f - b) * 0.45;
+        gpui::Hsla::from(gpui::Rgba { r: mix(f.r, b.r), g: mix(f.g, b.g), b: mix(f.b, b.b), a: 1. })
+    };
+    let (shown, runs) = read_runs(text, lang, dark);
+    let highlights = runs
+        .into_iter()
+        .map(|(range, rgb)| (range, HighlightStyle { color: Some(rgb.map_or(dim, colour)), ..Default::default() }))
+        .collect();
+    styled_box(key, shown, highlights, text.to_owned(), m, cx)
+}
+
+/// A Read's output as drawn, and its coloured runs (byte ranges, sorted, apart): a gutter's (None: dim) and the code's.
+fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Range<usize>, Option<[u8; 3]>)>) {
+    let lines = tool_view::read_lines(text.trim_end());
+    let (mut shown, mut code, mut runs, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
+    for (n, (gutter, line)) in lines.iter().enumerate() {
+        if n > 0 {
+            shown.push('\n');
+            code.push('\n');
+        }
+        if !gutter.is_empty() {
+            runs.push((shown.len()..shown.len() + gutter.len(), None));
+        }
+        shown.push_str(gutter);
+        starts.push((code.len(), shown.len()));
+        code.push_str(line);
+        shown.push_str(line);
+    }
+    if !lang.is_empty() && code.len() <= 100_000 {
+        // (a span of the joined code back to the shown text: by the line it's in)
+        let to_shown = |i: usize| {
+            let k = starts.partition_point(|(c, _)| *c <= i).saturating_sub(1);
+            starts[k].1 + (i - starts[k].0)
+        };
+        for (a, b, rgb) in code::spans(&code, lang, dark) {
+            if b > a {
+                runs.push((to_shown(a)..to_shown(b - 1) + 1, Some(rgb)));
+            }
+        }
+        runs.sort_by_key(|(r, _)| r.start);
+    }
+    (shown, runs)
+}
+
+/// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
+/// what it put in.
+fn diff_box(hunk: &tool_view::Hunk, key: &str, m: Metrics, cx: &mut App) -> AnyElement {
+    let (red, green) = (colour([0xe5, 0x53, 0x4b]).opacity(0.22), colour([0x57, 0xab, 0x5a]).opacity(0.22));
+    let (mut text, mut highlights) = (String::new(), Vec::new());
+    let mut line = |sign: char, body: &str, bg: gpui::Hsla| {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let start = text.len();
+        text.push(sign);
+        text.push(' ');
+        text.push_str(body);
+        highlights.push((start..text.len(), HighlightStyle { background_color: Some(bg), ..Default::default() }));
+    };
+    for l in &hunk.old {
+        line('−', l, red);
+    }
+    for l in &hunk.new {
+        line('+', l, green);
+    }
+    if hunk.more > 0 {
+        text.push('\n');
+        text.push_str(&say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]));
+    }
+    styled_box(key, text, highlights, hunk.put_in(), m, cx)
+}
+
+/// The box code's drawn in: its text with its highlights, Copy (copying `copied`) in its corner.
+fn styled_box(
+    key: &str,
+    text: String,
+    highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    copied: String,
+    m: Metrics,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
+    let key = fxhash(key);
+    let dim = theme.muted_foreground;
+    div()
+        .relative()
+        .w_full()
+        .group(SharedString::from(format!("code-group:{key:x}")))
+        .child(
+            div()
+                .id(SharedString::from(format!("code:{key:x}")))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .rounded(px(m.code))
+                .bg(theme.foreground.opacity(0.06))
+                .p(px(8.))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(m.mono))
+                .child(StyledText::new(text).with_highlights(highlights)),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("copy-code:{key:x}")))
+                .absolute()
+                .top(px(6.))
+                .right(px(8.))
+                .cursor_pointer()
+                .opacity(0.)
+                .group_hover(SharedString::from(format!("code-group:{key:x}")), |s| s.opacity(1.))
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.copy", &[])).build(window, cx))
+                .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
+                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))),
+        )
+        .into_any_element()
+}
+
+/// A tool's picture decoded once (its size read, gpui's image made), not each frame: the last few kept, by the bytes
+/// they're from (an image is shared, not copied, between a chat's blocks).
+fn decoded(image: &ToolImage) -> Option<(Arc<gpui::Image>, (u32, u32))> {
+    const KEPT: usize = 24;
+    type Kept = Vec<(std::sync::Weak<[u8]>, Arc<gpui::Image>, (u32, u32))>;
+    thread_local!(static DECODED: RefCell<Kept> = RefCell::default());
+    DECODED.with(|decoded| {
+        let mut decoded = decoded.borrow_mut();
+        if let Some(at) = decoded.iter().position(|(b, ..)| b.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &image.data))) {
+            let kept = decoded.remove(at);
+            let out = (Arc::clone(&kept.1), kept.2);
+            decoded.push(kept);
+            return Some(out);
+        }
+        let size = image::ImageReader::new(std::io::Cursor::new(&image.data[..]))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
+        let format = match image.media_type.as_str() {
+            "image/jpeg" | "image/jpg" => gpui::ImageFormat::Jpeg,
+            "image/gif" => gpui::ImageFormat::Gif,
+            "image/webp" => gpui::ImageFormat::Webp,
+            _ => gpui::ImageFormat::Png,
+        };
+        let made = Arc::new(gpui::Image::from_bytes(format, image.data.to_vec()));
+        decoded.retain(|(b, ..)| b.strong_count() > 0);
+        if decoded.len() >= KEPT {
+            decoded.remove(0);
+        }
+        decoded.push((Arc::downgrade(&image.data), Arc::clone(&made), size));
+        Some((made, size))
+    })
+}
+
+/// A picture in a tool's card: at most `PICTURE_MAX_H` tall and as wide as the card, its shape kept (a wide or a long
+/// one shrunk to fit, never off the card's side); as far from the card's bottom as from its side.
+fn picture(image: &ToolImage, id: &str, n: usize, m: Metrics, cx: &mut App) -> AnyElement {
+    let Some((made, (w, h))) = decoded(image) else { return div().into_any_element() };
+    let room = (m.chat_max - 2. * CARD_H - 2.).max(40.);
+    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+    let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
+    let theme = cx.theme().clone();
+    div()
+        .id(SharedString::from(format!("picture:{id}:{n}")))
+        .mt(px(CARD_H))
+        .mb(px(CARD_H - CARD_V))
+        .rounded(px(4.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(theme.border.opacity(0.5))
+        .w(px(w * scale))
+        .h(px(h * scale))
+        .child(img(made).size_full())
+        .into_any_element()
+}
+
+fn fxhash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The `tools` scene: a call of each kind its card draws differently, their parts opened, for a shot of them all
+/// (GTK's tool-output scenes: edit, todo, mcp, read, interrupted, in-run). The blocks, and the keys to open.
+pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)>) {
+    use history::ChatBlock;
+    let call = |id: &str, name: &str, input: serde_json::Value, output: Option<&str>| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        description: client_core::history::summarize_tool(&input),
+        body: input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(|| serde_json::to_string_pretty(&input).unwrap_or_default(), str::to_owned),
+        input,
+        output: output.map(str::to_owned),
+        images: Vec::new(),
+        failed: false,
+        ended: true,
+        interrupted: false,
+    };
+    let edit = call(
+        "scene-edit",
+        "Edit",
+        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"}),
+        Some("The file /tmp/x.rs has been updated successfully."),
+    );
+    let todo = call(
+        "scene-todo",
+        "TodoWrite",
+        serde_json::json!({"todos": [
+            {"content": "Read the code", "status": "completed"},
+            {"content": "Write the fix", "status": "in_progress"},
+            {"content": "Ship it", "status": "pending"}]}),
+        None,
+    );
+    let mcp = call(
+        "scene-mcp",
+        "mcp__mesh__start_session",
+        serde_json::json!({"host": "a-host", "model": "opus", "waitForReply": false, "prompt": "Do the thing.\nThen the other.", "cwd": ""}),
+        Some("Started."),
+    );
+    let read = call(
+        "scene-read",
+        "Read",
+        serde_json::json!({"file_path": "/tmp/x.py"}),
+        Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n"),
+    );
+    let mut stopped = call("scene-stopped", "Bash", serde_json::json!({"command": "cargo build --release", "description": "Build it"}), None);
+    stopped.interrupted = true;
+    let mut failed = call("scene-failed", "Bash", serde_json::json!({"command": "false", "description": "Fail"}), Some("exit status 1"));
+    failed.failed = true;
+    let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));
+    let second = call("scene-run-1", "Glob", serde_json::json!({"pattern": "**/*.rs"}), Some("src/main.rs\nsrc/lib.rs"));
+    let run = history::ToolRun(vec![Arc::new(ChatBlock::Tool(first)), Arc::new(ChatBlock::Tool(second))]);
+    let open = vec![
+        ("scene-edit".into(), false),
+        ("scene-todo".into(), false),
+        ("scene-mcp".into(), false),
+        ("scene-read".into(), true),
+        ("scene-failed".into(), true),
+        (tool_view::run_key(&run), false),
+        ("scene-run-0".into(), false),
+    ];
+    let blocks = [
+        ChatBlock::Tool(todo),
+        ChatBlock::Tool(mcp),
+        ChatBlock::Tool(read),
+        ChatBlock::Tool(stopped),
+        ChatBlock::Tool(failed),
+        ChatBlock::Tools(run),
+        ChatBlock::Tool(edit),
+    ]
+    .into_iter()
+    .map(Arc::new)
+    .collect();
+    (blocks, open)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reads_numbers_are_a_dim_gutter_apart_from_its_code() {
+        let (shown, runs) = super::read_runs("     1→#!/usr/bin/env python3\n     2→def f(x):\n", "py", true);
+        eprintln!("{shown:?}\n{runs:?}");
+        assert!(runs.iter().any(|(r, c)| c.is_none() && &shown[r.clone()] == "     1→"));
+        for pair in runs.windows(2) {
+            assert!(pair[0].0.end <= pair[1].0.start, "{runs:?}");
+        }
+    }
+}

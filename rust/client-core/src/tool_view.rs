@@ -1,0 +1,409 @@
+//! How a tool call's card reads, for any head (toolcards.tool_input_view, set_input, build_output): what its Input
+//! toggle opens, as its kind reads best; whether it has one at all; how its output is drawn; a run's open key. The
+//! heads draw these; the choices are made once, here.
+
+use serde_json::Value;
+
+use crate::{
+    copy::say,
+    history::{ToolCall, ToolRun},
+};
+
+/// Lines of a write, an edit's side, or an argument shown at most (a huge one drawn whole held the window up).
+pub const MOST_LINES: usize = 2000;
+/// Bytes of an argument shown at most.
+const MOST_BYTES: usize = 64 * 1024;
+
+/// A line of a checklist (TodoWrite).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TodoState {
+    Done,
+    UnderWay,
+    ToDo,
+}
+
+impl TodoState {
+    /// Its mark: ☑ done, ◐ under way, ☐ to do.
+    pub fn mark(&self) -> &'static str {
+        match self {
+            Self::Done => "☑",
+            Self::UnderWay => "◐",
+            Self::ToDo => "☐",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Todo {
+    pub state: TodoState,
+    pub text: String,
+}
+
+/// An argument's row in a table: its name in words, its value as text (a list or an object as compact JSON).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KvRow {
+    pub key: String,
+    pub value: String,
+    /// Not text in the input (a number, a list…): drawn monospaced.
+    pub mono: bool,
+    /// Several lines or long: drawn as a block of its own, not a line.
+    pub block: bool,
+}
+
+/// One question of an AskUserQuestion: its options (label, description) and the answer given, if one was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub question: String,
+    pub options: Vec<(String, String)>,
+    pub answer: Option<String>,
+}
+
+/// An edit's hunk: the lines it took out, then those it put in, and how many more lines were left out of either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    pub old: Vec<String>,
+    pub new: Vec<String>,
+    pub more: usize,
+}
+
+impl Hunk {
+    fn of(old: &str, new: &str) -> Self {
+        let take = |s: &str| s.lines().take(MOST_LINES).map(str::to_owned).collect::<Vec<_>>();
+        let more = old.lines().count().saturating_sub(MOST_LINES) + new.lines().count().saturating_sub(MOST_LINES);
+        Self { old: take(old), new: take(new), more }
+    }
+
+    /// What its Copy copies: what it put in.
+    pub fn put_in(&self) -> String {
+        self.new.join("\n")
+    }
+}
+
+/// What a call's Input toggle opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InputView {
+    /// An Edit or MultiEdit: a note ("all occurrences", "3 edits") over its hunks.
+    Diff { note: Option<String>, hunks: Vec<Hunk> },
+    /// A Write: its line count, then what it wrote in its file's language.
+    Write { note: String, text: String, lang: String },
+    /// A TodoWrite's list.
+    Todos(Vec<Todo>),
+    /// A Grep's or Glob's pattern as it's written, its other arguments under it.
+    Pattern { pattern: String, rest: Vec<KvRow> },
+    /// A WebFetch: its address (a link only if it's to the web) and its prompt as Markdown.
+    Fetch { url: String, web: bool, prompt: String },
+    /// A Task's or Agent's prompt as Markdown, its other arguments under it.
+    Prompt { prompt: String, rest: Vec<KvRow> },
+    /// An AskUserQuestion's questions and their answers.
+    Questions(Vec<Question>),
+    /// A command as it is.
+    Shell(String),
+    /// Anything else, an MCP tool's say: its arguments as a table.
+    Table(Vec<KvRow>),
+    /// Nothing a table can show: its input as JSON.
+    Json(String),
+}
+
+/// How a call's output is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputView {
+    /// A Read's file: its "   12→" numbers a dim gutter, the code coloured as its file's language ("" none).
+    Read { lang: String },
+    /// A subagent's report or a web search's prose.
+    Markdown,
+    /// As it is.
+    Plain,
+}
+
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+/// A file's language by its name's extension ("" none).
+pub fn lang_of(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    file.rsplit_once('.').map_or("", |(_, ext)| ext).to_owned()
+}
+
+/// What a call was given, as its kind reads best (toolcards.tool_input_view). Claude Code's own tools by their exact
+/// names: an MCP server's "…__Task" is that server's, drawn as a table.
+// (the tool's input, free form: only the keys each kind is known to have read, as text)
+pub fn input_view(tool: &ToolCall) -> InputView {
+    let input = &tool.input;
+    let get = |k: &str| str_of(input, k).unwrap_or("").to_owned();
+    let is_str = |k: &str| input.get(k).is_some_and(Value::is_string);
+    match tool.name.as_str() {
+        "Edit" if is_str("file_path") => InputView::Diff {
+            note: (input.get("replace_all").and_then(Value::as_bool) == Some(true))
+                .then(|| say("tool_calls.all_occurrences", &[])),
+            hunks: vec![Hunk::of(&get("old_string"), &get("new_string"))],
+        },
+        "MultiEdit" if is_str("file_path") => {
+            let edits = input.get("edits").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            InputView::Diff {
+                note: Some(say("tool_calls.edits", &[("n", (edits.len() as i64).into())])),
+                hunks: edits
+                    .iter()
+                    .map(|e| Hunk::of(str_of(e, "old_string").unwrap_or(""), str_of(e, "new_string").unwrap_or("")))
+                    .collect(),
+            }
+        }
+        "Write" if is_str("file_path") => {
+            let content = get("content");
+            let lines: Vec<&str> = content.lines().collect();
+            let mut text = lines.iter().take(MOST_LINES).copied().collect::<Vec<_>>().join("\n");
+            if lines.len() > MOST_LINES {
+                text.push('\n');
+                text.push_str(&say("tool_calls.more_lines", &[("n", ((lines.len() - MOST_LINES) as i64).into())]));
+            }
+            InputView::Write {
+                note: say("tool_calls.line_count", &[("n", (lines.len() as i64).into())]),
+                text,
+                lang: lang_of(&get("file_path")),
+            }
+        }
+        "TodoWrite" if input.get("todos").and_then(Value::as_array).is_some_and(|t| !t.is_empty()) => InputView::Todos(
+            input["todos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|t| Todo {
+                    state: match str_of(t, "status") {
+                        Some("completed") => TodoState::Done,
+                        Some("in_progress") => TodoState::UnderWay,
+                        _ => TodoState::ToDo,
+                    },
+                    text: str_of(t, "content")
+                        .filter(|c| !c.is_empty())
+                        .or_else(|| str_of(t, "activeForm"))
+                        .unwrap_or("")
+                        .to_owned(),
+                })
+                .collect(),
+        ),
+        "Grep" | "Glob" if is_str("pattern") => {
+            InputView::Pattern { pattern: get("pattern"), rest: kv_rows(input, &["pattern"]) }
+        }
+        "WebFetch" if is_str("url") => {
+            let url = get("url");
+            InputView::Fetch { web: url.starts_with("https://") || url.starts_with("http://"), url, prompt: get("prompt") }
+        }
+        "Task" | "Agent" if is_str("prompt") => {
+            InputView::Prompt { prompt: get("prompt"), rest: kv_rows(input, &["prompt", "description"]) }
+        }
+        "AskUserQuestion" if input.get("questions").is_some_and(Value::is_array) => {
+            let answers = input.get("answers").and_then(Value::as_object);
+            InputView::Questions(
+                input["questions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|q| {
+                        let question = str_of(q, "question").unwrap_or("").to_owned();
+                        Question {
+                            options: q
+                                .get("options")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .map(|o| {
+                                    (
+                                        str_of(o, "label").map_or_else(|| o.to_string(), str::to_owned),
+                                        str_of(o, "description").unwrap_or("").to_owned(),
+                                    )
+                                })
+                                .collect(),
+                            answer: answers
+                                .and_then(|a| a.get(&question))
+                                .map(|a| a.as_str().map_or_else(|| a.to_string(), str::to_owned)),
+                            question,
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        _ if tool.is_shell() => InputView::Shell(tool.body.clone()),
+        _ => match kv_rows(input, &[]) {
+            rows if rows.is_empty() => InputView::Json(tool.body.clone()),
+            rows => InputView::Table(rows),
+        },
+    }
+}
+
+/// A call's arguments as a table's rows (toolcards._kv_rows): each name in words, its value as text, a list or an
+/// object as compact JSON; empty ones and those in skip left out; a huge one cut.
+// (the tool's arguments, free form: shown, not read)
+pub fn kv_rows(input: &Value, skip: &[&str]) -> Vec<KvRow> {
+    let Some(object) = input.as_object() else { return Vec::new() };
+    object
+        .iter()
+        .filter(|(k, v)| {
+            let empty = v.is_null()
+                || v.as_str() == Some("")
+                || v.as_array().is_some_and(Vec::is_empty)
+                || v.as_object().is_some_and(serde_json::Map::is_empty);
+            !skip.contains(&k.as_str()) && !empty
+        })
+        .map(|(k, v)| {
+            let mut text = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if text.lines().count() > MOST_LINES || text.len() > MOST_BYTES {
+                let mut cut: String = text.lines().take(MOST_LINES).collect::<Vec<_>>().join("\n");
+                if cut.len() > MOST_BYTES {
+                    let mut at = MOST_BYTES;
+                    while !cut.is_char_boundary(at) {
+                        at -= 1;
+                    }
+                    cut.truncate(at);
+                }
+                cut.push_str("\n…");
+                text = cut;
+            }
+            KvRow {
+                key: humanize(k),
+                block: text.contains('\n') || text.chars().count() > 200,
+                mono: !v.is_string(),
+                value: text,
+            }
+        })
+        .collect()
+}
+
+/// snake_case, camelCase, kebab-case in words (toolnames.humanize): "file_path" → "file path".
+pub fn humanize(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c == '_' || c == '-' {
+            out.push(' ');
+            prev_lower = false;
+        } else if c.is_uppercase() && prev_lower {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+            prev_lower = false;
+        } else {
+            out.push(c);
+            prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        }
+    }
+    out
+}
+
+/// Whether a call's input says nothing its line doesn't (toolcards.set_input): a plain Read's only input is its path,
+/// a WebSearch's its query: no Input toggle for them.
+pub fn input_redundant(tool: &ToolCall) -> bool {
+    let has = |k: &str| tool.input.get(k).is_some_and(|v| !v.is_null() && v != &Value::from(0));
+    match tool.name.as_str() {
+        "Read" => !(has("offset") || has("limit") || has("pages")),
+        "WebSearch" => tool.input.as_object().is_some_and(|o| !o.is_empty() && o.keys().all(|k| k == "query")),
+        _ => false,
+    }
+}
+
+/// How a call's output is drawn (toolcards.build_output).
+pub fn output_view(tool: &ToolCall) -> OutputView {
+    if tool.failed {
+        return OutputView::Plain;
+    }
+    match tool.name.as_str() {
+        "Read" => OutputView::Read { lang: lang_of(str_of(&tool.input, "file_path").unwrap_or("")) },
+        "Task" | "Agent" | "WebSearch" => OutputView::Markdown,
+        _ => OutputView::Plain,
+    }
+}
+
+/// A Read's output split into its lines' number gutters and their code: (gutter, code) per line, the gutter "" where
+/// a line has none ("   12→code" → ("   12→", "code")).
+pub fn read_lines(text: &str) -> Vec<(&str, &str)> {
+    text.lines()
+        .map(|line| {
+            match line.find('→') {
+                Some(i) if !line[..i].trim().is_empty() && line[..i].trim().chars().all(|c| c.is_ascii_digit()) => {
+                    let cut = i + '→'.len_utf8();
+                    (&line[..cut], &line[cut..])
+                }
+                _ => ("", line),
+            }
+        })
+        .collect()
+}
+
+/// The output a card offers to open: none where it only says the edit or write went through (said_nothing).
+pub fn shown_output(tool: &ToolCall) -> Option<&str> {
+    tool.output.as_deref().filter(|text| !crate::history::said_nothing(&tool.name, text, tool.failed))
+}
+
+/// Stopped before it gave anything back: marked, "· interrupted" after its line, not left spinning or looking done.
+pub fn interrupted(tool: &ToolCall) -> bool {
+    !tool.failed && tool.output.is_none() && tool.interrupted
+}
+
+/// A run's open state's key: its first call's id.
+pub fn run_key(run: &ToolRun) -> String {
+    format!("run:{}", run.calls().next().map_or("", |t| t.id.as_str()))
+}
+
+/// The file a call read, by name, for a picture's title in the large view.
+pub fn read_path(tool: &ToolCall) -> Option<String> {
+    str_of(&tool.input, "file_path").map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::ToolCall;
+
+    fn call(name: &str, input: Value) -> ToolCall {
+        ToolCall {
+            id: "t".into(),
+            name: name.into(),
+            body: input.get("command").and_then(Value::as_str).map_or_else(|| input.to_string(), str::to_owned),
+            input,
+            description: String::new(),
+            output: None,
+            images: Vec::new(),
+            failed: false,
+            ended: true,
+            interrupted: false,
+        }
+    }
+
+    #[test]
+    fn each_kind_of_input_reads_as_its_kind() {
+        let edit = call("Edit", serde_json::json!({"file_path": "/x.rs", "old_string": "a\nb", "new_string": "c"}));
+        assert_eq!(
+            input_view(&edit),
+            InputView::Diff { note: None, hunks: vec![Hunk { old: vec!["a".into(), "b".into()], new: vec!["c".into()], more: 0 }] }
+        );
+        let todo = call("TodoWrite", serde_json::json!({"todos": [{"content": "x", "status": "completed"}, {"activeForm": "y"}]}));
+        assert_eq!(
+            input_view(&todo),
+            InputView::Todos(vec![
+                Todo { state: TodoState::Done, text: "x".into() },
+                Todo { state: TodoState::ToDo, text: "y".into() }
+            ])
+        );
+        let mcp = call("mcp__mesh__start_session", serde_json::json!({"waitForReply": false, "cwd": "", "prompt": "a\nb"}));
+        let InputView::Table(rows) = input_view(&mcp) else { panic!() };
+        assert_eq!(rows.len(), 2);
+        // (in the order they were given)
+        assert_eq!(rows[0].key, "wait for reply");
+        assert!(rows[0].mono);
+        assert_eq!(rows[1].key, "prompt");
+        assert!(rows[1].block);
+        let bash = call("Bash", serde_json::json!({"command": "ls"}));
+        assert_eq!(input_view(&bash), InputView::Shell("ls".into()));
+    }
+
+    #[test]
+    fn a_plain_read_has_no_input_and_its_output_is_numbered_code() {
+        let mut read = call("Read", serde_json::json!({"file_path": "/a/x.py"}));
+        assert!(input_redundant(&read));
+        read.input = serde_json::json!({"file_path": "/a/x.py", "offset": 10});
+        assert!(!input_redundant(&read));
+        assert_eq!(output_view(&read), OutputView::Read { lang: "py".into() });
+        assert_eq!(read_lines("     1→def f():\nplain"), vec![("     1→", "def f():"), ("", "plain")]);
+    }
+}

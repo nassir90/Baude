@@ -4,10 +4,7 @@
 //! what it passes of each label is shaded here, in reading order, and ⌘C / Ctrl+C copies it all, a blank line between
 //! paragraphs. ⌘A / Ctrl+A takes the whole chat; a click, or Esc, lets it go.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use gtk::{gdk, glib, graphene, pango};
 use gtk4 as gtk;
@@ -36,6 +33,7 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
         pressed: false,
     }));
     marks.set_can_target(false);
+    MAIN.with_borrow_mut(|m| *m = Rc::downgrade(&state));
     let held = Rc::downgrade(&state);
     marks.set_draw_func(move |_, cr, _, _| {
         if let Some(state) = held.upgrade() {
@@ -44,11 +42,12 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
     });
     let legacy = gtk::EventControllerLegacy::new();
     legacy.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let held = Rc::downgrade(&state);
-    let area_w = area.clone().upcast::<gtk::Widget>();
+    // (the selection held by what hears the chat: it lasts as long as the chat's pane; the rest hold it weakly)
+    let owned = Rc::clone(&state);
+    let area_w = area.downgrade();
     legacy.connect_event(move |_, event| {
-        let Some(state) = held.upgrade() else { return glib::Propagation::Proceed };
-        event_heard(&state, &area_w, event)
+        let Some(area) = area_w.upgrade() else { return glib::Propagation::Proceed };
+        event_heard(&owned, area.upcast_ref(), event)
     });
     area.add_controller(legacy);
     let keys = gtk::EventControllerKey::new();
@@ -82,6 +81,20 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
             state.borrow().marks.queue_draw();
         }
     });
+}
+
+thread_local!(static MAIN: RefCell<std::rc::Weak<RefCell<State>>> = RefCell::new(std::rc::Weak::new()));
+
+/// The whole chat selected, as ⌘A does (the select-all scene).
+pub fn select_all_main() {
+    if let Some(state) = MAIN.with_borrow(std::rc::Weak::upgrade) {
+        select_all(&state);
+    }
+}
+
+/// What ⌘C would copy now (the select-all scene says it on stderr).
+pub fn main_text() -> String {
+    MAIN.with_borrow(std::rc::Weak::upgrade).map(|s| selected_text(&s.borrow())).unwrap_or_default()
 }
 
 /// The label under (x, y) of area, and the byte in its text there.
@@ -206,7 +219,7 @@ fn labels(root: &gtk::Widget) -> Vec<gtk::Label> {
     let mut stack = vec![root.clone()];
     while let Some(w) = stack.pop() {
         if let Some(label) = w.downcast_ref::<gtk::Label>() {
-            if label.is_selectable() && label.is_drawable() && !inside_control(label) {
+            if label.is_selectable() && label.is_visible() && !inside_control(label) {
                 out.push(label.clone());
             }
             continue;
@@ -279,9 +292,7 @@ fn floor(text: &str, mut at: usize) -> usize {
 
 /// The shading: each selected run of each line of each label, on the accent, light.
 fn draw(s: &State, cr: &gtk::cairo::Context) {
-    let rgba = s.marks.color();
     let accent = libadwaita::StyleManager::default().accent_color_rgba();
-    let _ = rgba;
     cr.set_source_rgba(f64::from(accent.red()), f64::from(accent.green()), f64::from(accent.blue()), 0.3);
     let scale = f64::from(pango::SCALE);
     for (label, start, end) in parts(s) {
@@ -316,5 +327,3 @@ fn draw(s: &State, cr: &gtk::cairo::Context) {
     let _ = cr.fill();
 }
 
-/// Kept for find: whether a selection across labels is up (its words may prefill find).
-pub fn _unused(_: &Cell<bool>) {}

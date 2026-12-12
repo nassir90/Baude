@@ -256,7 +256,13 @@ fn ci_event(text: &str) -> Option<(String, String)> {
 }
 
 fn unescape(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+    // (&#39; and &#x27; both: the daemon writes the latter for an apostrophe)
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&")
 }
 
 /// Text a client put before what you typed: the <system-reminder> blocks at its start (transcripts.strip_reminders).
@@ -844,7 +850,7 @@ impl ChatHistory {
             return;
         }
         let uuid = a.source_uuid.clone().or_else(|| row.uuid.clone()).unwrap_or_default();
-        if let Some(at) = self.said.iter().position(|u| *u == uuid) {
+        if let Some(at) = self.said.iter().position(|u| !uuid.is_empty() && *u == uuid) {
             self.said.remove(at);
             return;
         }
@@ -852,8 +858,13 @@ impl ChatHistory {
             return;
         }
         // (another agent's message to this one (a subagent's hand-back, a peer's): folded, quiet, what it said inside)
+        let prompt_text = match &a.prompt {
+            Some(RowContent::Text(text)) => Some(text.clone()),
+            Some(RowContent::Blocks(blocks)) => Some(blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n")),
+            None => None,
+        };
         if a.origin.as_ref().and_then(|o| o.kind.as_deref()) == Some("peer")
-            && let Some(RowContent::Text(text)) = &a.prompt
+            && let Some(text) = prompt_text.as_deref().map(str::trim).filter(|t| t.starts_with("<agent-message"))
         {
             let from = tag_attr(text, "from").unwrap_or_default();
             let inner = text
@@ -861,9 +872,11 @@ impl ChatHistory {
                 .map(|i| &text[i + 1..])
                 .map(|t| t.rsplit_once("</agent-message>").map_or(t, |(body, _)| body))
                 .unwrap_or(text)
-                .trim()
-                .to_owned();
-            self.blocks.push(ChatBlock::Fold { title: say("chat_notes.agent_message", &[("from", from.as_str().into())]), text: inner });
+                .trim();
+            self.blocks.push(ChatBlock::Fold {
+                title: say("chat_notes.agent_message", &[("from", from.as_str().into())]),
+                text: unescape(inner),
+            });
             return;
         }
         match &a.prompt {
@@ -1486,9 +1499,9 @@ mod turn_tests {
 
     #[test]
     fn an_inbox_answer_is_a_card_not_its_markup() {
-        let text = "<baude-inbox ask=\"a1\" title=\"Merge it?\" task=\"Deploy\">\n<pressed index=\"0\">Merge</pressed>\n<field label=\"Branch\">main &amp; dev</field>\n<ask>Should I merge?</ask>\n</baude-inbox>";
+        let text = "<baude-inbox ask=\"a1\" title=\"Merge it? Don&#x27;t wait\" task=\"Deploy\">\n<pressed index=\"0\">Merge</pressed>\n<field label=\"Branch\">main &amp; dev</field>\n<ask>Should I merge?</ask>\n</baude-inbox>";
         let Some(ChatBlock::InboxReply(r)) = said(text) else { panic!("{:?}", said(text)) };
-        assert_eq!(r.title, "Merge it?");
+        assert_eq!(r.title, "Merge it? Don't wait");
         assert_eq!(r.task.as_deref(), Some("Deploy"));
         assert_eq!(r.pressed.as_deref(), Some("Merge"));
         assert_eq!(r.fields, vec![("Branch".to_owned(), "main & dev".to_owned())]);

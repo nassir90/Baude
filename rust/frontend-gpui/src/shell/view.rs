@@ -1949,7 +1949,7 @@ pub(super) fn transcript_item(
         ChatBlock::Fold { title, .. } => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(title.clone()),
         // (not made here yet: GPUI draws each call; the line if one comes)
         ChatBlock::Tools(tools) => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(client_core::history::run_line(tools)),
-        ChatBlock::InboxReply(reply) => div().child(format!("{} · {}", reply.title, reply.pressed.clone().or_else(|| reply.wrote.clone()).unwrap_or_default())),
+        ChatBlock::InboxReply(reply) => div().child(reply.pressed.clone().or_else(|| reply.wrote.clone()).map_or_else(|| reply.title.clone(), |said| format!("{} · {said}", reply.title))),
         ChatBlock::ApiError(text) => div().text_color(theme.danger).child(text.clone()),
         ChatBlock::Interrupted => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_notes.interrupted", &[])),
         ChatBlock::Tool(tool) => {

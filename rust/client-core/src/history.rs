@@ -199,6 +199,15 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(text[from..to].trim())
 }
 
+/// The value of name="…" in a message's opening tag.
+fn tag_attr(text: &str, name: &str) -> Option<String> {
+    let head = &text[..text.find('>')?];
+    let key = format!("{name}=\"");
+    let from = head.find(&key)? + key.len();
+    let to = head[from..].find('"')? + from;
+    Some(unescape(&head[from..to]))
+}
+
 /// What a <task-notification> says, as its line (transcripts.task_notification, chatparts.task_note_line).
 fn task_note(text: &str) -> Option<TaskNote> {
     let text = text.trim_start();
@@ -512,6 +521,33 @@ struct TranscriptRow {
     /// A reply that's Claude Code's word that the API failed, not the model's.
     #[serde(default, rename = "isApiErrorMessage")]
     is_api_error: Option<bool>,
+    /// What Claude Code keeps beside the conversation: a message sent while a turn ran is one (queued_command).
+    #[serde(default)]
+    attachment: Option<RowAttachment>,
+}
+
+/// An attachment row's: a message sent mid-turn, as Claude Code keeps it (transcripts.queued_item).
+#[derive(Clone, Debug, Default, Deserialize)]
+struct RowAttachment {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    prompt: Option<RowContent>,
+    #[serde(default, rename = "isMeta")]
+    is_meta: Option<bool>,
+    #[serde(default, rename = "commandMode")]
+    command_mode: Option<String>,
+    #[serde(default)]
+    origin: Option<AttachmentOrigin>,
+    /// What it was sent with: the uuid its echo was shown by (a revert names it too).
+    #[serde(default)]
+    source_uuid: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct AttachmentOrigin {
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// A field there, even null (Some(None)), told from one missing (None, by serde's default).
@@ -797,6 +833,50 @@ impl ChatHistory {
         true
     }
 
+    /// A message sent while a turn ran (an attachment, queued_command): drawn as what was said, once (its echo, shown
+    /// as it was sent, is it); not one of Claude Code's own, a command's, or a task's ending.
+    fn queued(&mut self, row: &TranscriptRow) {
+        let Some(a) = row.attachment.as_ref().filter(|a| a.kind == "queued_command") else { return };
+        if a.is_meta == Some(true)
+            || a.command_mode.as_deref().is_some_and(|m| m != "prompt")
+            || a.origin.as_ref().and_then(|o| o.kind.as_deref()) == Some("task-notification")
+        {
+            return;
+        }
+        let uuid = a.source_uuid.clone().or_else(|| row.uuid.clone()).unwrap_or_default();
+        if let Some(at) = self.said.iter().position(|u| *u == uuid) {
+            self.said.remove(at);
+            return;
+        }
+        if !uuid.is_empty() && !self.seen.insert(uuid) {
+            return;
+        }
+        // (another agent's message to this one (a subagent's hand-back, a peer's): folded, quiet, what it said inside)
+        if a.origin.as_ref().and_then(|o| o.kind.as_deref()) == Some("peer")
+            && let Some(RowContent::Text(text)) = &a.prompt
+        {
+            let from = tag_attr(text, "from").unwrap_or_default();
+            let inner = text
+                .find('>')
+                .map(|i| &text[i + 1..])
+                .map(|t| t.rsplit_once("</agent-message>").map_or(t, |(body, _)| body))
+                .unwrap_or(text)
+                .trim()
+                .to_owned();
+            self.blocks.push(ChatBlock::Fold { title: say("chat_notes.agent_message", &[("from", from.as_str().into())]), text: inner });
+            return;
+        }
+        match &a.prompt {
+            Some(RowContent::Text(text)) => self.blocks.extend(said(text)),
+            Some(RowContent::Blocks(blocks)) => {
+                for block in blocks {
+                    self.block(block, true);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn take(&mut self, row: TranscriptRow, live: bool) {
         if row.kind == "_said" {
             let text = match row.message.and_then(|m| m.content) {
@@ -826,6 +906,10 @@ impl ChatHistory {
             return;
         }
         if self.compaction(&row) {
+            return;
+        }
+        if row.kind == "attachment" {
+            self.queued(&row);
             return;
         }
         let id = row
@@ -1378,6 +1462,27 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn a_message_sent_mid_turn_shows_once() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"attachment","uuid":"x1","attachment":{"type":"queued_command","prompt":"also do this","source_uuid":"s1"}}"#,
+            r#"{"type":"attachment","uuid":"x2","attachment":{"type":"queued_command","prompt":"<task-notification><status>completed</status></task-notification>","origin":{"kind":"task-notification"}}}"#,
+            r#"{"type":"attachment","uuid":"x3","attachment":{"type":"queued_command","prompt":"also do this","source_uuid":"s1"}}"#,
+        ] {
+            transcript.push_live(v(row));
+        }
+        let history = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks, vec![ChatBlock::User("also do this".into())]);
+        let mut transcript = Transcript::default();
+        transcript.push_live(v(r#"{"type":"attachment","uuid":"p1","attachment":{"type":"queued_command","prompt":"<agent-message from=\"a1b2\">\nDone: all green.\n</agent-message>","origin":{"kind":"peer"}}}"#));
+        assert_eq!(
+            ChatHistory::read(&transcript).blocks,
+            vec![ChatBlock::Fold { title: "A message from a1b2".into(), text: "Done: all green.".into() }]
+        );
+    }
 
     #[test]
     fn an_inbox_answer_is_a_card_not_its_markup() {

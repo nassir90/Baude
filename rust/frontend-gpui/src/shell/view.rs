@@ -161,6 +161,44 @@ impl Render for Shell {
         }
         self.bullets_follow(window, cx);
         self.at_list_follow(cx);
+        // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
+        if let Some((from, to, since)) = self.scene_drag.as_mut()
+            && !self.shown.is_empty()
+        {
+            let (from, to) = (*from, *to);
+            match since {
+                None => *since = Some(std::time::Instant::now()),
+                Some(at) if at.elapsed() > std::time::Duration::from_secs(7) && self.chat_sel.is_none() => {
+                    self.chat_select_between(from, to, cx);
+                }
+                Some(at) if self.chat_sel.is_some() && (!gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty() || at.elapsed() > std::time::Duration::from_secs(12)) => {
+                    eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());
+                    self.scene_drag = None;
+                }
+                Some(_) => {}
+            }
+            window.request_animation_frame();
+        }
+        // (the select-all scene: ⌘A once the chat's drawn, then what ⌘C would copy said on stderr)
+        if let Some(since) = self.scene_select_all.as_mut()
+            && !self.shown.is_empty()
+        {
+            match since {
+                None => {
+                    *since = Some(std::time::Instant::now());
+                    self.chat_select_all(cx);
+                }
+                // (once what's selected has been drawn: what's copied is what's shaded)
+                Some(at)
+                    if (at.elapsed() > std::time::Duration::from_secs(2) && !gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty())
+                        || at.elapsed() > std::time::Duration::from_secs(10) =>
+                {
+                    eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());
+                    self.scene_select_all = None;
+                }
+                Some(_) => window.request_animation_frame(),
+            }
+        }
         // (the new-window scene: ⌘N, as pressed)
         if std::mem::take(&mut self.scene_new_window) {
             self.on_new_window(&super::main_menu::NewWindow, window, cx);
@@ -320,9 +358,21 @@ impl Render for Shell {
                 }),
             )
             // (Esc leaves what's open over the window, as a libadwaita dialog's close does)
+            // (⌘C / Ctrl+C: the chat's selection copied, if there's one; else what has the focus copies)
+            .capture_action(cx.listener(|this, _: &gpui_kit::input::Copy, window, cx| {
+                // (the chat focused, or the box with nothing of its own selected)
+                let chat = this.chat_focus.contains_focused(window, cx);
+                let boxed = gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window) && !this.composer.read(cx).has_selection();
+                if (chat || boxed) && this.chat_sel_copy(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &super::main_menu::SelectChat, _, cx| this.chat_select_all(cx)))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" && !this.area.overlays.is_empty() {
                     this.close_overlay(cx);
+                } else if ev.keystroke.key == "escape" && this.chat_sel.is_some() {
+                    this.chat_sel_clear(cx);
                 } else if ev.keystroke.key == "escape" && this.find.is_some() {
                     this.find_close(cx);
                 } else if ev.keystroke.key == "enter"
@@ -1692,6 +1742,8 @@ impl Shell {
         let accent = theme.primary;
         // (the open chat's permission asks, put in its running calls' cards)
         let asks = Rc::new(self.chat_asks());
+        // (the chat's selection, as window points for its views to shade this frame)
+        gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
@@ -2099,7 +2151,21 @@ impl Shell {
                     .min_h_0()
                     .w_full()
                     .children(self.find_bar(cx))
-                    .child(transcript)
+                    // (a drag across paragraphs selects across them: chat_select.rs)
+                    .child(
+                        div()
+                            .id("transcript")
+                            .track_focus(&self.chat_focus)
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
+                            .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
+                            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
+                            .child(transcript),
+                    )
                     .when(!queued_rows.is_empty(), |el| {
                         // (the chat's end padding under the last of them: gap.chat-v under the bubble, as GTK's)
                         el.child(column().w_full().pb(px((metrics.chat_v - metrics.message / 2.).max(0.))).children(queued_rows))
@@ -2195,7 +2261,8 @@ pub(super) fn transcript_item(
         refinement.max_size.height = Some(px(metrics.code_max).into());
         refinement.overflow.y = Some(gpui::Overflow::Scroll);
         TextView::markdown(id, text.to_owned(), window, cx)
-            .selectable(true)
+            // (selected with the rest of the chat, across paragraphs: chat_select.rs)
+            .shared_selection(true)
             .style(style.code_block(refinement))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();

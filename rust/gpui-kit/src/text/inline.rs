@@ -109,6 +109,28 @@ impl Inline {
         };
 
         let text_view_state = text_view_state.read(cx);
+        // (under a selection shared across views: from its start to its end in reading order, whatever view each is in)
+        if text_view_state.is_shared {
+            let Some((a, b)) = super::hooks::shared_selection(window.window_handle().window_id()) else { return (true, false, None) };
+            let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
+            let line_height = window.line_height();
+            let mut selection: Option<Selection> = None;
+            let mut offset = 0;
+            for c in self.text.chars() {
+                let next = offset + c.len_utf8();
+                if let Some(pos) = text_layout.position_for_index(offset) {
+                    let width = text_layout
+                        .position_for_index(next)
+                        .filter(|n| n.y == pos.y)
+                        .map_or(line_height.half(), |n| n.x - pos.x);
+                    if in_flow(pos, width, a, b, line_height) {
+                        selection.get_or_insert((offset..offset).into()).end = next;
+                    }
+                }
+                offset = next;
+            }
+            return (true, selection.is_some(), selection);
+        }
         let is_selectable = text_view_state.is_selectable();
         if !text_view_state.has_selection() {
             return (is_selectable, false, None);
@@ -336,6 +358,14 @@ impl Element for Inline {
             self.layout_selections(&text_layout, window, cx);
 
         state.selection = selection;
+        // (under a shared selection: what's selected of it kept, for the copy across views)
+        if let Some(sel) = &state.selection
+            && sel.start < sel.end
+            && GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
+            && let Some(text) = self.text.get(sel.start..sel.end)
+        {
+            super::hooks::add_piece(window.window_handle().window_id(), bounds.top(), text.to_owned());
+        }
 
         if is_selection || is_selectable {
             window.set_cursor_style(CursorStyle::IBeam, &hitbox);
@@ -395,6 +425,23 @@ impl Element for Inline {
             });
         }
     }
+}
+
+/// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
+/// from a on, on b's line up to b, every line between whole.
+fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels) -> bool {
+    let middle = pos.x + width.half();
+    let bottom = pos.y + line_height;
+    if bottom <= a.y || pos.y > b.y {
+        return false;
+    }
+    let on_a = pos.y <= a.y && a.y < bottom;
+    let on_b = pos.y <= b.y && b.y < bottom;
+    // (both on this line: between them, whichever way the drag went along it)
+    if on_a && on_b {
+        return middle >= a.x.min(b.x) && middle <= a.x.max(b.x);
+    }
+    (!on_a || middle >= a.x) && (!on_b || middle <= b.x)
 }
 
 /// Check if a `pos` is within a `bounds`, considering multi-line selections.

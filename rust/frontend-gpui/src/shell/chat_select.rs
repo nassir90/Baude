@@ -1,0 +1,256 @@
+//! A selection across the chat's text (chatfind.ChatSelection, GTK's chat_select.rs): a drag from one paragraph into
+//! another shades all it passes, in reading order (the first from where it began, those between whole, the last up to
+//! the pointer); ⌘C / Ctrl+C copies it, a blank line between paragraphs; ⌘A / Ctrl+A takes the whole chat; a click or
+//! Esc lets it go; Shift+click carries it on to there. Its ends are kept as (block, place in it), the block itself
+//! (older pages coming in move every block's place in the list), so it stays on the text as the chat scrolls; each frame they're given to gpui-kit's shared selection as window points, and every
+//! Markdown view of the chat shades its part of it (text::set_shared_selection).
+
+use client_core::history::ChatBlock;
+use gpui::{
+    ClipboardItem, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point, px,
+};
+
+use super::Shell;
+
+/// How far the pointer goes, pressed, before it's a drag (a click's a click: a link opened, the selection let go).
+const DRAG: f32 = 3.;
+/// Past any block's end: the last block's last letter taken (⌘A).
+const FAR: f32 = 1.0e7;
+
+/// A block of the chat: where it was in the list, and what it says (the history rebuilds its blocks, and older pages
+/// coming in move every one's place: it's looked for by what it says, nearest where it was).
+type Block = (usize, u64);
+
+/// What a block says, as a number.
+fn key(block: &ChatBlock) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(block).hash(&mut h);
+    match block {
+        // (its first words: a reply that's still coming keeps them as it grows)
+        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
+            t.chars().take(80).collect::<String>().hash(&mut h)
+        }
+        ChatBlock::Tool(t) => t.id.hash(&mut h),
+        ChatBlock::Tools(run) => run.calls().next().map(|c| c.id.clone()).hash(&mut h),
+        ChatBlock::Fold { title, text } => (title, text).hash(&mut h),
+        ChatBlock::TaskNote(n) => (&n.what, &n.desc).hash(&mut h),
+        _ => {}
+    }
+    h.finish()
+}
+
+/// The selection: where it began and where it's carried to, each (block, its place in it); pressed and moved; or
+/// the whole chat (⌘A), as long as it grows.
+#[derive(Clone)]
+pub(super) struct ChatSel {
+    /// The chat it's in (another opened: it's gone).
+    chat: Option<client_core::state::HostItem>,
+    anchor: (Block, Point<Pixels>),
+    head: (Block, Point<Pixels>),
+    pressed: bool,
+    moved: bool,
+    all: bool,
+    down_at: Point<Pixels>,
+}
+
+impl Shell {
+    /// The block under pos and where in it, among those drawn; above them the first's start, below the last's end.
+    fn block_at(&self, pos: Point<Pixels>) -> Option<(usize, Point<Pixels>)> {
+        let first = self.list.logical_scroll_top().item_ix;
+        let view = self.list.viewport_bounds();
+        let mut last = None;
+        for ix in first..self.shown.len() {
+            let Some(b) = self.list.bounds_for_item(ix) else { break };
+            if b.top() > view.bottom() {
+                break;
+            }
+            if pos.y < b.top() {
+                return Some((ix, point(px(0.), px(0.))));
+            }
+            if pos.y < b.bottom() {
+                return Some((ix, pos - b.origin));
+            }
+            last = Some((ix, b));
+        }
+        last.map(|(ix, b)| (ix, point(b.size.width, b.size.height)))
+    }
+
+    /// Where a block is in the list now.
+    fn index_of(&self, &(was, said): &Block) -> Option<usize> {
+        if self.shown.get(was).is_some_and(|b| key(b) == said) {
+            return Some(was);
+        }
+        // (moved: the one saying it nearest where it was)
+        self.shown.iter().enumerate().filter(|(_, b)| key(b) == said).map(|(i, _)| i).min_by_key(|i| i.abs_diff(was))
+    }
+
+    fn block_ptr(&self, ix: usize) -> Block {
+        (ix, self.shown.get(ix).map_or(0, |b| key(b)))
+    }
+
+    /// An end as a window point now: on its block if it's drawn, else above or below what is.
+    fn sel_point(&self, (ix, at): (usize, Point<Pixels>)) -> Point<Pixels> {
+        if let Some(b) = self.list.bounds_for_item(ix) {
+            return b.origin + at;
+        }
+        let view = self.list.viewport_bounds();
+        if ix < self.list.logical_scroll_top().item_ix {
+            point(view.left(), view.top() - px(2.))
+        } else {
+            point(view.right(), view.bottom() + px(2.))
+        }
+    }
+
+    /// The selection's ends as window points, for the views to shade, while there's one.
+    pub(super) fn chat_sel_points(&self) -> Option<(Point<Pixels>, Point<Pixels>)> {
+        let (from, to) = self.sel_span()?;
+        Some((self.sel_point(from), self.sel_point(to)))
+    }
+
+    /// The selection's ends now, as (index in the list, place in that block): None if there's none, or a block it
+    /// ended on is gone.
+    fn sel_span(&self) -> Option<((usize, Point<Pixels>), (usize, Point<Pixels>))> {
+        let sel = self.chat_sel.as_ref().filter(|s| s.moved && s.chat == self.view.selected_chat)?;
+        if sel.all {
+            let last = self.shown.len().checked_sub(1)?;
+            return Some(((0, point(px(0.), px(0.))), (last, point(px(FAR), px(FAR)))));
+        }
+        Some(((self.index_of(&sel.anchor.0)?, sel.anchor.1), (self.index_of(&sel.head.0)?, sel.head.1)))
+    }
+
+    pub(super) fn chat_sel_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button != MouseButton::Left {
+            return;
+        }
+        let _ = window;
+        let Some((ix, place)) = self.block_at(ev.position) else { return };
+        let at = (self.block_ptr(ix), place);
+        match self.chat_sel.as_mut().filter(|s| ev.modifiers.shift && s.moved && !s.all) {
+            Some(sel) => {
+                sel.head = at;
+                sel.pressed = true;
+            }
+            None => {
+                self.chat_sel =
+                    Some(ChatSel { chat: self.view.selected_chat.clone(), anchor: at.clone(), head: at, pressed: true, moved: false, all: false, down_at: ev.position });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn chat_sel_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        // (the button let go where this didn't hear it (over a link, outside the chat): the drag over)
+        if ev.pressed_button != Some(MouseButton::Left)
+            && let Some(sel) = self.chat_sel.as_mut()
+            && sel.pressed
+        {
+            sel.pressed = false;
+            if !sel.moved {
+                self.chat_sel = None;
+            }
+            cx.notify();
+            return;
+        }
+        let Some((ix, place)) = self.chat_sel.as_ref().filter(|s| s.pressed).and_then(|_| self.block_at(ev.position))
+        else {
+            return;
+        };
+        let at = (self.block_ptr(ix), place);
+        if let Some(sel) = self.chat_sel.as_mut() {
+            sel.head = at;
+            let d = ev.position - sel.down_at;
+            if !sel.moved && f32::from(d.x).abs() + f32::from(d.y).abs() > DRAG {
+                sel.moved = true;
+                sel.all = false;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn chat_sel_up(&mut self, _: &MouseUpEvent, cx: &mut Context<Self>) {
+        let Some(sel) = self.chat_sel.as_mut() else { return };
+        sel.pressed = false;
+        // (a click: the selection let go, whatever it was)
+        if !sel.moved {
+            self.chat_sel = None;
+        }
+        cx.notify();
+    }
+
+    /// The drag scene: a selection from one window point to another, as a drag between them makes.
+    pub(super) fn chat_select_between(&mut self, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let (Some((a, pa)), Some((b, pb))) = (self.block_at(from), self.block_at(to)) else { return false };
+        self.chat_sel = Some(ChatSel {
+            chat: self.view.selected_chat.clone(),
+            anchor: (self.block_ptr(a), pa),
+            head: (self.block_ptr(b), pb),
+            pressed: false,
+            moved: true,
+            all: false,
+            down_at: from,
+        });
+        cx.notify();
+        true
+    }
+
+    /// ⌘A / Ctrl+A: the whole chat's text.
+    pub(super) fn chat_select_all(&mut self, cx: &mut Context<Self>) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let none = ((0, 0), point(px(0.), px(0.)));
+        self.chat_sel =
+            Some(ChatSel { chat: self.view.selected_chat.clone(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)) });
+        cx.notify();
+    }
+
+    pub(super) fn chat_sel_clear(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.chat_sel.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// What's selected, in reading order, a blank line between paragraphs: as the views drawn shaded it, and, of the
+    /// blocks wholly inside it scrolled out of sight, their text.
+    pub(super) fn chat_sel_text(&self) -> Option<String> {
+        let (a, b) = self.sel_span()?;
+        let (from, to) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
+        // (each piece drawn put with the block it's in)
+        let drawn: Vec<(usize, gpui::Bounds<Pixels>)> =
+            (from..=to).filter_map(|ix| Some((ix, self.list.bounds_for_item(ix)?))).collect();
+        let mut parts: Vec<(usize, String)> = gpui_kit::text::shared_pieces(self.window.window_id())
+            .into_iter()
+            .filter_map(|(top, text)| {
+                let ix = drawn.iter().find(|(_, b)| top >= b.top() && top < b.bottom())?.0;
+                Some((ix, text))
+            })
+            .collect();
+        for ix in from..=to {
+            if drawn.iter().any(|(i, _)| *i == ix) {
+                continue;
+            }
+            let text = match self.shown.get(ix).map(|b| b.as_ref()) {
+                Some(ChatBlock::User(t) | ChatBlock::Reply(t)) => t.trim().to_owned(),
+                _ => continue,
+            };
+            if !text.is_empty() {
+                parts.push((ix, text));
+            }
+        }
+        // (stable: pieces of one block kept in the order they were drawn)
+        parts.sort_by_key(|(ix, _)| *ix);
+        let text = parts.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n");
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// ⌘C / Ctrl+C with the chat's selection: it copied (true), else left to whatever has the focus.
+    pub(super) fn chat_sel_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.chat_sel_text() else { return false };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
+    }
+}

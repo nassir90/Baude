@@ -31,7 +31,8 @@ actions!(
         ZoomReset,
         OpenPalette,
         NewWindow,
-        NewSession
+        NewSession,
+        SelectChat
     ]
 );
 
@@ -58,6 +59,9 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-shift-n", NewWindow, None),
         // (a new chat: Ctrl+N, as the sidebar's New session says)
         KeyBinding::new("ctrl-n", NewSession, Some("BaudeShell")),
+        // (the chat's text: ⌘A all of it, ⌘C what's selected, when the chat has the focus (the box keeps its own))
+        KeyBinding::new(gpui_kit::secondary!("a"), SelectChat, Some("BaudeShell")),
+        KeyBinding::new(gpui_kit::secondary!("c"), gpui_kit::input::Copy, Some("BaudeShell")),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
         KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),

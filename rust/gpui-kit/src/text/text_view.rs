@@ -95,6 +95,8 @@ pub struct TextView {
     state: Entity<TextViewState>,
     style: StyleRefinement,
     selectable: bool,
+    /// Selected by the shared selection (hooks::set_shared_selection), across views, not by a drag of its own.
+    shared: bool,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
@@ -228,6 +230,7 @@ pub(crate) struct TextViewState {
     /// Is current in selection.
     is_selecting: bool,
     is_selectable: bool,
+    pub(crate) is_shared: bool,
     list_state: ListState,
 }
 
@@ -243,6 +246,7 @@ impl TextViewState {
             selection_positions: (None, None),
             is_selecting: false,
             is_selectable: false,
+            is_shared: false,
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)),
         }
     }
@@ -429,6 +433,7 @@ impl TextView {
             style: StyleRefinement::default(),
             state,
             selectable: false,
+            shared: false,
             scrollable: false,
             code_block_actions: None,
         }
@@ -460,6 +465,7 @@ impl TextView {
             state,
             raw: html,
             selectable: false,
+            shared: false,
             scrollable: false,
             code_block_actions: None,
         }
@@ -490,6 +496,12 @@ impl TextView {
                 }
             }
         }
+        self
+    }
+
+    /// Selected by the shared selection across views (hooks::set_shared_selection) rather than by a drag of its own.
+    pub fn shared_selection(mut self, shared: bool) -> Self {
+        self.shared = shared;
         self
     }
 
@@ -683,12 +695,14 @@ impl Element for TextView {
         cx: &mut App,
     ) {
         let entity_id = window.current_view();
-        let is_selectable = self.selectable;
+        let is_selectable = self.selectable && !self.shared;
+        let is_shared = self.shared;
 
         self.state.update(cx, |state, _| {
             state.parent_entity = Some(entity_id);
             state.update_bounds(bounds);
             state.is_selectable = is_selectable;
+            state.is_shared = is_shared;
         });
 
         GlobalState::global_mut(cx)
@@ -697,7 +711,7 @@ impl Element for TextView {
         request_layout.paint(window, cx);
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
-        if self.selectable {
+        if is_selectable {
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 

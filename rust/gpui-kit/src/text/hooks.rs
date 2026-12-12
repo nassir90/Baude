@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, ops::Range};
 
-use gpui::{App, Hsla, Window};
+use gpui::{App, Hsla, Pixels, Point, Window, WindowId};
 
 type Colours = fn(&str, &str, bool) -> Vec<(Range<usize>, Hsla)>;
 type Finder = Box<dyn Fn(&str) -> Vec<(Range<usize>, String)>>;
@@ -49,4 +49,50 @@ pub(super) fn open_link(url: &str, window: &mut Window, cx: &mut App) -> bool {
         }
     });
     done
+}
+
+thread_local! {
+    /// A selection over many text views (Baude's chat: chatfind.ChatSelection): where it starts and ends, in window
+    /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
+    /// top, its text) in the order painted.
+    static SHARED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
+    static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String)>>> = RefCell::default();
+}
+
+/// A window's shared selection now (None: none), set before the views under it are drawn; what they selected last is
+/// let go. Each window its own.
+pub fn set_shared_selection(window: WindowId, selection: Option<(Point<Pixels>, Point<Pixels>)>) {
+    SHARED.with_borrow_mut(|s| match selection {
+        Some(sel) => {
+            s.insert(window, sel);
+        }
+        None => {
+            s.remove(&window);
+        }
+    });
+    PIECES.with_borrow_mut(|p| {
+        p.remove(&window);
+    });
+}
+
+/// What the views under a window's shared selection selected as they were last drawn: (each one's top, its text), in
+/// order, each once (drawn twice, not twice over).
+pub fn shared_pieces(window: WindowId) -> Vec<(Pixels, String)> {
+    PIECES.with_borrow(|p| {
+        let mut out: Vec<(Pixels, String)> = Vec::new();
+        for piece in p.get(&window).into_iter().flatten() {
+            if !out.contains(piece) {
+                out.push(piece.clone());
+            }
+        }
+        out
+    })
+}
+
+pub(super) fn shared_selection(window: WindowId) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    SHARED.with_borrow(|s| s.get(&window).copied())
+}
+
+pub(super) fn add_piece(window: WindowId, top: Pixels, text: String) {
+    PIECES.with_borrow_mut(|p| p.entry(window).or_default().push((top, text)));
 }

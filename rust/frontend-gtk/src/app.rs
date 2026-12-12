@@ -276,6 +276,8 @@ type HostAccounts = RefCell<std::collections::HashMap<String, (std::time::Instan
 const ACCOUNTS_S: u64 = 30;
 
 pub struct Shell {
+    /// The chat a new one's to be started as a child of (a row's right-click → New session), till it's sent.
+    new_child: RefCell<Option<client_core::chat::ChildOf>>,
     /// Each host's subscriptions as last listed (the header's subscription picker).
     host_accounts: HostAccounts,
     /// A chat moved onto another subscription here, till its host lists it so (the picker shows it picked meanwhile);
@@ -524,6 +526,7 @@ impl Shell {
         window.set_content(Some(&host));
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
+            new_child: RefCell::default(),
             host_accounts: RefCell::default(),
             account_moved: RefCell::default(),
             account_rev: Cell::new(0),
@@ -1070,6 +1073,21 @@ impl Shell {
     pub fn new_chat_on(self: &Rc<Self>, host: &str, folder: PathBuf) {
         self.sidebar.pick_new_host(host);
         self.new_chat(folder);
+    }
+
+    /// A new chat as parent's child (a row's right-click → New session, windowremote.new_agent_session): on its host,
+    /// in its folder, started as its (a Bot's: as that Bot's child), so every head lists it under it.
+    pub fn new_child_chat(self: &Rc<Self>, parent: &HostItem, folder: PathBuf) {
+        let child = self.network.read(|app| client_core::chat::ChildOf::of(app, parent));
+        self.new_chat_on(&parent.host, folder);
+        // (its parent's model and effort, as Python's draft took them; its subscription goes with the start)
+        if let Some(c) = &child {
+            let mut options = self.options.borrow_mut();
+            options.model = c.model.clone().or(options.model.take());
+            options.effort = c.effort.clone().or(options.effort.take());
+        }
+        *self.new_child.borrow_mut() = child;
+        self.refresh_header();
     }
 
     fn selection_host(&self) -> Option<String> {
@@ -1787,6 +1805,7 @@ impl Shell {
 
     pub fn new_chat(self: &Rc<Self>, cwd: PathBuf) {
         self.save_draft();
+        self.new_child.borrow_mut().take();
         self.view.borrow_mut().selected_chat = None;
         *self.options.borrow_mut() = ChatOptions::new_chat();
         *self.cwd.borrow_mut() = cwd;
@@ -2139,6 +2158,9 @@ impl Shell {
         let message = text.clone();
         let target = host.clone();
         let network = self.network.clone();
+        // (a new chat picked as another's child: started as its)
+        // (its host changed in the header since: not that chat's child)
+        let child = if source.is_none() { self.new_child.borrow_mut().take().filter(|c| c.host == host) } else { None };
         self.pending.set(true);
         self.refresh_status();
         let task = tokio::spawn(async move {
@@ -2150,9 +2172,11 @@ impl Shell {
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
                 // (with something attached: started empty, then sent the message with it, which a start can't carry)
-                let prompt = if attachments.is_empty() { message.as_str() } else { "" };
-                let session = client.start_chat(Some(&cwd), &options, prompt, Some(true)).await?;
-                if !attachments.is_empty() {
+                // (a child: started empty, then sent, as a person's New session draft is: the host doesn't take it for
+                // an agent's child, archived ten minutes after its turn)
+                let prompt = if attachments.is_empty() && child.is_none() { message.as_str() } else { "" };
+                let session = client.start_chat_of(Some(&cwd), &options, prompt, Some(true), child.as_ref()).await?;
+                if prompt.is_empty() {
                     client.send_chat_with(&session.id, &message, &attachments).await?;
                 }
                 client.read_chat(&session.id).await?;
@@ -2317,6 +2341,7 @@ impl Shell {
         let mut outputs_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
+        let mut menu_probed = false;
         let mut settings_scene = false;
         let mut palette_scene = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
@@ -2389,6 +2414,69 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            // (menu-probe: ☰ opened then closed; what macOS says of the app's windows before, open and after)
+            if shell.scene.iter().any(|s| s == "menu-probe") && !menu_probed && start.elapsed() > Duration::from_millis(2500) {
+                menu_probed = true;
+                eprintln!("menu-probe before: {}", client_core::macos_cursor::windows_said());
+                // (the moves the window's own motion controller sees, and where: counted as moves are posted)
+                let seen = Rc::new(Cell::new((0u32, 0.0f64, 0.0f64)));
+                let motion = gtk::EventControllerMotion::new();
+                let s2 = Rc::clone(&seen);
+                motion.connect_motion(move |_, x, y| s2.set((s2.get().0 + 1, x, y)));
+                shell.window.add_controller(motion);
+                let probe = {
+                    let seen = Rc::clone(&seen);
+                    move |when: &'static str| {
+                        let before = seen.get().0;
+                        for k in 0..5 {
+                            client_core::macos_cursor::post_move(300.0 + f64::from(k) * 7.0, 300.0);
+                        }
+                        let seen = Rc::clone(&seen);
+                        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                            let (n, x, y) = seen.get();
+                            let pointer = gtk::gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer());
+                            let at = pointer.as_ref().map(|p| p.surface_at_position());
+                            let said = at.map(|(surface, sx, sy)| {
+                                let kind = surface.as_ref().map(|s| s.type_().name().to_string()).unwrap_or_else(|| "none".into());
+                                let mapped = surface.as_ref().is_some_and(|s| s.is_mapped());
+                                format!("{kind} mapped={mapped} at {sx:.0},{sy:.0}")
+                            });
+                            eprintln!("menu-probe moves {when}: {} seen, last at {x:.0},{y:.0}; GDK has the pointer over {said:?}", n - before);
+                        });
+                    }
+                };
+                let probe = Rc::new(probe);
+                probe("before");
+                let mut stack = vec![shell.window.clone().upcast::<gtk::Widget>()];
+                let mut found = None;
+                while let Some(w) = stack.pop() {
+                    if let Some(b) = w.downcast_ref::<gtk::MenuButton>()
+                        && b.icon_name().as_deref() == Some("open-menu-symbolic")
+                    {
+                        found = Some(b.clone());
+                        break;
+                    }
+                    let mut c = w.first_child();
+                    while let Some(x) = c {
+                        c = x.next_sibling();
+                        stack.push(x);
+                    }
+                }
+                if let Some(button) = found {
+                    let probe = Rc::clone(&probe);
+                    button.popup();
+                    glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                        eprintln!("menu-probe open: {}", client_core::macos_cursor::windows_said());
+                        button.popdown();
+                        let probe = Rc::clone(&probe);
+                        glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                            eprintln!("menu-probe after: {}", client_core::macos_cursor::windows_said());
+                            probe("after");
+                        });
+                    });
+                }
+                quiet_since = Some(std::time::Instant::now());
+            }
             // (settings, settings:PAGE: Settings opened, on that page)
             if !settings_scene && start.elapsed() > Duration::from_millis(1500) {
                 settings_scene = true;

@@ -255,7 +255,7 @@ fn do_action(
         A::NewSession => {
             let mine = shell.here().as_deref() == Some(i.item.host.as_str());
             let folder = i.cwd.clone().filter(|f| !mine || std::path::Path::new(f).is_dir());
-            shell.new_chat_on(&i.item.host, folder.map(PathBuf::from).unwrap_or_default());
+            shell.new_child_chat(&i.item, folder.map(PathBuf::from).unwrap_or_default());
         }
         A::BotSettings => crate::dialogs::bot_settings_dialog(shell, &i.item.host, &i.item.id),
         A::Unbot => host_does(shell, &i.item, "bot", |c, id| async move { c.set_bot(&id, None).await }),

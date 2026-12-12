@@ -372,6 +372,8 @@ struct Shell {
     /// as it is: markdown_input::bullets_follow).
     bullets_seen: Option<String>,
     undoing: bool,
+    /// Bullets being made: the box's changes then aren't typing (make_bullets tells the draft once, after).
+    bullets_making: bool,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -488,7 +490,7 @@ impl Shell {
             // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
             if matches!(event, InputEvent::Change) {
                 let value = input.read(cx).value().to_string();
-                if this.draft_putting.take().is_some_and(|put| put == value) {
+                if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
                 } else {
                     let sent = this.draft_sent.take();
                     this.draft_typed(sent.as_deref(), cx);
@@ -574,6 +576,7 @@ impl Shell {
             scene_at: launch.scene.iter().find_map(|s| s.strip_prefix("at:")).map(|t| (t.chars().collect(), 0)),
             bullets_seen: None,
             undoing: false,
+            bullets_making: false,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),

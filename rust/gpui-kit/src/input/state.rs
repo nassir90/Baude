@@ -681,7 +681,19 @@ impl InputState {
         // (a char's boundary: callers give one; past the end, the end)
         let offset = offset.min(self.text.len());
         self.selected_range = (offset..offset).into();
+        self.update_preferred_column();
+        self.pause_blink_cursor(cx);
         cx.notify();
+    }
+
+    /// Whether an input method's composing text (a marked range) is in it now.
+    pub fn is_composing(&self) -> bool {
+        self.ime_marked_range.is_some()
+    }
+
+    /// Whether some text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.selected_range.start != self.selected_range.end
     }
 
     /// Replace text at the current cursor position.

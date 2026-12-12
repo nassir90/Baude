@@ -18,6 +18,42 @@ use crate::{
 };
 
 /// The model, effort, mode and fast mode a chat is started with (or a draft's, till it's started).
+/// A new chat started as another's child (a chat's right-click → New session: windowremote.new_agent_session): told
+/// as started by it (spawned_by), so every head lists it under it; a Bot's, or a Bot's child's, started as that Bot's
+/// (bot_of); in its group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChildOf {
+    pub spawned_by: String,
+    pub bot_of: Option<crate::wire::types::StartBotOf>,
+    pub group: Option<String>,
+}
+
+impl ChildOf {
+    /// Of the chat parent, as its host lists it (None: it doesn't).
+    pub fn of(app: &crate::state::AppState, parent: &crate::state::HostItem) -> Option<Self> {
+        let remote = app.hosts.remotes.get(&parent.host)?;
+        let chat = remote.chats.iter().find(|c| c.id == parent.id)?;
+        let host_id = remote.info.as_ref().map(|i| i.id.clone()).filter(|i| !i.is_empty()).unwrap_or_else(|| parent.host.clone());
+        let bot_of = match (chat.bot.clone().flatten(), chat.bot_of.clone().flatten()) {
+            // (a Bot: its child; a Bot's child: a child of the same Bot)
+            (Some(bot), _) => Some(crate::wire::types::StartBotOf {
+                id: chat.id.clone(),
+                name: Some(bot.name),
+                host: Some(host_id),
+                additional: Default::default(),
+            }),
+            (None, Some(of)) if crate::connection::valid_id(&of.id) => Some(crate::wire::types::StartBotOf {
+                id: of.id,
+                name: of.name.flatten(),
+                host: of.host.flatten(),
+                additional: Default::default(),
+            }),
+            _ => None,
+        };
+        Some(Self { spawned_by: chat.id.clone(), bot_of, group: chat.group.clone().flatten() })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatOptions {
     pub model: Option<String>,
@@ -183,6 +219,18 @@ impl Client {
         prompt: &str,
         attach: Option<bool>,
     ) -> Result<Session, Error> {
+        self.start_chat_of(cwd, options, prompt, attach, None).await
+    }
+
+    /// As start_chat, a child of another chat if child is given (ChildOf).
+    pub async fn start_chat_of(
+        &self,
+        cwd: Option<&str>,
+        options: &ChatOptions,
+        prompt: &str,
+        attach: Option<bool>,
+        child: Option<&ChildOf>,
+    ) -> Result<Session, Error> {
         let mode = options
             .mode
             .as_deref()
@@ -200,12 +248,12 @@ impl Client {
             effort: options.effort.clone().map(Some),
             account: None,
             mode: Some(Some(mode)),
-            group: None,
+            group: child.and_then(|c| c.group.clone()).map(Some),
             title: None,
             attach: attach.map(|_| true),
             answers: attach,
-            spawned_by: None,
-            bot_of: None,
+            spawned_by: child.map(|c| c.spawned_by.clone()),
+            bot_of: child.and_then(|c| c.bot_of.clone()),
             task_run: None,
             system: None,
             add_dirs: None,
@@ -867,5 +915,35 @@ impl Client {
             .call(&baude_wire::types::Nest { session: session.to_owned(), under: under.to_owned(), ..Default::default() })
             .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod child_tests {
+    use super::*;
+    use crate::state::{AppState, HostItem};
+    use crate::wire::types::Session;
+
+    #[test]
+    fn a_child_is_spawned_by_its_parent_and_a_bots_is_the_bots() {
+        let bot_id = "11111111-1111-1111-1111-111111111111";
+        let mut app = AppState::default();
+        let bot: Session = serde_json::from_value(serde_json::json!({"id": bot_id, "bot": {"name": "Baude"}, "group": "Work"})).unwrap();
+        let kid: Session = serde_json::from_value(serde_json::json!({"id": "kid", "bot_of": {"id": bot_id, "name": "Baude"}})).unwrap();
+        let plain: Session = serde_json::from_value(serde_json::json!({"id": "plain"})).unwrap();
+        let mut remote = crate::hosts::Remote::new(0, "h".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.chats = vec![bot, kid, plain];
+        app.hosts.remotes.insert("h".into(), remote);
+        let of = |id: &str| ChildOf::of(&app, &HostItem { host: "h".into(), id: id.into() }).unwrap();
+        let b = of(bot_id);
+        assert_eq!(b.spawned_by, bot_id);
+        assert_eq!(b.bot_of.as_ref().map(|o| o.id.as_str()), Some(bot_id));
+        assert_eq!(b.group.as_deref(), Some("Work"));
+        let k = of("kid");
+        assert_eq!(k.spawned_by, "kid");
+        assert_eq!(k.bot_of.as_ref().map(|o| o.id.as_str()), Some(bot_id));
+        let p = of("plain");
+        assert_eq!(p.spawned_by, "plain");
+        assert!(p.bot_of.is_none());
     }
 }

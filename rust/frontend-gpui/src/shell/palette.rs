@@ -56,6 +56,8 @@ pub(super) struct Palette {
 /// The @ list while an @word's being typed: where its @ is (a byte offset in the box), what's typed after it, what it
 /// shows, and whether the arrows have moved the pick (Enter then takes it, even past a space).
 pub(super) struct AtList {
+    /// The chat whose box it's in (another opened: it's gone).
+    chat: Option<client_core::state::HostItem>,
     at: usize,
     typed: Option<String>,
     shown: Rc<Vec<Row>>,
@@ -175,6 +177,7 @@ impl Shell {
         if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {
             return;
         }
+        self.at_list = None;
         let (items, host) = self.ref_space();
         let input = self.input(&say("common.search", &[]), query, window, cx);
         input.update(cx, |i, cx| i.focus(window, cx));
@@ -295,6 +298,21 @@ impl Shell {
             return;
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
+        // (another chat's box: its list isn't this one's)
+        if self.at_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
+            self.at_list = None;
+        }
+        // (an edit at or before the @ moves it, as GTK's mark moves: followed, or the list gone if its @ went)
+        if let (Some(l), Some(b)) = (self.at_list.as_mut(), before.as_deref()) {
+            let same = b.bytes().zip(value.bytes()).take_while(|(x, y)| x == y).count();
+            if same <= l.at {
+                let moved = l.at as isize + value.len() as isize - b.len() as isize;
+                match usize::try_from(moved).ok().filter(|&m| value.get(m..).is_some_and(|t| t.starts_with('@'))) {
+                    Some(m) => l.at = m,
+                    _ => self.at_list = None,
+                }
+            }
+        }
         // (just typed: one @ more, before the caret, at a word's start)
         let typed_at = caret.checked_sub(1).filter(|&at| {
             value.get(at..caret) == Some("@")
@@ -303,6 +321,7 @@ impl Shell {
         });
         if let Some(at) = typed_at {
             self.at_list = Some(AtList {
+                chat: self.view.selected_chat.clone(),
                 at,
                 typed: None,
                 shown: Rc::default(),
@@ -336,8 +355,9 @@ impl Shell {
         }
     }
 
-    fn at_list_up(&self) -> bool {
-        self.at_list.as_ref().is_some_and(|l| !l.shown.is_empty())
+    /// The @ list's shown (it has rows, and the box knows where its @ is drawn): only then does it take keys.
+    fn at_list_up(&self, cx: &App) -> bool {
+        self.at_list.as_ref().is_some_and(|l| !l.shown.is_empty() && self.composer.read(cx).bounds_for_offset(l.at).is_some())
     }
 
     fn at_step(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -369,38 +389,38 @@ impl Shell {
     /// till the arrows move to a pick (chatinput.ChatRefCompleter).
     pub(super) fn at_keys(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         el.capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-            if this.at_list_up() {
+            if this.at_list_up(cx) {
                 this.at_step(-1, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-            if this.at_list_up() {
+            if this.at_list_up(cx) {
                 this.at_step(1, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &MovePageUp, _, cx| {
-            if this.at_list_up() {
+            if this.at_list_up(cx) {
                 this.at_step(-10, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &MovePageDown, _, cx| {
-            if this.at_list_up() {
+            if this.at_list_up(cx) {
                 this.at_step(10, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-            if this.at_list_up() {
+            if this.at_list_up(cx) {
                 let at = this.at_list.as_ref().map_or(0, |l| l.pick);
                 this.at_accept(at, window, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
-            if !this.at_list_up() {
+            if !this.at_list_up(cx) {
                 return;
             }
             let words = this.at_list.as_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));
@@ -413,7 +433,9 @@ impl Shell {
             cx.stop_propagation();
         }))
         .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-            if this.at_list.take().is_some() {
+            // (a list that isn't shown ends quietly, Esc going on to what else it closes)
+            let up = this.at_list_up(cx);
+            if this.at_list.take().is_some() && up {
                 cx.notify();
                 cx.stop_propagation();
             }

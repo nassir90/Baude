@@ -508,7 +508,9 @@ impl Shell {
     }
 
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
-        self.area.overlays.pop();
+        if matches!(self.area.overlays.pop(), Some(Overlay::Palette)) {
+            self.palette = None;
+        }
         self.area.drop = None;
         cx.notify();
     }

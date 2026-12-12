@@ -801,7 +801,8 @@ pub fn markdown(source: &str) -> gtk::Box {
                 quotes -= 1;
                 blocks.pop();
             }
-            Event::SoftBreak => markup.push(' '),
+            // (a line break inside a paragraph kept, as Python's paragraphs joined their lines with one)
+            Event::SoftBreak => markup.push('\n'),
             Event::HardBreak => markup.push('\n'),
             Event::Rule => {
                 flush(&container, &mut markup, blocks.last(), quotes > 0);

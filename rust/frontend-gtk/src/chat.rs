@@ -630,10 +630,25 @@ pub fn set_link_base(folder: Option<std::path::PathBuf>) {
     LINK_BASE.with_borrow_mut(|b| *b = folder);
 }
 
+thread_local! {
+    /// Drawing what a tool or the web wrote: only web links, no file or app links (untrusted_markdown).
+    static UNTRUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Markdown from a tool or the web (a subagent's prompt or report, a search's results): drawn as a reply is, but its
+/// links only to the web: no path linked, no [link](…) to a file or one of the app's own (Signal's, a file's).
+fn untrusted_markdown(source: &str) -> gtk::Box {
+    UNTRUSTED.set(true);
+    let view = markdown(source);
+    UNTRUSTED.set(false);
+    view
+}
+
 /// Plain text as markup, its web addresses and the paths in it that exist linked (markdownview.link_paths).
 fn linked_text(text: &str) -> String {
     let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
     let found = LINK_BASE.with_borrow(|base| match base {
+        _ if UNTRUSTED.get() => client_core::links::find_web(text),
         Some(base) => client_core::links::find(text, base),
         // (a chat on another host: its paths aren't this machine's, only its web addresses linked)
         None => client_core::links::find_web(text),
@@ -792,6 +807,12 @@ pub fn markdown(source: &str) -> gtk::Box {
             Event::End(TagEnd::Emphasis) => markup.push_str("</i>"),
             Event::Start(Tag::Strikethrough) => markup.push_str("<s>"),
             Event::End(TagEnd::Strikethrough) => markup.push_str("</s>"),
+            // (from a tool or the web: a link only if it's to the web; else its words, plain)
+            Event::Start(Tag::Link { dest_url, .. })
+                if UNTRUSTED.get() && !(dest_url.starts_with("https://") || dest_url.starts_with("http://")) =>
+            {
+                link_ends.push(String::new());
+            }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 match crate::side_panel::signal::link_tags(&dest_url) {
                     Some((open, close)) => {
@@ -1207,8 +1228,10 @@ fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
 fn input_view(tool: &ToolCall) -> gtk::Widget {
     // (the tool's input, free form: only these keys read, as strings)
     let get = |key: &str| tool.input.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-    let base = tool.name.rsplit("__").next().unwrap_or(&tool.name);
-    let has_path = tool.input.get("file_path").is_some();
+    // (Claude Code's own tools, by their exact names: an MCP server's "…__Task" is that server's, drawn as a table)
+    let base = tool.name.as_str();
+    let is_str = |k: &str| tool.input.get(k).is_some_and(serde_json::Value::is_string);
+    let has_path = is_str("file_path");
     match base {
         "Edit" if has_path => {
             let view = column(6);
@@ -1263,7 +1286,7 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
             }
             view.upcast()
         }
-        "Grep" | "Glob" if tool.input.get("pattern").is_some() => {
+        "Grep" | "Glob" if is_str("pattern") => {
             // (the pattern as it's written, never read as markup or Markdown; the rest under it)
             let view = column(6);
             view.append(&code_block("", &get("pattern")));
@@ -1272,20 +1295,22 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
             }
             view.upcast()
         }
-        "WebFetch" if tool.input.get("url").is_some() => {
+        "WebFetch" if is_str("url") => {
             let view = column(6);
             let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
             let url = get("url");
-            view.append(&sel_label(&format!("<a href=\"{}\">{}</a>", escape(&url), escape(&url))));
+            // (a link only to the web: anything else as plain text, never one of the app's own)
+            let web = url.starts_with("https://") || url.starts_with("http://");
+            view.append(&sel_label(&if web { format!("<a href=\"{}\">{}</a>", escape(&url), escape(&url)) } else { escape(&url) }));
             let prompt = get("prompt");
             if !prompt.is_empty() {
-                view.append(&markdown(&prompt));
+                view.append(&untrusted_markdown(&prompt));
             }
             view.upcast()
         }
-        "Task" | "Agent" if tool.input.get("prompt").is_some() => {
+        "Task" | "Agent" if is_str("prompt") => {
             let view = column(6);
-            view.append(&markdown(&get("prompt")));
+            view.append(&untrusted_markdown(&get("prompt")));
             if let Some(rest) = kv_rows(&tool.input, &["prompt", "description"]) {
                 view.append(&rest);
             }
@@ -1330,11 +1355,27 @@ fn kv_rows(input: &serde_json::Value, skip: &[&str]) -> Option<gtk::Grid> {
             continue;
         }
         let key = gtk::Label::builder().label(humanize(k)).xalign(1.0).yalign(0.0).css_classes(["dim-label"]).build();
-        let text = match v {
+        let mut text = match v {
             serde_json::Value::String(s) => s.clone(),
             other => other.to_string(),
         };
-        let value: gtk::Widget = if text.contains('\n') || text.len() > 200 {
+        // (a huge argument cut, as a write's content is: 2000 lines, 64 kB at most)
+        const MOST_LINES: usize = 2000;
+        const MOST_BYTES: usize = 64 * 1024;
+        let lines = text.lines().count();
+        if lines > MOST_LINES || text.len() > MOST_BYTES {
+            let mut cut: String = text.lines().take(MOST_LINES).collect::<Vec<_>>().join("\n");
+            if cut.len() > MOST_BYTES {
+                let mut at = MOST_BYTES;
+                while !cut.is_char_boundary(at) {
+                    at -= 1;
+                }
+                cut.truncate(at);
+            }
+            cut.push_str("\n…");
+            text = cut;
+        }
+        let value: gtk::Widget = if text.contains('\n') || text.chars().count() > 200 {
             code_block("", &text).upcast()
         } else {
             let l = paragraph(&text);
@@ -1452,7 +1493,7 @@ fn output_view(tool: &ToolCall, text: &str) -> gtk::Widget {
     }
     // (a subagent's report, and a web search's prose, as Markdown: toolcards.build_output)
     if matches!(tool.name.as_str(), "Task" | "Agent" | "WebSearch") && !tool.failed {
-        return markdown(text).upcast();
+        return untrusted_markdown(text).upcast();
     }
     code_block("", text).upcast()
 }

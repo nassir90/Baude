@@ -13,12 +13,12 @@ use std::{
     },
 };
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Error, args};
 
-const PROTOCOL: &str = "2025-06-18";
+/// The protocol's types and its line handling are baude-mcp's (an app's own tools answer relayed lines with them too).
+pub(crate) use baude_mcp::server::{Content, RpcId, Tool, ToolResult};
 
 /// A call's cancellation, set by notifications/cancelled.
 pub(crate) type Cancel = Arc<AtomicBool>;
@@ -45,183 +45,18 @@ impl Arguments {
     }
 }
 
-/// A JSON-RPC id: a number or a text, given back as it came.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(untagged)]
-pub(crate) enum RpcId {
-    Number(serde_json::Number),
-    Text(String),
-}
-
-/// A tool call's MCP result: what it says, and whether it failed.
-#[derive(Clone, Debug, Default, Serialize)]
-pub(crate) struct ToolResult {
-    pub content: Vec<Content>,
-    #[serde(rename = "isError", skip_serializing_if = "std::ops::Not::not")]
-    pub is_error: bool,
-}
-
-/// A piece of a tool's result: text, or a picture (its base64).
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub(crate) enum Content {
-    Text {
-        text: String,
-    },
-    Image {
-        data: String,
-        #[serde(rename = "mimeType")]
-        mime_type: String,
-    },
-}
-
-impl Content {
-    pub fn text(text: impl Into<String>) -> Self {
-        Content::Text { text: text.into() }
-    }
-
-    /// A picture (data: its base64) as MCP content.
-    pub fn image(data: impl Into<String>, mime: impl Into<String>) -> Self {
-        Content::Image {
-            data: data.into(),
-            mime_type: mime.into(),
-        }
-    }
-
-    /// Its text, for text.
-    pub fn as_text(&self) -> Option<&str> {
-        match self {
-            Content::Text { text } => Some(text),
-            Content::Image { .. } => None,
-        }
-    }
-}
-
-impl ToolResult {
-    /// What a tool says, failed or not.
-    pub fn of(content: Vec<Content>, is_error: bool) -> Self {
-        ToolResult { content, is_error }
-    }
-}
-
 /// A call that raised, as its result: said to the model, which may try again.
 pub(crate) fn failed(e: &Error) -> ToolResult {
     ToolResult::of(vec![Content::text(e.said())], true)
-}
-
-/// A tool as tools/list gives it (tools/*.json): its input's JSON Schema, any JSON a schema can be.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct Tool {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    pub description: String,
-    /// (a tool's input, its JSON Schema: any JSON)
-    #[serde(rename = "inputSchema")]
-    pub input_schema: Value,
-}
-
-impl Tool {
-    /// The names of its input's properties.
-    pub fn takes(&self, name: &str) -> bool {
-        self.input_schema
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(|p| p.contains_key(name))
-    }
-}
-
-/// A JSON-RPC message in: its id is the client's, given back as it came.
-#[derive(Deserialize)]
-struct Incoming {
-    #[serde(default, deserialize_with = "args::text")]
-    method: Option<String>,
-    #[serde(default, deserialize_with = "args::lenient")]
-    id: Option<RpcId>,
-    #[serde(default, deserialize_with = "params")]
-    params: Params,
-}
-
-#[derive(Default, Deserialize)]
-struct Params {
-    #[serde(default, rename = "protocolVersion", deserialize_with = "args::text")]
-    protocol_version: Option<String>,
-    #[serde(default, deserialize_with = "args::text")]
-    name: Option<String>,
-    /// The tool's arguments: MCP's tool input, any JSON object (Arguments holds it till its tool reads it).
-    #[serde(default)]
-    arguments: Value,
-    /// The cancelled request's id.
-    #[serde(default, rename = "requestId", deserialize_with = "args::lenient")]
-    request_id: Option<RpcId>,
-}
-
-/// params as given if they're an object of them, else none.
-fn params<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Params, D::Error> {
-    Ok(Params::deserialize(Value::deserialize(d)?).unwrap_or_default())
-}
-
-/// A JSON-RPC answer out.
-#[derive(Serialize)]
-struct Outgoing<'a, R: Serialize> {
-    jsonrpc: &'static str,
-    id: &'a RpcId,
-    #[serde(flatten)]
-    body: Body<R>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Body<R> {
-    Result(R),
-    Error { code: i64, message: &'static str },
-}
-
-#[derive(Serialize)]
-struct Initialized<'a> {
-    #[serde(rename = "protocolVersion")]
-    protocol_version: &'a str,
-    capabilities: Capabilities,
-    #[serde(rename = "serverInfo")]
-    server_info: ServerInfo<'a>,
-}
-
-#[derive(Serialize)]
-struct Capabilities {
-    tools: Empty,
-}
-
-#[derive(Serialize)]
-struct Empty {}
-
-#[derive(Serialize)]
-struct ServerInfo<'a> {
-    name: &'a str,
-    title: &'a str,
-    version: &'static str,
-}
-
-#[derive(Serialize)]
-struct Listed<'a> {
-    tools: &'a [Tool],
 }
 
 fn key(id: &RpcId) -> String {
     serde_json::to_string(id).unwrap_or_default()
 }
 
-fn line<R: Serialize>(id: &RpcId, body: Body<R>) -> String {
-    serde_json::to_string(&Outgoing {
-        jsonrpc: "2.0",
-        id,
-        body,
-    })
-    .unwrap_or_default()
-        + "\n"
-}
-
 /// Serves name's tools till stdin ends: list (tools/list's), call (tools/call's).
 pub(crate) fn serve(name: &str, title: &str, list: Vec<Tool>, call: Arc<Call>) {
+    use baude_mcp::server::{Server, Step, result_line};
     let out = Arc::new(Mutex::new(std::io::stdout()));
     let send = move |line: String| {
         let mut out = out.lock().unwrap();
@@ -229,77 +64,43 @@ pub(crate) fn serve(name: &str, title: &str, list: Vec<Tool>, call: Arc<Call>) {
     };
     let send = Arc::new(send);
     let cancels: Arc<Mutex<HashMap<String, Cancel>>> = Arc::default();
+    let server = Server { name, title, tools: &list };
     let stdin = std::io::stdin();
     for got in stdin.lock().split(b'\n') {
         let Ok(got) = got else { break };
-        let Ok(msg) = serde_json::from_slice::<Incoming>(&got) else {
-            continue;
-        };
-        let method = msg.method.unwrap_or_default();
-        let params = msg.params;
-        if method == "notifications/cancelled" {
-            if let Some(c) = params.request_id.as_ref().and_then(|id| cancels.lock().unwrap().get(&key(id)).cloned()) {
-                c.store(true, Ordering::SeqCst);
+        match server.step(&got) {
+            Step::Reply(line) => send(line),
+            Step::Nothing => {}
+            Step::Cancel(id) => {
+                if let Some(c) = cancels.lock().unwrap().get(&key(&id)).cloned() {
+                    c.store(true, Ordering::SeqCst);
+                }
             }
-            continue;
-        }
-        let Some(mid) = msg.id else {
-            continue;
-        };
-        match method.as_str() {
-            "initialize" => send(line(
-                &mid,
-                Body::Result(Initialized {
-                    protocol_version: params.protocol_version.as_deref().unwrap_or(PROTOCOL),
-                    capabilities: Capabilities { tools: Empty {} },
-                    server_info: ServerInfo {
-                        name,
-                        title,
-                        version: "1",
-                    },
-                }),
-            )),
-            "tools/list" => send(line(&mid, Body::Result(Listed { tools: &list }))),
-            "tools/call" => {
-                let args = match params.arguments {
-                    a @ Value::Object(_) => a,
-                    _ => Value::Object(Default::default()),
-                };
-                let call_of = Arguments::new(params.name.unwrap_or_default(), args);
+            Step::Call { id, tool, args } => {
+                let call_of = Arguments::new(tool, args);
                 let cancel: Cancel = Arc::default();
-                cancels.lock().unwrap().insert(key(&mid), cancel.clone());
+                cancels.lock().unwrap().insert(key(&id), cancel.clone());
                 let (call, send, cancels) = (call.clone(), send.clone(), cancels.clone());
                 std::thread::spawn(move || {
                     let result = match call(&call_of, cancel.clone()) {
                         Ok(result) => result,
                         Err(e) => Some(failed(&e)),
                     };
-                    cancels.lock().unwrap().remove(&key(&mid));
+                    cancels.lock().unwrap().remove(&key(&id));
                     if let Some(result) = result
                         && !cancel.load(Ordering::SeqCst)
                     {
-                        send(line(&mid, Body::Result(result)));
+                        send(result_line(&id, &result));
                     }
                 });
             }
-            _ => send(line::<()>(
-                &mid,
-                Body::Error {
-                    code: -32601,
-                    message: "unknown method",
-                },
-            )),
         }
     }
 }
 
 /// The tools a list gives (tools/*.json, written by tools/generate.py), those of only if it names some.
 pub(crate) fn listed(json: &str, only: Option<&[String]>) -> Vec<Tool> {
-    let tools: Vec<Tool> = serde_json::from_str(json).expect("tools list");
-    tools
-        .into_iter()
-        .filter(|t| only.is_none_or(|o| o.contains(&t.name)))
-        .collect()
+    baude_mcp::server::listed(json, only)
 }
 
 #[cfg(test)]
@@ -307,43 +108,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn results_say_what_mcp_reads() {
-        let ok = ToolResult::of(
-            vec![Content::text("hi"), Content::image("AAAA", "image/png")],
-            false,
-        );
+    fn a_call_that_raised_says_so() {
         assert_eq!(
-            serde_json::to_string(&ok).unwrap(),
-            r#"{"content":[{"type":"text","text":"hi"},{"type":"image","data":"AAAA","mimeType":"image/png"}]}"#
-        );
-        let failed = failed(&Error::value("no"));
-        assert_eq!(
-            serde_json::to_string(&failed).unwrap(),
+            serde_json::to_string(&failed(&Error::value("no"))).unwrap(),
             r#"{"content":[{"type":"text","text":"no"}],"isError":true}"#
         );
-    }
-
-    #[test]
-    fn answers_carry_their_id_back() {
-        let id = RpcId::Text("a-1".into());
-        assert_eq!(
-            line::<()>(
-                &id,
-                Body::Error {
-                    code: -32601,
-                    message: "unknown method"
-                }
-            ),
-            "{\"jsonrpc\":\"2.0\",\"id\":\"a-1\",\"error\":{\"code\":-32601,\"message\":\"unknown method\"}}\n"
-        );
-        let msg: Incoming = serde_json::from_str(
-            r#"{"id":3,"method":"tools/call","params":{"name":"hosts","arguments":{"x":1}}}"#,
-        )
-        .unwrap();
-        assert_eq!(msg.params.name.as_deref(), Some("hosts"));
-        assert!(msg.params.arguments.is_object());
-        let odd: Incoming = serde_json::from_str(r#"{"id":4,"method":7,"params":[1]}"#).unwrap();
-        assert_eq!(odd.method, None);
-        assert_eq!(odd.params.name, None);
     }
 }

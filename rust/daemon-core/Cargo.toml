@@ -9,6 +9,7 @@ publish.workspace = true
 runtime = []
 
 [dependencies]
+baude-mcp = { workspace = true }
 baude-accounts.workspace = true
 baude-glossary.workspace = true
 baude-wire.workspace = true

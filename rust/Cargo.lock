@@ -970,6 +970,8 @@ name = "baude-mcp"
 version = "0.1.0"
 dependencies = [
  "rmcp",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2273,6 +2275,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-glossary",
+ "baude-mcp",
  "baude-notesync",
  "baude-pipe",
  "baude-wire",

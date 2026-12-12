@@ -4,10 +4,12 @@
 //! /tmp/scrollprobe.csv if unset) in the lines GTK's probe writes, for rust/parity/scroll/analyze.py to judge.
 
 use std::{
+    hash::{Hash, Hasher},
     io::{BufWriter, Write},
-    sync::Arc,
     time::Instant,
 };
+
+use client_core::history::ChatBlock;
 
 use gpui::{Context, Window, px};
 
@@ -33,6 +35,8 @@ impl Probe {
         let path = std::env::var("BAUDE_SCROLL_PROBE").unwrap_or_else(|_| "/tmp/scrollprobe.csv".into());
         let mut out = BufWriter::new(std::fs::File::create(&path).ok()?);
         let _ = writeln!(out, "# scrollprobe speed={speed} secs={secs} head=gpui\nkind,t_ms,a,b,c,d,e,f");
+        // (written at once: a probe that never gets a frame, its window covered, leaves its header, not nothing)
+        let _ = out.flush();
         Some(Self { speed, secs, out, started: None, last_t: 0., input: 0., done: false })
     }
 }
@@ -63,14 +67,19 @@ impl Shell {
         let upper = f32::from(self.list.max_offset_for_scrollbar().y) + page;
         let out = &mut probe.out;
         let _ = writeln!(out, "F,{t:.2},{dt:.2},{:.2},{value:.2},{upper:.2},{page:.2},0/{total}", probe.input);
-        // (each row in sight: its block (the same till it's drawn again), its top in the list)
+        // (each row in sight: its block's own key (the same however often the chat's read again, as older pages come:
+        // a pointer's new each time, which would hide a jump then), its top in the list)
         let first = self.list.logical_scroll_top().item_ix;
+        let mut seen = std::collections::HashMap::<u64, u64>::new();
         for ix in first..total {
             let Some(b) = self.list.bounds_for_item(ix) else { break };
             if b.top() > viewport.bottom() {
                 break;
             }
-            let key = Arc::as_ptr(&self.shown[ix]) as usize;
+            let base = key_of(&self.shown[ix]);
+            // (the same text twice in sight: its second another row)
+            let nth = seen.entry(base).and_modify(|n| *n += 1).or_insert(0);
+            let key = base.wrapping_add(*nth) & ((1 << 53) - 1);
             let _ = writeln!(out, "R,{t:.2},{key},{:.2},{:.2},,,", f32::from(b.top() - viewport.top()), f32::from(b.size.height));
         }
         let end = 2. * probe.secs * 1000.;
@@ -88,4 +97,22 @@ impl Shell {
         probe.last_t = t;
         window.request_animation_frame();
     }
+}
+
+/// A block's own key: a call's or a run's by its (first) call's id, anything else by its kind and its text.
+fn key_of(block: &ChatBlock) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(block).hash(&mut h);
+    match block {
+        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => t.hash(&mut h),
+        ChatBlock::Tool(t) => t.id.hash(&mut h),
+        ChatBlock::Tools(run) => run.calls().next().map(|t| t.id.as_str()).hash(&mut h),
+        ChatBlock::Fold { title, text } => (title, text).hash(&mut h),
+        ChatBlock::Compaction(c) => format!("{:?}", c.summary).hash(&mut h),
+        ChatBlock::TaskNote(n) => (&n.what, &n.desc, &n.ending).hash(&mut h),
+        ChatBlock::InboxReply(r) => (&r.title, &r.wrote, &r.pressed).hash(&mut h),
+        ChatBlock::Interrupted => {}
+    }
+    // (kept to 53 bits: the analyzer reads keys as numbers)
+    h.finish() >> 11
 }

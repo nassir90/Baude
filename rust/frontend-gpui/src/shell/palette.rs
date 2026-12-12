@@ -257,7 +257,7 @@ impl Shell {
             .size_full()
             .gap(px(6.))
             .px(px(12.))
-            .pt(px(4.))
+            .pt(px(12.))
             .pb(px(8.))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 this.palette_step(-1, cx);
@@ -283,8 +283,8 @@ impl Shell {
             .child(Input::new(&p.query))
             .child(div().flex_1().min_h_0().flex().flex_col().child(list))
             .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(look.dim).child(count));
-        let header = kit::header(vec![], kit::window_title(say("glossary.title", &[]), None, look).into_any_element(), vec![]);
-        kit::dialog("palette", 760., Some(520.), header, body.into_any_element(), look).into_any_element()
+        // (no title over it: the search is its top, as the owner has it)
+        kit::dialog("palette", 760., Some(520.), div(), body.into_any_element(), look).into_any_element()
     }
 
     /// The @ list followed as the box changes: an @ typed at a word's start starts it; what's typed after it is its

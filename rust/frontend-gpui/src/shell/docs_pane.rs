@@ -877,7 +877,7 @@ impl DocsPane {
                                     cx.stop_propagation();
                                 }
                             }))
-                            .child(Input::new(input).appearance(false).text_size(px(size)))
+                            .child(Input::new(input).appearance(false).text_size(px(size)).h_auto())
                             .into_any_element();
                         (el, look.kind)
                     } else {

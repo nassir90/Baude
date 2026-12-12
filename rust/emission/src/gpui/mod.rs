@@ -41,7 +41,7 @@ use gpui::{
     prelude::FluentBuilder, px, size,
 };
 use gpui_kit::{
-    ActiveTheme, Disableable, IconName, Root, ThemeMode, TitleBar,
+    ActiveTheme, Disableable, Root, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
@@ -766,7 +766,7 @@ impl Render for EmissionView {
         let reload = Button::new("reload")
             .ghost()
             .icon(if loading {
-                gpui_kit::Icon::new(IconName::Close)
+                gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg")
             } else {
                 gpui_kit::Icon::empty().path("adwaita/view-refresh-symbolic.svg")
             })
@@ -799,7 +799,7 @@ impl Render for EmissionView {
                     .gap_1()
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(profile.clone())
-                    .child(gpui_kit::Icon::new(IconName::ChevronDown).size(px(14.))),
+                    .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(14.))),
             )
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
@@ -812,7 +812,7 @@ impl Render for EmissionView {
         let me = cx.entity().downgrade();
         let menu = Button::new("menu")
             .ghost()
-            .icon(IconName::Menu)
+            .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .tooltip(say("chat_header.menu", &[]))
             .dropdown_menu(move |menu, _, _| {
                 let me = me.clone();
@@ -894,7 +894,7 @@ impl Render for EmissionView {
                                     .justify_center()
                                     .hover(|el| el.bg(ink.opacity(0.1)))
                                     .child(
-                                        gpui_kit::Icon::new(IconName::Close)
+                                        gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg")
                                             .size(px(14.))
                                             .text_color(ink),
                                     )

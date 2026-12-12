@@ -24,7 +24,7 @@ serde_json.workspace = true
 jiff = "0.2"
 regex = "1"
 futures-util = { version = "0.3", optional = true }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "rt-multi-thread"] }
 gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
 libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 frontend-gtk = { path = "../frontend-gtk", optional = true }

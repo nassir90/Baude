@@ -27,6 +27,9 @@ pub enum ChatBlock {
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
+    /// What Claude Code says in place of a reply that didn't come ("API Error: …"): red, "API Error" bold
+    /// (toolcards.api_error_label).
+    ApiError(String),
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
     /// stopped says so itself (windowview's stopped note).
     Interrupted,
@@ -443,6 +446,9 @@ struct TranscriptRow {
     compact_output_chars: Option<u64>,
     #[serde(default, rename = "permissionMode")]
     permission_mode: Option<String>,
+    /// A reply that's Claude Code's word that the API failed, not the model's.
+    #[serde(default, rename = "isApiErrorMessage")]
+    is_api_error: Option<bool>,
 }
 
 /// A field there, even null (Some(None)), told from one missing (None, by serde's default).
@@ -815,6 +821,18 @@ impl ChatHistory {
             self.stream.clear();
         }
         let user = role == "user";
+        // (the API's failure said in a reply's place: one red line, not a reply)
+        if role == "assistant" && row.is_api_error == Some(true) {
+            let text = match row.message.and_then(|m| m.content) {
+                Some(RowContent::Text(text)) => text,
+                Some(RowContent::Blocks(blocks)) => blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n"),
+                None => String::new(),
+            };
+            if !text.trim().is_empty() {
+                self.blocks.push(ChatBlock::ApiError(text));
+            }
+            return;
+        }
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
                 RowContent::Text(text) if user && stopped_mark(&text) => {
@@ -1294,6 +1312,14 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn an_api_error_is_its_own_line_not_a_reply() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::from_str(r#"{"type":"assistant","uuid":"e1","isApiErrorMessage":true,"message":{"id":"m","content":[{"type":"text","text":"API Error: 529 overloaded"}]}}"#).unwrap());
+        let history = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks, vec![ChatBlock::ApiError("API Error: 529 overloaded".into())]);
+    }
 
     #[test]
     fn a_run_of_the_same_calls_is_the_one_drawn_before() {

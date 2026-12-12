@@ -468,19 +468,13 @@ impl Sidebar {
         drop(view);
         let pending = shell.pending_child();
         let meta_chat = shell.meta.chat();
-        let meta_chats: std::collections::BTreeSet<String> = shell.settings.current().meta_chats.unwrap_or_default().into_iter().collect();
+        let meta_chats = shell.settings.current().meta_chats.unwrap_or_default();
         let view = shell.view.borrow();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
             let mut groups = desktop::sidebar_groups(app, &view, here.as_ref(), &[]);
             // (Meta's own conversations: its page's, not the left bar's)
-            if meta_chat.is_some() || !meta_chats.is_empty() {
-                for group in groups.iter_mut() {
-                    group.rows.retain(|r| {
-                        !meta_chat.as_ref().is_some_and(|m| r.host == m.host && r.chat.id == m.id) && !meta_chats.contains(&r.chat.id)
-                    });
-                }
-            }
+            desktop::hide_meta_chats(&mut groups, meta_chat.as_ref(), &meta_chats);
             // (a right-click → New session being written: grey where it'll be, under its parent)
             if let Some((parent, typed)) = &pending {
                 desktop::place_pending(&mut groups, parent, typed);

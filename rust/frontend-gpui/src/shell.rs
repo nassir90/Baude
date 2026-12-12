@@ -48,6 +48,7 @@ mod lightbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
+mod model_palette;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;

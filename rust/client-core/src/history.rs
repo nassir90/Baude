@@ -674,6 +674,21 @@ pub struct ChatHistory {
     /// The blocks the last update changed in place (a call's output come, its turn over): a view that keeps what
     /// it drew of the blocks before draws these again.
     pub touched: BTreeSet<usize>,
+    /// Each persisted page's rows as decoded, by its offset (and its bytes, to know it's the same page), and what was
+    /// cut at its end: kept through a read again from the start (an older page come in front), so that's a replay of
+    /// rows, not a decode of every page held again (35 ms a page at 1,700 blocks).
+    decoded: BTreeMap<u64, DecodedPage>,
+}
+
+/// How much of a chat's pages (their bytes) ChatHistory keeps decoded rows of, at most.
+const DECODED_MOST: usize = 64 * 1024 * 1024;
+
+/// A page's rows as decoded (ChatHistory.decoded).
+#[derive(Clone, Debug)]
+struct DecodedPage {
+    bytes: std::sync::Arc<[u8]>,
+    rows: std::sync::Arc<Vec<TranscriptRow>>,
+    rest: Vec<u8>,
 }
 
 impl ChatHistory {
@@ -703,10 +718,16 @@ impl ChatHistory {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
         if replaced || earlier {
+            // (the pages decoded kept: those still there, the same bytes, read again from them)
+            let decoded = std::mem::take(&mut self.decoded);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
+                decoded,
                 ..Self::default()
             };
+            self.decoded.retain(|offset, page| {
+                transcript.chunks.get(offset).is_some_and(|chunk| std::sync::Arc::ptr_eq(&chunk.bytes, &page.bytes))
+            });
         }
         let pages: Vec<_> = transcript
             .chunks
@@ -723,6 +744,21 @@ impl ChatHistory {
             if self.pages.values().next_back() != Some(&chunk.offset) {
                 self.partial.clear();
             }
+            // (decoded before, starting on a line: its rows replayed, not decoded again)
+            let kept = self
+                .decoded
+                .get(&chunk.offset)
+                .filter(|page| self.partial.is_empty() && std::sync::Arc::ptr_eq(&page.bytes, &chunk.bytes))
+                .cloned();
+            if let Some(page) = kept {
+                for row in page.rows.iter() {
+                    self.take(row.clone(), false);
+                }
+                self.partial = page.rest;
+                self.pages.insert(chunk.offset, chunk.next);
+                continue;
+            }
+            let clean = self.partial.is_empty();
             let mut bytes = std::mem::take(&mut self.partial);
             bytes.extend_from_slice(&chunk.bytes);
             // (the last line, with no newline after it yet: kept to read with the next page, unless the page ends the
@@ -734,12 +770,22 @@ impl ChatHistory {
             {
                 lines.extend(rest.take());
             }
-            for line in lines {
-                if let Ok(row) = serde_json::from_slice::<TranscriptRow>(line) {
-                    self.take(row, false);
-                }
+            let rows: Vec<TranscriptRow> = lines.into_iter().filter_map(|line| serde_json::from_slice(line).ok()).collect();
+            let rest = rest.map(<[u8]>::to_vec).unwrap_or_default();
+            // (kept for a read again from the start, where it starts on a line and isn't the transcript's end, which
+            // grows)
+            // (at most DECODED_MOST of pages kept: a huge chat's rows aren't all held twice)
+            let kept_bytes: usize = self.decoded.values().map(|p| p.bytes.len()).sum();
+            if clean && chunk.next < transcript.size && kept_bytes + chunk.bytes.len() <= DECODED_MOST {
+                self.decoded.insert(
+                    chunk.offset,
+                    DecodedPage { bytes: std::sync::Arc::clone(&chunk.bytes), rows: std::sync::Arc::new(rows.clone()), rest: rest.clone() },
+                );
             }
-            self.partial = rest.map(<[u8]>::to_vec).unwrap_or_default();
+            for row in rows {
+                self.take(row, false);
+            }
+            self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
         for raw in &transcript.live[self.live..] {
@@ -1695,5 +1741,91 @@ mod turn_tests {
             .collect();
         assert!(tools.iter().all(|t| !t.2), "{tools:?}");
         assert_eq!(tools[0].1.as_deref(), Some("ok"));
+    }
+}
+
+#[cfg(test)]
+mod paging_bench {
+    use super::*;
+    use crate::state::{Transcript, TranscriptChunk};
+
+    /// Older pages arriving in front (each a read again from the start, replaying kept pages) give exactly what
+    /// reading the whole transcript does: a call in one page, its result in a later one; a line cut across pages.
+    #[test]
+    fn older_pages_replayed_read_as_the_whole() {
+        let mut text = String::new();
+        for i in 0..30 {
+            text.push_str(&format!(r#"{{"type":"user","uuid":"u{i}","message":{{"role":"user","content":"question {i}"}}}}"#));
+            text.push('\n');
+            text.push_str(&format!(r#"{{"type":"assistant","uuid":"a{i}","message":{{"role":"assistant","content":[{{"type":"text","text":"answer {i}"}},{{"type":"tool_use","id":"t{i}","name":"Bash","input":{{"command":"echo {i}"}}}}]}}}}"#));
+            text.push('\n');
+            text.push_str(&format!(r#"{{"type":"user","uuid":"r{i}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t{i}","content":"{i}"}}]}}}}"#));
+            text.push('\n');
+        }
+        let bytes = text.as_bytes();
+        let whole = Transcript {
+            size: bytes.len() as u64,
+            chunks: [(0, TranscriptChunk { offset: 0, next: bytes.len() as u64, size: bytes.len() as u64, bytes: bytes.into() })].into(),
+            ..Transcript::default()
+        };
+        let want = format!("{:?}", ChatHistory::read(&whole).blocks);
+        // (pages of 700 bytes from the end back, cut anywhere: lines split across them)
+        let mut transcript = Transcript { size: bytes.len() as u64, ..Transcript::default() };
+        let mut history = ChatHistory::default();
+        let mut end = bytes.len();
+        while end > 0 {
+            let from = end.saturating_sub(700);
+            transcript.chunks.insert(from as u64, TranscriptChunk { offset: from as u64, next: end as u64, size: bytes.len() as u64, bytes: bytes[from..end].into() });
+            history.update(&transcript);
+            end = from;
+        }
+        assert!(history.rebuilds > 3, "read again from the start as older pages came");
+        assert_eq!(format!("{:?}", history.blocks), want);
+    }
+
+    /// Older pages arriving one by one, as paging up delivers them, on a big real transcript (BAUDE_BENCH_TRANSCRIPT):
+    /// each update's time, and a plain JSON decode of the same lines for comparison.
+    #[test]
+    #[ignore = "reads a transcript on this machine"]
+    fn older_pages_one_by_one() {
+        let Ok(path) = std::env::var("BAUDE_BENCH_TRANSCRIPT") else { return };
+        let all = std::fs::read(path).unwrap();
+        const PAGE: usize = 256 * 1024;
+        let most: usize = std::env::var("BAUDE_BENCH_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(12) * 1024 * 1024;
+        let start = all.len().saturating_sub(most);
+        let start = start + all[start..].iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let bytes = &all[start..];
+        // (pages from the end back, each starting on a line)
+        let mut cuts = vec![bytes.len()];
+        let mut at = bytes.len();
+        while at > 0 {
+            let want = at.saturating_sub(PAGE);
+            // (back to the start of the line want is in: a line longer than a page, a picture's, stays whole)
+            let cut = bytes[..want].iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            if cut >= at { break; }
+            cuts.push(cut);
+            at = cut;
+        }
+        let mut transcript = Transcript { size: bytes.len() as u64, ..Transcript::default() };
+        let mut history = ChatHistory::default();
+        let began = std::time::Instant::now();
+        for w in cuts.windows(2) {
+            let (end, from) = (w[0], w[1]);
+            transcript.chunks.insert(from as u64, TranscriptChunk { offset: from as u64, next: end as u64, size: bytes.len() as u64, bytes: bytes[from..end].into() });
+            let t = std::time::Instant::now();
+            history.update(&transcript);
+            eprintln!("page at {:>9}: {:>6.1} ms, {} blocks", from, t.elapsed().as_secs_f64() * 1e3, history.blocks.len());
+        }
+        eprintln!("all pages: {:.0} ms", began.elapsed().as_secs_f64() * 1e3);
+        let t = std::time::Instant::now();
+        let n = bytes.split(|b| *b == b'\n').filter(|l| serde_json::from_slice::<TranscriptRow>(l).is_ok()).count();
+        eprintln!("decode only, once: {:.1} ms for {n} rows", t.elapsed().as_secs_f64() * 1e3);
+        let rows: Vec<TranscriptRow> = bytes.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect();
+        let t = std::time::Instant::now();
+        let mut h = ChatHistory::default();
+        for row in rows {
+            h.take(row, false);
+        }
+        eprintln!("take only, once: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     }
 }

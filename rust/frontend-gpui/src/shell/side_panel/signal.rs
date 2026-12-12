@@ -784,8 +784,18 @@ fn paragraph(
             None => counts.push(at..at + len),
         }
     }
+    // (paths and addresses besides Signal's links linked too, as anywhere in a reply: not in code, not over one of its)
+    let extra: Vec<(Range<usize>, String)> = super::super::md_links::find(&plain)
+        .into_iter()
+        .filter(|(r, _)| {
+            !linked.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
+                && !counts.iter().any(|c| c.start < r.end && r.start < c.end)
+                && !runs.iter().any(|(c, st)| *st == Style::Code && c.start < r.end && r.start < c.end)
+        })
+        .collect();
     // (the text cut where any style starts or ends; each piece a run of its own)
     let mut cuts: Vec<usize> = vec![0, plain.len()];
+    cuts.extend(extra.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(runs.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(linked.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(counts.iter().flat_map(|r| [r.start, r.end]));
@@ -839,13 +849,19 @@ fn paragraph(
                 wavy: link.look == Look::Stale,
             });
         }
+        if extra.iter().any(|(r, _)| r.start <= a && r.end >= b) {
+            run.color = theme.link;
+            run.underline = Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(theme.link), wavy: false });
+        }
         if counts.iter().any(|r| r.start <= a && r.end >= b) {
             run.color = base.color.opacity(0.6);
             run.underline = None;
         }
         text_runs.push(run);
     }
-    let ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
+    let signals = linked.len();
+    let extra_urls: Vec<String> = extra.iter().map(|(_, u)| u.clone()).collect();
+    let mut ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
     let surfaces: Vec<(String, String, String)> = linked
         .iter()
         .map(|(_, i)| {
@@ -858,11 +874,18 @@ fn paragraph(
         .collect();
     let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
     let (r2, r3) = (ranges.clone(), ranges.clone());
+    ranges.extend(extra.iter().map(|(r, _)| r.clone()));
     let weak = shell.clone();
     let styled = StyledText::new(plain).with_runs(text_runs);
     let layout = styled.layout().clone();
     let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
         .on_click(ranges, move |i, window, cx| {
+            if i >= signals {
+                if let Some(url) = extra_urls.get(i - signals) {
+                    super::super::md_links::open(&weak, url, cx);
+                }
+                return;
+            }
             let surface = s1[i].0.clone();
             with(|w| w.message = links::decode(&s1[i].2).and_then(|(_, m)| m));
             let at = window.mouse_position();

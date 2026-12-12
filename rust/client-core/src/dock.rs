@@ -37,9 +37,13 @@ pub fn bring_to_front() {
     for window in app.windows().iter() {
         window.orderFrontRegardless();
     }
-    app.activate();
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
+    // (activate is macOS 14's; before it, activateIgnoringOtherApps does it)
+    if objc2::runtime::NSObjectProtocol::respondsToSelector(&*app, objc2::sel!(activate)) {
+        app.activate();
+    } else {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -873,7 +873,8 @@ impl Shell {
                 hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
                 new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
                 host_lines,
-                all_groups: state.hosts.groups(),
+                // (and the groups made in settings, empty or not, as GTK's: desktop::filter_groups)
+                all_groups: desktop::filter_groups(state, &self.area.settings),
                 models: ModelChoices::offered(state, preferred),
                 local,
                 current,

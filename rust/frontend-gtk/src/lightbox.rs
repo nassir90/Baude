@@ -196,6 +196,35 @@ fn size_said(n: usize) -> String {
     }
 }
 
+/// How far into the window its own buttons (gtk::WindowControls on side, shown, with buttons in it) reach from that
+/// side: 0 where there are none.
+fn window_buttons_end(window: &impl IsA<gtk::Widget>, side: gtk::PackType) -> i32 {
+    let window = window.as_ref();
+    let width = window.width() as f32;
+    let mut stack = vec![window.clone()];
+    let mut most = 0.0f32;
+    while let Some(w) = stack.pop() {
+        if let Some(controls) = w.downcast_ref::<gtk::WindowControls>()
+            && controls.side() == side
+            && controls.is_mapped()
+            && !controls.is_empty()
+            && let Some(b) = controls.compute_bounds(window)
+        {
+            let reach = match side {
+                gtk::PackType::Start => b.x() + b.width(),
+                _ => width - b.x(),
+            };
+            most = most.max(reach);
+        }
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            c = x.next_sibling();
+            stack.push(x);
+        }
+    }
+    most.ceil() as i32
+}
+
 /// The first picture in the chat a click opens, opened as that click would (the lightbox-click scene).
 pub fn click_first(root: &gtk::Widget) {
     let mut stack = vec![root.clone()];
@@ -248,6 +277,18 @@ pub fn open(widget: &impl IsA<gtk::Widget>, items: Vec<Shown>, at: usize) {
         bar.append(b);
     }
     root.append(&gtk::WindowHandle::builder().child(&bar).build());
+    // (clear of the window's own buttons where they're drawn in it (macOS's close, minimise and zoom at the left of
+    // its header): the bar starts after them, as the header's own title does)
+    if let Some(window) = host.root() {
+        let clear = window_buttons_end(&window, gtk::PackType::Start);
+        if clear > 0 {
+            bar.set_margin_start(clear + 12);
+        }
+        let clear = window_buttons_end(&window, gtk::PackType::End);
+        if clear > 0 {
+            bar.set_margin_end(clear + 12);
+        }
+    }
 
     // (the picture fitted to the stage at zoom 1; zoomed, its scroller lets it be gone round)
     let picture = gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).can_shrink(true).hexpand(true).vexpand(true).build();

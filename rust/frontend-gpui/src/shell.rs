@@ -180,21 +180,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitleBar::title_bar_options()),
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some("baude".into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window.set_window_title("Baude");
-                    let shell =
-                        cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
-                    cx.new(|cx| Root::new(shell, window, cx))
-                },
-            );
+            let opening = open_shell(launch, package, runtime, network, bounds, cx);
             // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
             // accent changed, so with none the app had no icon of its own)
             {
@@ -295,6 +281,31 @@ fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
     gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
+/// A Baude window: its shell over the network every window of the app shares.
+fn open_shell(
+    launch: Launch,
+    package: Theme,
+    runtime: Arc<tokio::runtime::Runtime>,
+    network: Network,
+    bounds: Bounds<gpui::Pixels>,
+    cx: &mut App,
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitleBar::title_bar_options()),
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("baude".into()),
+            ..Default::default()
+        },
+        |window, cx| {
+            window.set_window_title("Baude");
+            let shell = cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
+            cx.new(|cx| Root::new(shell, window, cx))
+        },
+    )
+}
+
 fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
     match path {
         Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
@@ -374,6 +385,8 @@ struct Shell {
     undoing: bool,
     /// Bullets being made: the box's changes then aren't typing (make_bullets tells the draft once, after).
     bullets_making: bool,
+    /// The new-window scene: ⌘N pressed once the window's settled.
+    scene_new_window: bool,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -579,6 +592,7 @@ impl Shell {
             bullets_seen: None,
             undoing: false,
             bullets_making: false,
+            scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -1665,3 +1679,31 @@ fn dialogs_running_font() -> String {
         .clone()
 }
 
+
+impl Shell {
+    /// ⌘N / Ctrl+N: another Baude window, as the app starts one (its chats and Settings' theme its own to pick),
+    /// offset from this one, brought to the front.
+    pub(super) fn on_new_window(&mut self, _: &main_menu::NewWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let package = match load_theme(None) {
+            Ok(package) => package,
+            Err(error) => {
+                self.failure = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let here = window.bounds();
+        let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
+        let opening = open_shell(Launch::default(), package, self.runtime.clone(), self.network.clone(), bounds, cx);
+        cx.spawn(async move |_, cx| {
+            if let Ok(window) = opening.await {
+                eprintln!("baude: another window opened");
+                let _ = cx.update(|cx| {
+                    cx.activate(true);
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+        })
+        .detach();
+    }
+}

@@ -156,6 +156,10 @@ impl Render for Shell {
         }
         self.bullets_follow(window, cx);
         self.at_list_follow(cx);
+        // (the new-window scene: ⌘N, as pressed)
+        if std::mem::take(&mut self.scene_new_window) {
+            self.on_new_window(&super::main_menu::NewWindow, window, cx);
+        }
         // (the attach:PATH scene: once the chat's box is its host's, files attached as the box's + would)
         if !self.scene_attach.is_empty() && (self.view.selected_chat.is_none() || self.host_draft_open()) {
             let paths = std::mem::take(&mut self.scene_attach);
@@ -292,6 +296,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")

@@ -87,3 +87,90 @@ pub fn mend_zoom_cursor() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn mend_zoom_cursor() {}
+
+/// Which of the app's windows macOS has key and main, and whether each takes the pointer's moves (a scene's look at
+/// what a menu closing leaves behind).
+#[cfg(target_os = "macos")]
+pub fn windows_said() -> String {
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return String::new() };
+    let app = NSApplication::sharedApplication(mtm);
+    let key = app.keyWindow();
+    let main = app.mainWindow();
+    let mut out = Vec::new();
+    for (n, w) in app.windows().iter().enumerate() {
+        out.push(format!(
+            "#{n} visible={} key={} main={} moves={} isKey={} canKey={}",
+            w.isVisible(),
+            key.as_deref().is_some_and(|k| std::ptr::eq(k, &*w)),
+            main.as_deref().is_some_and(|m| std::ptr::eq(m, &*w)),
+            w.acceptsMouseMovedEvents(),
+            w.isKeyWindow(),
+            w.canBecomeKeyWindow(),
+        ));
+    }
+    out.join("; ")
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn windows_said() -> String {
+    String::new()
+}
+
+/// A pointer's move over the key window at (x, y) in its content (from its bottom left, AppKit's way), posted to the app
+/// as macOS would send it, the real pointer left where it is (a scene's test of what the app does with moves).
+#[cfg(target_os = "macos")]
+pub fn post_move(x: f64, y: f64) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow() else { return };
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::MouseMoved,
+        NSPoint::new(x, y),
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        0,
+        0,
+        0.0,
+    );
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, false);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn post_move(_x: f64, _y: f64) {}
+
+/// After a menu or popover closes: macOS sends no move (the pointer didn't), so GDK goes on taking the pointer to be
+/// over the surface that's gone, and what's under it (its cursor, its hover, its clicks' target) isn't looked at again
+/// till the pointer leaves the window and comes back. A move where the pointer is now is posted to the key window, as
+/// a nudge of the mouse would send it.
+#[cfg(target_os = "macos")]
+pub fn nudge() {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow() else { return };
+    let at = window.convertPointFromScreen(NSEvent::mouseLocation());
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        NSEventType::MouseMoved,
+        at,
+        NSEventModifierFlags::empty(),
+        0.0,
+        window.windowNumber(),
+        None,
+        0,
+        0,
+        0.0,
+    );
+    if let Some(event) = event {
+        app.postEvent_atStart(&event, false);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn nudge() {}

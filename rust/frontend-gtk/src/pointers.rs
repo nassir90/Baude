@@ -48,6 +48,13 @@ fn realized(widget: &gtk::Widget) {
         });
         return;
     }
+    // (a popover or menu closing, or a dialog: the pointer nudged where it is, so what's under it is looked at again;
+    // after the frame it's unmapped in)
+    if widget.is::<gtk::Popover>() || widget.is::<adw::Dialog>() {
+        widget.connect_unmap(|_| {
+            glib::idle_add_local_once(client_core::macos_cursor::nudge);
+        });
+    }
     // (the window's own: after the widget under the pointer's, which may change it, has seen the move)
     let watch = gtk::EventControllerMotion::new();
     watch.connect_motion(|c, _, _| {

@@ -399,6 +399,8 @@ struct Shell {
     shared_target: Option<client_core::docs::DocsTarget>,
     /// The queued:TEXT scene: messages drawn as queued (\n a new line).
     scene_queued: Vec<client_core::wire::types::QueuedMessage>,
+    /// The chat a new one's to be started as a child of (a row's right-click → New session).
+    new_child: Option<client_core::chat::ChildOf>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -623,6 +625,7 @@ impl Shell {
                     m
                 })
                 .collect(),
+            new_child: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -1459,9 +1462,17 @@ impl Shell {
         }
         let mut options = self.draft_options.clone();
         options.mode.get_or_insert_with(|| self.new_mode());
+        // (a row's right-click → New session: started as that chat's child (a Bot's, as its Bot's), with its model,
+        // effort and subscription, so every head lists it under it: client_core::chat::ChildOf; not if the host's
+        // another by now)
+        let child = self.new_child.take().filter(|c| c.host == host);
+        if let Some(c) = &child {
+            options.model = c.model.clone().or(options.model.take());
+            options.effort = c.effort.clone().or(options.effort.take());
+        }
         let task = self
             .runtime
-            .spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
+            .spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, child.as_ref()).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {

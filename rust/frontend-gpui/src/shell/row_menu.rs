@@ -92,6 +92,7 @@ impl Shell {
                 let mine = self.frame.local.as_deref() == Some(item.host.as_str());
                 let folder = f.cwd.clone().filter(|d| !mine || std::path::Path::new(d).is_dir());
                 self.new_host = Some(item.host.clone());
+                self.new_child = self.network.read(|app| client_core::chat::ChildOf::of(app, &item));
                 self.start(folder, None, cx);
             }
             RowAction::Rename => {

@@ -36,8 +36,9 @@ use client_core::{
         },
         protocol::{
             ControlRequest, Cookie, DownloadInfo, ErrorReply, InfoReply, OkReply, OpenRequest,
-            PromptAnswer, PromptInfo, RequestHead,
+            PageNow, PhoneNoteRequest, PromptAnswer, PromptInfo, RequestHead, WatchRequest, WatchState,
         },
+        watch::WatchHub,
     },
     lines::{self, Asked},
 };
@@ -55,6 +56,8 @@ use engine::{DialogAnswer, DialogKind, Files, PageEvents, SignIn};
 struct Tab {
     id: String,
     page: adw::TabPage,
+    /// Where its page is drawn (its size is the page's).
+    place: gtk::Box,
     web: Rc<Page>,
     last: RefCell<(PageState, f64)>,
     noted: RefCell<(String, String)>,
@@ -99,6 +102,9 @@ pub struct Window {
     status: RefCell<Option<adw::StatusPage>>,
     /// What its pages tell it (one for all of them: a profile's session reports its downloads here).
     events: RefCell<Option<Rc<dyn PageEvents>>>,
+    /// Baude's Browser pages watching it: its frames and state streamed to each.
+    hub: RefCell<WatchHub>,
+    watching: Cell<bool>,
 }
 
 pub fn run(launch: Launch) -> ExitCode {
@@ -238,6 +244,8 @@ impl Window {
             reopened: RefCell::new(reopened),
             status: RefCell::new(None),
             events: RefCell::new(None),
+            hub: RefCell::new(WatchHub::new()),
+            watching: Cell::new(false),
         });
         *me.control.borrow_mut() = Some(Control::new(Rc::clone(&me)));
         *me.events.borrow_mut() = Some(Rc::new(Events(Rc::downgrade(&me))));
@@ -468,6 +476,18 @@ impl Window {
                     commit: option_env!("BAUDE_COMMIT").map(str::to_owned),
                 });
             }
+            "phone_note" => {
+                // (its browser was on a phone till now: what the Bot's next request is told, in place of what a
+                // phone said before; "": that taken out)
+                if pid != *self.profile_id.borrow() {
+                    return asked.fail("that profile isn't open in this window");
+                }
+                let Ok(said) = asked.parse::<PhoneNoteRequest>() else {
+                    return asked.fail("a phone_note needs its note");
+                };
+                *self.note.borrow_mut() = profiles::phone_note(pid, &said.note.unwrap_or_default());
+                return asked.answer_typed(&OkReply { ok: true });
+            }
             "quit" => {
                 asked.answer_typed(&OkReply { ok: true });
                 if head.from_pane {
@@ -490,6 +510,26 @@ impl Window {
         let own = pid == *self.profile_id.borrow() && !self.agent && head.from_pane;
         if !own && !listed.as_ref().is_some_and(|p| p.bot.is_some()) {
             return asked.fail("Emission takes tools' requests for a Bot's own profile only");
+        }
+        if head.op == "watch" {
+            // (watched as it is: never moved to another profile for it)
+            if pid != *self.profile_id.borrow() {
+                return asked.fail("that profile isn't open in this window");
+            }
+            let req: WatchRequest = asked.parse().unwrap_or_default();
+            #[cfg(unix)]
+            if let Some((stream, leftover)) = asked.keep_async_with_leftover() {
+                self.hub.borrow_mut().add(stream, leftover, &req);
+                #[cfg(target_os = "macos")]
+                if self.agent
+                    && let Some(root) = self.window.root()
+                {
+                    // (watched: its window in, where no one sees it, so WebKit draws its pages as they change)
+                    web::in_unseen(&root);
+                }
+            }
+            self.watch_kick();
+            return;
         }
         if pid != *self.profile_id.borrow() {
             let name = listed.map(|p| p.name).unwrap_or_default();
@@ -514,6 +554,7 @@ impl Window {
             pending_note(pid, Some(""), "reopen");
             told.join(" ")
         });
+        self.watch_kick(); // (something's being done: frames often for a while)
         let req: ControlRequest = match asked.parse() {
             Ok(r) => r,
             Err(e) => return asked.fail(format!("bad request: {e}")),
@@ -525,6 +566,98 @@ impl Window {
                 reply.set_note(note);
             }
             asked.answer_typed(&reply);
+        });
+    }
+
+    // ---- watchers: Baude's Browser pages
+
+    /// Frames often for a while (the page may be changing), the stream started if it isn't.
+    fn watch_kick(self: &Rc<Self>) {
+        self.hub.borrow_mut().kick();
+        if !self.watching.get() && !self.hub.borrow().is_empty() {
+            self.watching.set(true);
+            self.watch_tick();
+        }
+    }
+
+    fn watch_state(&self) -> WatchState {
+        let current = self.current();
+        let control = self.control();
+        let downloads = self.downloads.borrow();
+        WatchState {
+            profile: self.profile.borrow().clone(),
+            agent: self.agent,
+            view: current
+                .as_ref()
+                .map(|t| [t.place.width().max(0) as u32, t.place.height().max(0) as u32]),
+            selected: current.as_ref().map(|t| t.id.clone()),
+            tabs: self
+                .ordered()
+                .iter()
+                .map(|t| control.describe(&t.id, &t.web))
+                .collect(),
+            prompts: self.prompts(None),
+            downloads: downloads[downloads.len().saturating_sub(5)..].to_vec(),
+            now: current.as_ref().filter(|t| t.web.alive()).map(|t| {
+                let st = t.web.state();
+                PageNow {
+                    title: st.title,
+                    url: st.url,
+                    loading: st.loading,
+                    back: st.can_back,
+                    forward: st.can_forward,
+                    progress: t.web.progress(),
+                }
+            }),
+            pointer: control.pointer_log(),
+        }
+    }
+
+    /// The state given to each watcher it's new to, and a frame of the page in front taken for them: often while
+    /// things happen, less after (WatchHub's pace). Stops once no one's watching.
+    fn watch_tick(self: &Rc<Self>) {
+        let gone = self.hub.borrow_mut().prune();
+        if self.done.get() {
+            self.hub.borrow_mut().clear(); // (its watchers told it's gone: their sockets closed)
+        }
+        if self.hub.borrow().is_empty() || self.done.get() {
+            self.watching.set(false);
+            #[cfg(target_os = "macos")]
+            if (gone || self.done.get())
+                && self.agent
+                && let Some(root) = self.window.root()
+            {
+                web::out_unseen(&root); // (no one watching: its pages drawn only as the tools ask)
+            }
+            let _ = gone;
+            return;
+        }
+        let state = self.watch_state();
+        self.hub.borrow_mut().push_state(state);
+        let laid_out = self
+            .current()
+            .filter(|t| t.web.alive() && t.place.width() >= 50 && t.place.height() >= 50);
+        if let Some(t) = laid_out
+            && self.hub.borrow_mut().want_capture().is_some()
+        {
+            let view = [t.place.width() as u32, t.place.height() as u32];
+            let shot = t.web.snapshot();
+            let weak = Rc::downgrade(self);
+            glib::MainContext::default().spawn_local(async move {
+                let got = shot.await;
+                let Some(me) = weak.upgrade() else { return };
+                match got {
+                    Ok(pic) => me.hub.borrow_mut().push_frame(pic, Some(view)),
+                    Err(_) => me.hub.borrow_mut().capture_failed(),
+                }
+            });
+        }
+        let pace = self.hub.borrow_mut().pace_ms();
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(pace), move || {
+            if let Some(me) = weak.upgrade() {
+                me.watch_tick();
+            }
         });
     }
 
@@ -1321,6 +1454,7 @@ impl Window {
         let tab = Rc::new(Tab {
             id,
             page: page.clone(),
+            place: place.clone(),
             web: Rc::clone(&web),
             last: RefCell::new((PageState::default(), 0.0)),
             noted: RefCell::new((String::new(), String::new())),

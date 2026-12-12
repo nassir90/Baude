@@ -224,6 +224,7 @@ impl View {
         let scroll = gtk::ScrolledWindow::builder()
             .child(
                 &gtk::Viewport::builder()
+                    .vscroll_policy(gtk::ScrollablePolicy::Natural)
                     .child(&body)
                     .vscroll_policy(gtk::ScrollablePolicy::Natural)
                     .build(),

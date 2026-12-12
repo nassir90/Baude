@@ -282,10 +282,15 @@ fn closes_on_its_button(popover: &gtk::Popover) {
                 let press = gtk::GestureClick::new();
                 press.set_propagation_phase(gtk::PropagationPhase::Capture);
                 let (weak, seen) = (button.downgrade(), closed.clone());
-                press.connect_pressed(move |gesture, _, _, _| {
+                press.connect_pressed(move |gesture, _, x, y| {
                     let Some(button) = weak.upgrade() else {
                         return;
                     };
+                    // (only a press on the button itself: the popover is the button's child, so a press on one of
+                    // its items, picking it, comes through here first and must be left alone)
+                    if !on_button_itself(&button, x, y) {
+                        return;
+                    }
                     let up = popover_up(&button);
                     let just_closed = seen.get().is_some_and(|at| at.elapsed() < SAME_PRESS);
                     if up.is_some() || just_closed {
@@ -308,6 +313,27 @@ fn closes_on_its_button(popover: &gtk::Popover) {
             popover.connect_closed(move |_| closed.set(Some(Instant::now())));
         }
     }
+}
+
+/// Whether a press at (x, y), in button's own space, is on the button, not on a popover hanging from it.
+fn on_button_itself(button: &gtk::Widget, x: f64, y: f64) -> bool {
+    if !button.contains(x, y) {
+        return false;
+    }
+    let Some(hit) = button.pick(x, y, gtk::PickFlags::DEFAULT) else {
+        return true;
+    };
+    let mut at = Some(hit);
+    while let Some(w) = at {
+        if w.is::<gtk::Popover>() {
+            return false;
+        }
+        if &w == button {
+            return true;
+        }
+        at = w.parent();
+    }
+    true
 }
 
 /// The popover hanging from button that's up, if one is.

@@ -53,12 +53,28 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let held = Rc::downgrade(&state);
-    keys.connect_key_pressed(move |_, key, _, mods| {
+    keys.connect_key_pressed(move |keys, key, _, mods| {
         let Some(state) = held.upgrade() else { return glib::Propagation::Proceed };
-        let primary = mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+        // (⌘ on macOS, Ctrl elsewhere, alone: not in a text field of the chat's, which has its own)
+        let primary_mask = if cfg!(target_os = "macos") { gdk::ModifierType::META_MASK } else { gdk::ModifierType::CONTROL_MASK };
+        let others = gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK;
+        let primary = mods.contains(primary_mask) && !mods.intersects(others);
+        let editing = keys
+            .widget()
+            .and_then(|w| w.root())
+            .and_then(|r| gtk::prelude::RootExt::focus(&r))
+            .is_some_and(|f| f.is::<gtk::Text>() || f.is::<gtk::TextView>() || f.is::<gtk::Entry>());
+        if !primary && key != gdk::Key::Escape || editing {
+            return glib::Propagation::Proceed;
+        }
         match key {
-            gdk::Key::c | gdk::Key::C if primary && state.borrow().across => {
+            gdk::Key::c | gdk::Key::C if state.borrow().across => {
                 let text = selected_text(&state.borrow());
+                // (nothing there now, the chat drawn again since: the label's own copy, as ever)
+                if text.is_empty() {
+                    clear(&state);
+                    return glib::Propagation::Proceed;
+                }
                 state.borrow().root.clipboard().set_text(&text);
                 glib::Propagation::Stop
             }
@@ -163,6 +179,11 @@ fn event_heard(state: &Rc<RefCell<State>>, area: &gtk::Widget, event: &gdk::Even
             if shift && s.anchor.is_some() && hit.is_some() {
                 s.head = hit;
                 s.across = s.anchor.as_ref().map(|a| &a.0) != s.head.as_ref().map(|h| &h.0);
+                if s.across
+                    && let Some((label, _)) = &s.anchor
+                {
+                    label.select_region(0, 0);
+                }
                 s.pressed = true;
                 s.marks.queue_draw();
                 return if s.across { glib::Propagation::Stop } else { glib::Propagation::Proceed };
@@ -177,7 +198,10 @@ fn event_heard(state: &Rc<RefCell<State>>, area: &gtk::Widget, event: &gdk::Even
             }
             glib::Propagation::Proceed
         }
-        gdk::EventType::MotionNotify if state.borrow().pressed => {
+        // (only while the button's down: a release lost outside the window doesn't leave hovering extending it)
+        gdk::EventType::MotionNotify
+            if state.borrow().pressed && event.modifier_state().contains(gdk::ModifierType::BUTTON1_MASK) =>
+        {
             let Some((x, y)) = point_in(area, event) else { return glib::Propagation::Proceed };
             let Some(hit) = label_at(area, &root, x, y) else {
                 return if state.borrow().across { glib::Propagation::Stop } else { glib::Propagation::Proceed };
@@ -197,9 +221,14 @@ fn event_heard(state: &Rc<RefCell<State>>, area: &gtk::Widget, event: &gdk::Even
             glib::Propagation::Stop
         }
         gdk::EventType::ButtonRelease => {
+            let primary = event.downcast_ref::<gdk::ButtonEvent>().is_some_and(|b| b.button() == gdk::BUTTON_PRIMARY);
             let mut s = state.borrow_mut();
-            s.pressed = false;
-            if s.across { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+            // (only this selection's own press's release kept from the labels)
+            let ours = primary && s.pressed && s.across;
+            if primary {
+                s.pressed = false;
+            }
+            if ours { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         }
         _ => glib::Propagation::Proceed,
     }
@@ -219,7 +248,8 @@ fn labels(root: &gtk::Widget) -> Vec<gtk::Label> {
     let mut stack = vec![root.clone()];
     while let Some(w) = stack.pop() {
         if let Some(label) = w.downcast_ref::<gtk::Label>() {
-            if label.is_selectable() && label.is_visible() && !inside_control(label) {
+            // (mapped: shown, not in a closed fold; a paragraph scrolled out of view is mapped still)
+            if label.is_selectable() && label.is_mapped() && !inside_control(label) {
                 out.push(label.clone());
             }
             continue;
@@ -239,6 +269,7 @@ fn select_all(state: &Rc<RefCell<State>>) {
     let root = state.borrow().root.clone();
     let all = labels(&root);
     let (Some(first), Some(last)) = (all.first(), all.last()) else { return };
+    first.select_region(0, 0);
     let mut s = state.borrow_mut();
     s.anchor = Some((first.clone(), 0));
     s.head = Some((last.clone(), last.text().len()));

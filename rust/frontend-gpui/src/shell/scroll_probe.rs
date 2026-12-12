@@ -109,6 +109,7 @@ fn key_of(block: &ChatBlock) -> u64 {
         ChatBlock::TaskNote(n) => (&n.what, &n.desc, &n.ending).hash(&mut h),
         ChatBlock::InboxReply(r) => (&r.title, &r.wrote, &r.pressed).hash(&mut h),
         ChatBlock::Interrupted => {}
+        ChatBlock::Pictures(images) => images.iter().map(|i| i.data.len()).collect::<Vec<_>>().hash(&mut h),
     }
     // (kept to 53 bits: the analyzer reads keys as numbers)
     h.finish() >> 11

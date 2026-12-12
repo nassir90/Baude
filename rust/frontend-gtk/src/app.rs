@@ -2880,6 +2880,18 @@ impl Shell {
                     list.insert(0, std::sync::Arc::new(ChatBlock::Tool(first)));
                     shell.chat.transcript.open_run_key("run:scene-tool-0");
                 }
+                // (with sent:PATH, once or more: those pictures sent with a message before the call, "look" its text)
+                let sent: Vec<client_core::history::ToolImage> = shell
+                    .scene
+                    .iter()
+                    .filter_map(|s| s.strip_prefix("sent:"))
+                    .filter_map(|path| std::fs::read(path).ok())
+                    .map(|data| client_core::history::ToolImage { media_type: "image/png".into(), data: data.into() })
+                    .collect();
+                if !sent.is_empty() {
+                    list.insert(0, std::sync::Arc::new(ChatBlock::User("look".into())));
+                    list.insert(0, std::sync::Arc::new(ChatBlock::Pictures(sent)));
+                }
                 let blocks = std::sync::Arc::new(list);
                 shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
                 quiet_since = Some(std::time::Instant::now());

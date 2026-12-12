@@ -572,6 +572,35 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
 
+/// The pictures sent with a message: each as a tool's picture is drawn (at most PICTURE_MAX_H tall, the chat's width),
+/// in a row on your side. (Drawn simply for now; no large view on a click yet.)
+pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyElement {
+    let m = c.metrics;
+    let theme = cx.theme().clone();
+    let room = (m.chat_max * 0.86).max(40.);
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap(px(8.))
+        .children(images.iter().filter_map(|image| {
+            let (made, (w, h)) = decoded(image)?;
+            let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+            let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
+            Some(
+                div()
+                    .rounded(px(4.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(theme.border.opacity(0.5))
+                    .w(px(w * scale))
+                    .h(px(h * scale))
+                    .child(img(made).size_full()),
+            )
+        }))
+        .into_any_element()
+}
+
 fn fxhash(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

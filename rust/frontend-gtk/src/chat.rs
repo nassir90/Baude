@@ -700,6 +700,7 @@ fn render_linked_with(
             bubble.add_css_class("user-bubble");
             bubble.upcast()
         }
+        ChatBlock::Pictures(images) => sent_pictures(images).upcast(),
         ChatBlock::Reply(text) => markdown(linked.unwrap_or(text)).upcast(),
         // (Claude's summarized narration between steps, in the conversation, dimmed: toolcards.ThinkingView)
         ChatBlock::Thinking(text) => {
@@ -1613,15 +1614,45 @@ fn picture_shown(tool: &ToolCall, image: &client_core::history::ToolImage) -> cr
 /// Every picture of what's drawn, in order (the large view steps through them).
 fn pictures(blocks: &[Arc<ChatBlock>]) -> Vec<crate::lightbox::Shown> {
     let mut out = Vec::new();
-    let mut take = |tool: &ToolCall| out.extend(tool.images.iter().map(|i| picture_shown(tool, i)));
     for block in blocks {
         match block.as_ref() {
-            ChatBlock::Tool(tool) => take(tool),
-            ChatBlock::Tools(run) => run.calls().for_each(&mut take),
+            ChatBlock::Tool(tool) => out.extend(tool.images.iter().map(|i| picture_shown(tool, i))),
+            ChatBlock::Tools(run) => {
+                for tool in run.calls() {
+                    out.extend(tool.images.iter().map(|i| picture_shown(tool, i)));
+                }
+            }
+            // (the pictures you sent too, where they are in the chat: ← and → step through them all)
+            ChatBlock::Pictures(images) => out.extend(images.iter().map(sent_shown)),
             _ => {}
         }
     }
     out
+}
+
+/// A picture you sent, as the large view shows it (no file it came from: pasted or attached).
+fn sent_shown(image: &client_core::history::ToolImage) -> crate::lightbox::Shown {
+    crate::lightbox::Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None }
+}
+
+/// The pictures sent with a message, on your side of the chat, each as a tool's is drawn (decoded off the main
+/// thread, at most PICTURE_MAX_H tall), a click on one opening it large among the chat's pictures.
+fn sent_pictures(images: &[client_core::history::ToolImage]) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(8).halign(gtk::Align::End).css_classes(["sent-pictures"]).build();
+    for image in images {
+        let size = client_core::pictures::size(&image.data).map_or((PICTURE_MAX_H, PICTURE_MAX_H), |(w, h)| (w as i32, h as i32));
+        let picture = tool_picture(size);
+        picture.set_halign(gtk::Align::End);
+        let weak = picture.downgrade();
+        tool_texture(image, move |texture| {
+            if let Some(picture) = weak.upgrade() {
+                picture.set_texture(&texture);
+            }
+        });
+        crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), sent_shown(image));
+        row.append(&picture);
+    }
+    row
 }
 
 /// A tool's picture decoded off the main thread at the size it's shown at (client_core::pictures), once, not each time

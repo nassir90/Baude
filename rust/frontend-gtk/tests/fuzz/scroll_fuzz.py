@@ -34,8 +34,16 @@ def window_of(pid, tool, tries=100):
     raise SystemExit("no window found for the app")
 
 
-def shot(wid, path):
-    subprocess.run(["screencapture", "-x", "-o", "-l", wid, str(path)], check=True)
+def shot(pid, tool, path):
+    """The app's main window as the compositor holds it, looked up again each time (GTK may put a new native window
+    in place of the first)."""
+    for _ in range(5):
+        wid = window_of(pid, tool, tries=10)
+        if subprocess.run(["screencapture", "-x", "-o", "-l", wid, str(path)], capture_output=True).returncode == 0 \
+                and path.exists():
+            return
+        time.sleep(0.2)
+    raise SystemExit(f"couldn't capture the window for {path.name}")
 
 
 def compare(a, b, threshold=48):
@@ -74,10 +82,10 @@ def main():
         n, kind = int(parts[1]), parts[2]
         if kind == "a":
             step = parts[3].strip() if len(parts) > 3 else ""
-            shot(wid, out / f"{n:03}-a.png")
+            shot(proc.pid, tool, out / f"{n:03}-a.png")
         elif kind == "b":
             a, b = out / f"{n:03}-a.png", out / f"{n:03}-b.png"
-            shot(wid, b)
+            shot(proc.pid, tool, b)
             count, box = compare(a, b)
             if count >= args.min_pixels:
                 ImageChops.difference(Image.open(a).convert("RGB"), Image.open(b).convert("RGB")).save(out / f"{n:03}-diff.png")

@@ -58,6 +58,10 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .user-bubble { background: alpha(@accent_bg_color, 0.15); border-radius: {radius.bubble}; padding: {gap.bubble-v} {gap.bubble-h}; }
 /* Virtualised transcript ListView: transparent chrome, matching the plain chat column */
 .transcript-list { background: transparent; padding-top: {gap.chat-v}; padding-bottom: {gap.chat-v}; }
+/* (the chat's end padding under its queued messages, not between them and what's sent: a queued one sat that much
+   lower than a sent one, BaudeInternal#666) */
+.transcript-list:not(:last-child) { padding-bottom: 0; }
+.queued-turns { padding-bottom: {gap.chat-v}; }
 .revert-turn { min-width: 24px; min-height: 24px; padding: 0; color: alpha(@view_fg_color, 0.6); }  /* (beside a
    message of yours, on hover: small, and the grey of the chat's notes, .sysnote's) */
 .queue-arrow { font-weight: bold; font-size: 13px; }

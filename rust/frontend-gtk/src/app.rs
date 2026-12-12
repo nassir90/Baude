@@ -2083,6 +2083,7 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let mut attached_scene = false;
+        let mut selected_all = false;
         let mut zoomed = false;
         let mut lightbox_opened = false;
         let mut measured = false;
@@ -2260,6 +2261,14 @@ impl Shell {
                 zoomed = true;
                 SCENE_ZOOM.set(Some(z));
                 shell.apply_zoom(z);
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            // (select-all: the chat's text selected across its paragraphs, as ⌘A; what ⌘C would copy said on stderr)
+            if shell.scene.iter().any(|s| s == "select-all") && !selected_all {
+                selected_all = true;
+                crate::chat_select::select_all_main();
+                eprintln!("baude: selected {:?}", crate::chat_select::main_text());
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
@@ -2673,8 +2682,13 @@ fn chat_pane() -> ChatPane {
     let conversation = column(0);
     conversation.append(&transcript.list);
     conversation.append(&queued);
+    // (a selection across the chat's paragraphs shaded over it: chat_select)
+    let marks = gtk::DrawingArea::builder().can_target(false).build();
+    let over = gtk::Overlay::builder().child(&conversation).build();
+    over.add_overlay(&marks);
+    over.set_measure_overlay(&marks, false);
     let viewport = gtk::Viewport::builder()
-        .child(&conversation)
+        .child(&over)
         .scroll_to_focus(false)
         .build();
     let scroller = gtk::ScrolledWindow::builder()
@@ -2683,6 +2697,7 @@ fn chat_pane() -> ChatPane {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
     transcript.attach_scroller(&scroller);
+    crate::chat_select::attach(&scroller, conversation.upcast_ref(), &marks);
     let stick = Rc::new(Cell::new(true));
     // (kept at the end as it grows once read all the way down, left where it's scrolled up to: crate::follow)
     let follow = crate::follow::FollowEnd::new(&scroller, Rc::clone(&stick));

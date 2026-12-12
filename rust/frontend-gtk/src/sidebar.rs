@@ -282,8 +282,8 @@ impl Sidebar {
     }
 
     /// The open chat's row's menu, opened (the row-menu scene).
-    pub fn open_row_menu(&self, shell: &Rc<crate::app::Shell>) {
-        crate::row_menu::open_selected(shell, &self.list);
+    pub fn open_row_menu(&self, shell: &Rc<crate::app::Shell>, nth: Option<usize>) {
+        crate::row_menu::open_selected(shell, &self.list, nth);
     }
 
     /// The host New session makes its chat on, as picked (None: this machine's).

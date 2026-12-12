@@ -281,6 +281,32 @@ pub fn pending_note(pid: &str, note: Option<&str>, slot: &str) -> Option<String>
     }
 }
 
+/// A phone's word on pid's browser (the daemon's phone_note) put in its pending note, in place of what a phone said
+/// last (kept in <pid>.phone, as the daemon keeps it when no Emission's running), or ("") taken out: the note now.
+pub fn phone_note(pid: &str, note: &str) -> Option<String> {
+    let path = data_home().join("profiles").join(format!("{pid}.phone"));
+    let last = fs::read_to_string(&path).unwrap_or_default();
+    let before = pending_note(pid, None, "note").unwrap_or_default();
+    let now = if !last.is_empty() && before.contains(&last) {
+        before.replace(&last, note)
+    } else {
+        [before.as_str(), note]
+            .into_iter()
+            .filter(|n| !n.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let now = now.split_whitespace().collect::<Vec<_>>().join(" ");
+    pending_note(pid, Some(&now), "note");
+    if note.is_empty() {
+        let _ = fs::remove_file(&path);
+    } else {
+        let _ = fs::create_dir_all(path.parent().expect("a folder"));
+        let _ = fs::write(&path, note);
+    }
+    (!now.is_empty()).then_some(now)
+}
+
 /// Where the Emission that has pid's profile takes requests.
 pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
     let mut sha = Sha1::new();

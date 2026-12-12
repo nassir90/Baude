@@ -82,7 +82,8 @@ impl WatchHub {
 
     /// Add a connected watcher stream; spawns a dedicated per-watcher Tokio task.
     #[cfg(unix)]
-    pub fn add(&mut self, stream: tokio::net::UnixStream, req: &WatchRequest) {
+    /// leftover: what the watcher said after its request, read before the stream (lines::Asked's).
+    pub fn add(&mut self, stream: tokio::net::UnixStream, leftover: Vec<u8>, req: &WatchRequest) {
         let max_w = req.max_w.unwrap_or(1280).clamp(100, 3840);
         let max_h = req.max_h.unwrap_or(900).clamp(100, 2400);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -96,7 +97,7 @@ impl WatchHub {
         };
         self.watchers.push(handle);
         self.kick();
-        crate::lines::runtime().spawn(run_watcher(stream, rx, bounds, alive, kicked));
+        crate::lines::runtime().spawn(run_watcher(stream, leftover, rx, bounds, alive, kicked));
     }
 
     /// Remove closed watchers. Returns `true` when the last watcher just left.
@@ -188,6 +189,7 @@ impl WatchHub {
 #[cfg(unix)]
 async fn run_watcher(
     stream: tokio::net::UnixStream,
+    leftover: Vec<u8>,
     mut rx: mpsc::UnboundedReceiver<WatcherCmd>,
     bounds: Arc<Mutex<(u32, u32)>>,
     alive: Arc<AtomicBool>,
@@ -196,7 +198,8 @@ async fn run_watcher(
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let (read, mut write) = stream.into_split();
-    let mut reader = BufReader::new(read);
+    // (what came with the request read first, then the stream)
+    let mut reader = BufReader::new(tokio::io::AsyncReadExt::chain(std::io::Cursor::new(leftover), read));
     let mut line = String::new();
 
     let mut seq: u64 = 0;
@@ -354,6 +357,7 @@ mod tests {
             let mut hub = WatchHub::new();
             hub.add(
                 server,
+                b"{\"max_w\":400,\"max_h\":300}\n".to_vec(),
                 &WatchRequest {
                     from_pane: false,
                     max_w: Some(400),

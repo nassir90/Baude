@@ -33,6 +33,19 @@ pub const TRANSCRIPT_PAGE: u64 = 512 * 1024;
 /// mesh's relay (a few hundred KB a second).
 pub const TRANSCRIPT_FIRST: u64 = 128 * 1024;
 
+/// Where a chat's transcript is read from as it's opened (any head): one not held yet from its end, its last
+/// TRANSCRIPT_FIRST bytes (older pages read as it's scrolled up: read_chat_before); one held, from where what's held
+/// ends. Read from its start, a long chat came whole (a hundred MB) before it could be scrolled.
+pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem) -> u64 {
+    let size = app
+        .session(item)
+        .and_then(|s| s.size.as_ref())
+        .and_then(crate::wire::Integer::as_i64)
+        .map_or(0, |n| n.max(0) as u64);
+    let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
+    held.map_or(size.saturating_sub(TRANSCRIPT_FIRST), |(_, end)| end)
+}
+
 impl ChatOptions {
     /// A new chat's: claude's own model and effort, its mode not the last one's (default_mode).
     pub fn new_chat() -> Self {

@@ -30,7 +30,9 @@ def read(path):
         if p[0] == "F":
             start, total = (int(x) for x in p[7].split("/"))
             frames.append(dict(t=float(p[1]), dt=float(p[2]), input=float(p[3]), value=float(p[4]), upper=float(p[5]),
-                               page=float(p[6]), start=start, total=total))
+                               page=float(p[6]), start=start, total=total,
+                               layout=float(p[8]) if len(p) > 9 and p[8] else None,
+                               paint=float(p[9]) if len(p) > 9 and p[9] else None))
         elif p[0] == "R":
             rows.setdefault(float(p[1]), {})[int(p[2])] = float(p[3])
     for f in frames:
@@ -54,7 +56,8 @@ def judge(frames):
         ideal += asked
         actual += moved if moved is not None else asked
         loaded = (b["start"], b["total"]) != (a["start"], a["total"])
-        out.append(dict(t=b["t"], dt=b["dt"], asked=asked, moved=moved, err=err, top=top, end=end, blind=blind, loaded=loaded, ideal=ideal,
+        # (the phases written with b are the frame b's interval measures)
+        out.append(dict(layout=b.get("layout"), paint=b.get("paint"), t=b["t"], dt=b["dt"], asked=asked, moved=moved, err=err, top=top, end=end, blind=blind, loaded=loaded, ideal=ideal,
                         actual=actual, start=b["start"], total=b["total"]))
     return out
 
@@ -70,6 +73,10 @@ def summary(per):
              err_max_px=round(max(errs, default=0), 1), err_frames_over_2px=sum(1 for e in errs if e > ERR_PX),
              jump_total_px=round(sum(e for e in errs if e > ERR_PX), 1), frames_stuck_at_top=tops,
              loads=sum(1 for p in per if p["loaded"]), blind_frames=sum(1 for p in per if p["blind"]),
+             # (the long frames' time, where it went: ticks and layout, paint and render, the rest)
+             long_layout_ms=round(sum(p["layout"] or 0 for p in per if p["dt"] > 25), 1),
+             long_paint_ms=round(sum(p["paint"] or 0 for p in per if p["dt"] > 25), 1),
+             long_other_ms=round(sum(p["dt"] - (p["layout"] or 0) - (p["paint"] or 0) for p in per if p["dt"] > 25), 1),
              blocks_first=per[0]["total"] if per else 0, blocks_last=per[-1]["total"] if per else 0)
     # (a run that never got going (a covered window gets no frames), and frames where no row could be followed, fail)
     s["pass"] = (len(per) >= 30 and s["err_frames_over_2px"] == 0 and s["dt_p95"] <= P95_MS and s["over_50ms"] == 0
@@ -112,7 +119,15 @@ def plot(per, s, path, title):
     ax[1].axhline(ERR_PX, color=muted, linewidth=1, linestyle=":")
     ax[1].axhline(-ERR_PX, color=muted, linewidth=1, linestyle=":")
     ax[1].set_ylabel("Rows off by (px / frame)", color=ink)
-    ax[2].vlines(t, 0, [p["dt"] for p in per], color=[red if p["dt"] > 25 else blue for p in per], linewidth=2)
+    # (each frame split: its layout, its paint, the rest)
+    lay = [p["layout"] or 0 for p in per]
+    pnt = [p["paint"] or 0 for p in per]
+    ax[2].vlines(t, 0, [p["dt"] for p in per], color=[red if p["dt"] > 25 else blue for p in per], linewidth=2,
+                 label="Rest (work between frames, waiting)")
+    if any(lay) or any(pnt):
+        ax[2].vlines(t, 0, [l + q for l, q in zip(lay, pnt)], color="#6250d6", linewidth=2, label="Paint")
+        ax[2].vlines(t, 0, lay, color="#1baf7a", linewidth=2, label="Layout")
+        ax[2].legend(frameon=False, fontsize=9, loc="upper left")
     ax[2].axhline(16.7, color=muted, linewidth=1, linestyle=":")
     ax[2].set_ylabel("Frame time (ms)", color=ink)
     ax[2].set_xlabel("Seconds (orange lines: more of the chat drawn or read)", color=ink)

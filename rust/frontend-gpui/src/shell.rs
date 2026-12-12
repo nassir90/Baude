@@ -336,6 +336,13 @@ struct Shell {
     attached: Option<HostItem>,
     /// The scrollprobe scene, while it runs (scroll_probe.rs).
     probe: Option<scroll_probe::Probe>,
+    /// The older pages asked for (chat, where what was held of it started): each asked once.
+    fetching_older: BTreeSet<(HostItem, u64)>,
+    /// When an older page's read last failed: not asked again for a few seconds (asked as the window's drawn, it
+    /// was asked again on every frame).
+    older_failed: Option<std::time::Instant>,
+    /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
+    scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
     /// Permission asks answered here, by request id, till they're gone from the chat (both buttons let go of).
     answered_asks: BTreeSet<String>,
     /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
@@ -494,6 +501,11 @@ impl Shell {
             }),
             attached: None,
             probe: scroll_probe::Probe::from_scene(&launch.scene),
+            fetching_older: BTreeSet::new(),
+            older_failed: None,
+            scene_to_top: launch.scene.iter().find_map(|s| {
+                Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
+            }),
             answered_asks: BTreeSet::new(),
             // (the tools scene: its running Bash call waits on the person's say)
             scene_asks: if launch.scene.iter().any(|s| s == "tools") {
@@ -861,9 +873,11 @@ impl Shell {
             });
         }
         let id = chat.id.clone();
+        // (read from its end, older pages as it's scrolled up: client_core::chat::first_read, as GTK's)
+        let from = self.network.read(|app| client_core::chat::first_read(app, &chat));
         let task = self
             .runtime
-            .spawn(async move { client.attach_chat(&id, false).await });
+            .spawn(async move { client.attach_chat_from(&id, false, from).await });
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
@@ -977,6 +991,84 @@ impl Shell {
             self.list.scroll_to_reveal_item(at);
         }
         at.is_some()
+    }
+
+    /// The open chat's page before what's held of it, asked of its host (read_chat_before), once per place; a read that
+    /// fails forgotten, so the next scroll up asks again. A page that shows nothing new (all inside one long line: an
+    /// image a tool read) grows nothing, so it's looked at once drawn: the page before asked for while the chat still
+    /// doesn't fill its view, or is at its top.
+    fn fetch_older(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return };
+        let Some(client) = self.network.client(&item.host) else { return };
+        let first = self
+            .network
+            .read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
+            .map_or(0, |(first, _)| first);
+        if self.older_failed.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        if first == 0 || !self.fetching_older.insert((item.clone(), first)) {
+            return;
+        }
+        let id = item.id.clone();
+        let task = self.runtime.spawn(async move { client.read_chat_before(&id, first).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                let failed = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(why) = failed {
+                    this.fetching_older.remove(&(item.clone(), first));
+                    this.older_failed = Some(std::time::Instant::now());
+                    this.failure = Some(why);
+                    return cx.notify();
+                }
+                this.older_failed = None;
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    let _ = weak.update(cx, |this, cx| {
+                        let still = this.view.selected_chat.as_ref() == Some(&item);
+                        let top = this.list.logical_scroll_top();
+                        let unfilled = f32::from(this.list.max_offset_for_scrollbar().y) <= 1.;
+                        if still && (unfilled || (top.item_ix == 0 && top.offset_in_item <= px(0.5))) {
+                            this.fetch_older(cx);
+                        }
+                    });
+                })
+                .detach();
+            });
+        })
+        .detach();
+    }
+
+    /// Scrolled near the top, however (a wheel, a key, a jump): the page before what's held asked for, as GTK's
+    /// set_on_top. Looked at as the window's drawn: the list tells only a wheel's scrolls.
+    pub(super) fn older_if_near_top(&mut self, cx: &mut Context<Self>) {
+        if let Some((secs, started)) = self.scene_to_top.as_mut()
+            && !self.shown.is_empty()
+        {
+            let at = *started.get_or_insert_with(std::time::Instant::now);
+            let held = self.view.selected_chat.as_ref().and_then(|c| {
+                self.network.read(|app| app.hosts.remotes.get(&c.host)?.transcripts.get(&c.id)?.held())
+            });
+            eprintln!("to-top {} ms: {} blocks, held {:?}", at.elapsed().as_millis(), self.shown.len(), held);
+            if at.elapsed() < *secs {
+                self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                cx.notify();
+            } else {
+                self.scene_to_top = None;
+            }
+        }
+        // (and while the chat doesn't fill its view, its newest page short: the list's still following its end then)
+        let unfilled = self.list.viewport_bounds().size.height > px(1.)
+            && f32::from(self.list.max_offset_for_scrollbar().y) <= 1.;
+        let near_top = !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2;
+        if !self.shown.is_empty() && (unfilled || near_top) {
+            self.fetch_older(cx);
+        }
     }
 
     fn current(&self) -> Option<&Session> {

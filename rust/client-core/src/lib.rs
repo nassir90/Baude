@@ -78,6 +78,7 @@ pub mod reach;
 pub mod record_launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
+pub mod row_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod review;
 pub mod rt;

@@ -58,6 +58,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
+                Overlay::RowRename { .. } | Overlay::NewGroup { .. } => self.row_entry_view(i, look, cx),
             };
             // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
             let top = i + 1 == self.area.overlays.len();
@@ -473,6 +474,62 @@ impl Shell {
                 }
             },
         );
+    }
+
+    /// A chat's row's Rename… or New Group…: a heading, the entry, Cancel and the answer (blank does nothing).
+    fn row_entry_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let (id, heading, ok, entry) = match &self.area.overlays[i] {
+            Overlay::RowRename { bot, name, .. } => (
+                "row-rename",
+                say(if *bot { "sidebar.rename_bot" } else { "sidebar.rename_session" }, &[]),
+                say("common.rename", &[]),
+                name.clone(),
+            ),
+            Overlay::NewGroup { name, .. } => {
+                ("row-new-group", say("new_session.new_group", &[]), say("common.create", &[]), name.clone())
+            }
+            _ => return div().into_any_element(),
+        };
+        let e = entry.clone();
+        let responses = vec![
+            kit::response(SharedString::from(format!("{id}-cancel")), say("common.cancel", &[]), Response::Plain)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element(),
+            kit::response(SharedString::from(format!("{id}-ok")), ok, Response::Suggested)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let typed = e.read(cx).value().to_string();
+                    this.row_entry_answered(i, &typed, cx);
+                }))
+                .into_any_element(),
+        ];
+        // (Enter answers it, as a GTK entry that activates its dialog's default)
+        let typed = entry.clone();
+        let field = div()
+            .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.shift {
+                    let text = typed.read(cx).value().to_string();
+                    this.row_entry_answered(i, &text, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(Input::new(&entry))
+            .into_any_element();
+        kit::alert(id, heading, None, Some(field), responses, 400., look).into_any_element()
+    }
+
+    /// Rename…'s or New Group…'s answer, the dialog closed.
+    pub(super) fn row_entry_answered(&mut self, i: usize, typed: &str, cx: &mut Context<Self>) {
+        if i >= self.area.overlays.len() {
+            return;
+        }
+        match self.area.overlays.remove(i) {
+            Overlay::RowRename { item, bot, .. } => self.rename_row(item, bot, typed, cx),
+            Overlay::NewGroup { chat, .. } => self.new_group(chat, typed),
+            _ => {}
+        }
+        cx.notify();
     }
 
     fn mesh_rename_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
@@ -1948,6 +2005,10 @@ impl Shell {
         match &self.area.overlays[i] {
             Overlay::AccountForm(_) => self.form_submit(i, cx),
             Overlay::Feedback => self.save_feedback(cx),
+            Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } => {
+                let typed = name.read(cx).value().to_string();
+                self.row_entry_answered(i, &typed, cx);
+            }
             Overlay::Alert { choices, .. } => {
                 if let Some(answer) = choices
                     .iter()
@@ -2000,6 +2061,8 @@ impl Shell {
                 self.network.remove(&key);
             }
             (AlertAction::Quit, "quit") => self.quit_all(true, cx),
+            (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
+            (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
             _ => {}
         }
     }

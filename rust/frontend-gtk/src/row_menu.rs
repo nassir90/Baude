@@ -300,21 +300,22 @@ fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: Hos
         });
     let can_rotate = info.bot.is_some() && info.alive && info.takes("rotate");
 
+    // (a section of related commands, a rule between it and the next; none if it's empty)
+    let section = |entries: Vec<gio::MenuItem>| {
+        if !entries.is_empty() {
+            let part = gio::Menu::new();
+            for e in entries {
+                part.append_item(&e);
+            }
+            menu.append_section(None, &part);
+        }
+    };
     if !info.alive {
         // (its host not there: only not listed here till it's back)
         menu.append_submenu(Some(&say("sidebar.move_to_group", &[])), &groups);
         menu.append_item(&item_of(say("common.delete", &[]), "hide"));
     } else if info.bot.is_some() && can_be_bot {
         // (a Bot's own menu, in sections)
-        let section = |entries: Vec<gio::MenuItem>| {
-            if !entries.is_empty() {
-                let part = gio::Menu::new();
-                for e in entries {
-                    part.append_item(&e);
-                }
-                menu.append_section(None, &part);
-            }
-        };
         if !cut.is_empty() && info.takes("nest") {
             section(vec![item_of(say("sidebar.paste_n", &[("n", (cut.len() as i64).into())]), "paste")]);
         }
@@ -343,24 +344,27 @@ fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: Hos
         last.push(item_of(say("trash.move", &[]), "trash"));
         section(last);
     } else {
-        // (a chat's: as Python's list, its order and its conditions)
-        menu.append_item(&item_of(say("common.rename", &[]), "rename"));
-        menu.append_item(&item_of(say("sidebar.new_session", &[]), "new-session"));
+        // (a chat's, in the sections a Bot's has: what it makes | where it lives and who runs it | keeping it or not)
+        let mut make = vec![item_of(say("sidebar.new_session", &[]), "new-session"), item_of(say("common.rename", &[]), "rename")];
         if can_be_bot && (info.top || (info.bot_of && !info.archived)) {
-            menu.append_item(&item_of(say("bot_settings.promote", &[]), "make-bot"));
+            make.push(item_of(say("bot_settings.promote", &[]), "make-bot"));
         }
-        menu.append_submenu(Some(&say("sidebar.move_to_group", &[])), &groups);
-        if info.child_clock {
-            menu.append_item(&item_of(say("sidebar.persist", &[]), "persist"));
-        }
-        menu.append_item(&item_of(say(if info.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]), "archive"));
-        if info.busy {
-            menu.append_item(&item_of(say("common.stop", &[]), "stop"));
-        }
+        section(make);
+        let mut moves = vec![gio::MenuItem::new_submenu(Some(&say("sidebar.move_to_group", &[])), &groups)];
         if info.taken_up {
-            menu.append_item(&item_of(say("access.title", &[]), "access"));
+            moves.push(item_of(say("access.title", &[]), "access"));
         }
-        menu.append_item(&item_of(say("trash.move", &[]), "trash"));
+        if info.busy {
+            moves.push(item_of(say("common.stop", &[]), "stop"));
+        }
+        section(moves);
+        let mut keep = Vec::new();
+        if info.child_clock {
+            keep.push(item_of(say("sidebar.persist", &[]), "persist"));
+        }
+        keep.push(item_of(say(if info.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]), "archive"));
+        keep.push(item_of(say("trash.move", &[]), "trash"));
+        section(keep);
     }
     popup(list, row, &actions, &menu, x, y);
 }
@@ -691,12 +695,13 @@ fn paste_cut(shell: &Rc<Shell>, bot: &Info, list: &glib::WeakRef<gtk::ListBox>) 
     }
 }
 
-/// The open chat's row's menu, opened (the row-menu scene).
-pub fn open_selected(shell: &Rc<Shell>, list: &gtk::ListBox) {
-    let Some(selected) = shell.view.borrow().selected_chat.clone() else { return };
-    for row in chat_rows(list) {
-        if row_item(&row).as_ref() == Some(&selected) {
-            show(shell, list, &row, selected, 40.0, 10.0);
+/// The open chat's row's menu, opened, or the nth row's (the row-menu and row-menu:N scenes).
+pub fn open_selected(shell: &Rc<Shell>, list: &gtk::ListBox, nth: Option<usize>) {
+    let selected = shell.view.borrow().selected_chat.clone();
+    for (at, row) in chat_rows(list).into_iter().enumerate() {
+        let item = row_item(&row);
+        if let Some(item) = item.filter(|i| nth.map_or(selected.as_ref() == Some(i), |n| n == at)) {
+            show(shell, list, &row, item, 40.0, 10.0);
             return;
         }
     }

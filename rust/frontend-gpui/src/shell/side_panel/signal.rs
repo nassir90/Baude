@@ -697,7 +697,7 @@ pub fn reply(
             }
             Event::SoftBreak => {
                 if let Some(b) = block.as_mut() {
-                    b.0.push(' ');
+                    b.0.push('\n');
                 }
             }
             Event::HardBreak => {

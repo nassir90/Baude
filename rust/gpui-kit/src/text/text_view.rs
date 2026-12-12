@@ -584,13 +584,13 @@ impl Element for TextView {
             let (tx, rx) = smol::channel::unbounded::<Update>();
             let (tx_result, rx_result) =
                 smol::channel::unbounded::<Result<ParsedContent, SharedString>>();
-            let parsed_result = parse_content(
-                type_,
-                &text,
-                style.clone(),
-                &highlight_theme,
-                &code_block_actions,
-            );
+            // (Baude: a view made again for text parsed a moment ago (a block scrolled back into sight, whose view's
+            // state went with it) takes that parse, not parsed once more: at fling speeds that was a frame's work)
+            let parsed_result = parsed_before(type_, &text, &style).unwrap_or_else(|| {
+                let parsed = parse_content(type_, &text, style.clone(), &highlight_theme, &code_block_actions);
+                keep_parsed(type_, &text, &style, &parsed);
+                parsed
+            });
 
             self.state.update(cx, {
                 let tx = tx.clone();
@@ -779,6 +779,45 @@ impl Element for TextView {
             }
         }
     }
+}
+
+/// Parses kept, the latest last: (kind, text, style, what came of it).
+type Parsed = (TextViewType, SharedString, TextViewStyle, Result<ParsedContent, SharedString>);
+const PARSES_KEPT: usize = 256;
+
+thread_local! {
+    static PARSES: std::cell::RefCell<Vec<Parsed>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn parsed_before(type_: TextViewType, text: &str, style: &TextViewStyle) -> Option<Result<ParsedContent, SharedString>> {
+    PARSES.with_borrow(|all| {
+        all.iter()
+            .rev()
+            .find(|(t, x, st, _)| *t == type_ && x.as_ref() == text && same_style(st, style))
+            .map(|(_, _, _, parsed)| match parsed {
+                Ok(p) => Ok(ParsedContent { root_node: p.root_node.clone(), node_cx: p.node_cx.clone() }),
+                Err(e) => Err(e.clone()),
+            })
+    })
+}
+
+/// The same look: TextViewStyle's own == leaves out its code blocks' (the chat's zoom, the code's height at most) and
+/// dark, which a parse keeps.
+fn same_style(a: &TextViewStyle, b: &TextViewStyle) -> bool {
+    a == b && a.is_dark == b.is_dark && format!("{:?}", a.code_block) == format!("{:?}", b.code_block)
+}
+
+fn keep_parsed(type_: TextViewType, text: &str, style: &TextViewStyle, parsed: &Result<ParsedContent, SharedString>) {
+    let kept = match parsed {
+        Ok(p) => Ok(ParsedContent { root_node: p.root_node.clone(), node_cx: p.node_cx.clone() }),
+        Err(e) => Err(e.clone()),
+    };
+    PARSES.with_borrow_mut(|all| {
+        if all.len() >= PARSES_KEPT {
+            all.remove(0);
+        }
+        all.push((type_, SharedString::from(text.to_owned()), style.clone(), kept));
+    });
 }
 
 fn parse_content(

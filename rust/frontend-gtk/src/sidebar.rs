@@ -952,7 +952,12 @@ pub(crate) fn draw_tree(rows: &[TreeRow], area: &gtk::DrawingArea, cr: &gtk::cai
         }
         // (in the ink of the row it reaches, not the list's: on a skin's card, white say, the list's light ink at a
         // third was all but invisible; the card's own text colour reads on the card)
-        let color = c_anchor.color();
+        // (a sub-Bot's picture has its own ink, near white: its row's instead)
+        let color = if c_anchor.is::<adw::Avatar>() {
+            c_anchor.parent().map_or_else(|| c_anchor.color(), |p| p.color())
+        } else {
+            c_anchor.color()
+        };
         cr.set_source_rgba(
             f64::from(color.red()),
             f64::from(color.green()),

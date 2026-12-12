@@ -255,6 +255,9 @@ pub struct ChatPane {
 
 /// The bar's controls for the chat (ChatView.make_header).
 struct Controls {
+    /// The chat's subscription, where its host has more than one for its model (client_core::account_picker).
+    account: gtk::DropDown,
+    account_choices: Rc<RefCell<Vec<client_core::account_picker::Choice>>>,
     fast: gtk::ToggleButton,
     model: gtk::MenuButton,
     model_icon: gtk::Image,
@@ -267,7 +270,14 @@ struct Controls {
     syncing: Cell<bool>,
 }
 
+/// A host's subscriptions as it last listed them, and when (asked again after ACCOUNTS_S), for the chat header's
+/// picker; Some(None) while it's being asked.
+type HostAccounts = RefCell<std::collections::HashMap<String, (std::time::Instant, Option<client_core::wire::types::AccountsReply>)>>;
+const ACCOUNTS_S: u64 = 30;
+
 pub struct Shell {
+    /// Each host's subscriptions as last listed (the header's subscription picker).
+    host_accounts: HostAccounts,
     pub window: adw::ApplicationWindow,
     /// The window's content in an overlay: a theme's scene goes under it (scene.rs).
     pub host: gtk::Overlay,
@@ -406,7 +416,10 @@ impl Shell {
         let model_face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         model_face.append(&model_icon);
         model_face.append(&model_label);
+        let account_choices: Rc<RefCell<Vec<client_core::account_picker::Choice>>> = Rc::default();
         let controls = Controls {
+            account: account_dropdown(Rc::clone(&account_choices)),
+            account_choices,
             fast: gtk::ToggleButton::builder()
                 .icon_name("baude-fast-symbolic")
                 .tooltip_text(say("chat_header.fast_tip", &[]))
@@ -431,6 +444,7 @@ impl Shell {
         controls.effort.set_sensitive(false);
         let control_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for widget in [
+            controls.account.upcast_ref::<gtk::Widget>(),
             controls.fast.upcast_ref::<gtk::Widget>(),
             controls.model.upcast_ref(),
             controls.effort.upcast_ref(),
@@ -506,6 +520,7 @@ impl Shell {
         window.set_content(Some(&host));
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
+            host_accounts: RefCell::default(),
             window,
             host,
             network,
@@ -1118,7 +1133,7 @@ impl Shell {
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (title, said, listed) = self.network.read(|app| {
+        let (title, said, listed, listing) = self.network.read(|app| {
             let title = item
                 .as_ref()
                 .and_then(|item| app.session(item))
@@ -1142,7 +1157,8 @@ impl Shell {
                         .map(client_core::models::models_from_init)
                 })
                 .unwrap_or_default();
-            (title, said, listed)
+            let listing = item.as_ref().and_then(|item| app.session(item)).cloned();
+            (title, said, listed, listing)
         });
         let listed = if said.models.is_empty() {
             listed
@@ -1181,9 +1197,15 @@ impl Shell {
             .clone()
             .or_else(|| said.mode.clone())
             .unwrap_or_else(|| "default".into());
+        // (the chat's subscriptions, where its host has more than one for its model: a chat's, not a new one's draft)
+        let account = listing.as_ref().zip(item.as_ref()).and_then(|(chat, item)| {
+            let program = client_core::models::program(shown.as_ref().map_or("", |s| s.value.as_str()));
+            let accounts = self.accounts_of(&item.host)?;
+            client_core::account_picker::picker(program, Some(chat), None, &accounts)
+        });
         if !self.changed(
             "header",
-            (&title, &models, &shown, &effort, &mode, options.fast),
+            (&title, &models, &shown, &effort, &mode, options.fast, &account),
         ) {
             return;
         }
@@ -1192,6 +1214,19 @@ impl Shell {
         self.window.set_title(Some(&title));
         let controls = &self.controls;
         controls.syncing.set(true);
+        match &account {
+            Some(picker) => {
+                let labels: Vec<&str> = picker.choices.iter().map(|c| c.label.as_str()).collect();
+                controls.account.set_model(Some(&gtk::StringList::new(&labels)));
+                *controls.account_choices.borrow_mut() = picker.choices.clone();
+                controls.account.set_selected(picker.picked as u32);
+                controls.account.set_visible(true);
+            }
+            None => {
+                controls.account_choices.borrow_mut().clear();
+                controls.account.set_visible(false);
+            }
+        }
         controls
             .model_label
             .set_text(shown.as_ref().map_or("", |s| s.label.as_str()));
@@ -1295,7 +1330,67 @@ impl Shell {
         self.controls.model.set_popover(Some(&popover));
     }
 
+    /// The chat's host's subscriptions as last listed (asked for again once they're ACCOUNTS_S old; the header
+    /// redrawn as they come).
+    fn accounts_of(self: &Rc<Self>, host: &str) -> Option<client_core::wire::types::AccountsReply> {
+        let (fresh, kept) = match self.host_accounts.borrow().get(host) {
+            Some((at, kept)) => (at.elapsed() < Duration::from_secs(ACCOUNTS_S), kept.clone()),
+            None => (false, None),
+        };
+        if !fresh {
+            self.host_accounts.borrow_mut().insert(host.to_owned(), (std::time::Instant::now(), kept.clone()));
+            let (client, weak, host) = (self.network.client(host), Rc::downgrade(self), host.to_owned());
+            glib::spawn_future_local(async move {
+                let reply = crate::settings::tokio_call::<_, client_core::wire::types::AccountsReply>(client, client_core::subscriptions::list_msg()).await;
+                let Some(shell) = weak.upgrade() else { return };
+                if let Ok(reply) = reply {
+                    shell.host_accounts.borrow_mut().insert(host, (std::time::Instant::now(), Some(reply)));
+                    shell.refresh_header();
+                }
+            });
+        }
+        kept
+    }
+
+    /// The chat goes on under the subscription picked (accounts' use), said in a note as it does.
+    fn use_account(self: &Rc<Self>, choice: client_core::account_picker::Choice) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        let (client, weak) = (self.network.client(&item.host), Rc::downgrade(self));
+        glib::spawn_future_local(async move {
+            let reply = crate::settings::tokio_call::<_, client_core::wire::types::AccountsReply>(
+                client,
+                client_core::account_picker::use_msg(&item.id, &choice.id),
+            )
+            .await;
+            let Some(shell) = weak.upgrade() else { return };
+            let said = match reply {
+                Ok(r) if r.error.is_none() => {
+                    // (its host's list as it answered: the picker drawn from it)
+                    shell.host_accounts.borrow_mut().insert(item.host.clone(), (std::time::Instant::now(), Some(r)));
+                    client_core::account_picker::moved_note(&choice.label)
+                }
+                Ok(r) => r.error.unwrap_or_else(|| say("subscriptions.gone", &[])),
+                Err(e) => e,
+            };
+            crate::dialogs::toast(&shell.window, &said);
+            shell.refresh_header();
+        });
+    }
+
     fn connect_controls(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.controls.account.connect_selected_notify(move |dropdown| {
+            let Some(shell) = weak.upgrade() else { return };
+            if shell.controls.syncing.get() {
+                return;
+            }
+            let Some(choice) = shell.controls.account_choices.borrow().get(dropdown.selected() as usize).cloned() else {
+                return;
+            };
+            if !choice.gone {
+                shell.use_account(choice);
+            }
+        });
         let weak = Rc::downgrade(self);
         self.controls
             .effort
@@ -2881,6 +2976,31 @@ fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
             stack.push(c);
         }
     }
+}
+
+/// The chat's subscription picker (windowdrafts.sync_accounts): its choices' labels, a disabled one dimmed in the list
+/// (Controls.account_choices says which).
+fn account_dropdown(choices: Rc<RefCell<Vec<client_core::account_picker::Choice>>>) -> gtk::DropDown {
+    let dropdown = choice_dropdown(&say("subscriptions.account_tip", &[]));
+    dropdown.set_visible(false);
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&gtk::Label::builder().xalign(0.0).build()));
+        }
+    });
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let (Some(label), Some(text)) = (item.child().and_downcast::<gtk::Label>(), item.item().and_downcast::<gtk::StringObject>()) else {
+            return;
+        };
+        label.set_label(&text.string());
+        // (dimmed: its subscription's disabled on its host)
+        let dimmed = choices.borrow().get(item.position() as usize).is_some_and(|c| c.dimmed);
+        label.set_opacity(if dimmed { 0.5 } else { 1.0 });
+    });
+    dropdown.set_list_factory(Some(&factory));
+    dropdown
 }
 
 /// A DropDown over labels, as pickers.ChoiceDropDown: its list centred under it.

@@ -2385,6 +2385,9 @@ impl Shell {
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
                 let newer = (still_here && shell.draft() != typed).then(|| shell.draft());
+                if !still_here && let Some(item) = source.as_ref() {
+                    crate::host_draft::sent_away(&shell, item);
+                }
                 if still_here && newer.is_none() {
                     crate::host_draft::sent(&shell);
                 }

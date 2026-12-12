@@ -23,6 +23,8 @@ pub struct HostDraft {
     draft: BoxDraft,
     /// The host's draft as last seen: one that's changed came from another head (BoxDraft::came).
     seen: Option<Draft>,
+    /// Whether its host could keep it as last looked: one that's back has what was typed meanwhile (reattached).
+    hosted: bool,
     timer: Option<glib::SourceId>,
     retry: Option<glib::SourceId>,
 }
@@ -188,8 +190,9 @@ pub fn keep(shell: &Rc<Shell>) {
         }
         let seen = hosted_draft(shell, &item);
         let id = OPENINGS.replace(OPENINGS.get() + 1);
+        let hosted = shell.network.client(&item.host).is_some();
         *shell.host_draft.borrow_mut() =
-            Some(HostDraft { draft: BoxDraft::new("session", item.id.clone()), item, id, seen: seen.clone(), timer: None, retry: None });
+            Some(HostDraft { draft: BoxDraft::new("session", item.id.clone()), item, id, seen: seen.clone(), hosted, timer: None, retry: None });
         let dirty = TYPED_UNKEPT.replace(false);
         with_draft(shell, |draft, io| draft.open(io, seen, dirty, 0, ""));
         return;
@@ -197,17 +200,20 @@ pub fn keep(shell: &Rc<Shell>) {
     // (another head's save: put in, unless what's typed here hasn't been taken yet)
     let Some(item) = open else { return };
     let now = hosted_draft(shell, &item);
-    let changed = {
+    let hosted = shell.network.client(&item.host).is_some();
+    let (back, changed) = {
         let mut slot = shell.host_draft.borrow_mut();
-        match slot.as_mut() {
-            Some(hd) if hd.seen != now => {
-                hd.seen = now.clone();
-                true
-            }
-            _ => false,
-        }
+        let Some(hd) = slot.as_mut() else { return };
+        let back = hosted && !hd.hosted;
+        hd.hosted = hosted;
+        let changed = hd.seen != now;
+        hd.seen = now.clone();
+        (back, changed)
     };
-    if changed {
+    if back {
+        // (its host back: what was typed while it was away saved to it, else its draft if it's had a write since)
+        with_draft(shell, |draft, io| draft.reattached(io, now));
+    } else if changed {
         with_draft(shell, |draft, io| draft.came(io, now));
     }
 }
@@ -253,7 +259,33 @@ pub fn sent(shell: &Rc<Shell>) {
     let was = PUTTING.replace(true);
     shell.chat.input.buffer().set_text("");
     PUTTING.set(was);
-    let n = SENDS.replace(SENDS.get() + 1);
-    let id = format!("{}-{}-{n}", std::process::id(), glib::monotonic_time());
+    TYPED_UNKEPT.set(false);
+    let id = send_id();
     with_draft(shell, |draft, io| draft.typed(io, Some(&id)));
+}
+
+fn send_id() -> String {
+    let n = SENDS.replace(SENDS.get() + 1);
+    format!("{}-{}-{n}", std::process::id(), glib::monotonic_time())
+}
+
+/// A send of a chat that's been left since (its box let go of, what was typed saved as it was): its host's draft
+/// emptied by the send all the same, and its next epoch started, so the message doesn't come back in its box.
+pub fn sent_away(shell: &Rc<Shell>, item: &HostItem) {
+    let Some(client) = shell.network.client(&item.host) else { return };
+    let epoch = hosted_draft(shell, item).map_or(0, |d| d.epoch);
+    let message = DraftSave {
+        op: client_core::wire::types::DraftSaveOp::Value,
+        req: None,
+        trace: None,
+        session: Some(item.id.clone()),
+        ask: None,
+        text: String::new(),
+        epoch: epoch.into(),
+        sent: Some(Some(send_id())),
+        head: Some(Some(format!("gtk-{}", std::process::id()))),
+    };
+    tokio::spawn(async move {
+        let _ = client.call_or_error::<DraftSave, DraftSaved>(&message).await;
+    });
 }

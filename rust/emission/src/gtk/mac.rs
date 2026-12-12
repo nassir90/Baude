@@ -33,7 +33,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage,
+    NSEvent, NSEventModifierFlags, NSEventType, NSImage,
     NSView, NSWindow,
 };
 use objc2_foundation::{
@@ -1093,15 +1093,34 @@ impl Web for Page {
     }
 }
 
+/// image's pixels, RGBA: drawn straight from its CGImage into a bitmap that size (no image file made between).
 fn picture_of(image: &NSImage) -> Option<Picture> {
-    let tiff = image.TIFFRepresentation()?;
-    let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
-    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
-    let rgba = image::load_from_memory(&png.to_vec()).ok()?.to_rgba8();
+    let cg: *mut c_void = unsafe {
+        msg_send![image, CGImageForProposedRect: std::ptr::null_mut::<NSRect>(), context: std::ptr::null::<AnyObject>(), hints: std::ptr::null::<AnyObject>()]
+    };
+    if cg.is_null() {
+        return None;
+    }
+    let (w, h) = unsafe { (CGImageGetWidth(cg), CGImageGetHeight(cg)) };
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut rgba = vec![0u8; w * h * 4];
+    unsafe {
+        let space = CGColorSpaceCreateDeviceRGB();
+        // (kCGImageAlphaPremultipliedLast: RGBA, as the page is opaque the premultiplying changes nothing)
+        let ctx = CGBitmapContextCreate(rgba.as_mut_ptr().cast(), w, h, 8, w * 4, space, 1);
+        CGColorSpaceRelease(space);
+        if ctx.is_null() {
+            return None;
+        }
+        CGContextDrawImage(ctx, NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w as f64, h as f64)), cg);
+        CGContextRelease(ctx);
+    }
     Some(Picture {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw(),
+        width: w as u32,
+        height: h as u32,
+        rgba,
     })
 }
 
@@ -1843,6 +1862,13 @@ unsafe extern "C" {
     fn CGEventCreateScrollWheelEvent2(source: *const c_void, units: u32, count: u32, w1: i32, w2: i32, w3: i32) -> *mut c_void;
     fn CGEventSetLocation(event: *mut c_void, at: NSPoint);
     fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+    fn CGImageGetWidth(image: *mut c_void) -> usize;
+    fn CGImageGetHeight(image: *mut c_void) -> usize;
+    fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+    fn CGColorSpaceRelease(space: *mut c_void);
+    fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
+    fn CGContextDrawImage(ctx: *mut c_void, rect: NSRect, image: *mut c_void);
+    fn CGContextRelease(ctx: *mut c_void);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -1913,4 +1939,34 @@ pub fn stay_offscreen() {
             msg_send![&info, beginActivityWithOptions: 0x00EF_FFFFu64, reason: &*ns("A Bot's browser, at work")];
         std::mem::forget(activity);
     }
+}
+/// A window of a process that stays off the screen put in after all, where no one sees it (see-through, clicked
+/// through, under everything at the desktop's level, out of Mission Control and window cycling): WebKit draws a page
+/// in a window that's in (its animations run, its picture changes), not one that never was.
+pub fn in_unseen(root: &gtk::Root) -> bool {
+    let (Some(win), Some(order)) = (native_window(root), ORDER.with(Cell::get)) else {
+        return false;
+    };
+    unsafe {
+        let _: () = msg_send![&win, setAlphaValue: 0.0f64];
+        win.setIgnoresMouseEvents(true);
+        win.setHasShadow(false);
+        let _: () = msg_send![&win, setLevel: CGWindowLevelForKey(2) as isize];
+        let _: () = msg_send![&win, setCollectionBehavior: (1usize << 3) | (1 << 4) | (1 << 6)];
+        let f: extern "C-unwind" fn(*mut AnyObject, Sel, isize, isize) = std::mem::transmute(order);
+        f(Retained::as_ptr(&win) as *mut AnyObject, sel!(orderWindow:relativeTo:), -1, 0);
+    }
+    true
+}
+
+/// A window in_unseen put in, taken out again (its pages drawn only as the tools ask).
+pub fn out_unseen(root: &gtk::Root) {
+    if let Some(win) = native_window(root) {
+        win.orderOut(None);
+    }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWindowLevelForKey(key: i32) -> i32;
 }

@@ -724,11 +724,22 @@ impl Shell {
 
     /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back, drafts too.
     pub(super) fn restart_app(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let drafts: Vec<_> = self
-            .drafts
-            .iter()
-            .map(|(k, v)| (Some(k.clone()), v.to_string()))
+        // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
+        self.leave_draft(cx);
+        // (what's in the box first, as GTK's restart_state: the open chat's own isn't in drafts till it's left)
+        let typed = self.composer.read(cx).value().to_string();
+        let mut drafts: Vec<_> = (!typed.trim().is_empty())
+            .then(|| (self.view.selected_chat.clone(), typed))
+            .into_iter()
             .collect();
+        let open = self.view.selected_chat.clone();
+        let typed_kept = !drafts.is_empty();
+        drafts.extend(
+            self.drafts
+                .iter()
+                .filter(|(k, _)| Some(*k) != open.as_ref() || !typed_kept)
+                .map(|(k, v)| (Some(k.clone()), v.to_string())),
+        );
         let window = restart::WindowState {
             cwd: self.cwd.clone().unwrap_or_default(),
             session: self.view.selected_chat.as_ref().map(|c| c.id.clone()),

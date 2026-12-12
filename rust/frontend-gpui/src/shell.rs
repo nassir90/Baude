@@ -710,7 +710,10 @@ impl Shell {
             async {}
         })
         .detach();
-        shell.watch_rebuilds(window, cx);
+        // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
+        if shell.ready_file.is_none() && !shell.scene_still {
+            shell.watch_rebuilds(window, cx);
+        }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
@@ -1872,9 +1875,14 @@ impl Shell {
     /// replaces the whole process.
     fn watch_rebuilds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (the window watching: any window takes it up when none does, its own closing letting it go)
-        thread_local!(static WATCHER: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) });
+        thread_local! {
+            static WATCHER: std::cell::Cell<Option<gpui::EntityId>> = const { std::cell::Cell::new(None) };
+            /// The process's one watch: the file as the app started from it (not as a later window found it).
+            static REBUILT: std::cell::RefCell<client_core::restart::Rebuilt> =
+                std::cell::RefCell::new(client_core::restart::Rebuilt::new(client_core::restart::program_stamp()));
+        }
+        REBUILT.with(|_| ());
         let me = cx.entity_id();
-        let mut rebuilt = client_core::restart::Rebuilt::new(client_core::restart::program_stamp());
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -1889,7 +1897,7 @@ impl Shell {
                     continue;
                 }
                 let now = cx.background_executor().spawn(async { client_core::restart::program_stamp() }).await;
-                let settled = rebuilt.seen(now);
+                let settled = REBUILT.with_borrow_mut(|r| r.seen(now));
                 let Ok(failed) = weak.update_in(cx, |this, window, cx| {
                     // (not under a dialog the person has open: looked at again on the next tick once it's closed)
                     if settled && this.area.overlays.is_empty() && this.area.settings.restart_on_rebuild == Some(true) {
@@ -1904,7 +1912,7 @@ impl Shell {
                     return;
                 };
                 if failed {
-                    rebuilt.gave_up(now);
+                    REBUILT.with_borrow_mut(|r| r.gave_up(now));
                 }
             }
         })

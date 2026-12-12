@@ -687,6 +687,15 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
+        // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
+        cx.on_app_quit(|this, cx| {
+            if let Some(pane) = this.shared.clone() {
+                pane.update(cx, |p, cx| p.stop(cx));
+            }
+            side_panel::memory::stop(&this.side.memory, cx);
+            async {}
+        })
+        .detach();
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
@@ -910,6 +919,10 @@ impl Shell {
         side_panel::lists::with(self, cx, |_, _, _| ());
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
+        // (the Shared page open with no notebook found yet, a host come back: looked for again)
+        if self.aside == Some(Aside::Shared) && self.shared_target.is_none() && !self.frame.hosts.iter().all(|h| !h.alive) {
+            self.show_shared(cx);
+        }
         cx.notify();
     }
 
@@ -1292,11 +1305,25 @@ impl Shell {
             alive.sort_by_key(|(_, r)| !r.mine());
             alive.into_iter().map(|(k, r)| (k.clone(), r.client.clone())).collect()
         });
-        if hosts.is_empty() {
-            return;
+        // (the pane there at once, never a placeholder: this machine's notebook till the look says another host keeps it)
+        let (network, runtime) = (self.network.clone(), self.runtime.clone());
+        let pane = self.shared.get_or_insert_with(|| cx.new(|cx| docs_pane::DocsPane::new(network, runtime, cx))).clone();
+        if self.shared_target.is_none() {
+            let mine = self.network.read(|app| app.hosts.remotes.iter().find(|(_, r)| r.mine()).map(|(k, _)| k.clone()));
+            if let Some(host) = mine {
+                let target = client_core::docs::DocsTarget { host, session: client_core::docs::SHARED.to_owned() };
+                self.shared_target = Some(target.clone());
+                pane.update(cx, |p, cx| {
+                    p.show(Some(target), cx);
+                    p.show_pages(true, cx);
+                });
+            }
         }
         self.shared_looking = self.shared_looking.wrapping_add(1);
         let looking = self.shared_looking;
+        if hosts.is_empty() {
+            return;
+        }
         let clients: Vec<_> = hosts.iter().map(|(_, c)| c.clone()).collect();
         // (every host asked at once, each for 5 s at most: one out of reach doesn't hold the page up)
         let task = self.runtime.spawn(async move {

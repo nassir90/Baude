@@ -551,7 +551,10 @@ impl Shell {
         if launch.theme.is_none() {
             shell.follow_theme();
         }
-        watch_rebuilds(&shell);
+        // (not a scene's or a snapshot's run: a build landing mid-run would restart it without them)
+        if launch.snapshot.is_none() && launch.scene.is_empty() && launch.open.is_none() && launch.fuzz.is_none() {
+            watch_rebuilds(&shell);
+        }
         let weak = Rc::downgrade(&shell);
         crate::skin::on_change(move || {
             if let Some(shell) = weak.upgrade() {
@@ -2985,8 +2988,14 @@ fn watch_rebuilds(shell: &Rc<Shell>) {
             return glib::ControlFlow::Break;
         };
         let now = client_core::restart::program_stamp();
+        // (not under a dialog the person has open: looked at again on the next tick once it's closed)
+        if shell.window.visible_dialog().is_some() {
+            return glib::ControlFlow::Continue;
+        }
         if rebuilt.borrow_mut().seen(now) && shell.settings.current().restart_on_rebuild == Some(true) {
             crate::dialogs::restart_app(&shell);
+            // (still here: it failed, said in a toast; not tried again for this build)
+            rebuilt.borrow_mut().gave_up(now);
         }
         glib::ControlFlow::Continue
     });

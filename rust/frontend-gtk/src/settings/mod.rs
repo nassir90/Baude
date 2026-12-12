@@ -527,7 +527,6 @@ fn launcher_row() -> adw::SwitchRow {
     row
 }
 
-/// Auto restart on update: greyed and off with why outside a checkout following a branch.
 /// Restart when rebuilt: the app opens again as it was when its own program is replaced (app::watch_rebuilds).
 fn rebuild_row(shell: &Rc<Shell>) -> adw::SwitchRow {
     let row = adw::SwitchRow::builder()
@@ -554,6 +553,7 @@ fn rebuild_row(shell: &Rc<Shell>) -> adw::SwitchRow {
     row
 }
 
+/// Auto restart on update: greyed and off with why outside a checkout following a branch.
 fn auto_restart_row(shell: &Rc<Shell>) -> adw::SwitchRow {
     let (subtitle, can) = prefs::auto_restart_row();
     let row = adw::SwitchRow::builder()

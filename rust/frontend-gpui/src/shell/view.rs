@@ -145,6 +145,7 @@ impl Render for Shell {
         } else {
             self.chat(&skin, metrics, window, cx)
         };
+        self.probe_frame(window, cx);
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width)
             - if self.sidebar { SIDEBAR_WIDTH } else { 0. }

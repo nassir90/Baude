@@ -47,6 +47,7 @@ mod markdown_input;
 mod prefs_kit;
 mod row_menu;
 mod scene;
+mod scroll_probe;
 mod settings_view;
 mod side_panel;
 mod sidebar_tree;
@@ -104,6 +105,8 @@ impl Launch {
                 "--light" => result.mode = Some(ThemeMode::Light),
                 "--dark" => result.mode = Some(ThemeMode::Dark),
                 "--chat" => result.chat = Some(value("--chat")?),
+                // (as GTK's takes it: ButterBench's run.sh)
+                "--session" => result.chat = Some(value("--session")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
                 "--page" => {
@@ -162,6 +165,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 None => Bounds::centered(None, size(px(width), px(height)), cx),
             };
             let snapshot = launch.snapshot.clone();
+            // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
+            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
+            let snapshot = snapshot.filter(|_| !probing);
+
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -333,6 +340,8 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The scrollprobe scene, while it runs (scroll_probe.rs).
+    probe: Option<scroll_probe::Probe>,
     /// The older pages asked for (chat, where what was held of it started): each asked once.
     fetching_older: BTreeSet<(HostItem, u64)>,
     /// When an older page's read last failed: not asked again for a few seconds (asked as the window's drawn, it
@@ -497,6 +506,7 @@ impl Shell {
                 Rc::new(blocks)
             }),
             attached: None,
+            probe: scroll_probe::Probe::from_scene(&launch.scene),
             fetching_older: BTreeSet::new(),
             older_failed: None,
             scene_to_top: launch.scene.iter().find_map(|s| {

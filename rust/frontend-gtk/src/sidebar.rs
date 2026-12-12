@@ -1015,14 +1015,16 @@ fn sub_bot_row(
     dead: bool,
     asleep: bool,
 ) -> (gtk::ListBoxRow, gtk::Widget, adw::Avatar) {
-    let (row, label) = chat_row(title, depth, dot, dead, asleep);
+    let (row, _label) = chat_row(title, depth, dot, dead, asleep);
     let avatar = adw::Avatar::builder().size(px("gap.sub-avatar")).text(title).show_initials(true).build();
     avatar.set_valign(gtk::Align::Center);
     if let Some(line) = row.child().and_downcast::<gtk::Box>() {
         line.prepend(&avatar);
     }
     row.add_css_class("sub-bot-row");
-    (row, label, avatar)
+    // (its tree lines hang from its picture, and its parent's reaches it there: from its name, after the picture, the
+    // line down to its own chats (indented less than that) would run backwards, and wasn't drawn)
+    (row, avatar.clone().upcast(), avatar)
 }
 
 /// The zzz of a chat whose subscription is disabled (BaudeInternal#625), muted with the row it's on.

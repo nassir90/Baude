@@ -942,6 +942,24 @@ pub fn input_key(name: &str) -> &'static str {
     }
 }
 
+/// Whether a call's whole result is only that it went through (an edit or write made, a skill started): no Output
+/// to open, the card says it already (toolcards.said_nothing).
+pub fn said_nothing(name: &str, output: &str, failed: bool) -> bool {
+    static FILE_WRITTEN: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(concat!(
+            r"^(?:The file [^\n]+ has been updated successfully\.",
+            r"|File created successfully at: [^\n]+",
+            r"|The file was (?:edited|created|written|updated)\.?)",
+            r"(?:\s+\(file state is current in your context[^()\n]*\))?$"
+        ))
+        .unwrap()
+    });
+    let text = output.trim();
+    !failed
+        && (matches!(base(name), "Edit" | "MultiEdit" | "Write") && FILE_WRITTEN.is_match(text)
+            || base(name) == "Skill" && text.starts_with("Launching skill: ") && !text.contains('\n'))
+}
+
 /// What a card's input toggle says (input_key).
 pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
@@ -1256,6 +1274,15 @@ mod turn_tests {
         let Some(ChatBlock::Tool(t)) = history.blocks.iter().find(|b| matches!(b, ChatBlock::Tool(_))) else { panic!() };
         assert_eq!(t.output.as_deref(), Some("done"));
         assert!(!t.interrupted);
+    }
+
+    #[test]
+    fn an_edit_that_only_says_it_went_through_has_no_output() {
+        assert!(said_nothing("Edit", "The file /a/b.rs has been updated successfully.", false));
+        assert!(said_nothing("Write", "File created successfully at: /a/b.rs (file state is current in your context — no need to Read it back)", false));
+        assert!(!said_nothing("Edit", "The file /a/b.rs has been updated successfully.", true));
+        assert!(!said_nothing("Bash", "The file was edited.", false));
+        assert!(said_nothing("Skill", "Launching skill: walkthrough", false));
     }
 
     #[test]

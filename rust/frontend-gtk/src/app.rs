@@ -2181,6 +2181,13 @@ impl Shell {
                 };
                 // (tool-output with "interrupted": the call stopped before it gave anything back)
                 let mut tool = tool;
+                // (with "edit": an Edit of a file, its input opened: its hunk)
+                if shell.scene.iter().any(|s| s == "edit") {
+                    tool.name = "Edit".into();
+                    tool.input = serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"});
+                    tool.output = Some("The file /tmp/x.rs has been updated successfully.".into());
+                    shell.chat.transcript.open_input("scene-tool");
+                }
                 if shell.scene.iter().any(|s| s == "interrupted") {
                     tool.output = None;
                     tool.interrupted = true;

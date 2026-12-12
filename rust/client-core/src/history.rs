@@ -322,6 +322,8 @@ pub struct ToolCall {
     pub failed: bool,
     /// Its turn ended with no output for it (a result came, or a message after it): it isn't running.
     pub ended: bool,
+    /// Its turn was stopped before it gave anything back (a stop ended it, not just a turn's end).
+    pub interrupted: bool,
 }
 
 /// A picture in a tool's result: its bytes as the file held them (PNG, JPEG, GIF, WebP) and their media type.
@@ -350,6 +352,7 @@ impl ToolCall {
             images: Vec::new(),
             failed: false,
             ended: false,
+            interrupted: false,
         }
     }
 
@@ -503,7 +506,10 @@ pub struct ChatHistory {
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
     seen: BTreeSet<String>,
+    /// Every call's block, by its id: a result finds its call by it, even one that comes after its turn ended.
     tools: BTreeMap<String, usize>,
+    /// The calls of the turn going on (their blocks), till it ends: what a turn's end, or a stop, ends.
+    open: Vec<usize>,
     /// The message streaming in (its content blocks as they come), shown as the last blocks until it's whole.
     stream: Vec<ContentBlock>,
     /// How many of the last blocks are the stream's.
@@ -756,9 +762,16 @@ impl ChatHistory {
                     }
                 });
         // (calls still running as this comes: a stop's ends them, and they say it, not a note)
-        let open_calls = self.tools.values().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()));
+        // (a stop: the calls still running as it comes it ends, and they say so, not a note; looked at only for one)
+        let stop = role == "user"
+            && row.message.as_ref().and_then(|m| m.content.as_ref()).is_some_and(|c| match c {
+                RowContent::Text(text) => stopped_mark(text),
+                RowContent::Blocks(blocks) => blocks.iter().any(|b| b.kind == "text" && b.text.as_deref().is_some_and(stopped_mark)),
+            });
+        let open_calls = stop
+            && self.open.iter().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()));
         if role == "result" || prompt {
-            self.end_open();
+            self.end_open(stop);
         }
         if !matches!(role, "assistant" | "user") {
             return;
@@ -791,12 +804,14 @@ impl ChatHistory {
     }
 
     /// The calls still without output, ended (their turn's over).
-    fn end_open(&mut self) {
-        for index in std::mem::take(&mut self.tools).into_values() {
+    /// The turn's calls still without output ended (stopped: by a stop, so interrupted, not just left unanswered).
+    fn end_open(&mut self, stopped: bool) {
+        for index in std::mem::take(&mut self.open) {
             if let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(index)
                 && tool.output.is_none()
             {
                 tool.ended = true;
+                tool.interrupted |= stopped;
                 self.touched.insert(index);
             }
         }
@@ -824,6 +839,7 @@ impl ChatHistory {
                     .filter(|n| !n.is_empty())
                     .unwrap_or("Tool");
                 self.tools.insert(id.to_owned(), self.blocks.len());
+                self.open.push(self.blocks.len());
                 self.blocks
                     .push(ChatBlock::Tool(ToolCall::new(id, name, &block.input)));
             }
@@ -1226,6 +1242,23 @@ mod turn_tests {
     use super::*;
 
     #[test]
+    fn a_result_after_its_turn_ended_still_lands_and_isnt_interrupted() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Task","input":{}}]}}"#,
+            r#"{"type":"user","uuid":"u2","message":{"content":"next thing"}}"#,
+            r#"{"type":"user","uuid":"r1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]}}"#,
+        ] {
+            transcript.push_live(v(row));
+        }
+        let history = ChatHistory::read(&transcript);
+        let Some(ChatBlock::Tool(t)) = history.blocks.iter().find(|b| matches!(b, ChatBlock::Tool(_))) else { panic!() };
+        assert_eq!(t.output.as_deref(), Some("done"));
+        assert!(!t.interrupted);
+    }
+
+    #[test]
     fn a_stop_is_one_note_unless_a_call_it_stopped_says_so() {
         let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
         let mut transcript = Transcript::default();
@@ -1242,7 +1275,7 @@ mod turn_tests {
         let notes = history.blocks.iter().filter(|b| matches!(b, ChatBlock::Interrupted)).count();
         assert_eq!(notes, 1, "{:?}", history.blocks);
         let Some(ChatBlock::Tool(t)) = history.blocks.iter().find(|b| matches!(b, ChatBlock::Tool(_))) else { panic!() };
-        assert!(t.ended && t.output.is_none(), "the call says it was stopped: {t:?}");
+        assert!(t.ended && t.interrupted && t.output.is_none(), "the call says it was stopped: {t:?}");
     }
 
     #[test]

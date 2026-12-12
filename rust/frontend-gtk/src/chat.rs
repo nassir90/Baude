@@ -1021,7 +1021,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     }
     // (its turn stopped before it gave anything back: marked red, "· interrupted" after its line, toolcards'
     // interrupted state, not left spinning or looking done)
-    let interrupted = !failed && tool.output.is_none() && tool.ended;
+    let interrupted = !failed && tool.output.is_none() && tool.interrupted;
     if interrupted {
         card.add_css_class("interrupted");
     }

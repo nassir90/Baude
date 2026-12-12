@@ -1697,6 +1697,7 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                                 images: Vec::new(),
                                 failed,
                                 ended: false,
+                                interrupted: false,
                             }));
                         }
                         AssistantBlock::Text(_) => {}

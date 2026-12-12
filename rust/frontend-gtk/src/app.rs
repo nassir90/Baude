@@ -2177,11 +2177,13 @@ impl Shell {
                     images: Vec::new(),
                     failed: false,
                     ended: true,
+                    interrupted: false,
                 };
                 // (tool-output with "interrupted": the call stopped before it gave anything back)
                 let mut tool = tool;
                 if shell.scene.iter().any(|s| s == "interrupted") {
                     tool.output = None;
+                    tool.interrupted = true;
                 }
                 shell.chat.transcript.open_output("scene-tool");
                 // (tool-output-run:TEXT: the same, second of a run of two, the run open)

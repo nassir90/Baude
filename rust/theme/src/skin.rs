@@ -905,7 +905,7 @@ entry.skin-address > image {{ color: {ink}; }}"
         };
         // (a skin that draws the chats on cards of their own stands them on the scene itself: the sidebar's not on the
         // pane, which behind them was a slab; the side panel's pages still are)
-        let sidebar_pane = if !self.look.cards.is_empty() && self.look.paper() {
+        let sidebar_pane = if self.look.paper() {
             ""
         } else {
             ".baude-sidebar, window.scene-on "

@@ -903,6 +903,13 @@ entry.skin-address > image {{ color: {ink}; }}"
         } else {
             ("1.1", "1")
         };
+        // (a skin that draws the chats on cards of their own stands them on the scene itself: the sidebar's not on the
+        // pane, which behind them was a slab; the side panel's pages still are)
+        let sidebar_pane = if !self.look.cards.is_empty() && self.look.paper() {
+            ""
+        } else {
+            ".baude-sidebar, window.scene-on "
+        };
         let inbox_clear = if pane <= 0.0 {
             ", window.scene-on.scene-inbox .baude-inside"
         } else {
@@ -927,7 +934,7 @@ window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none;
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {t1}em; }}
 window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {t2}em; }}
 window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane_s}); border-color: {g_edge}; }}
-window.scene-on .baude-sidebar, window.scene-on .side-pages {{ background-color: alpha(@view_bg_color, {pane_s});
+window.scene-on {sidebar_pane}.side-pages {{ background-color: alpha(@view_bg_color, {pane_s});
   box-shadow: inset 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,

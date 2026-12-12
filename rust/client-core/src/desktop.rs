@@ -355,8 +355,10 @@ pub fn sidebar_groups_at(
             .unwrap_or("");
         // (a chat its host lists only, Claude Code's from a terminal or Claude Desktop: in the Desktop group, hidden
         // till that's picked in the groups filter)
+        // (not the chat open, nor one a search finds)
         let listed_only = chat.taken_up == Some(false);
-        if view.sidebar_groups.is_empty() && listed_only {
+        let open = view.selected_chat.as_ref().is_some_and(|s| s.id == chat.id && s.host == entry.host);
+        if view.sidebar_groups.is_empty() && listed_only && !open && words.is_empty() {
             continue;
         }
         if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {

@@ -64,7 +64,6 @@ impl View {
         let holder = gtk::ScrolledWindow::builder()
             .child(
                 &gtk::Viewport::builder()
-                    .vscroll_policy(gtk::ScrollablePolicy::Natural)
                     .child(&transcript)
                     .vscroll_policy(gtk::ScrollablePolicy::Natural)
                     .build(),

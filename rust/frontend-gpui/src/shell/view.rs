@@ -188,6 +188,38 @@ impl Render for Shell {
                 let _ = term.update(cx, |t, _| t.type_bytes(format!("{text}\r").as_bytes()));
             }
         }
+        // (the menu-cycle scene, C-13: once the chat's drawn, each menu opened a frame and closed the next, as clicks on
+        // their buttons would, round after round; then how many and the longest frame said on stderr)
+        if let Some((step, rounds, began, longest, last)) = self.scene_menu_cycle.as_mut()
+            // (begun, it goes on a frame a step; a chat that never draws, begun 8 s on)
+            && (began.is_some() || !self.shown.is_empty() || last.elapsed() > std::time::Duration::from_secs(8))
+        {
+            const MENUS: [Menu; 9] =
+                [Menu::Main, Menu::Model, Menu::Effort, Menu::Mode, Menu::Account, Menu::Host, Menu::Hosts, Menu::Groups, Menu::Health];
+            let now = std::time::Instant::now();
+            if began.is_some() {
+                *longest = (*longest).max(now - *last);
+            }
+            *last = now;
+            let began = *began.get_or_insert(now);
+            let total = MENUS.len() * 2 * *rounds;
+            if *step < total {
+                let menu = MENUS[(*step / 2) % MENUS.len()];
+                *step += 1;
+                self.toggle_menu(menu, cx);
+                window.request_animation_frame();
+            } else {
+                let (rounds, longest) = (*rounds, *longest);
+                self.scene_menu_cycle = None;
+                eprintln!(
+                    "baude: menus cycled: {} opened and closed {rounds} times over in {} ms, longest frame {} ms, a menu left open: {}",
+                    MENUS.len(),
+                    began.elapsed().as_millis(),
+                    longest.as_millis(),
+                    self.menu.is_some()
+                );
+            }
+        }
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()

@@ -42,6 +42,13 @@ pub fn set_conversation(widget: &impl IsA<gtk::Widget>, pictures: Vec<Shown>) {
     });
 }
 
+/// A window closed: what's kept of it let go.
+pub fn forget(window: &gtk::Window) {
+    let key = window_key(window);
+    CONVERSATION.with_borrow_mut(|c| c.remove(&key));
+    OPEN.with_borrow_mut(|o| o.remove(&key));
+}
+
 /// What ← and → step through from a picture of the conversation: the window being used's (where it's clicked).
 pub fn conversation() -> Vec<Shown> {
     let Some(shell) = crate::app::active_shell() else { return Vec::new() };

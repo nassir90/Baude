@@ -65,6 +65,8 @@ pub struct TranscriptView {
     anchor: Anchor,
     /// The scroller it's in (attach_scroller's).
     scroller: RefCell<Option<gtk::ScrolledWindow>>,
+    /// Its chat's folder and asks, what its rows are drawn against.
+    pub scope: Scope,
 }
 
 /// Scroll anchoring, as browsers have it: what's in sight stays put under the wheel as rows above it are put in,
@@ -148,7 +150,8 @@ fn clamp_sizes(full: bool) -> (i32, i32) {
 }
 
 /// A block's row (index: its place in the whole chat): its widget in the chat's column, find's words shaded in it.
-fn row_of(block: &Arc<ChatBlock>, index: usize, full: bool, disclosed: &Disclosed, find: &Finding) -> Row {
+fn row_of(block: &Arc<ChatBlock>, index: usize, full: bool, disclosed: &Disclosed, find: &Finding, scope: &Scope) -> Row {
+    let _drawing = Drawing::of(scope);
     let slot = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .margin_start(px("gap.chat-h"))
@@ -215,7 +218,20 @@ impl TranscriptView {
             on_top: Rc::default(),
             anchor: Anchor::default(),
             scroller: RefCell::default(),
+            scope: Scope::default(),
         }
+    }
+
+    /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
+    pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {
+        self.scope.borrow_mut().link_base = folder;
+    }
+
+    /// Its chat's permission asks, and what answers one.
+    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(String, bool)>) {
+        let mut scope = self.scope.borrow_mut();
+        scope.asks = asks;
+        scope.answer = Some(answer);
     }
 
     /// What's done as it's scrolled to its top with every block held drawn (the chat's older page read).
@@ -284,6 +300,7 @@ impl TranscriptView {
             (self.list.clone(), Rc::clone(&self.full_width), Rc::clone(&self.disclosed), Rc::clone(&self.find));
         let on_top = Rc::clone(&self.on_top);
         let anchor = self.anchor.clone();
+        let scope = Rc::clone(&self.scope);
         // (older blocks wanted whenever the view's within 400 px of the top: as it's scrolled, as what's drawn changes
         // size (a chat whose newest page doesn't fill the window has nothing to scroll, so it's asked again till it's
         // full or there's nothing older), and as it's scrolled up again at the top, where its value doesn't change)
@@ -310,6 +327,7 @@ impl TranscriptView {
                 (Rc::clone(&all_blocks), Rc::clone(&window_start), Rc::clone(&rows), Rc::clone(&paging));
             let (list, full_width, disclosed, find, adj, anchor) =
                 (list.clone(), Rc::clone(&full_width), Rc::clone(&disclosed), Rc::clone(&find), adj.clone(), anchor.clone());
+            let scope = Rc::clone(&scope);
             glib::idle_add_local(move || {
                 let began = std::time::Instant::now();
                 while left > 0 && began.elapsed() < STEP_BUDGET {
@@ -318,7 +336,7 @@ impl TranscriptView {
                         left = 0;
                         break;
                     };
-                    let row = row_of(&block, at - 1, full_width.get(), &disclosed, &find);
+                    let row = row_of(&block, at - 1, full_width.get(), &disclosed, &find, &scope);
                     list.prepend(&row.clamp);
                     rows.borrow_mut().insert(0, row);
                     window_start.set(at - 1);
@@ -452,7 +470,7 @@ impl TranscriptView {
                     row.block = Arc::clone(block);
                     continue;
                 }
-                let new = row_of(block, new_start + i, self.full_width.get(), &self.disclosed, &self.find);
+                let new = row_of(block, new_start + i, self.full_width.get(), &self.disclosed, &self.find, &self.scope);
                 self.list.insert_child_after(&new.clamp, Some(&row.clamp));
                 self.list.remove(&row.clamp);
                 *row = new;
@@ -475,7 +493,7 @@ impl TranscriptView {
             self.list.remove(&row.clamp);
         }
         for (at, block) in blocks.iter().enumerate().skip(new_start + keep) {
-            let row = row_of(block, at, self.full_width.get(), &self.disclosed, &self.find);
+            let row = row_of(block, at, self.full_width.get(), &self.disclosed, &self.find, &self.scope);
             self.list.append(&row.clamp);
             rows.push(row);
         }
@@ -512,6 +530,7 @@ impl TranscriptView {
             while let Some(child) = row.slot.first_child() {
                 row.slot.remove(&child);
             }
+            let _drawing = Drawing::of(&self.scope);
             row.slot.append(&render_linked_with(&row.block, Some(&now), &self.disclosed));
             row.linked = Some(now);
         }
@@ -538,7 +557,7 @@ impl TranscriptView {
         let mut rows = self.rows.borrow_mut();
         let (Some(at), Some(block)) = (index.checked_sub(start), all.get(index)) else { return };
         let Some(row) = rows.get_mut(at) else { return };
-        let new = row_of(block, index, self.full_width.get(), &self.disclosed, &self.find);
+        let new = row_of(block, index, self.full_width.get(), &self.disclosed, &self.find, &self.scope);
         self.list.insert_child_after(&new.clamp, Some(&row.clamp));
         self.list.remove(&row.clamp);
         *row = new;
@@ -606,7 +625,7 @@ impl TranscriptView {
             let added: Vec<Row> = all[new_start..start]
                 .iter()
                 .enumerate()
-                .map(|(off, block)| row_of(block, new_start + off, self.full_width.get(), &self.disclosed, &self.find))
+                .map(|(off, block)| row_of(block, new_start + off, self.full_width.get(), &self.disclosed, &self.find, &self.scope))
                 .collect();
             for row in added.iter().rev() {
                 self.list.prepend(&row.clamp);
@@ -784,27 +803,47 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
     mark
 }
 
+/// What a chat view's rows are drawn against: its chat's folder on this machine (what paths in replies are looked for
+/// against, links::find; None: a chat on another host, its files aren't here to link) and its permission asks with
+/// what answers one (a running call's card asks in itself; the Inbox answers them too). Each window's view has its own.
+#[derive(Default)]
+pub struct RenderScope {
+    link_base: Option<std::path::PathBuf>,
+    asks: Vec<client_core::wire::types::Ask>,
+    answer: Option<Rc<dyn Fn(String, bool)>>,
+}
+
+pub type Scope = Rc<RefCell<RenderScope>>;
+
 thread_local! {
-    /// The open chat's folder, on this machine: what paths in replies are looked for against (links::find). None: a
-    /// chat on another host (its files aren't here to link).
-    static LINK_BASE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    /// The view whose rows are being drawn now (Drawing::of), if any.
+    static DRAWING: RefCell<Option<Scope>> = const { RefCell::new(None) };
 }
 
-/// The folder paths in replies are linked against (the open chat's, if it's on this machine).
-pub fn set_link_base(folder: Option<std::path::PathBuf>) {
-    LINK_BASE.with_borrow_mut(|b| *b = folder);
+/// While it's alive, rows are drawn against scope (their view's), then back.
+struct Drawing(Option<Scope>);
+
+impl Drawing {
+    fn of(scope: &Scope) -> Self {
+        Self(DRAWING.replace(Some(Rc::clone(scope))))
+    }
 }
 
-thread_local! {
-    /// The open chat's permission asks and how they're answered (a request's id, allowed): what a running call's card
-    /// asks in itself (toolcards' ask; the Inbox answers them too).
-    static ASKS: std::cell::RefCell<(Vec<client_core::wire::types::Ask>, Option<Rc<dyn Fn(String, bool)>>)> =
-        std::cell::RefCell::new((Vec::new(), None));
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        DRAWING.set(self.0.take());
+    }
 }
 
-/// The open chat's permission asks, and what answers one.
-pub fn set_asks(asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(String, bool)>) {
-    ASKS.with_borrow_mut(|a| *a = (asks, Some(answer)));
+/// What's drawn now is drawn against: its view's, else (a card drawn outside a chat view) the window in use's chat's.
+fn with_scope<R>(f: impl FnOnce(&RenderScope) -> R) -> R {
+    let scope = DRAWING
+        .with_borrow(|d| d.clone())
+        .or_else(|| crate::app::active_shell().map(|s| Rc::clone(&s.chat.transcript.scope)));
+    match scope {
+        Some(scope) => f(&scope.borrow()),
+        None => f(&RenderScope::default()),
+    }
 }
 
 /// The ask a call still running waits on: one of its tool's whose input is its input (an ask names its tool, not its
@@ -812,7 +851,7 @@ pub fn set_asks(asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(Stri
 /// the person (AskUserQuestion) isn't a permission: no Allow / Deny for it.
 fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, Rc<dyn Fn(String, bool)>)> {
     // (which ask: client_core::tool_view's, as every head matches them)
-    ASKS.with_borrow(|(asks, answer)| Some((client_core::tool_view::ask_for(tool, asks)?.clone(), answer.clone()?)))
+    with_scope(|s| Some((client_core::tool_view::ask_for(tool, &s.asks)?.clone(), s.answer.clone()?)))
 }
 
 thread_local! {
@@ -832,7 +871,7 @@ fn untrusted_markdown(source: &str) -> gtk::Box {
 /// Plain text as markup, its web addresses and the paths in it that exist linked (markdownview.link_paths).
 fn linked_text(text: &str) -> String {
     let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
-    let found = LINK_BASE.with_borrow(|base| match base {
+    let found = with_scope(|s| match &s.link_base {
         _ if UNTRUSTED.get() => client_core::links::find_web(text),
         Some(base) => client_core::links::find(text, base),
         // (a chat on another host: its paths aren't this machine's, only its web addresses linked)
@@ -1055,9 +1094,7 @@ pub fn markdown(source: &str) -> gtk::Box {
                     }
                     None => {
                         // (a [link](path) to a file that exists, relative to the chat's folder: its absolute path)
-                        let file = LINK_BASE.with_borrow(|base| {
-                            client_core::links::resolve_link(&dest_url, base.as_deref()?)
-                        });
+                        let file = with_scope(|s| client_core::links::resolve_link(&dest_url, s.link_base.as_deref()?));
                         let href = match file {
                             Some((path, line)) => client_core::links::Target::File { path, line }.href(),
                             None => dest_url.to_string(),

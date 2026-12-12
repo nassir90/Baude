@@ -632,8 +632,11 @@ impl Shell {
             shells.push(Rc::downgrade(&shell));
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
-        shell.window.connect_close_request(move |_| {
-            owner.borrow_mut().take();
+        shell.window.connect_close_request(move |window| {
+            if let Some(shell) = owner.borrow_mut().take() {
+                crate::side_panel::signal::forget(&shell);
+            }
+            crate::lightbox::forget(window.upcast_ref());
             glib::Propagation::Proceed
         });
         shell.actions();
@@ -886,7 +889,7 @@ impl Shell {
             Some(_) => None,
             None => Some(self.cwd.borrow().clone()),
         };
-        chat::set_link_base(base);
+        self.chat.transcript.set_link_base(base);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();
@@ -1050,7 +1053,7 @@ impl Shell {
         }
     }
 
-    /// The open chat's permission asks, put in its running calls' cards (chat::set_asks) as they change.
+    /// The open chat's permission asks, put in its running calls' cards (TranscriptView::set_asks) as they change.
     fn refresh_asks(self: &Rc<Self>) {
         let item = self.view.borrow().selected_chat.clone();
         let asks = self.current_chat().and_then(|c| c.asks.clone()).unwrap_or_default();
@@ -1059,7 +1062,7 @@ impl Shell {
             return;
         }
         let (weak, asked_in) = (Rc::downgrade(self), item.clone());
-        chat::set_asks(
+        self.chat.transcript.set_asks(
             asks,
             Rc::new(move |request: String, allow: bool| {
                 let Some(shell) = weak.upgrade() else { return };
@@ -2692,7 +2695,7 @@ impl Shell {
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =
                         serde_json::from_value(serde_json::json!({"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}})).unwrap();
-                    chat::set_asks(vec![ask], Rc::new(|_, _| {}));
+                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _| {}));
                 }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {
@@ -3613,12 +3616,18 @@ fn read_from(path: &std::path::Path, start: u64, end: Option<u64>) -> std::io::R
 /// Settings' Restart on binary change: the app's own program file looked at every 2 s, and once a new build has replaced
 /// it and settled, the app restarts onto it the way ☰ → Restart Baude does (dialogs::restart_app: the window, its chat
 /// and drafts put back), while the setting's on.
-fn watch_rebuilds(shell: &Rc<Shell>) {
+/// One timer for the whole app (a second window doesn't start another): it restarts from the window in use.
+fn watch_rebuilds(_first: &Rc<Shell>) {
+    thread_local! {
+        static WATCHING: Cell<bool> = const { Cell::new(false) };
+    }
+    if WATCHING.replace(true) {
+        return;
+    }
     let rebuilt = RefCell::new(client_core::restart::Rebuilt::new(client_core::restart::program_stamp()));
-    let weak = Rc::downgrade(shell);
     glib::timeout_add_local(Duration::from_secs(2), move || {
-        let Some(shell) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
+        let Some(shell) = active_shell() else {
+            return glib::ControlFlow::Continue;
         };
         let now = client_core::restart::program_stamp();
         // (not under a dialog the person has open: looked at again on the next tick once it's closed)

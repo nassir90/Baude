@@ -75,6 +75,18 @@ fn key_now() -> usize {
     CURRENT.get().or_else(|| crate::app::active_shell().map(|s| key_of(&s))).unwrap_or(0)
 }
 
+/// A window closed: its Signal let go (its watcher stops at its next change).
+pub fn forget(shell: &Rc<Shell>) {
+    let key = key_of(shell);
+    WIN.with(|w| w.borrow_mut().remove(&key));
+}
+
+/// shell's window's Signal, whichever window's in use.
+fn with_of<R>(shell: &Rc<Shell>, f: impl FnOnce(&mut Win) -> R) -> R {
+    let _here = Working::on(shell);
+    with(f)
+}
+
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> R {
     let key = key_now();
     WIN.with(|w| f(w.borrow_mut().entry(key).or_default()))
@@ -352,12 +364,15 @@ fn watch(shell: &Rc<Shell>, signal: &Arc<Signal>) {
     glib::spawn_future_local(async move {
         let mut seen_names = 0usize;
         while changes.changed().await.is_ok() {
-            if with(|w| w.watched != Some(id)) {
+            let Some(shell) = weak.upgrade() else { break };
+            // (its own window's Signal looked at: never held over an await, where another window's code runs)
+            if with_of(&shell, |w| w.watched != Some(id)) {
                 break;
             }
-            let Some(shell) = weak.upgrade() else { break };
             glib::timeout_future(Duration::from_millis(120)).await;
             let _ = changes.borrow_and_update();
+            // (each pass is its own window's Signal's, whichever window's in use)
+            let _here = Working::on(&shell);
             let Some(signal) = with(|w| w.signal.clone()) else {
                 continue;
             };

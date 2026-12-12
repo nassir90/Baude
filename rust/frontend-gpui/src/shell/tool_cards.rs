@@ -44,6 +44,8 @@ pub(super) struct Ctx<'a> {
     pub shell: &'a gpui::WeakEntity<Shell>,
     /// The list item it's in (measured again as a card opens or closes).
     pub index: usize,
+    /// What its views are kept by (the block's key: Shell::rekey).
+    pub key: usize,
     pub metrics: Metrics,
     pub markdown: &'a Markdown<'a>,
 }
@@ -361,7 +363,7 @@ fn output_view(tool: &ToolCall, text: &str, c: &Ctx, window: &mut Window, cx: &m
     match tool_view::output_view(tool) {
         OutputView::Read { lang } => read_box(&format!("{}:out", tool.id), text, &lang, c.metrics, cx),
         OutputView::Markdown => {
-            (c.markdown)(SharedString::from(format!("{}:{}:out", c.index, tool.id)).into(), text, window, cx)
+            (c.markdown)(SharedString::from(format!("{}:{}:out", c.key, tool.id)).into(), text, window, cx)
         }
         OutputView::Plain => code_box(&format!("{}:out", tool.id), text, "", c.metrics, cx),
     }

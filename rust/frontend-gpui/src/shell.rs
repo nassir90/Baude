@@ -428,6 +428,8 @@ struct Shell {
     header_left: std::rc::Rc<std::cell::Cell<f32>>,
     header_right: std::rc::Rc<std::cell::Cell<f32>>,
     header_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// What each block drawn keeps its views by (rekey).
+    shown_keys: Rc<Vec<usize>>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -668,6 +670,7 @@ impl Shell {
             header_left: std::rc::Rc::default(),
             header_right: std::rc::Rc::default(),
             header_width: std::rc::Rc::default(),
+            shown_keys: Rc::default(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -1167,8 +1170,36 @@ impl Shell {
         self.new_host.clone().or_else(|| self.frame.local.clone())
     }
 
-    /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
-    /// it unchanged but for those the update touched; None, all of them anew (the list reset).
+    /// A run with a picture opened by itself, once: closed after, it stays closed.
+    fn open_picture_runs(&mut self, blocks: &[std::sync::Arc<client_core::history::ChatBlock>]) {
+        use client_core::history::ChatBlock;
+        for block in blocks {
+            if let ChatBlock::Tools(run) = block.as_ref()
+                && run.calls().any(|t| !t.images.is_empty())
+            {
+                let key = client_core::tool_view::run_key(run);
+                if self.disclosed.insert((key.clone(), true)) {
+                    self.disclosed.insert((key, false));
+                }
+            }
+        }
+    }
+
+    /// What each block drawn keeps its views by (view::block_key), a block saying what another nearer the end says
+    /// told apart by how many do, counted from the end (an older page in front doesn't move it); made as the blocks
+    /// are, not hashed every frame.
+    fn rekey(&mut self) {
+        let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        let mut keys = vec![0usize; self.shown.len()];
+        for (i, block) in self.shown.iter().enumerate().rev() {
+            let base = view::block_key(block);
+            let n = seen.entry(base).or_default();
+            keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            *n += 1;
+        }
+        self.shown_keys = Rc::new(keys);
+    }
+
     /// The history read again from its start (an older page come): each block that's as it was kept as the same block
     /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
     fn reshape_rebuilt(&mut self) {
@@ -1186,6 +1217,7 @@ impl Shell {
         self.arcs = arcs;
         let old = Rc::clone(&self.shown);
         let new = history::grouped(&self.arcs, &old);
+        self.open_picture_runs(&new);
         // (what's the same at the start, then at the end, by identity: the rest spliced)
         let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
         let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
@@ -1199,8 +1231,11 @@ impl Shell {
             self.list.reset(blocks.len());
             self.shown = blocks;
         }
+        self.rekey();
     }
 
+    /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
+    /// it unchanged but for those the update touched; None, all of them anew (the list reset).
     fn reshape(&mut self, keep: Option<usize>) {
         use client_core::history::{self, ChatBlock};
         use std::sync::Arc;
@@ -1216,17 +1251,7 @@ impl Shell {
         self.arcs.extend(blocks[keep..].iter().cloned().map(Arc::new));
         let old = Rc::clone(&self.shown);
         let new = history::grouped(&self.arcs, &old);
-        // (a run with a picture opens by itself, once: closed after, it stays closed)
-        for block in &new {
-            if let ChatBlock::Tools(run) = block.as_ref()
-                && run.calls().any(|t| !t.images.is_empty())
-            {
-                let key = client_core::tool_view::run_key(run);
-                if self.disclosed.insert((key.clone(), true)) {
-                    self.disclosed.insert((key, false));
-                }
-            }
-        }
+        self.open_picture_runs(&new);
         if anew {
             self.list.reset(new.len());
         } else {
@@ -1238,6 +1263,7 @@ impl Shell {
             self.list.reset(blocks.len());
             self.shown = blocks;
         }
+        self.rekey();
     }
 
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't

@@ -413,7 +413,7 @@ fn track(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
 
 /// What a chat block's Markdown views are kept by: its kind and its first words (a reply still coming keeps them as it
 /// grows), the same wherever in the list it's moved to.
-fn block_key(block: &ChatBlock) -> usize {
+pub(super) fn block_key(block: &ChatBlock) -> usize {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::mem::discriminant(block).hash(&mut h);
@@ -1880,12 +1880,13 @@ impl Shell {
         let asks = Rc::new(self.chat_asks());
         // (the chat's selection, as window points for its views to shade this frame)
         gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
+        let keys = Rc::clone(&self.shown_keys);
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
             let item = transcript_item(
-                &item_skin, block, index, block_key(block), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
+                &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
             );
             match shades.get(&index) {
                 None => item,
@@ -2433,7 +2434,7 @@ pub(super) fn transcript_item(
     };
     let markdown_any =
         |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| markdown_as(id, text, window, cx).into_any_element();
-    let cards = super::tool_cards::Ctx { skin, disclosed, asks, shell, index, metrics, markdown: &markdown_any };
+    let cards = super::tool_cards::Ctx { skin, disclosed, asks, shell, index, key, metrics, markdown: &markdown_any };
     let item = match item {
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)
@@ -2472,7 +2473,7 @@ pub(super) fn transcript_item(
             let draw = |id: &'static str, md: &str, window: &mut Window, cx: &mut App| {
                 markdown(id, md, window, cx).into_any_element()
             };
-            match super::side_panel::signal::reply(text, index, shell, metrics, &draw, window, cx) {
+            match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
                 Some(linked) => column().child(linked),
                 None => column().child(markdown("reply", text, window, cx)),
             }

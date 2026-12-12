@@ -1,0 +1,621 @@
+//! Meta's page (metachat.py's column, GTK's meta_page), in the main area as the left bar's Meta opens it: its
+//! conversation (Meta's chat on this machine's host, drawn as any chat is), the actions its tools made under it with
+//! Undo and Redo, what a tool showed (a setting's row, chats to open), its box and its status bar. Meta's tools are
+//! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::Arc,
+};
+
+use client_core::{
+    copy::say,
+    history::{ChatBlock, ChatHistory},
+    meta::{self, Journal, Link, LinkOut},
+    state::{HostItem, Settings},
+};
+use gpui::{
+    AnyElement, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list,
+    prelude::FluentBuilder, px, relative,
+};
+use gpui_kit::{
+    ActiveTheme,
+    input::{Input, InputEvent, InputState},
+};
+
+use super::{
+    Shell,
+    view::{Metrics, column, row},
+};
+
+/// What a tool showed under Meta's reply (Env::show), till the next message.
+#[derive(Clone, Default)]
+pub(super) enum Shown {
+    #[default]
+    None,
+    /// A setting's row: its title, opening Settings.
+    Setting(String),
+    /// Chats to open, as rows.
+    Chats(Vec<HostItem>),
+}
+
+pub(super) struct MetaPage {
+    link: Rc<Link>,
+    journal: Rc<Journal>,
+    pub input: Entity<InputState>,
+    list: ListState,
+    /// The conversation as last drawn (the index taken off the first message: said_of).
+    blocks: Rc<Vec<Arc<ChatBlock>>>,
+    /// What it was last drawn from (its transcript's size): read again only as it grows.
+    drawn: u64,
+    /// What it's cost, as its transcript last said.
+    spent: Option<f64>,
+    /// The last conversation being taken up again, or a start being answered: no second one meanwhile.
+    resuming: bool,
+    starting: bool,
+    /// A message sent while resuming: sent once it's done.
+    send_after: bool,
+    /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
+    note: Option<String>,
+    shown: Shown,
+    /// The chats a tool pointed out in the left bar (highlight_chats), till the next.
+    pub marked: Vec<HostItem>,
+    dots: RefCell<client_core::dots::DotsClock>,
+    /// A message asked by the meta:TEXT scene, sent once there's a host to send it to.
+    pub scene_ask: Option<String>,
+    /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
+    /// start's prompt to the window that started it, as it doesn't a send's: network.said).
+    first_said: Option<String>,
+    /// The box emptied as it's next drawn (a message sent from it after a resume, where there's no window to hand).
+    input_clear: bool,
+}
+
+thread_local! {
+    /// Every window's shell, in the order they opened: the first still open answers Meta's tools.
+    static WINDOWS: RefCell<Vec<WeakEntity<Shell>>> = RefCell::default();
+}
+
+/// What a block's views are kept by in Meta's list: apart from the chat's (Shell::rekey's).
+const KEYS: usize = 1 << 48;
+
+impl MetaPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                // (its first line: the rest is the tooltip's, and a box's placeholder is one line)
+                .placeholder(
+                    say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+        });
+        cx.subscribe_in(&input, window, |this: &mut Shell, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.meta_send(window, cx);
+            }
+        })
+        .detach();
+        Self {
+            link: Rc::default(),
+            journal: Rc::default(),
+            input,
+            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
+            blocks: Rc::default(),
+            drawn: u64::MAX,
+            spent: None,
+            resuming: false,
+            starting: false,
+            send_after: false,
+            note: None,
+            shown: Shown::None,
+            marked: Vec::new(),
+            dots: RefCell::default(),
+            scene_ask: None,
+            input_clear: false,
+            first_said: None,
+        }
+    }
+
+    /// Its conversation's list (tool_cards::toggle measures a card in it again).
+    pub fn list(&self) -> &ListState {
+        &self.list
+    }
+
+    /// Meta's chat, if it's begun: what the left bar leaves out (it's this page's).
+    pub fn chat(&self) -> Option<HostItem> {
+        self.link.chat.borrow().clone()
+    }
+}
+
+/// What Meta's tools do to a window.
+struct GpuiEnv {
+    shell: WeakEntity<Shell>,
+    cx: AsyncApp,
+}
+
+impl meta::Env for GpuiEnv {
+    fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
+        let shell = self.shell.clone();
+        let mut done: Result<(), String> = Err(say("meta_prompt.host_away", &[("host", "Baude".into())]));
+        let _ = self.cx.update(|cx| {
+            let _ = shell.update(cx, |this, cx| {
+                done = match this.area.file.as_ref() {
+                    // (the file's watched: every window takes it)
+                    Some(file) => file.update(|s| change(s)).map_err(|e| e.to_string()).map(|_| {
+                        this.area.settings = file.current();
+                    }),
+                    None => Err("settings.json isn't open here".to_owned()),
+                };
+                this.settings_changed(cx);
+            });
+        });
+        done
+    }
+
+    fn highlight(&self, chats: &[HostItem]) {
+        let (shell, chats) = (self.shell.clone(), chats.to_vec());
+        let _ = self.cx.update(|cx| {
+            shell.update(cx, |this, cx| {
+                this.meta.marked = chats;
+                cx.notify();
+            })
+        });
+    }
+
+    fn show(&self, what: &str, items: &[HostItem]) {
+        let shown = match what.strip_prefix("setting:") {
+            Some(name) => Shown::Setting(meta::setting_title(name).unwrap_or_else(|| name.to_owned())),
+            None => Shown::Chats(items.to_vec()),
+        };
+        let shell = self.shell.clone();
+        let _ = self.cx.update(|cx| {
+            shell.update(cx, |this, cx| {
+                this.meta.shown = shown;
+                cx.notify();
+            })
+        });
+    }
+}
+
+impl Shell {
+    /// This window counted among those that may answer Meta's tools, and its relayed tool lines listened to.
+    pub(super) fn meta_connect(&mut self, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        WINDOWS.with_borrow_mut(|w| {
+            w.retain(|s| s.upgrade().is_some());
+            w.push(me);
+        });
+        let mut lines = self.network.app_tools();
+        cx.spawn(async move |weak, cx| {
+            loop {
+                // (fallen behind: what was missed is gone; its calls fail at Meta's end as they time out)
+                let (host, event) = match lines.recv().await {
+                    Ok(got) => got,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                let alive = weak.update(cx, |this, cx| {
+                    // (every window shares the host's connection, so each hears every line: one answers them, the
+                    // first still open, so a tool runs once)
+                    if this.meta_answers(cx) {
+                        for out in this.meta.link.take(&host, &event) {
+                            this.meta_run(out, cx);
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Whether this window answers Meta's tools: the first still open.
+    fn meta_answers(&self, cx: &Context<Self>) -> bool {
+        let me = cx.entity_id();
+        WINDOWS.with_borrow(|w| w.iter().find_map(|s| s.upgrade()).is_some_and(|s| s.entity_id() == me))
+    }
+
+    fn meta_run(&mut self, out: LinkOut, cx: &mut Context<Self>) {
+        let (network, runtime) = (self.network.clone(), self.runtime.clone());
+        match out {
+            LinkOut::Send { host, conn, line } => {
+                runtime.spawn(async move {
+                    let _ = meta::send_line(&network, &host, conn, &line).await;
+                });
+            }
+            LinkOut::Call { host, conn, id, tool, args } => {
+                let (journal, settings) = (Rc::clone(&self.meta.journal), self.area.settings.clone());
+                cx.spawn(async move |weak, cx| {
+                    let env = GpuiEnv { shell: weak.clone(), cx: cx.clone() };
+                    let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, &tool, args)).await;
+                    let line = meta::result_line(&id, &result);
+                    let _ = runtime.spawn(async move { meta::send_line(&network, &host, conn, &line).await }).await;
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// What's typed sent to Meta: its chat started with it (and the app's index) the first time, else said to it.
+    pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.meta.input.read(cx).value().trim().to_owned();
+        if text.is_empty() || self.meta.starting {
+            return;
+        }
+        // (its last conversation still being taken up: sent to it once it is, the box keeping it meanwhile)
+        if self.meta.resuming {
+            self.meta.send_after = true;
+            return;
+        }
+        let input = self.meta.input.clone();
+        input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.meta_say(text, cx);
+    }
+
+    /// text said to Meta (sent from its box, or asked by the meta:TEXT scene).
+    fn meta_say(&mut self, text: String, cx: &mut Context<Self>) {
+        self.meta.note = None;
+        self.meta.journal.next_turn();
+        self.meta.shown = Shown::None;
+        let chat = self.meta.chat();
+        let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
+            self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
+            return cx.notify();
+        };
+        let network = self.network.clone();
+        let Some(client) = network.client(&host) else {
+            self.meta.note = Some(say("meta_prompt.host_away", &[("host", host.as_str().into())]));
+            return cx.notify();
+        };
+        let start = match chat.is_none().then(|| {
+            let cwd = std::env::var("HOME").unwrap_or_default();
+            network.read(|app| meta::start(&self.area.settings, app, &cwd, &text))
+        }) {
+            Some(Err(e)) => {
+                self.meta.note = Some(e);
+                return cx.notify();
+            }
+            Some(Ok(start)) => Some(start),
+            None => None,
+        };
+        self.meta.starting = start.is_some();
+        if start.is_some() {
+            self.meta.first_said = Some(text.clone());
+            self.meta.drawn = u64::MAX;
+        }
+        let task = self.runtime.spawn(async move {
+            match (start, chat) {
+                (Some(start), _) => client
+                    .call::<_, client_core::wire::types::Started>(&start)
+                    .await
+.map(|started| started.session.map(|s| s.id))
+                    .map_err(|e| e.to_string()),
+                // (shown at once, as the host tells its other windows: it doesn't tell the one that sent it)
+                (None, Some(chat)) => client
+                    .send_chat(&chat.id, &text)
+                    .await
+                    .map(|uuid| {
+                        network.said(&chat.host, &chat.id, &uuid, &text);
+                        None
+                    })
+                    .map_err(|e| e.to_string()),
+                (None, None) => Ok(None),
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let done = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.meta.starting = false;
+                match done {
+                    Ok(Ok(Some(id))) => {
+                        // (the last 20 kept: older ones are listed in the left bar again)
+                        let kept = id.clone();
+                        this.save_setting(|s| {
+                            let all = s.meta_chats.get_or_insert_with(Vec::new);
+                            all.push(kept);
+                            let over = all.len().saturating_sub(20);
+                            all.drain(..over);
+                        });
+                        *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id });
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => this.meta_failed(e),
+                    Err(e) => this.meta_failed(e.to_string()),
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The last conversation, if there's one and none's going here: taken up again (its host attached to with its
+    /// tools, so they're this window's); only the window that answers Meta's tools, once its page is looked at.
+    fn meta_resume(&mut self, cx: &mut Context<Self>) {
+        if self.meta.chat().is_some() || self.meta.resuming || self.meta.starting || self.aside != Some(super::Aside::Meta) || !self.meta_answers(cx) {
+            return;
+        }
+        let (Some(last), Some(host)) =
+            (self.area.settings.meta_chats.as_ref().and_then(|c| c.last().cloned()), self.frame.local.clone())
+        else {
+            return;
+        };
+        let Some(client) = self.network.client(&host) else { return };
+        self.meta.resuming = true;
+        let id = last.clone();
+        let task = self.runtime.spawn(async move { client.attach_app_tools(&id).await.map_err(|e| e.to_string()) });
+        cx.spawn(async move |weak, cx| {
+            let attached = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.meta.resuming = false;
+                match attached {
+                    // (a send meanwhile started one of its own: that's the one)
+                    Ok(Ok(())) if this.meta.chat().is_none() => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
+                    Ok(Ok(())) => {}
+                    // (gone, or not this host's: let go of, so the next message starts a new conversation)
+                    _ => this.save_setting(|s| s.meta_chats.get_or_insert_with(Vec::new).retain(|c| *c != last)),
+                }
+                if std::mem::take(&mut this.meta.send_after) {
+                    let text = this.meta.input.read(cx).value().trim().to_owned();
+                    if !text.is_empty() {
+                        this.meta.input_clear = true;
+                        this.meta_say(text, cx);
+                    }
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Meta's page as the window's refreshed: the last conversation taken up, the scene's ask sent, the
+    /// conversation read again if its transcript's grown.
+    pub(super) fn meta_refresh(&mut self, cx: &mut Context<Self>) {
+        self.meta_resume(cx);
+        // (the scene's: once the launch's own new chat's started (it'd take the page away) and there's a host)
+        if self.meta.scene_ask.is_some()
+            && !self.start_draft
+            && !self.pending
+            && self.frame.local.as_ref().is_some_and(|h| self.network.client(h).is_some())
+            && !self.meta.resuming
+            && let Some(text) = self.meta.scene_ask.take()
+        {
+            self.aside = Some(super::Aside::Meta);
+            self.meta_say(text, cx);
+        }
+        // (a new conversation's first message shown at once, while it's started and till its transcript's there)
+        if self.meta.blocks.is_empty()
+            && let Some(first) = self.meta.first_said.clone()
+        {
+            self.meta.blocks = Rc::new(vec![Arc::new(ChatBlock::User(first))]);
+            self.meta.list.reset(1);
+        }
+        let Some(chat) = self.meta.chat() else { return };
+        let size = self.network.read(|app| {
+            let t = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+            Some(t.size + t.live.len() as u64)
+        });
+        let Some(size) = size.filter(|s| *s != self.meta.drawn) else { return };
+        let Some(history) =
+            self.network.read(|app| Some(ChatHistory::read(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)))
+        else {
+            return;
+        };
+        self.meta.drawn = size;
+        self.meta.spent = history.cost;
+        // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
+        let blocks: Vec<Arc<ChatBlock>> = history
+            .blocks
+            .into_iter()
+            .map(|b| match b {
+                ChatBlock::User(t) => ChatBlock::User(meta::said_of(&t).to_owned()),
+                other => other,
+            })
+            .map(Arc::new)
+            .collect();
+        let mut blocks = blocks;
+        // (its first message shown as said till the transcript has one of the user's)
+        if let Some(first) = self.meta.first_said.clone() {
+            if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(_))) {
+                self.meta.first_said = None;
+            } else {
+                blocks.insert(0, Arc::new(ChatBlock::User(first)));
+            }
+        }
+        let old = Rc::clone(&self.meta.blocks);
+        let grouped = client_core::history::grouped(&blocks, &old);
+        // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
+        let same = old.iter().zip(&grouped).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        self.meta.list.splice(same..old.len(), grouped.len() - same);
+        self.meta.blocks = Rc::new(grouped);
+    }
+
+    /// A start or a send that failed: said under the conversation; a start's first message not shown as said.
+    fn meta_failed(&mut self, why: String) {
+        self.meta.note = Some(why);
+        if self.meta.chat().is_none() && self.meta.first_said.take().is_some() {
+            let n = self.meta.blocks.len();
+            self.meta.blocks = Rc::default();
+            self.meta.list.splice(0..n, 0);
+        }
+    }
+
+    /// An action's Undo (or Redo): Meta's own undo tool, as it would call it.
+    fn meta_undo(&mut self, id: String, redo: bool, cx: &mut Context<Self>) {
+        let (journal, settings, network, runtime) =
+            (Rc::clone(&self.meta.journal), self.area.settings.clone(), self.network.clone(), self.runtime.clone());
+        cx.spawn(async move |weak, cx| {
+            let env = GpuiEnv { shell: weak.clone(), cx: cx.clone() };
+            let tool = if redo { "redo" } else { "undo" };
+            let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": id}))).await;
+            let _ = weak.update(cx, |this, cx| {
+                if result.is_error {
+                    this.meta.note = Some(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Meta's page: its conversation, what a tool showed, its actions, a note, its box and status bar.
+    pub(super) fn meta_view(&mut self, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if std::mem::take(&mut self.meta.input_clear) {
+            let input = self.meta.input.clone();
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        let theme = cx.theme().clone();
+        let skin = Rc::clone(&self.skin);
+        let blocks = Rc::clone(&self.meta.blocks);
+        let entity = cx.entity().downgrade();
+        // (the window's opened cards: tool_cards::toggle measures Meta's list again while its page is shown)
+        let disclosed = self.disclosed.clone();
+        let asks = Rc::new(super::tool_cards::Asks::default());
+        let dark = theme.mode.is_dark();
+        let conversation = list(self.meta.list.clone(), move |index, window, cx| {
+            let Some(block) = blocks.get(index) else { return div().into_any_element() };
+            super::view::transcript_item(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, window, cx)
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .pt(px(8.));
+        let shown: Option<AnyElement> = match self.meta.shown.clone() {
+            Shown::None => None,
+            Shown::Setting(title) => Some(
+                div()
+                    .id("meta-setting")
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                    .child(format!("{title} ›"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
+                    .into_any_element(),
+            ),
+            Shown::Chats(items) => Some(
+                column()
+                    .gap(px(2.))
+                    .children(items.into_iter().enumerate().map(|(i, item)| {
+                        let title = self
+                            .network
+                            .read(|app| app.session(&item).map(client_core::desktop::chat_title))
+                            .unwrap_or_default();
+                        div()
+                            .id(("meta-chat", i))
+                            .px(px(10.))
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                            .child(div().truncate().child(title))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)))
+                    }))
+                    .into_any_element(),
+            ),
+        };
+        let actions = column().gap(px(2.)).children(self.meta.journal.actions().into_iter().map(|action| {
+            let (word, redo) = if action.undone { (say("common.redo", &[]), true) } else { (say("common.undo", &[]), false) };
+            let id = action.id.clone();
+            row()
+                .gap(px(8.))
+                .text_size(px(metrics.caption))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(action.undone, |d| d.text_color(theme.muted_foreground))
+                        .child(say("meta_actions.by_meta", &[("action", action.label.as_str().into())])),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("meta-{}-{}", if redo { "redo" } else { "undo" }, action.id)))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .child(word)
+                        .on_click(cx.listener(move |this, _, _, cx| this.meta_undo(id.clone(), redo, cx))),
+                )
+        }));
+        // (its status bar, as a chat's: the working dots, its model, what it's cost, how much of its context)
+        let chat = self.meta.chat();
+        let (session, offered) = self.network.read(|app| {
+            (chat.as_ref().and_then(|c| app.session(c)).cloned(), client_core::meta_settings::models(&self.area.settings, app))
+        });
+        let model = session
+            .as_ref()
+            .and_then(|s| s.model.clone().flatten())
+            .unwrap_or_else(|| client_core::meta_settings::model(&self.area.settings));
+        let named = client_core::meta_settings::entry(&model, &offered).map_or_else(|| model.clone(), |m| m.label.clone());
+        let dots = self.network.read(|app| self.meta.dots.borrow_mut().read(app, chat.as_ref()));
+        self.tick_dots(dots, cx);
+        let context = session.as_ref().and_then(|s| s.context.clone().flatten());
+        let status = row()
+            .h(px(26.))
+            .gap(px(12.))
+            .px(px(2.))
+            .text_size(px(metrics.caption))
+            .text_color(theme.muted_foreground)
+            .child(super::view::dots_row(dots, cx))
+            .child(div().flex_1().min_w_0().truncate().child(named))
+            .child(
+                div()
+                    .id("meta-cost")
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("status_bar.cost_tip", &[])).build(window, cx))
+                    .child(client_core::chat::cost_text(self.meta.spent, Some(&model))),
+            )
+            .child(super::view::context_meter(context.as_ref(), Some(&model), "meta-context-meter", metrics, cx));
+        let column_w = px(metrics.chat_max);
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .justify_center()
+            .child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .max_w(column_w)
+                    .w(relative(1.))
+                    .px(px(metrics.chat_h))
+                    .child(conversation)
+                    .child(
+                        column()
+                            .gap(px(6.))
+                            .py(px(8.))
+                            .children(shown)
+                            .child(actions)
+                            .when_some(self.meta.note.clone(), |el, note| {
+                                el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
+                            })
+                            .child(Input::new(&self.meta.input))
+                            .child(status),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// fut polled inside the runtime's context (the app's thread isn't: what a call makes there, a timer or a connection,
+/// needs it), on this thread, as its Env's window needs.
+async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    std::future::poll_fn(|cx| {
+        let _inside = runtime.enter();
+        fut.as_mut().poll(cx)
+    })
+    .await
+}

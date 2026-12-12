@@ -48,6 +48,7 @@ mod lightbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
+mod meta_page;
 mod model_palette;
 mod markdown_input;
 mod md_links;
@@ -494,6 +495,8 @@ struct Shell {
     model_search: Entity<InputState>,
     package: Theme,
     skin: Rc<skin::Skin>,
+    /// Meta's page (meta_page): its conversation, its tools' link and actions, its box.
+    meta: meta_page::MetaPage,
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
@@ -610,7 +613,9 @@ impl Shell {
             &side_panel::icons(&client_core::side_panel::pages(None)),
         ));
         let mut disclosed_scene = BTreeSet::new();
+        let meta = meta_page::MetaPage::new(window, cx);
         let mut shell = Self {
+            meta,
             network,
             runtime,
             side: side_panel::Side {
@@ -842,6 +847,12 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        // (meta:TEXT, as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
+            shell.meta.scene_ask = Some(text.to_owned());
+            shell.aside = Some(Aside::Meta);
+        }
+        shell.meta_connect(cx);
         shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
@@ -989,6 +1000,10 @@ impl Shell {
         });
         let (before, settled, rebuilds) = before;
         self.frame = frame;
+        self.meta_refresh(cx);
+        // (Meta's own conversations: its page's, not the left bar's)
+        let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
+        desktop::hide_meta_chats(&mut self.frame.groups, self.meta.chat().as_ref(), &kept);
         self.read_mesh_lines();
         // (a right-click → New session being written: grey where it'll be, titled as its first words will title it,
         // till it's sent and its host lists it: desktop::place_pending, as GTK's)

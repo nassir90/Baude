@@ -65,9 +65,11 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         if !this.disclosed.remove(&key) {
             this.disclosed.insert(key);
         }
-        // (the chat's list; a side panel transcript's cards are drawn again with the window)
-        if index < this.list.item_count() {
-            this.list.remeasure_items(index..index + 1);
+        // (the list it's in: Meta's while its page is shown, else the chat's; a side panel transcript's cards are drawn
+        // again with the window)
+        let list = if this.aside == Some(super::Aside::Meta) { this.meta.list().clone() } else { this.list.clone() };
+        if index < list.item_count() {
+            list.remeasure_items(index..index + 1);
         }
         cx.notify();
     });

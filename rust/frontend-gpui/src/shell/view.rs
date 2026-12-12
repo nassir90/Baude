@@ -245,7 +245,7 @@ impl Render for Shell {
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
         let body = if let Some(aside) = self.aside {
-            self.aside_page(aside, &skin, cx)
+            self.aside_page(aside, &skin, metrics, window, cx)
         } else if self.view.inbox_open {
             div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
         } else {
@@ -1056,7 +1056,7 @@ impl Shell {
     }
 
     /// Meta's or the Shared docs' page, as GTK's: its icon and its title, in the chat's place.
-    fn aside_page(&self, aside: super::Aside, skin: &Rc<Skin>, cx: &mut Context<Self>) -> Div {
+    fn aside_page(&mut self, aside: super::Aside, skin: &Rc<Skin>, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the theme's glass, the full-width
         // setting): shareddocs.SharedPage)
@@ -1070,6 +1070,9 @@ impl Shell {
                 p.glass = glass;
             });
             return div().flex().flex_1().min_h_0().min_w_0().child(div().size_full().child(pane));
+        }
+        if aside == super::Aside::Meta {
+            return div().flex().flex_1().min_h_0().min_w_0().child(self.meta_view(metrics, window, cx));
         }
         let (icon_path, title) = match aside {
             super::Aside::Meta => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
@@ -1525,6 +1528,7 @@ impl Shell {
                 let menu_item = chat.clone();
                 // (a right-click → New session not sent yet: grey where it'll be, nothing to open or right-click)
                 let pending = chat.id.is_empty();
+                let marked = self.meta.marked.contains(chat);
                 let rowed = |el: gpui::Stateful<Div>| {
                     if pending {
                         return el.opacity(0.5);
@@ -1536,6 +1540,8 @@ impl Shell {
                     // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
                     .when(picked, |el| el.bg(theme.primary.opacity(0.22)))
                     .when(cut, |el| el.opacity(0.45))
+                    // (pointed out by Meta (highlight_chats): its words in the accent till the next, as GTK's .accent)
+                    .when(marked, |el| el.text_color(theme.primary))
                     // (its place kept only for the row-menu scene)
                     .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
                     // (its menu, Python's whole: client_core::row_menu)
@@ -2132,79 +2138,14 @@ impl Shell {
             .current()
             .and_then(|chat| chat.model.clone().flatten())
             .or_else(|| self.draft_options.model.clone());
-        let (meter_text, fraction, meter_tip) =
-            client_core::chat::context_shown(context.as_ref(), model.as_deref());
-        let fraction = fraction as f32;
-        let meter = div()
-            .id("context-meter")
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
-            .relative()
-            .w(px(110.))
-            .h(px(15.))
-            .rounded(px(6.))
-            .bg(theme.foreground.opacity(0.1))
-            .overflow_hidden()
-            .child(
-                // (the fill a block with the trough's rounding of its own, GTK's levelbar block: GPUI's overflow clip
-                // is square, so a bar growing right under it showed a square end)
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(relative(fraction))
-                    .rounded(px(6.))
-                    // (the accent a fifth darker, as the GTK window's level bar's block reads: #2f6ab3 for #3584e4)
-                    .bg({
-                        let p = theme.primary.to_rgb();
-                        gpui::Hsla::from(gpui::Rgba { r: p.r * 0.8, g: p.g * 0.8, b: p.b * 0.8, a: p.a })
-                    }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(metrics.caption * 0.85))
-                    .text_color(theme.muted_foreground)
-                    .child(meter_text),
-            );
+        let meter = context_meter(context.as_ref(), model.as_deref(), "context-meter", metrics, cx);
         // (the working dots, as GTK's: client_core::dots; drawn again each step while they move)
         let selected = self.view.selected_chat.clone();
         let shown = self
             .network
             .read(|app| self.dots.borrow_mut().read(app, selected.as_ref()));
-        if shown.moving() && !self.dots_ticking.get() {
-            self.dots_ticking.set(true);
-            cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(client_core::dots::STEP).await;
-                let _ = weak.update(cx, |this, cx| {
-                    this.dots_ticking.set(false);
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        let dot_colour = match shown {
-            client_core::dots::Dots::Asking => theme.warning,
-            client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
-            _ => theme.muted_foreground,
-        };
-        let lit = match shown {
-            client_core::dots::Dots::None => 0,
-            client_core::dots::Dots::Asking => 1,
-            client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
-            client_core::dots::Dots::Quiet(_) => 3,
-        };
-        // (all three laid out, the rest see-through, so what's after them doesn't move)
-        let dots = row().w(px(22.)).children((0..3).map(|i| {
-            div()
-                .text_color(dot_colour)
-                .when(i >= lit, |el| el.opacity(0.))
-                .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
-        }));
+        self.tick_dots(shown, cx);
+        let dots = dots_row(shown, cx);
         let status = row()
             .h(px(26.))
             .gap(px(12.))
@@ -2336,6 +2277,95 @@ fn filter_label(label: &str, count: usize) -> String {
         label.to_owned()
     } else {
         format!("{label} ({count})")
+    }
+}
+
+/// A chat's context meter (GTK's level bar): how much of the model's window it's used, the count over it, the tooltip
+/// saying it; as the chat's status bar and Meta's draw it.
+pub(super) fn context_meter(
+    context: Option<&client_core::wire::types::ContextUsage>,
+    model: Option<&str>,
+    id: &'static str,
+    metrics: Metrics,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let theme = cx.theme();
+    let (meter_text, fraction, meter_tip) = client_core::chat::context_shown(context, model);
+    let fraction = fraction as f32;
+    div()
+        .id(id)
+        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(meter_tip.clone()).build(window, cx))
+        .relative()
+        .w(px(110.))
+        .h(px(15.))
+        .rounded(px(6.))
+        .bg(theme.foreground.opacity(0.1))
+        .overflow_hidden()
+        .child(
+            // (the fill a block with the trough's rounding of its own, GTK's levelbar block: GPUI's overflow clip
+            // is square, so a bar growing right under it showed a square end)
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(relative(fraction))
+                .rounded(px(6.))
+                // (the accent a fifth darker, as the GTK window's level bar's block reads: #2f6ab3 for #3584e4)
+                .bg({
+                    let p = theme.primary.to_rgb();
+                    gpui::Hsla::from(gpui::Rgba { r: p.r * 0.8, g: p.g * 0.8, b: p.b * 0.8, a: p.a })
+                }),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(metrics.caption * 0.85))
+                .text_color(theme.muted_foreground)
+                .child(meter_text),
+        )
+}
+
+/// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
+pub(super) fn dots_row(shown: client_core::dots::Dots, cx: &App) -> Div {
+    let theme = cx.theme();
+    let dot_colour = match shown {
+        client_core::dots::Dots::Asking => theme.warning,
+        client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
+        _ => theme.muted_foreground,
+    };
+    let lit = match shown {
+        client_core::dots::Dots::None => 0,
+        client_core::dots::Dots::Asking => 1,
+        client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
+        client_core::dots::Dots::Quiet(_) => 3,
+    };
+    row().w(px(22.)).children((0..3).map(|i| {
+        div()
+            .text_color(dot_colour)
+            .when(i >= lit, |el| el.opacity(0.))
+            .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
+    }))
+}
+
+impl Shell {
+    /// The window drawn again a dots step on while dots move (one wait at a time).
+    pub(super) fn tick_dots(&self, shown: client_core::dots::Dots, cx: &mut Context<Self>) {
+        if shown.moving() && !self.dots_ticking.get() {
+            self.dots_ticking.set(true);
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(client_core::dots::STEP).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.dots_ticking.set(false);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 }
 

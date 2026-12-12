@@ -214,6 +214,17 @@ pub fn pending_title(typed: &str) -> String {
     typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect()
 }
 
+/// Meta's own conversations left out of the left bar (they're its page's): the one going (meta, its host and id) and
+/// those Settings.meta_chats keeps.
+pub fn hide_meta_chats(groups: &mut [SidebarGroup], meta: Option<&HostItem>, kept: &[String]) {
+    if meta.is_none() && kept.is_empty() {
+        return;
+    }
+    for group in groups.iter_mut() {
+        group.rows.retain(|r| !meta.is_some_and(|m| r.host == m.host && r.chat.id == m.id) && !kept.contains(&r.chat.id));
+    }
+}
+
 /// A right-click → New session not sent yet (nothing started or billed till it is), shown where the chat will be:
 /// a grey row under its parent, after the parent's own children, titled as its host will title it from the first
 /// words typed (whitespace joined, cut at 90), "New session" till then. Its id is empty: a row to see, not to open.

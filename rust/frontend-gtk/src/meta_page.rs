@@ -51,6 +51,8 @@ pub struct MetaPage {
     /// The last conversation being attached to again (resume), or a start being answered: no second one meanwhile.
     resuming: Cell<bool>,
     starting: Cell<bool>,
+    /// A new conversation's first message, shown till its transcript has it (the host tells only its other windows).
+    first_said: RefCell<Option<String>>,
     /// A message sent while resuming: sent once it's done.
     send_after: Cell<bool>,
     model: gtk::Label,
@@ -110,6 +112,7 @@ impl MetaPage {
             spent: Cell::new(None),
             resuming: Cell::new(false),
             starting: Cell::new(false),
+            first_said: RefCell::new(None),
             send_after: Cell::new(false),
             model,
             cost,
@@ -236,6 +239,9 @@ impl MetaPage {
             None => None,
         };
         me.starting.set(start.is_some());
+        if start.is_some() {
+            *me.first_said.borrow_mut() = Some(text.clone());
+        }
         glib::spawn_future_local(async move {
             let done = match (start, chat) {
                 (Some(start), _) => client.call::<_, client_core::wire::types::Started>(&start).await.map(|started| {
@@ -277,7 +283,8 @@ impl MetaPage {
     /// tools, so they're this window's).
     fn resume(self: &Rc<Self>, shell: &Rc<Shell>) {
         // (only the window that answers Meta's tools, once its page is looked at: not every window at its start)
-        if self.link.chat.borrow().is_some() || self.resuming.get() || !self.root.is_mapped() || !answers(self) {
+        // (not while a new conversation's starting: it's the one, not the last)
+        if self.link.chat.borrow().is_some() || self.resuming.get() || self.starting.get() || !self.root.is_mapped() || !answers(self) {
             return;
         }
         let (Some(last), Some(host)) = (shell.settings.current().meta_chats.and_then(|c| c.last().cloned()), shell.here()) else {
@@ -346,6 +353,13 @@ impl MetaPage {
             })
             .map(Arc::new)
             .collect();
+        // (a new conversation's first message: shown above Meta's answer till its transcript has it)
+        let mut blocks = blocks;
+        if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(_))) {
+            self.first_said.borrow_mut().take();
+        } else if let Some(said) = self.first_said.borrow().clone() {
+            blocks.insert(0, Arc::new(ChatBlock::User(said)));
+        }
         self.transcript.sync(&blocks, false, &self.stick, &self.scroller);
     }
 

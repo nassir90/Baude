@@ -32,20 +32,26 @@ use crate::{
 /// The leading slot's width (a Bot's face) and the dot slot's, the same on every Ongoing row.
 const FACE: i32 = 20;
 const DOT: i32 = 12;
+/// The Inbox's column without Full-width text.
+const INBOX_MAX: i32 = 820;
 
 pub struct InboxPage {
     pub root: gtk::ScrolledWindow,
     list: gtk::Box,
+    /// Its column: the chat's width, or the window's with Full-width text (set_full_width).
+    clamp: adw::Clamp,
     shown: RefCell<Option<Inbox>>,
     /// What's typed into each ask's form, by ask id, kept as the page is drawn again.
     values: RefCell<HashMap<String, Vec<FormValue>>>,
+    /// Asks' pictures being fetched, or that failed and when (asked again 30 s on), by host, ask, version, name.
+    fetching: RefCell<HashMap<(String, String, usize, String), Option<std::time::Instant>>>,
 }
 
 impl InboxPage {
     pub fn new() -> Rc<Self> {
         let list = column(12);
         margins(&list, 24, 16);
-        let clamp = adw::Clamp::builder().maximum_size(820).child(&list).build();
+        let clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&list).build();
         let root = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -56,9 +62,16 @@ impl InboxPage {
         Rc::new(Self {
             root,
             list,
+            clamp,
             shown: RefCell::default(),
             values: RefCell::default(),
+            fetching: RefCell::default(),
         })
+    }
+
+    /// Full-width text (Settings): the column the window's width, as the chat's is; else its own width.
+    pub fn set_full_width(&self, full: bool) {
+        self.clamp.set_maximum_size(if full { 100_000 } else { INBOX_MAX });
     }
 
     /// Drawn again if what it shows changed (the network's state, the view's search and filters).
@@ -114,10 +127,18 @@ impl InboxPage {
                 .build();
             // (every row's actions one width, none or Allow and Deny, so the dots before them line up)
             let actions = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+            // (a chat another started under it, hung by the sidebar's tree lines: sidebar::draw_tree)
+            let mut tree = Vec::new();
             for row in rows {
-                group.append(&chat_row(shell, row, pending, &actions));
+                let (widget, anchor) = chat_row(shell, row, pending, &actions);
+                group.append(&widget);
+                tree.push(crate::sidebar::TreeRow { depth: Some(row.depth), drawable: true, anchor: Some(anchor) });
             }
-            self.list.append(&group);
+            let lines = gtk::DrawingArea::builder().can_target(false).build();
+            lines.set_draw_func(move |area, cr, _, _| crate::sidebar::draw_tree(&tree, area, cr));
+            let over = gtk::Overlay::builder().child(&group).build();
+            over.add_overlay(&lines);
+            self.list.append(&over);
         }
         if let Some(empty) = &inbox.empty {
             let label = paragraph(empty);
@@ -126,6 +147,33 @@ impl InboxPage {
             label.set_margin_top(48);
             self.list.append(&label);
         }
+    }
+
+    /// One of an ask's pictures fetched from its host and kept, the page drawn again once it's here; each asked once,
+    /// one that failed asked again 30 s on.
+    fn fetch_picture(self: &Rc<Self>, shell: &Rc<Shell>, host: &str, ask: &str, number: usize, name: String) {
+        let key = (host.to_owned(), ask.to_owned(), number, name.clone());
+        if self.fetching.borrow().get(&key).is_some_and(|tried| tried.is_none_or(|at| at.elapsed().as_secs() < 30)) {
+            return;
+        }
+        let Some(client) = shell.network.client(host) else { return };
+        self.fetching.borrow_mut().insert(key.clone(), None);
+        let (host, ask) = (host.to_owned(), ask.to_owned());
+        let task = tokio::spawn(async move { client.keep_inbox_picture(&host, &ask, number, &name).await });
+        let (me, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+        glib::spawn_future_local(async move {
+            let done = matches!(task.await, Ok(Ok(())));
+            let (Some(me), Some(shell)) = (me.upgrade(), weak.upgrade()) else { return };
+            if done {
+                // (asked for again if it's gone from the cache later)
+                me.fetching.borrow_mut().remove(&key);
+                // (drawn again with it: what was shown let go so the page isn't taken as unchanged)
+                me.shown.borrow_mut().take();
+                me.refresh(&shell);
+            } else {
+                me.fetching.borrow_mut().insert(key, Some(std::time::Instant::now()));
+            }
+        });
     }
 
     /// An ask: its title and when, who asked, its body, its form and buttons, a box to write under it, Dismiss.
@@ -180,7 +228,16 @@ impl InboxPage {
         let Some(version) = ask.latest().cloned() else {
             return frame.upcast();
         };
-        card.append(&crate::chat::markdown(&inboxask::body(ask, &version, false)));
+        // (its pictures drawn from where they're kept once fetched from its host; their alt text till then)
+        let number = ask.ask.versions.len().max(1);
+        let (body, missing) = inboxask::with_kept_pictures(&inboxask::body(ask, &version, false), &version, |name| {
+            let path = inboxask::kept_picture(&ask.host, &ask.ask.id, number, name);
+            path.is_file().then_some(path)
+        });
+        for name in missing {
+            self.fetch_picture(shell, &ask.host, &ask.ask.id, number, name);
+        }
+        card.append(&crate::chat::markdown(&body));
         let note = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
@@ -405,7 +462,8 @@ fn warning_row(shell: &Rc<Shell>, warning: &Warning) -> gtk::Widget {
 /// A chat in Pending or Running: one button, the whole row (its runs' lines too) one place to hover and click
 /// (BaudeInternal#630): its face slot, its title, what it waits on, its model and host, its dot slot; a
 /// permission's Allow and Deny, a cut-short chat's Continue, beside it.
-fn chat_row(shell: &Rc<Shell>, row: &ChatRef, pending: bool, actions: &gtk::SizeGroup) -> gtk::Widget {
+/// Its widget, and its first line (what its tree line hangs from and reaches).
+fn chat_row(shell: &Rc<Shell>, row: &ChatRef, pending: bool, actions: &gtk::SizeGroup) -> (gtk::Widget, gtk::Widget) {
     let item = HostItem {
         host: row.host.clone(),
         id: row.chat.id.clone(),
@@ -529,7 +587,7 @@ fn chat_row(shell: &Rc<Shell>, row: &ChatRef, pending: bool, actions: &gtk::Size
     }
     out.append(&tail);
     out.append(&note);
-    out.upcast()
+    (out.upcast(), first.upcast())
 }
 
 /// The dot slot: one width on every row, the dot in it where there is one (BaudeInternal#631).

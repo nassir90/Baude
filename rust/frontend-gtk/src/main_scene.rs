@@ -111,17 +111,10 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
             match event {
                 Event::Frame(frame) => {
                     let (w, h) = frame.dimensions();
-                    let bytes = glib::Bytes::from_owned(frame.into_raw());
-                    let texture = gdk::MemoryTexture::new(
-                        w as i32,
-                        h as i32,
-                        gdk::MemoryFormat::R8g8b8a8,
-                        &bytes,
-                        w as usize * 4,
-                    );
+                    let rgba = frame.into_raw();
                     ATTACHED.with_borrow_mut(|a| {
                         if let Some(a) = a {
-                            a.picture.set_paintable(Some(&texture));
+                            crate::scene::show_frame(&a.picture, w, h, rgba);
                             a.framed = true;
                         }
                     });

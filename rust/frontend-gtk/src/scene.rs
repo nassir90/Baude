@@ -176,15 +176,7 @@ fn attach(hooked: &Rc<RefCell<Hooked>>, path: &Path) {
         }
         if let (Some(frame), Some(b)) = (last, hooked.borrow().backdrop.as_ref()) {
             let (w, h) = frame.dimensions();
-            let bytes = glib::Bytes::from_owned(frame.into_raw());
-            let texture = gdk::MemoryTexture::new(
-                w as i32,
-                h as i32,
-                gdk::MemoryFormat::R8g8b8a8,
-                &bytes,
-                w as usize * 4,
-            );
-            b.picture.set_paintable(Some(&texture));
+            show_frame(&b.picture, w, h, frame.into_raw());
         }
         glib::ControlFlow::Continue
     });
@@ -247,4 +239,27 @@ fn detach(hooked: &Rc<RefCell<Hooked>>) {
     if let Some(host) = h.host.upgrade() {
         host.remove_overlay(&b.picture);
     }
+}
+
+/// A scene's frame shown in picture, the texture it shows updated in place rather than a new one made each frame.
+/// A frame is the whole window (some 22 MB at a laptop's size), 30 a second: each a new texture was hundreds of
+/// megabytes a second for GTK's GL renderer to upload and drop, and after hours of that it drew tiles of the window
+/// with the wrong cached textures (a sidebar's card stretched over the chat), worst while the sidebar scrolled. As an
+/// update of the texture before it, GTK keeps one texture and writes the new frame into it.
+pub fn show_frame(picture: &gtk::Picture, width: u32, height: u32, rgba: Vec<u8>) {
+    let (w, h) = (width as i32, height as i32);
+    let bytes = glib::Bytes::from_owned(rgba);
+    let before = picture
+        .paintable()
+        .and_downcast::<gdk::Texture>()
+        .filter(|t| t.width() == w && t.height() == h);
+    let texture = gdk::MemoryTextureBuilder::new()
+        .set_bytes(Some(&bytes))
+        .set_width(w)
+        .set_height(h)
+        .set_stride(width as usize * 4)
+        .set_format(gdk::MemoryFormat::R8g8b8a8)
+        .set_update_texture(before.as_ref())
+        .build();
+    picture.set_paintable(Some(&texture));
 }

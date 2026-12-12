@@ -323,20 +323,9 @@ impl Shell {
         }
         let Some(client) = self.network.client(host) else { return };
         self.inbox_fetching.insert(key.clone(), None);
-        let path = inboxask::kept_picture(host, ask, number, &name);
-        let ask = ask.to_owned();
-        let task = self.runtime.spawn(async move {
-            let bytes = client.inbox_picture(&ask, number, &name).await.map_err(|e| e.to_string())?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            // (written whole, then put in place: a half-written file isn't drawn)
-            let mut part = path.clone().into_os_string();
-            part.push(".part");
-            let part = std::path::PathBuf::from(part);
-            std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(&part, &path).map_err(|e| e.to_string())
-        });
+        let (host_key, ask) = (host.to_owned(), ask.to_owned());
+        // (fetched and kept as client-core keeps them, as GTK's: written whole, then put in place)
+        let task = self.runtime.spawn(async move { client.keep_inbox_picture(&host_key, &ask, number, &name).await });
         cx.spawn(async move |weak, cx| {
             let done = matches!(task.await, Ok(Ok(())));
             let _ = weak.update(cx, |this, cx| {

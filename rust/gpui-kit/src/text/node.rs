@@ -653,8 +653,11 @@ impl Paragraph {
                         percent_decoded(p.strip_prefix("localhost").unwrap_or(p))
                     });
                     // (one that isn't there drawn as its alt text, not logged as a failed load)
-                    (path.starts_with('/') && std::path::Path::new(&path).is_file())
-                        .then(|| std::path::PathBuf::from(path).into())
+                    // (and only one the app allows read: set_local_image_filter)
+                    (path.starts_with('/')
+                        && std::path::Path::new(&path).is_file()
+                        && LOCAL_IMAGE_OK.get().is_none_or(|ok| ok(std::path::Path::new(&path))))
+                    .then(|| std::path::PathBuf::from(path).into())
                 };
                 let Some(source) = source else {
                     // (its alt text in the line's own text, in italics: the paragraph not broken for it)
@@ -1400,4 +1403,12 @@ static WEB_IMAGE_OK: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock
 /// drawn as its alt text. Unset: any.
 pub fn set_web_image_filter(ok: fn(&str) -> bool) {
     let _ = WEB_IMAGE_OK.set(ok);
+}
+
+static LOCAL_IMAGE_OK: std::sync::OnceLock<fn(&std::path::Path) -> bool> = std::sync::OnceLock::new();
+
+/// Which files on this machine a Markdown picture may read (Baude: only an Inbox ask's kept picture, whoever's text
+/// names it: client_core::inboxask::is_kept_picture). Unset: any.
+pub fn set_local_image_filter(ok: fn(&std::path::Path) -> bool) {
+    let _ = LOCAL_IMAGE_OK.set(ok);
 }

@@ -1,22 +1,16 @@
 //! GPUI's HTTP client: what its images from the web (a reply's Markdown image) are fetched with. Without one GPUI
 //! logs every such image as "No HttpClient available" and draws nothing. GET only; at most a few at once (a reply
-//! with many pictures doesn't start a thread for each); a minute at most each; only addresses on the web, never this
-//! machine's or its network's, redirects too (client_core::links::web_image_ok).
+//! with many pictures doesn't start a thread for each); fetched as client-core fetches them (links::fetch_web_image: a
+//! minute at most, only addresses on the web, never this machine's or its network's, redirects and what names resolve
+//! to too).
 
-use std::{
-    sync::{Arc, Mutex, mpsc},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex, mpsc};
 
 use futures::future::BoxFuture;
 use gpui::http_client::{self, AsyncBody, HttpClient, Response, Url, http::HeaderValue};
 
-/// The most a fetched image may be (gpui's own cap for one).
-const MOST_BYTES: u64 = 32 * 1024 * 1024;
 /// Fetches at once.
 const WORKERS: usize = 4;
-/// Redirects followed, each checked.
-const REDIRECTS: usize = 5;
 
 type Job = (String, futures::channel::oneshot::Sender<anyhow::Result<Response<AsyncBody>>>);
 
@@ -26,21 +20,15 @@ pub struct Client {
 
 impl Client {
     pub fn new() -> Arc<Self> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .build()
-            .into();
         let (tx, rx) = mpsc::channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         for n in 0..WORKERS {
-            let (agent, rx) = (agent.clone(), Arc::clone(&rx));
+            let rx = Arc::clone(&rx);
             let _ = std::thread::Builder::new().name(format!("http-{n}")).spawn(move || {
                 loop {
                     let job = rx.lock().map(|rx| rx.recv());
                     let Ok(Ok((uri, done))) = job else { return };
-                    let _ = done.send(fetch(&agent, uri));
+                    let _ = done.send(fetch(uri));
                 }
             });
         }
@@ -48,22 +36,11 @@ impl Client {
     }
 }
 
-/// uri fetched, its redirects followed while each stays on the web.
-fn fetch(agent: &ureq::Agent, mut uri: String) -> anyhow::Result<Response<AsyncBody>> {
-    for _ in 0..=REDIRECTS {
-        anyhow::ensure!(client_core::links::web_image_ok(&uri), "not fetched: {uri} isn't an address on the web");
-        let mut got = agent.get(&uri).call()?;
-        let status = got.status().as_u16();
-        if (300..400).contains(&status)
-            && let Some(next) = got.headers().get("location").and_then(|v| v.to_str().ok())
-        {
-            uri = Url::parse(&uri).and_then(|base| base.join(next)).map(|u| u.to_string())?;
-            continue;
-        }
-        let bytes = got.body_mut().with_config().limit(MOST_BYTES).read_to_vec()?;
-        return Ok(Response::builder().status(status).body(AsyncBody::from(bytes))?);
-    }
-    anyhow::bail!("too many redirects")
+/// uri fetched as client-core fetches a web picture (links::fetch_web_image: every redirect checked, the name resolved
+/// and refused if any address it resolves to is this machine's or its network's), as GTK's is.
+fn fetch(uri: String) -> anyhow::Result<Response<AsyncBody>> {
+    let bytes = client_core::links::fetch_web_image(&uri).map_err(|e| anyhow::anyhow!(e))?;
+    Ok(Response::builder().status(200).body(AsyncBody::from(bytes))?)
 }
 
 impl HttpClient for Client {

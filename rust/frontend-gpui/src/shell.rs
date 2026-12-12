@@ -165,6 +165,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(crate::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
+            // (a file on this machine only if it's an Inbox ask's kept picture, whoever's text names it, as GTK's)
+            gpui_kit::text::set_local_image_filter(client_core::inboxask::is_kept_picture);
             main_menu::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {

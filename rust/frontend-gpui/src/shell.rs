@@ -340,6 +340,10 @@ struct Shell {
     older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
+    /// Permission asks answered here, by request id, till they're gone from the chat (both buttons let go of).
+    answered_asks: BTreeSet<String>,
+    /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
+    scene_asks: Vec<client_core::wire::types::Ask>,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     /// A row's right-click menu, open where it was asked for (row_menu.rs).
@@ -498,6 +502,14 @@ impl Shell {
             scene_to_top: launch.scene.iter().find_map(|s| {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
             }),
+            answered_asks: BTreeSet::new(),
+            // (the tools scene: its running Bash call waits on the person's say)
+            scene_asks: if launch.scene.iter().any(|s| s == "tools") {
+                serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             picks: Default::default(),
             row_menu_open: None,
             scene_row_menu: launch.scene.iter().find_map(|s| {
@@ -736,6 +748,7 @@ impl Shell {
                 self.reshape(Some(settled.min(before).min(now)));
             }
         }
+        self.open_asked_runs();
         self.keep_attached(cx);
         self.fetch_bot_pictures(cx);
         if self.start_draft
@@ -1056,6 +1069,60 @@ impl Shell {
 
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
+    }
+
+    /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
+    fn chat_asks(&self) -> tool_cards::Asks {
+        let list = if self.scene_asks.is_empty() {
+            self.current().and_then(|c| c.asks.clone()).unwrap_or_default()
+        } else {
+            self.scene_asks.clone()
+        };
+        // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
+        let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered }
+    }
+
+    /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
+    fn open_asked_runs(&mut self) {
+        let asks = self.chat_asks();
+        if asks.list.is_empty() {
+            return;
+        }
+        for (ix, block) in self.shown.iter().enumerate() {
+            if let client_core::history::ChatBlock::Tools(run) = block.as_ref()
+                && run.calls().any(|t| client_core::tool_view::ask_for(t, &asks.list).is_some())
+                && self.disclosed.insert((client_core::tool_view::run_key(run), false))
+            {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+    }
+
+    /// A permission answered in its call's card: Allow lets the call run, Deny refuses it (on the chat it came from).
+    fn answer_ask(&mut self, chat: HostItem, request: String, allow: bool, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&chat.host) else { return };
+        self.answered_asks.insert(request.clone());
+        let asked = request.clone();
+        let task = self.runtime.spawn(async move { client.answer_permission(&chat.id, &request, allow).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                let failed = match result {
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                    Ok(Ok(())) => None,
+                };
+                // (not answered after all: its buttons live again, what went wrong said)
+                if let Some(why) = failed {
+                    this.answered_asks.remove(&asked);
+                    this.failure = Some(why);
+                }
+                this.refresh(cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Meta's or the Shared docs' page in the chat's place (the Inbox closed).

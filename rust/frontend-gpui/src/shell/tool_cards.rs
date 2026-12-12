@@ -26,9 +26,19 @@ use baude_theme::stylesheet::Node;
 pub(super) type Markdown<'a> = dyn Fn(ElementId, &str, &mut Window, &mut App) -> AnyElement + 'a;
 
 /// What a card needs from where it's drawn.
+/// The open chat's permission asks (Session.asks), and those answered here and not yet gone from it.
+#[derive(Default)]
+pub(super) struct Asks {
+    /// The chat they're of: an answer goes to it, whichever's open by then.
+    pub chat: Option<client_core::state::HostItem>,
+    pub list: Vec<client_core::wire::types::Ask>,
+    pub answered: BTreeSet<String>,
+}
+
 pub(super) struct Ctx<'a> {
     pub skin: &'a Skin,
     pub disclosed: &'a BTreeSet<(String, bool)>,
+    pub asks: &'a Asks,
     pub shell: &'a gpui::WeakEntity<Shell>,
     /// The list item it's in (measured again as a card opens or closes).
     pub index: usize,
@@ -61,6 +71,7 @@ fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx
 pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     let key = tool_view::run_key(run);
+    // (opened by itself when a call in it asks the person, and left open after: Shell::open_asked_runs)
     let open = c.disclosed.contains(&(key.clone(), false));
     let running = run.calls().any(ToolCall::running);
     let (shell, index) = (c.shell.clone(), c.index);
@@ -142,10 +153,14 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .when(output.is_none() && !interrupted && tool.running(), |el| {
             el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
         });
+    let ask = tool_view::ask_for(tool, &c.asks.list);
     let border = if tool.failed {
         theme.danger
     } else if interrupted {
         theme.danger.opacity(0.7)
+    } else if ask.is_some() {
+        // (waiting on the person's say: the approval's colour)
+        theme.warning
     } else {
         theme.border
     };
@@ -163,7 +178,53 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .when_some(output.filter(|_| output_open), |el, text| {
             el.child(div().pt(px(6.)).child(output_view(tool, text, c, window, cx)))
         })
+        .children(ask.map(|ask| ask_row(tool, ask, c, cx)))
         .children(tool.images.iter().enumerate().map(|(n, image)| picture(tool, image, n, c, cx)))
+        .into_any_element()
+}
+
+/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny and Allow; answered once, both
+/// let go of as either's pressed, till the ask's gone from the chat.
+fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, cx: &mut App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let answered = c.asks.answered.contains(&ask.request_id);
+    let button = |id: &str, word: String, allow: bool| {
+        let (shell, request, chat) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone());
+        div()
+            .id(SharedString::from(format!("ask-{id}:{}", ask.request_id)))
+            .h(px(28.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .map(|el| {
+                if allow {
+                    el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD)
+                } else {
+                    el.when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.08))))
+                }
+            })
+            .when(answered, |el| el.opacity(0.5))
+            .when(!answered, |el| {
+                el.cursor_pointer().on_click(move |_, _, cx| {
+                    if let Some(chat) = chat.clone() {
+                        let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), allow, cx));
+                    }
+                })
+            })
+            .child(word)
+    };
+    row()
+        .gap(px(6.))
+        .pt(px(6.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(say("asks.allow_tool", &[("tool", history::tool_label(&tool.name).as_str().into())])),
+        )
+        .child(button("deny", say("common.deny", &[]), false))
+        .child(button("allow", say("common.allow", &[]), true))
         .into_any_element()
 }
 
@@ -539,6 +600,8 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     );
     let mut stopped = call("scene-stopped", "Bash", serde_json::json!({"command": "cargo build --release", "description": "Build it"}), None);
     stopped.interrupted = true;
+    let mut asking = call("scene-asking", "Bash", serde_json::json!({"command": "rm -rf build", "description": "Clean the build"}), None);
+    asking.ended = false;
     let mut failed = call("scene-failed", "Bash", serde_json::json!({"command": "false", "description": "Fail"}), Some("exit status 1"));
     failed.failed = true;
     let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));
@@ -558,6 +621,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Tool(mcp),
         ChatBlock::Tool(read),
         ChatBlock::Tool(stopped),
+        ChatBlock::Tool(asking),
         ChatBlock::Tool(failed),
         ChatBlock::Tools(run),
         ChatBlock::Tool(edit),

@@ -504,7 +504,19 @@ impl Shell {
                 }))
                 .into_any_element(),
         ];
-        kit::alert(id, heading, None, Some(Input::new(&entry).into_any_element()), responses, 400., look).into_any_element()
+        // (Enter answers it, as a GTK entry that activates its dialog's default)
+        let typed = entry.clone();
+        let field = div()
+            .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.shift {
+                    let text = typed.read(cx).value().to_string();
+                    this.row_entry_answered(i, &text, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(Input::new(&entry))
+            .into_any_element();
+        kit::alert(id, heading, None, Some(field), responses, 400., look).into_any_element()
     }
 
     /// Rename…'s or New Group…'s answer, the dialog closed.

@@ -364,6 +364,29 @@ mod tests {
     }
 
     #[test]
+    fn what_a_chat_or_its_host_cant_do_isnt_offered() {
+        use RowAction::*;
+        let sub = || MoveToGroup("▸".into());
+        // (a model that can't be a Bot: no Promote; a nested chat that isn't a Bot's: none either)
+        let local = RowFacts { model_can_be_bot: false, ..facts() };
+        assert_eq!(actions(&menu(&local, vec![], 0))[0], vec![NewSession, Rename]);
+        let nested = RowFacts { top: false, ..facts() };
+        assert_eq!(actions(&menu(&nested, vec![], 0))[0], vec![NewSession, Rename]);
+        // (a Bot's finished child: Persist; archived: Unarchive)
+        let child = RowFacts { child_clock: true, archived: true, ..facts() };
+        assert_eq!(actions(&menu(&child, vec![], 0))[2], vec![Persist, Unarchive, Trash]);
+        // (a host that doesn't take rotate or nest: no Demote, Rotate or Paste)
+        let bot = RowFacts { bot: Some("B".into()), ops: Some(vec!["bot".into()]), ..facts() };
+        assert_eq!(
+            actions(&menu(&bot, vec![], 3)),
+            vec![vec![NewSession, BotSettings, sub(), Unbot], vec![sub(), Access], vec![Archive, Trash]]
+        );
+        // (a Bot on a host that doesn't take bot: a chat's menu, without Promote)
+        let no_bots = RowFacts { bot: Some("B".into()), ops: Some(vec![]), ..facts() };
+        assert_eq!(actions(&menu(&no_bots, vec![], 0))[0], vec![NewSession, Rename]);
+    }
+
+    #[test]
     fn picking_toggles_runs_and_lets_go() {
         let r = |id: &str| HostItem { host: "h".into(), id: id.into() };
         let rows = [r("a"), r("b"), r("c"), r("d")];

@@ -153,7 +153,7 @@ impl Shell {
                         &[("op", op.into()), ("host", host.as_str().into()), ("why", why.as_str().into())],
                     ));
                 }
-                cx.notify();
+                this.refresh(cx);
             });
         })
         .detach();
@@ -197,7 +197,7 @@ impl Shell {
                     Err(e) => this.failure = Some(e.to_string()),
                     Ok(Ok(())) => {}
                 }
-                cx.notify();
+                this.refresh(cx);
             });
         })
         .detach();
@@ -332,8 +332,8 @@ impl Shell {
 
     /// Trash's answer: each chat moved to its host's trash, what was picked let go of.
     pub(super) fn trash(&mut self, items: Vec<HostItem>, cx: &mut Context<Self>) {
+        self.picks.picked.clear();
         for item in items {
-            self.picks.picked.retain(|p| *p != item);
             self.host_does(item, "delete", cx, |c, id| async move { c.trash_chat(&id).await });
         }
     }
@@ -363,8 +363,15 @@ impl Shell {
     /// A click on a row with Ctrl/⌘ or Shift: picked (true: taken, the chat not opened); a plain one lets what's picked
     /// go (and opens the chat as ever).
     pub(super) fn pick_click(&mut self, item: &HostItem, toggle: bool, run: bool, cx: &mut Context<Self>) -> bool {
-        let rows: Vec<HostItem> =
-            self.frame.groups.iter().flat_map(|g| g.rows.iter().map(|r| r.item())).collect();
+        // (the rows drawn: a folded group's aren't, unless it's searched)
+        let searching = !self.view.sidebar_query.trim().is_empty();
+        let rows: Vec<HostItem> = self
+            .frame
+            .groups
+            .iter()
+            .filter(|g| g.bots || searching || !self.view.folded_groups.contains(&g.key))
+            .flat_map(|g| g.rows.iter().map(|r| r.item()))
+            .collect();
         let open = self.view.selected_chat.clone();
         let changed = self.picks.click(item, &rows, open.as_ref(), toggle, run);
         if changed {
@@ -377,7 +384,7 @@ impl Shell {
 
 thread_local! {
     /// Where each chat's row was drawn last (window coordinates), by its chat: where the row-menu scene opens its menu.
-    static ROWS: std::cell::RefCell<Vec<(HostItem, gpui::Bounds<gpui::Pixels>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static ROWS: std::cell::RefCell<std::collections::HashMap<HostItem, gpui::Bounds<gpui::Pixels>>> = std::cell::RefCell::default();
 }
 
 /// A row's place kept as it's drawn (the row-menu scene opens its menu there).
@@ -386,8 +393,7 @@ pub(super) fn place(item: HostItem) -> impl gpui::IntoElement {
     gpui::canvas(
         move |bounds, _, _| {
             ROWS.with_borrow_mut(|rows| {
-                rows.retain(|(i, _)| *i != item);
-                rows.push((item.clone(), bounds));
+                rows.insert(item.clone(), bounds);
             })
         },
         |_, _, _, _| {},
@@ -411,8 +417,14 @@ impl Shell {
             return;
         }
         let weak = cx.entity().downgrade();
+        // (the focus given back where it was as the menu goes)
+        let before = window.focused(cx);
         // (as wide as GTK's popover menu at its narrowest)
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let menu = match before {
+                Some(f) => menu.action_context(f),
+                None => menu,
+            };
             fill(menu.min_w(gpui::px(160.)), sections, &weak, facts, window, cx)
         });
         gpui::Focusable::focus_handle(menu.read(cx), cx).focus(window, cx);
@@ -435,14 +447,14 @@ impl Shell {
             rows.get(nth)
         };
         let Some((item, depth)) = pick.cloned() else { return };
-        let Some(bounds) = ROWS.with_borrow(|r| r.iter().find(|(i, _)| *i == item).map(|(_, b)| *b)) else { return };
+        let Some(bounds) = ROWS.with_borrow(|r| r.get(&item).copied()) else { return };
         self.scene_row_menu = None;
         let at = gpui::point(bounds.origin.x + gpui::px(40.), bounds.origin.y + bounds.size.height / 2.);
         self.open_row_menu(item, depth, at, window, cx);
     }
 
     /// The open row menu, over the window: a click off it closes it.
-    pub(super) fn row_menu_view(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn row_menu_view(&self, _cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
         let (menu, position, _) = self.row_menu_open.as_ref()?;
         Some(
@@ -452,21 +464,9 @@ impl Shell {
                         .size_full()
                         .w(gpui::px(100_000.))
                         .h(gpui::px(100_000.))
+                        // (a click off the menu: the menu dismisses itself; one on its submenus, greyed items or padding
+                        // leaves it open)
                         .occlude()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.row_menu_open = None;
-                                cx.notify();
-                            }),
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Right,
-                            cx.listener(|this, _, _, cx| {
-                                this.row_menu_open = None;
-                                cx.notify();
-                            }),
-                        )
                         .child(
                             gpui::anchored()
                                 .position(*position)

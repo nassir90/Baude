@@ -1249,6 +1249,7 @@ impl Shell {
                 let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
                 let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
+                let scene_rows = self.scene_row_menu.is_some();
                 let menu_item = chat.clone();
                 let rowed = |el: gpui::Stateful<Div>| {
                     el.when_some(tip.clone(), |el, tip| {
@@ -1258,7 +1259,8 @@ impl Shell {
                     // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
                     .when(picked, |el| el.bg(theme.primary.opacity(0.22)))
                     .when(cut, |el| el.opacity(0.45))
-                    .child(super::row_menu::place(menu_item.clone()))
+                    // (its place kept only for the row-menu scene)
+                    .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
                     // (its menu, Python's whole: client_core::row_menu)
                     .on_mouse_down(
                         gpui::MouseButton::Right,

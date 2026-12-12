@@ -38,6 +38,7 @@ pub fn apply(
         if let Err(error) = cx.text_system().add_fonts(fonts) {
             eprintln!("baude: the bundled fonts: {error}");
         }
+        crate::fonts::register_symbols();
     });
     if let Some(artwork) = package.artwork() {
         let mut fonts: Vec<_> = artwork

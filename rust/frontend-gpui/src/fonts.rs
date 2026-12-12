@@ -172,3 +172,47 @@ pub fn plain_glyphs() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn plain_glyphs() {}
+
+/// The bundled Nerd Font symbols known to CoreText too, for this process. gpui's Mac text system loads a family only if
+/// it has an 'm' (the symbols have none), and its fallbacks go through CoreText's cascade list by family name, which
+/// sees only fonts CoreText knows: handed to gpui in memory alone, a terminal's Nerd Font icons drew as boxes (C-53).
+#[cfg(target_os = "macos")]
+pub fn register_symbols() {
+    use core_foundation::{base::TCFType, data::CFData};
+    use std::ffi::c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDataProviderCreateWithCFData(data: *const c_void) -> *const c_void;
+        fn CGDataProviderRelease(provider: *const c_void);
+        fn CGFontCreateWithDataProvider(provider: *const c_void) -> *const c_void;
+        fn CGFontRelease(font: *const c_void);
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    unsafe extern "C" {
+        fn CTFontManagerRegisterGraphicsFont(font: *const c_void, error: *mut *const c_void) -> bool;
+    }
+    let data = CFData::from_buffer(client_core::fonts::NERD_SYMBOLS);
+    // SAFETY: data is a live CFData for the calls; what's created here is released here; CoreText keeps its own
+    // reference to a font it registers.
+    unsafe {
+        let provider = CGDataProviderCreateWithCFData(data.as_concrete_TypeRef() as *const c_void);
+        if provider.is_null() {
+            return;
+        }
+        let font = CGFontCreateWithDataProvider(provider);
+        CGDataProviderRelease(provider);
+        if font.is_null() {
+            return;
+        }
+        let mut error: *const c_void = std::ptr::null();
+        // (false if it's registered already, by another window's start: as good)
+        let _ = CTFontManagerRegisterGraphicsFont(font, &mut error);
+        if !error.is_null() {
+            core_foundation::base::CFRelease(error);
+        }
+        CGFontRelease(font);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn register_symbols() {}

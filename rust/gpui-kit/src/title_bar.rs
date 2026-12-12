@@ -42,7 +42,9 @@ impl TitleBar {
         TitlebarOptions {
             title: None,
             appears_transparent: true,
-            traffic_light_position: Some(gpui::point(px(9.0), px(9.0))),
+            // (Baude: the close, minimise and zoom buttons centred down the 46 px header bar, as GTK's are, level with
+            // the bar's own buttons: 16 above and below the 14 px buttons)
+            traffic_light_position: Some(gpui::point(px(19.0), px(16.0))),
         }
     }
 

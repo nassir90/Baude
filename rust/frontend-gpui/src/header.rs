@@ -10,6 +10,13 @@ use gpui_kit::{ActiveTheme, Icon, IconName};
 
 pub const HEIGHT: f32 = 46.;
 
+/// Where a header's own buttons start: on a Mac past the window's close, minimise and zoom buttons (19 in, 14 wide,
+/// 9 apart: gpui_kit::TitleBar's traffic_light_position), with GTK's gap after them; full screen, or elsewhere, the
+/// bar's edge.
+pub fn start_inset(fullscreen: bool) -> f32 {
+    if cfg!(target_os = "macos") && !fullscreen { 91. } else { 8. }
+}
+
 #[derive(IntoElement, Default)]
 pub struct Header {
     start: Vec<AnyElement>,
@@ -102,7 +109,7 @@ impl RenderOnce for Header {
                 }
             }))
             .children(self.title.map(|t| div().absolute().inset_0().flex().flex_col().items_center().justify_center().child(t)))
-            .child(div().pl(px(6.)).flex().items_center().gap_1().children(self.start))
+            .child(div().pl(px(start_inset(window.is_fullscreen()))).flex().items_center().gap_1().children(self.start))
             .child(div().flex_1())
             .child(
                 div()

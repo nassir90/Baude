@@ -741,7 +741,7 @@ impl Shell {
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
         let left = row()
             .gap(px(6.))
-            .pl(px(if cfg!(target_os = "macos") && !fullscreen { 78. } else { 8. }))
+            .pl(px(frontend_gpui::header::start_inset(fullscreen)))
             .child(wear(
                 "sidebar-toggle",
                 &sidebar_look,
@@ -749,8 +749,8 @@ impl Shell {
                 icon_button("sidebar-toggle-button")
                     .tooltip(say("window.sidebar_tip", &[]))
                     .child(
-                        gpui_kit::Icon::new(IconName::PanelLeft)
-                            .text_color(ink_of(&sidebar_look)),
+                        // (GTK's own icon, at its size: Lucide's was drawn smaller)
+                        tinted("adwaita/sidebar-show-symbolic.svg", ink_of(&sidebar_look)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sidebar = !this.sidebar;
@@ -770,11 +770,8 @@ impl Shell {
                             } else {
                                 "adwaita/document-open-recent-symbolic.svg"
                             },
-                            if unhealthy {
-                                theme.warning
-                            } else {
-                                ink_of(&health_look)
-                            },
+                            // (in the bar's ink, as GTK's: the icon says something's wrong, not a colour)
+                            ink_of(&health_look),
                         ))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
                 ),
@@ -903,8 +900,7 @@ impl Shell {
                         say("side_panel.toggle_tip", &[])
                     ))
                     .child(
-                        gpui_kit::Icon::new(IconName::PanelRight)
-                            .text_color(ink_of(&panel_look)),
+                        tinted("adwaita/sidebar-show-right-symbolic.svg", ink_of(&panel_look)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         let open = this.view.side_panel_open;

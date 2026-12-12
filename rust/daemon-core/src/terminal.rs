@@ -713,3 +713,18 @@ pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
 pub(crate) fn running(server: &Server) -> bool {
     server.terminals.terms.iter().any(|t| t.status.is_none())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::unasked;
+
+    #[test]
+    fn a_replay_leaves_out_what_programs_asked_the_terminal() {
+        // DA1, DA2, XTVERSION, DSR, DECRQM, a window size report, an OSC colour query (BEL and ST): left out
+        let asked = b"a\x1b[c\x1b[>c\x1b[>0q\x1b[6n\x1b[?2026$p\x1b[18t\x1b]11;?\x07\x1b]10;?\x1b\\b";
+        assert_eq!(unasked(asked), b"ab");
+        // what draws stays: colours, cursor moves, a title
+        let drawn = b"\x1b[31mred\x1b[0m\x1b[2;3H\x1b]0;title\x07";
+        assert_eq!(unasked(drawn), drawn);
+    }
+}

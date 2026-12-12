@@ -6,6 +6,8 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
+use client_core::copy::say;
+
 #[cfg(feature = "gpui")]
 mod gpui;
 #[cfg(feature = "gtk")]
@@ -24,6 +26,8 @@ pub struct Launch {
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
+    /// --install (true) or --uninstall: done, and nothing else.
+    pub install: Option<bool>,
 }
 
 impl Launch {
@@ -51,6 +55,13 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
+                "--install" | "--uninstall" => {
+                    let adding = arg == "--install";
+                    if launch.install.is_some_and(|had| had != adding) {
+                        return Err("Use --install or --uninstall, not both".into());
+                    }
+                    launch.install = Some(adding);
+                }
                 "--size" => {
                     let size = value()?;
                     launch.size = size
@@ -68,9 +79,13 @@ impl Launch {
                     launch.command.extend(args.by_ref());
                 }
                 "-h" | "--help" => {
+                    let where_ = install_place();
                     println!(
                         "Multiplex, Baude's terminal\n\nmultiplex [--cwd DIR] [--title TITLE] [--empty] [--theme PKG] \
-                         [--dark] [--frontend gtk|gpui] [-- COMMAND ...]"
+                         [--dark] [--frontend gtk|gpui] [-- COMMAND ...]\n       multiplex --install | --uninstall\n\n  \
+                         --install    {}\n  --uninstall  {}",
+                        say("install.install_help", &[("where", where_.as_str().into())]),
+                        say("install.uninstall_help", &[("where", where_.as_str().into())]),
                     );
                     std::process::exit(0);
                 }
@@ -86,6 +101,37 @@ impl Launch {
         }
         Ok(launch)
     }
+}
+
+/// Where --install puts the four apps, as the command line says it.
+fn install_place() -> String {
+    say(if cfg!(target_os = "macos") { "install.applications" } else { "install.application_menu" }, &[])
+}
+
+/// --install (true) or --uninstall: Baude, Record, Emission and Multiplex in the platform's list of apps, for this
+/// user, together, or taken out (multiplex.py's); what was written or removed said. The exit code.
+fn install(adding: bool) -> i32 {
+    use client_core::{app_list, prefs::GeneralSettings};
+    let done = if adding {
+        let accent = client_core::state::Settings::load_default().ok().and_then(|s| s.accent().map(str::to_owned));
+        app_list::install_all(accent.as_deref())
+    } else {
+        app_list::uninstall_all()
+    };
+    match done {
+        Ok(paths) if paths.is_empty() && !adding => println!("{}", say("install.not_installed", &[])),
+        Ok(paths) => {
+            let key = if adding { "install.installed" } else { "install.removed" };
+            for path in paths {
+                println!("{}", say(key, &[("path", path.display().to_string().as_str().into())]));
+            }
+        }
+        Err(error) => {
+            eprintln!("multiplex: {error}");
+            return 1;
+        }
+    }
+    0
 }
 
 /// On Linux with no display, this run again under a virtual one of its own (xvfb-run), or why it can't be.
@@ -120,6 +166,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(adding) = launch.install {
+        return ExitCode::from(install(adding) as u8);
+    }
     if let Some(why) = with_display() {
         eprintln!("{why}");
         return ExitCode::FAILURE;

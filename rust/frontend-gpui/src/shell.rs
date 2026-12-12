@@ -105,6 +105,8 @@ impl Launch {
                 "--light" => result.mode = Some(ThemeMode::Light),
                 "--dark" => result.mode = Some(ThemeMode::Dark),
                 "--chat" => result.chat = Some(value("--chat")?),
+                // (as GTK's takes it: ButterBench's run.sh)
+                "--session" => result.chat = Some(value("--session")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
                 "--page" => {
@@ -163,6 +165,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 None => Bounds::centered(None, size(px(width), px(height)), cx),
             };
             let snapshot = launch.snapshot.clone();
+            // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
+            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
+            let snapshot = snapshot.filter(|_| !probing);
+
             let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

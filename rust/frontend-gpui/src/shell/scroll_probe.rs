@@ -1,7 +1,8 @@
-//! The scrollprobe scene (rust/parity/scroll): as soon as the chat's first rows are drawn (a cold start), it's scrolled
-//! up at a steady speed for so long and back down as long, a step each frame by the frame clock (the ideal wheel). Each
-//! frame the input so far, where the list is, and every row in sight are written to BAUDE_SCROLL_PROBE (a CSV,
-//! /tmp/scrollprobe.csv if unset) in the lines GTK's probe writes, for rust/parity/scroll/analyze.py to judge.
+//! ButterBench's probe (rust/parity/butterbench): the butterbench:PROFILE scene (scrollprobe:V:S, steady's). As soon as
+//! the chat's first rows are drawn (a cold start), it's scrolled by the profile's input (client_core::butterbench, the
+//! same in every head), a step each frame by the frame clock. Each frame the input so far, where the list is, and every
+//! row in sight are written to BAUDE_SCROLL_PROBE (a CSV, /tmp/scrollprobe.csv if unset) in the lines GTK's probe
+//! writes, for rust/parity/butterbench/analyze.py to judge.
 
 use std::{
     hash::{Hash, Hasher},
@@ -16,8 +17,7 @@ use gpui::{Context, Window, px};
 use super::Shell;
 
 pub struct Probe {
-    speed: f32,
-    secs: f32,
+    profile: client_core::butterbench::Profile,
     out: BufWriter<std::fs::File>,
     started: Option<Instant>,
     last_t: f32,
@@ -26,18 +26,15 @@ pub struct Probe {
 }
 
 impl Probe {
-    /// The scene's scrollprobe:PX_PER_S:SECONDS, if it was asked for.
+    /// The scene's butterbench:PROFILE (or scrollprobe:V:S), if it was asked for.
     pub fn from_scene(scene: &[String]) -> Option<Self> {
-        let (speed, secs) = scene.iter().find_map(|s| {
-            let mut it = s.strip_prefix("scrollprobe:")?.split(':');
-            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
-        })?;
+        let profile = scene.iter().find_map(|s| client_core::butterbench::Profile::from_scene(s))?;
         let path = std::env::var("BAUDE_SCROLL_PROBE").unwrap_or_else(|_| "/tmp/scrollprobe.csv".into());
         let mut out = BufWriter::new(std::fs::File::create(&path).ok()?);
-        let _ = writeln!(out, "# scrollprobe speed={speed} secs={secs} head=gpui\nkind,t_ms,a,b,c,d,e,f");
+        let _ = writeln!(out, "# butterbench {} head=gpui\nkind,t_ms,a,b,c,d,e,f", profile.name());
         // (written at once: a probe that never gets a frame, its window covered, leaves its header, not nothing)
         let _ = out.flush();
-        Some(Self { speed, secs, out, started: None, last_t: 0., input: 0., done: false })
+        Some(Self { profile, out, started: None, last_t: 0., input: 0., done: false })
     }
 }
 
@@ -82,7 +79,7 @@ impl Shell {
             let key = base.wrapping_add(*nth) & ((1 << 53) - 1);
             let _ = writeln!(out, "R,{t:.2},{key},{:.2},{:.2},,,", f32::from(b.top() - viewport.top()), f32::from(b.size.height));
         }
-        let end = 2. * probe.secs * 1000.;
+        let end = probe.profile.seconds() as f32 * 1000.;
         if t >= end + 300. {
             let _ = out.flush();
             probe.done = true;
@@ -90,8 +87,8 @@ impl Shell {
             cx.quit();
             return;
         }
-        // (up for secs, then down for secs)
-        let step = if t >= end { 0. } else { probe.speed * dt / 1000. * if t < probe.secs * 1000. { -1. } else { 1. } };
+        // (to where the profile's input has got to by now)
+        let step = probe.profile.position(f64::from(t) / 1000.) as f32 - probe.input;
         self.list.scroll_by(px(step));
         probe.input += step;
         probe.last_t = t;

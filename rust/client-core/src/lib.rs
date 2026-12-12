@@ -9,6 +9,7 @@ pub mod app_list;
 pub mod pictures;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;
+pub mod butterbench;
 pub mod botmemory;
 pub mod boxdraft;
 pub mod chat;

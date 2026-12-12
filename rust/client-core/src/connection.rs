@@ -144,6 +144,27 @@ pub enum Error {
     Closed,
     #[error("{0}")]
     Protocol(String),
+    /// The host refused it: what it said, its code (background_running, say) and detail, for one who acts on them.
+    #[error("{error}")]
+    Refused { error: String, code: Option<baude_wire::types::ErrorCode>, detail: Option<String> },
+}
+
+impl Error {
+    /// The host's code for a refusal, if it was one and gave one.
+    pub fn code(&self) -> Option<&baude_wire::types::ErrorCode> {
+        match self {
+            Self::Refused { code, .. } => code.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The host's detail for a refusal (what it's running, say).
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Refused { detail, .. } => detail.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// One wire frame received from a host, with its header (`op`, `req`) already validated.
@@ -178,7 +199,11 @@ impl Frame {
     /// Turn an unexpected or error frame into a protocol `Error`.
     pub fn into_error(&self) -> Error {
         if let Some(err) = self.decode_error() {
-            return Error::Protocol(err.error);
+            return Error::Refused {
+                error: err.error,
+                code: err.code,
+                detail: err.detail,
+            };
         }
         #[derive(Deserialize)]
         struct Fallback {

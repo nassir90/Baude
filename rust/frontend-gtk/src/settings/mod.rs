@@ -3,7 +3,7 @@
 //! Access. What each row shows and writes is client-core's (prefs, meta_settings); every shared row follows a
 //! change another app makes to settings.json as it's written.
 
-mod access;
+pub(crate) mod access;
 mod deps;
 mod hosts_filter;
 mod subscriptions;

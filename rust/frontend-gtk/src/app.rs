@@ -508,6 +508,8 @@ impl Shell {
             view: RefCell::new(ViewState {
                 side_panel_open: launch.panel,
                 sidebar_grouping: SidebarGrouping::from_setting(&settings.current()),
+                chat_groups: settings.current().chat_groups.clone().unwrap_or_default(),
+                hidden_chats: settings.current().hidden_remote.clone().unwrap_or_default().into_keys().collect(),
                 ..ViewState::default()
             }),
             style,
@@ -704,9 +706,21 @@ impl Shell {
             while settings.changed().await.is_ok() {
                 let Some(shell) = weak.upgrade() else { break };
                 shell.refresh_width();
-                let grouping = SidebarGrouping::from_setting(&shell.settings.current());
-                if shell.view.borrow().sidebar_grouping != grouping {
-                    shell.view.borrow_mut().sidebar_grouping = grouping;
+                let now = shell.settings.current();
+                let grouping = SidebarGrouping::from_setting(&now);
+                let chat_groups = now.chat_groups.clone().unwrap_or_default();
+                let hidden: std::collections::BTreeSet<String> = now.hidden_remote.clone().unwrap_or_default().into_keys().collect();
+                let changed = {
+                    let view = shell.view.borrow();
+                    view.sidebar_grouping != grouping || view.chat_groups != chat_groups || view.hidden_chats != hidden
+                };
+                if changed {
+                    {
+                        let mut view = shell.view.borrow_mut();
+                        view.sidebar_grouping = grouping;
+                        view.chat_groups = chat_groups;
+                        view.hidden_chats = hidden;
+                    }
                     shell.sidebar.refresh(&shell);
                 }
             }

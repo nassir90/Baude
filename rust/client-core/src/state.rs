@@ -658,6 +658,12 @@ settings! {
     zoom_default: f64,
     /// The chat's text zoom now (Ctrl/⌘ + − 0), kept across restarts; unset: the Global Scale.
     zoom: f64,
+    /// The group each chat's been put in (Move to Group), by its id: "" for none (sessionlist.chat_groups).
+    chat_groups: std::collections::BTreeMap<String, String>,
+    /// The groups made (New Group…), empty or not (sessionlist.made_groups).
+    group_names: Vec<String>,
+    /// Chats of hosts not there, taken off the list (Delete): their id, their host's key (sidebarmenu.hide_remote).
+    hidden_remote: std::collections::BTreeMap<String, String>,
     /// How a file's link opens in the person's editor: a command with {path} and {line} (markdownview.editor_command).
     editor: String,
     /// How the sidebar groups regular chats.
@@ -906,6 +912,11 @@ pub struct ViewState {
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
     pub sidebar_groups: BTreeSet<String>,
+    /// The group each chat's been put in, by its id ("" for none), over the one it was started in (settings'
+    /// chat_groups, as the window last read them).
+    pub chat_groups: BTreeMap<String, String>,
+    /// Chats of hosts not there that were taken off the list (Delete): not listed while their host's away.
+    pub hidden_chats: BTreeSet<String>,
     pub sidebar_hosts: BTreeSet<String>,
     pub sidebar_grouping: SidebarGrouping,
     pub inbox_hosts: BTreeSet<String>,

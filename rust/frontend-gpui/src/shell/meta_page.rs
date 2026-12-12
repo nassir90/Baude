@@ -5,7 +5,6 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
     rc::Rc,
     sync::Arc,
 };
@@ -64,8 +63,6 @@ pub(super) struct MetaPage {
     /// The chats a tool pointed out in the left bar (highlight_chats), till the next.
     pub marked: Vec<HostItem>,
     dots: RefCell<client_core::dots::DotsClock>,
-    /// The cards opened in it (its own: the chat's list measures its own).
-    disclosed: BTreeSet<(String, bool)>,
     /// A message asked by the meta:TEXT scene, sent once there's a host to send it to.
     pub scene_ask: Option<String>,
     /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
@@ -117,11 +114,15 @@ impl MetaPage {
             shown: Shown::None,
             marked: Vec::new(),
             dots: RefCell::default(),
-            disclosed: BTreeSet::new(),
             scene_ask: None,
             input_clear: false,
             first_said: None,
         }
+    }
+
+    /// Its conversation's list (tool_cards::toggle measures a card in it again).
+    pub fn list(&self) -> &ListState {
+        &self.list
     }
 
     /// Meta's chat, if it's begun: what the left bar leaves out (it's this page's).
@@ -325,8 +326,8 @@ impl Shell {
                         *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id });
                     }
                     Ok(Ok(None)) => {}
-                    Ok(Err(e)) => this.meta.note = Some(e),
-                    Err(e) => this.meta.note = Some(e.to_string()),
+                    Ok(Err(e)) => this.meta_failed(e),
+                    Err(e) => this.meta_failed(e.to_string()),
                 }
                 this.refresh(cx);
             });
@@ -338,7 +339,7 @@ impl Shell {
     /// The last conversation, if there's one and none's going here: taken up again (its host attached to with its
     /// tools, so they're this window's); only the window that answers Meta's tools, once its page is looked at.
     fn meta_resume(&mut self, cx: &mut Context<Self>) {
-        if self.meta.chat().is_some() || self.meta.resuming || self.aside != Some(super::Aside::Meta) || !self.meta_answers(cx) {
+        if self.meta.chat().is_some() || self.meta.resuming || self.meta.starting || self.aside != Some(super::Aside::Meta) || !self.meta_answers(cx) {
             return;
         }
         let (Some(last), Some(host)) =
@@ -428,9 +429,22 @@ impl Shell {
                 blocks.insert(0, Arc::new(ChatBlock::User(first)));
             }
         }
-        let grouped = client_core::history::grouped(&blocks, &self.meta.blocks);
-        self.meta.list.reset(grouped.len());
+        let old = Rc::clone(&self.meta.blocks);
+        let grouped = client_core::history::grouped(&blocks, &old);
+        // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
+        let same = old.iter().zip(&grouped).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        self.meta.list.splice(same..old.len(), grouped.len() - same);
         self.meta.blocks = Rc::new(grouped);
+    }
+
+    /// A start or a send that failed: said under the conversation; a start's first message not shown as said.
+    fn meta_failed(&mut self, why: String) {
+        self.meta.note = Some(why);
+        if self.meta.chat().is_none() && self.meta.first_said.take().is_some() {
+            let n = self.meta.blocks.len();
+            self.meta.blocks = Rc::default();
+            self.meta.list.splice(0..n, 0);
+        }
     }
 
     /// An action's Undo (or Redo): Meta's own undo tool, as it would call it.
@@ -461,7 +475,8 @@ impl Shell {
         let skin = Rc::clone(&self.skin);
         let blocks = Rc::clone(&self.meta.blocks);
         let entity = cx.entity().downgrade();
-        let disclosed = self.meta.disclosed.clone();
+        // (the window's opened cards: tool_cards::toggle measures Meta's list again while its page is shown)
+        let disclosed = self.disclosed.clone();
         let asks = Rc::new(super::tool_cards::Asks::default());
         let dark = theme.mode.is_dark();
         let conversation = list(self.meta.list.clone(), move |index, window, cx| {

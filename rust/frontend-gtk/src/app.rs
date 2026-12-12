@@ -598,6 +598,7 @@ impl Shell {
         });
         shell.connect_controls();
         crate::attachments::wire(&shell);
+        crate::chat::set_shell(&shell);
         crate::palette::attach_at_list(&shell, &shell.chat.input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
@@ -794,6 +795,8 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         chat::set_link_base(base);
+        // (the mesh calls' cards, as the chats they started or messaged change)
+        chat::refresh_mesh_cards();
         self.refresh_width();
         self.refresh_health();
         self.refresh_header();
@@ -2331,8 +2334,16 @@ impl Shell {
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {
                     tool.name = "mcp__mesh__start_session".into();
-                    tool.input = serde_json::json!({"host": "naza-cache", "model": "opus", "waitForReply": false, "prompt": "Do the thing.\nThen the other.", "cwd": ""});
+                    tool.input = serde_json::json!({"host": "cache", "model": "opus", "title": "Fix the build", "prompt": "Do the thing.\nThen the other.", "cwd": ""});
+                    tool.output = Some(r#"{"session":"scene-child","host_name":"cache","answer":"Fixed: the **build** passes again."}"#.into());
                     shell.chat.transcript.open_input("scene-tool");
+                }
+                // (with "message": a message_chat to another chat, waited on)
+                if shell.scene.iter().any(|s| s == "message") {
+                    tool.name = "mcp__mesh__message_chat".into();
+                    tool.input = serde_json::json!({"session": "0123456789abcdef", "text": "Can you look at the **failing test** in `ci.yml`?"});
+                    tool.output = None;
+                    tool.ended = false;
                 }
                 // (with "todo": a TodoWrite, its input opened: its checklist)
                 if shell.scene.iter().any(|s| s == "todo") {
@@ -2380,6 +2391,13 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (lightbox: the conversation's newest picture opened large)
+            // (lightbox-click: the first picture opened as a click would, flying out of it)
+            if shell.scene.iter().any(|s| s == "lightbox-click") && !lightbox_opened && start.elapsed() > Duration::from_millis(2000) {
+                lightbox_opened = true;
+                crate::lightbox::click_first(shell.window.upcast_ref());
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
             if shell.scene.iter().any(|s| s == "lightbox") && !lightbox_opened {
                 lightbox_opened = true;
                 let all = crate::lightbox::conversation();

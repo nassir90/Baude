@@ -1,0 +1,20 @@
+{
+  "description": "A call in a chat of the mesh's tools that starts a session on a host or messages a chat there (windowremote.MeshCard): its line's words, and what's under it.",
+  "messages": {
+    "session": "Session",
+    "chat": "Chat {$id}",
+    "message": "Message",
+    "interrupted": "interrupted",
+    "expired": "the wait ran out",
+    "waiting": "waiting for an answer",
+    "stopped_waiting": "stopped waiting for it",
+    "still_working": "still working",
+    "exited": "its claude exited ({$code})",
+    "lost": "lost the connection to its host before it answered",
+    "open": "Open this chat",
+    "open_on": "Open this chat on {$host}",
+    "not_listed": "This chat isn't listed here yet",
+    "not_listed_on": "This chat on {$host} isn't listed here yet",
+    "said_so_far": "What it had said so far"
+  }
+}

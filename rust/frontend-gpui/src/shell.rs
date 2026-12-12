@@ -318,6 +318,8 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
+    scene_busy: bool,
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
@@ -483,6 +485,7 @@ impl Shell {
                 Rc::new(blocks)
             }),
             attached: None,
+            scene_busy: launch.scene.iter().any(|s| s == "busy"),
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),

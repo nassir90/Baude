@@ -10,6 +10,8 @@ use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
+use client_core::state::HostItem;
+
 use crate::app::Shell;
 
 /// The strip of chips over the box: hidden while nothing's attached.
@@ -44,6 +46,9 @@ pub fn wire(shell: &Rc<Shell>) {
         let Some(shell) = weak.upgrade() else { return };
         let clipboard = view.clipboard();
         let formats = clipboard.formats();
+        // (anything with text in it pasted as text, as ever: a browser's or a sheet's copy lists a picture too)
+        let text = formats.contains_type(glib::Type::STRING)
+            || formats.mime_types().iter().any(|m| m.starts_with("text/plain"));
         if formats.contains_type(gdk::FileList::static_type()) {
             view.stop_signal_emission_by_name("paste-clipboard");
             let weak = Rc::downgrade(&shell);
@@ -53,8 +58,9 @@ pub fn wire(shell: &Rc<Shell>) {
                     add_paths(&shell, files.files().iter().filter_map(|f| f.path()).collect());
                 }
             });
-        } else if formats.contains_type(gdk::Texture::static_type())
-            || formats.mime_types().iter().any(|m| m.starts_with("image/"))
+        } else if !text
+            && (formats.contains_type(gdk::Texture::static_type())
+                || formats.mime_types().iter().any(|m| m.starts_with("image/")))
         {
             view.stop_signal_emission_by_name("paste-clipboard");
             let weak = Rc::downgrade(&shell);
@@ -67,7 +73,7 @@ pub fn wire(shell: &Rc<Shell>) {
                         add(&shell, move || vec![client_core::attach::image(name, png).map(Picked::Attached)]);
                     }
                     Ok(None) => {}
-                    Err(error) => shell.failed(error.to_string()),
+                    Err(error) => shell.noted(error.to_string()),
                 }
             });
         }
@@ -91,36 +97,51 @@ pub(crate) fn add_paths(shell: &Rc<Shell>, paths: Vec<PathBuf>) {
 
 /// What's picked, read and made ready off the window's thread (an image scaled down takes a while), then attached.
 fn add(shell: &Rc<Shell>, pick: impl FnOnce() -> Vec<Result<Picked, String>> + Send + 'static) {
+    // (attached to the chat it was picked in, even if another's opened before it's ready)
+    let chat = shell.view.borrow().selected_chat.clone();
     let task = tokio::spawn(async move {
         let picked = tokio::task::spawn_blocking(pick).await.unwrap_or_default();
         Ok::<_, client_core::connection::Error>(picked)
     });
-    shell.finish(task, |shell, picked| {
+    shell.finish(task, move |shell, picked| {
+        let here = shell.view.borrow().selected_chat == chat;
         for picked in picked {
             match picked {
                 Ok(Picked::Attached(attachment)) => {
-                    let mut held = shell.attachments.borrow_mut();
+                    let mut all = shell.attachments.borrow_mut();
+                    let held = all.entry(chat.clone()).or_default();
                     if held.len() < Attachment::MOST {
                         held.push(attachment);
+                    } else {
+                        drop(all);
+                        shell.noted(say("attachments.too_many", &[("most", (Attachment::MOST as i64).into())]));
                     }
                 }
-                // (a file that isn't one: its path in what's written, at the caret)
-                Ok(Picked::Path(path)) => {
+                // (a file that isn't one: its path in what's written, at the caret, while its chat's still open)
+                Ok(Picked::Path(path)) if here => {
                     let buffer = shell.chat.input.buffer();
                     buffer.insert_at_cursor(&format!("{} ", path.display()));
                 }
-                Err(error) => shell.failed(error),
+                Ok(Picked::Path(_)) => {}
+                Err(error) => shell.noted(error),
             }
         }
         redraw(shell);
     });
 }
 
-/// Taken to send: the strip emptied.
-pub fn take(shell: &Rc<Shell>) -> Vec<Attachment> {
-    let taken = std::mem::take(&mut *shell.attachments.borrow_mut());
+/// What the open chat has attached.
+pub fn held(shell: &Rc<Shell>) -> Vec<Attachment> {
+    let chat = shell.view.borrow().selected_chat.clone();
+    shell.attachments.borrow().get(&chat).cloned().unwrap_or_default()
+}
+
+/// Sent: the first `count` of chat's taken off (any attached since stay).
+pub fn sent(shell: &Rc<Shell>, chat: &Option<HostItem>, count: usize) {
+    if let Some(held) = shell.attachments.borrow_mut().get_mut(chat) {
+        held.drain(..count.min(held.len()));
+    }
     redraw(shell);
-    taken
 }
 
 /// The chips drawn again from what's attached.
@@ -129,7 +150,9 @@ pub fn redraw(shell: &Rc<Shell>) {
     while let Some(child) = strip.first_child() {
         strip.remove(&child);
     }
-    let held = shell.attachments.borrow();
+    let chat = shell.view.borrow().selected_chat.clone();
+    let all = shell.attachments.borrow();
+    let held = all.get(&chat).map(Vec::as_slice).unwrap_or_default();
     strip.set_visible(!held.is_empty());
     for (at, attachment) in held.iter().enumerate() {
         let chip = gtk::Box::builder()
@@ -167,8 +190,10 @@ pub fn redraw(shell: &Rc<Shell>) {
         remove.connect_clicked(move |_| {
             let Some(shell) = weak.upgrade() else { return };
             {
-                let mut held = shell.attachments.borrow_mut();
-                if at < held.len() {
+                let chat = shell.view.borrow().selected_chat.clone();
+                if let Some(held) = shell.attachments.borrow_mut().get_mut(&chat)
+                    && at < held.len()
+                {
                     held.remove(at);
                 }
             }

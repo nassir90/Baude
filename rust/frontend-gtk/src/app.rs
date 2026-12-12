@@ -261,7 +261,8 @@ pub struct Shell {
     dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
     /// What's attached to the message being written (attachments).
-    pub attachments: RefCell<Vec<client_core::inboxask::Attachment>>,
+    /// What's attached to the message being written, a chat's own as its draft is (attachments).
+    pub attachments: RefCell<BTreeMap<Option<HostItem>, Vec<client_core::inboxask::Attachment>>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
@@ -1474,6 +1475,7 @@ impl Shell {
                 .map(String::as_str)
                 .unwrap_or(""),
         );
+        crate::attachments::redraw(self);
         self.show_main("chat");
         self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
@@ -1565,6 +1567,7 @@ impl Shell {
                 .map(String::as_str)
                 .unwrap_or(""),
         );
+        crate::attachments::redraw(self);
         self.show_main("chat");
         self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
@@ -1753,7 +1756,7 @@ impl Shell {
             }
             return;
         }
-        let attached = !self.attachments.borrow().is_empty();
+        let attached = !crate::attachments::held(self).is_empty();
         if (text.trim().is_empty() && !attached) || self.pending.get() {
             return;
         }
@@ -1793,7 +1796,9 @@ impl Shell {
                 .unwrap_or_else(|| "~".into())
         };
         let options = self.options.borrow().clone();
-        let attachments = crate::attachments::take(self);
+        // (kept till it's sent: a send that fails leaves them attached, as it leaves what's written)
+        let attachments = crate::attachments::held(self);
+        let sent_with = attachments.len();
         let origin = source.clone();
         let message = text.clone();
         let target = host.clone();
@@ -1826,6 +1831,7 @@ impl Shell {
                 if shell.drafts.borrow().get(&source) == Some(&text) {
                     shell.drafts.borrow_mut().remove(&source);
                 }
+                crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
                 let newer = (still_here && shell.draft() != text).then(|| shell.draft());
                 if still_here && newer.is_none() {
@@ -1881,6 +1887,11 @@ impl Shell {
 
     pub fn failed(self: &Rc<Self>, error: String) {
         self.pending.set(false);
+        self.noted(error);
+    }
+
+    /// A problem said in the status line, a send under way left as it is.
+    pub fn noted(self: &Rc<Self>, error: String) {
         *self.note.borrow_mut() = error;
         self.redraw("status");
         self.refresh_health();

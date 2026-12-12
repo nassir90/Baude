@@ -10,7 +10,9 @@ pub const IMAGE_EDGE_MAX: u32 = 1568;
 /// An attached image's bytes, at most (the wire's IMAGE_BYTES_MAX: 5 MB once base64-encoded).
 pub const IMAGE_BYTES_MAX: usize = 3_750_000;
 /// An attached PDF's bytes, at most.
-pub const PDF_BYTES_MAX: usize = 32_000_000;
+pub const PDF_BYTES_MAX: usize = crate::inboxask::Attachment::BYTES;
+/// A picture read to be made one the API takes, at most (a bigger file goes as its path).
+const READ_MAX: u64 = 64 * 1024 * 1024;
 
 const API_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
@@ -25,6 +27,17 @@ pub enum Picked {
 /// What a file is as it's attached.
 pub fn from_path(path: &Path) -> Picked {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // (a file too big to be one isn't read at all, nor one that isn't an image or a PDF by its first bytes)
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= READ_MAX);
+    let head = small.then(|| std::fs::File::open(path).ok()).flatten().and_then(|mut f| {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        f.read_exact(&mut head).ok().map(|()| head)
+    });
+    let Some(head) = head else { return Picked::Path(path.to_owned()) };
+    if !head.starts_with(b"%PDF") && image::guess_format(&head).is_err() {
+        return Picked::Path(path.to_owned());
+    }
     let Ok(data) = std::fs::read(path) else { return Picked::Path(path.to_owned()) };
     if data.starts_with(b"%PDF") && data.len() <= PDF_BYTES_MAX {
         return Picked::Attached(Attachment { name, media_type: "application/pdf".into(), data });
@@ -40,7 +53,11 @@ pub fn from_path(path: &Path) -> Picked {
 pub fn image(name: String, data: Vec<u8>) -> Result<Attachment, String> {
     let format = image::guess_format(&data).map_err(|e| e.to_string())?;
     let media_type = format.to_mime_type().to_owned();
-    let decoded = image::load_from_memory_with_format(&data, format).map_err(|e| e.to_string())?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&data), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|e| e.to_string())?;
     let (w, h) = (decoded.width(), decoded.height());
     if API_IMAGE_TYPES.contains(&media_type.as_str()) && w.max(h) <= IMAGE_EDGE_MAX && data.len() <= IMAGE_BYTES_MAX {
         return Ok(Attachment { name, media_type, data });

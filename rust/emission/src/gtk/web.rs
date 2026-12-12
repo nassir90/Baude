@@ -293,7 +293,7 @@ impl Page {
         view.connect_authenticate(move |_, request| {
             use webkit6::AuthenticationScheme as S;
             let Some(me) = weak.upgrade() else { return false };
-            if !matches!(request.scheme(), S::HttpBasic | S::HttpDigest | S::Default) {
+            if request.is_for_proxy() || !matches!(request.scheme(), S::HttpBasic | S::HttpDigest | S::Default) {
                 return false;
             }
             let asked = SignIn {

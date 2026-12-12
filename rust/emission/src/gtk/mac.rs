@@ -110,10 +110,26 @@ fn pages() -> Vec<Rc<Page>> {
 }
 
 fn responds(obj: &AnyObject, sel: Sel) -> bool {
-    unsafe { msg_send![obj, respondsToSelector: sel] }
+    let yes: Bool = unsafe { msg_send![obj, respondsToSelector: sel] };
+    yes.as_bool()
+}
+
+/// The keys window's GTK widgets' (its content view first responder), not a page's.
+pub fn keys_to_gtk(window: &impl IsA<gtk::Window>) {
+    if let Some(root) = window.as_ref().root()
+        && let Some(win) = native_window(&root)
+        && win.firstResponder().is_some_and(|r| is_page_view(&r).is_some())
+    {
+        win.makeFirstResponder(win.contentView().as_deref().map(|v| v.as_ref()));
+    }
 }
 
 fn data_store(profile: &str) -> Option<Retained<WKWebsiteDataStore>> {
+    // (a store per profile is macOS 14's: before, every profile shares WebKit's default one)
+    let class = AnyClass::get(c"WKWebsiteDataStore")?;
+    if !class.responds_to(sel!(dataStoreForIdentifier:)) {
+        return None;
+    }
     let uuid = NSUUID::from_string(&ns(profile))?;
     Some(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm()) })
 }
@@ -285,7 +301,7 @@ impl Page {
                         sel!(_setPageVisibilityBasedProcessSuppressionEnabled:),
                     ] {
                         if responds(&prefs, sel) {
-                            let _: () = unsafe {
+                            let _: *mut AnyObject = unsafe {
                                 msg_send![&prefs, performSelector: sel, withObject: std::ptr::null::<AnyObject>()]
                             };
                         }
@@ -396,7 +412,8 @@ impl Page {
             view.setNavigationDelegate(None);
             view.setUIDelegate(None);
         }
-        VIEWS.with(|v| v.borrow_mut().remove(&(Retained::as_ptr(&view) as usize)));
+        // (try_with: a page dropped as the process ends, its thread's map gone already)
+        let _ = VIEWS.try_with(|v| v.borrow_mut().remove(&(Retained::as_ptr(&view) as usize)));
         self.frames.borrow_mut().clear();
         self.frame_at.borrow_mut().clear();
     }
@@ -760,7 +777,7 @@ impl Page {
 
     fn send(&self, sel: Sel, event: Option<Retained<NSEvent>>) {
         if let (Some(view), Some(event)) = (self.view(), event) {
-            let _: () = unsafe { msg_send![&view, performSelector: sel, withObject: &*event] };
+            let _: *mut AnyObject = unsafe { msg_send![&view, performSelector: sel, withObject: &*event] };
         }
     }
 
@@ -823,11 +840,11 @@ impl Page {
         let keyed = self.keyed();
         if mods.iter().any(|m| m == "cmd") {
             if keyed {
-                let took: bool = match self.key_event(NSEventType::KeyDown, &shown, &chars, code, flags) {
+                let took: Bool = match self.key_event(NSEventType::KeyDown, &shown, &chars, code, flags) {
                     Some(e) => unsafe { msg_send![&view, performKeyEquivalent: &*e] },
-                    None => false,
+                    None => Bool::NO,
                 };
-                if took {
+                if took.as_bool() {
                     return Ok(());
                 }
             }
@@ -844,6 +861,13 @@ impl Page {
             let _: () = unsafe { msg_send![&view, doCommandBySelector: c] };
         }
         Ok(())
+    }
+}
+
+impl Drop for Page {
+    /// (closed with its tab as a rule: never left over its window, nor told about, once it's gone)
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -1775,7 +1799,7 @@ fn edit_after_key(page: &Rc<Page>, event: &NSEvent, command: Sel) {
                            setTimeout(r, 5)); return window.__emission_held === true";
     let Some(view) = page.view() else { return };
     let hold = page.run(HOLD_JS, true, None);
-    let _: bool = unsafe { msg_send![&view, performKeyEquivalent: event] };
+    let _: Bool = unsafe { msg_send![&view, performKeyEquivalent: event] };
     let held = page.run(HELD_JS, true, None);
     let page = Rc::clone(page);
     glib::MainContext::default().spawn_local(async move {
@@ -1790,13 +1814,13 @@ fn edit_after_key(page: &Rc<Page>, event: &NSEvent, command: Sel) {
             if let Some(u) = undo {
                 unsafe {
                     if command == sel!(undo:) {
-                        let able: bool = msg_send![&u, canUndo];
-                        if able {
+                        let able: Bool = msg_send![&u, canUndo];
+                        if able.as_bool() {
                             let _: () = msg_send![&u, undo];
                         }
                     } else {
-                        let able: bool = msg_send![&u, canRedo];
-                        if able {
+                        let able: Bool = msg_send![&u, canRedo];
+                        if able.as_bool() {
                             let _: () = msg_send![&u, redo];
                         }
                     }

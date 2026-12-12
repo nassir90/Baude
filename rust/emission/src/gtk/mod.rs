@@ -97,6 +97,8 @@ pub struct Window {
     note: RefCell<Option<String>>,
     reopened: RefCell<Option<String>>,
     status: RefCell<Option<adw::StatusPage>>,
+    /// What its pages tell it (one for all of them: a profile's session reports its downloads here).
+    events: RefCell<Option<Rc<dyn PageEvents>>>,
 }
 
 pub fn run(launch: Launch) -> ExitCode {
@@ -235,8 +237,10 @@ impl Window {
             note: RefCell::new(note),
             reopened: RefCell::new(reopened),
             status: RefCell::new(None),
+            events: RefCell::new(None),
         });
         *me.control.borrow_mut() = Some(Control::new(Rc::clone(&me)));
+        *me.events.borrow_mut() = Some(Rc::new(Events(Rc::downgrade(&me))));
         me.wire(app);
         let why = (!me.have(&pid)).then(|| {
             format!(
@@ -309,6 +313,9 @@ impl Window {
         });
         let weak = Rc::downgrade(self);
         self.view.connect_selected_page_notify(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.gtk_keys(); // (not a page out of sight's)
+            }
             if let Some(me) = weak.upgrade()
                 && let Some(t) = me.current()
             {
@@ -345,6 +352,7 @@ impl Window {
                 me.close_current()
             }),
             ("address", &["<Meta>l", "<Control>l"], |me| {
+                me.gtk_keys();
                 me.chrome.focus_address()
             }),
             ("reload", &["<Meta>r", "<Control>r", "F5"], |me| {
@@ -372,6 +380,12 @@ impl Window {
             }
             glib::Propagation::Proceed
         });
+    }
+
+    /// The keys GTK's widgets' again, not a page's (macOS: a page clicked into has them from AppKit).
+    fn gtk_keys(&self) {
+        #[cfg(target_os = "macos")]
+        web::keys_to_gtk(&self.window);
     }
 
     fn control(&self) -> Rc<Control<Window>> {
@@ -1300,7 +1314,7 @@ impl Window {
         let for_bots = profiles::profiles()
             .iter()
             .any(|p| p.id == pid && p.bot.is_some());
-        let events: Rc<dyn PageEvents> = Rc::new(Events(Rc::downgrade(self)));
+        let events = self.events.borrow().clone().expect("made with the window");
         let web = Page::new(&place, &pid, opener, for_bots, events);
         let page = self.view.append(&place);
         page.set_title(&say("browser.untitled_tab", &[]));
@@ -1339,7 +1353,8 @@ impl Window {
             .map(|(k, _)| k.clone())
             .collect();
         for id in gone {
-            if let Some(w) = self.waiting.borrow_mut().remove(&id) {
+            let w = self.waiting.borrow_mut().remove(&id); // (not held: closing its dialog answers it)
+            if let Some(w) = w {
                 if let Some(d) = &w.dialog {
                     d.force_close();
                 }
@@ -1358,6 +1373,20 @@ impl Window {
     fn closing_window(&self) {
         if !self.done.get() {
             self.keep(true);
+        }
+        // (every prompt answered, as cancelled: an engine waits on each)
+        let waiting: Vec<Waiting> = self.waiting.borrow_mut().drain().map(|(_, w)| w).collect();
+        for w in waiting {
+            (w.answer)(&PromptAnswer {
+                accept: false,
+                ..PromptAnswer::default()
+            });
+            if let Some(d) = &w.dialog {
+                d.force_close();
+            }
+            if let Some(c) = &w.chooser {
+                c.cancel();
+            }
         }
         for t in self.tabs.borrow().iter() {
             t.web.close();

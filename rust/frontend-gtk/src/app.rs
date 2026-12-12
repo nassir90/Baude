@@ -841,7 +841,7 @@ impl Shell {
             .iter()
             .rposition(|p| match p.as_ref() {
                 ChatBlock::Tool(t) => t.id == id,
-                ChatBlock::Tools(run) => run.iter().any(|t| t.id == id),
+                ChatBlock::Tools(run) => run.calls().any(|t| t.id == id),
                 // (a scene's tool:compaction: the newest compaction's mark)
                 ChatBlock::Compaction(_) => id == "compaction",
                 _ => false,

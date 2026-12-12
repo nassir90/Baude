@@ -201,7 +201,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
         .into_any(),
         ChatBlock::Tools(tools) => {
             let line = client_core::history::run_line(tools);
-            let cards: Vec<_> = tools.iter().map(|t| view! { <ToolCard tool=t.clone()/> }).collect();
+            let cards: Vec<_> = tools.calls().map(|t| view! { <ToolCard tool=t.clone()/> }).collect();
             view! { <div class="message tool-group"><details><summary>{line}</summary>{cards}</details></div> }.into_any()
         }
         ChatBlock::Fold { title, text } => view! {

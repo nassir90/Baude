@@ -196,7 +196,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
             view! { <div class="message sysnote" class:error=note.failed>{line}</div> }.into_any()
         }
         ChatBlock::InboxReply(reply) => {
-            let line = format!("{} · {}", reply.title, reply.pressed.clone().or_else(|| reply.wrote.clone()).unwrap_or_default());
+            let line = reply.pressed.clone().or_else(|| reply.wrote.clone()).map_or_else(|| reply.title.clone(), |said| format!("{} · {said}", reply.title));
             view! { <div class="message user inbox-reply">{line}</div> }.into_any()
         }
         ChatBlock::ApiError(text) => {

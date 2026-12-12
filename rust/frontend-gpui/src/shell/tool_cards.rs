@@ -723,7 +723,8 @@ mod tests {
 }
 
 /// The `quiet` scene: one of each of the chat's quiet blocks (a compaction, its summary opened; task notes, one failed;
-/// a fold; an Inbox answer, its ask opened; an API error; an interruption), for a shot of them all.
+/// a fold; an Inbox answer, its ask opened; Claude Code's notes, a commit's with Show in Git; an API error; an
+/// interruption), for a shot of them all.
 pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)>) {
     use history::{ChatBlock, CompactMeta, Compaction, InboxReply, TaskNote};
     let summary = "The person asked for the **sidebar** to match GTK's.\n\n- Rows indented\n- Tree lines drawn";

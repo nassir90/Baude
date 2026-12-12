@@ -190,7 +190,22 @@ impl Render for Shell {
         // (a theme's ui font; its label font is only for the presents' tags)
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         let header = self.header(&skin, metrics, window.is_fullscreen(), cx);
+        self.looked_at.set(window.is_window_active());
+        self.pulsed.set(false);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
+        // (a working chat's dot pulsing: drawn again PULSE_FPS times a second while one's seen in the window looked at)
+        if self.pulsed.get() && self.looked_at.get() && !self.pulse_due.replace(true) {
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1000 / client_core::desktop::PULSE_FPS))
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.pulse_due.set(false);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
         let body = if let Some(aside) = self.aside {
@@ -1263,22 +1278,29 @@ impl Shell {
                         .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
                 };
                 let dot = match chat_row.dot {
-                    Dot::Working => Some((theme.foreground.opacity(0.55), say("common.working", &[]))),
+                    Dot::Working => {
+                        // (pulsing, as Python's StatusDot: Ticker's ease between bright and faint)
+                        self.pulsed.set(true);
+                        let level = client_core::desktop::pulse(self.pulse_start.elapsed().as_secs_f64(), self.looked_at.get());
+                        Some((theme.foreground.opacity(0.55 * level), say("common.working", &[])))
+                    }
                     Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
                     Dot::Done => Some((gpui::rgb(0x3584e4).into(), say("sidebar.finished", &[]))),
                     Dot::Inactive => None,
                 };
                 let line = line
                     .child(
+                        // (cut where it's too long, faded out there, never "…": pickers.FadeLabel)
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .flex()
+                            .items_center()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
-                            .child(title.clone()),
+                            .child(super::fade_text::fade_text(title.clone())),
                     )
                     .when(chat_row.dead, |el| {
                         el.child(

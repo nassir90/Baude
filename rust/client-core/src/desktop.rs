@@ -55,6 +55,24 @@ impl SidebarRow {
     }
 }
 
+/// A working chat's dot pulsing (widgets.Ticker): its opacity eased from 1 to 0.25 and back, each way
+/// motion.pulse (0.9 s) long, `secs` into the pulse; 0.6 still while its window isn't the one looked at.
+pub fn pulse(secs: f64, looked_at: bool) -> f32 {
+    if !looked_at {
+        return 0.6;
+    }
+    let period = match crate::prefs::token("motion.pulse").and_then(|t| t.get("$value")) {
+        Some(crate::prefs::TokenNode::Map(v)) => v.get("value").and_then(crate::prefs::TokenNode::as_f64).unwrap_or(900.) / 1000.,
+        _ => 0.9,
+    };
+    let phase = (secs / period) % 2.;
+    let ease = (1. - (std::f64::consts::PI * if phase < 1. { phase } else { 2. - phase }).cos()) / 2.;
+    (1. - 0.75 * ease) as f32
+}
+
+/// How often a pulsing dot is drawn again, a second (widgets.Ticker.PULSE_FPS: an opacity needs few to look smooth).
+pub const PULSE_FPS: u64 = 10;
+
 /// A chat's dot in the sidebar (sessionsidebar.StatusDot).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dot {
@@ -556,6 +574,15 @@ pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_working_dot_pulses_between_bright_and_faint() {
+        assert!((pulse(0., true) - 1.).abs() < 1e-3);
+        assert!((pulse(0.9, true) - 0.25).abs() < 1e-3);
+        assert!((pulse(1.8, true) - 1.).abs() < 1e-3);
+        assert!((pulse(0.45, true) - 0.625).abs() < 1e-3);
+        assert_eq!(pulse(0.3, false), 0.6);
+    }
 
     #[test]
     fn folders_are_named_as_the_python_sidebar_names_them() {

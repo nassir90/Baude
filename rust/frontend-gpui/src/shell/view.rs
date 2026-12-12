@@ -1713,7 +1713,9 @@ impl Shell {
             .selected_chat
             .clone()
             .map(|chat| {
-                let turns = self.network.read(|app| client_core::queue::queued(app, &chat));
+                let mut turns = self.network.read(|app| client_core::queue::queued(app, &chat));
+                // (the queued:TEXT scene: a message queued, as the host would list it)
+                turns.extend(self.scene_queued.iter().map(|t| client_core::queue::message(t)));
                 turns
                     .into_iter()
                     .map(|turn| {
@@ -1727,7 +1729,6 @@ impl Shell {
                             .justify_end()
                             .items_end()
                             .gap(px(6.))
-                            .py(px(5.))
                             .child(
                                 row()
                                     .gap(px(2.))
@@ -1778,6 +1779,16 @@ impl Shell {
                                     .py(px(8.))
                                     .child(turn.text.clone()),
                             )
+                    })
+                    // (each in the chat's column, as far from the one above as two sent messages are: C-20)
+                    .map(|queued| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .px(px(item_metrics.chat_h))
+                            .py(px(item_metrics.message / 2.))
+                            .child(div().w_full().max_w(px(metrics.chat_max)).child(queued))
                             .into_any_element()
                     })
                     .collect()
@@ -2083,7 +2094,7 @@ impl Shell {
                     .children(self.find_bar(cx))
                     .child(transcript)
                     .when(!queued_rows.is_empty(), |el| {
-                        el.child(column().w_full().px(px(16.)).children(queued_rows))
+                        el.child(column().w_full().pb(px(8.)).children(queued_rows))
                     })
                     .into_any_element()
             })

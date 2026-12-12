@@ -397,6 +397,8 @@ struct Shell {
     shared: Option<Entity<docs_pane::DocsPane>>,
     shared_looking: u32,
     shared_target: Option<client_core::docs::DocsTarget>,
+    /// The queued:TEXT scene: messages drawn as queued (\n a new line).
+    scene_queued: Vec<String>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -609,6 +611,7 @@ impl Shell {
             shared: None,
             shared_looking: 0,
             shared_target: None,
+            scene_queued: launch.scene.iter().filter_map(|s| s.strip_prefix("queued:")).map(|t| t.replace("\\n", "\n")).collect(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

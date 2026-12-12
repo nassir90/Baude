@@ -32,6 +32,8 @@ type BotPictureKey = (String, String, String);
 pub struct Sidebar {
     pub root: gtk::Box,
     pub(crate) new_btn: gtk::Button,
+    /// The chats' list's scroller (the scroll fuzzer moves it).
+    pub(crate) scroller: gtk::ScrolledWindow,
     new_host: gtk::DropDown,
     /// The new-session host picker's keys, in its list's order.
     new_hosts: RefCell<Vec<String>>,
@@ -197,6 +199,7 @@ impl Sidebar {
         Self {
             root,
             new_btn,
+            scroller,
             new_host,
             new_hosts: RefCell::default(),
             folder_btn,

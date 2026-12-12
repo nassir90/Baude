@@ -262,7 +262,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = window;
         let here = self.network.read(|app| {
             app.hosts
                 .remotes
@@ -285,6 +284,9 @@ impl Shell {
                 },
             );
             return;
+        }
+        if action == Action::Terminal {
+            return self.open_terminal(host, window, cx);
         }
         self.toast(action.label(), cx);
     }

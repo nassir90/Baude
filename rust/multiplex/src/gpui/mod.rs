@@ -2,13 +2,11 @@
 //! tabs (a borderless strip only with more than one, as Emission's), a terminal each; and the requests of Bots'
 //! terminal tools, answered from its terminals.
 
-mod term;
 
 use std::{
     borrow::Cow,
     path::PathBuf,
     process::ExitCode,
-    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -24,15 +22,12 @@ use gpui::{
     WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
 };
 use gpui_kit::{ActiveTheme, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
-use term::{Emitted, Terminal};
+use frontend_gpui::{
+    term::{self, Run, Terminal},
+    term_pane::{self, Pane, PaneEvent},
+};
 
 use crate::Launch;
-
-static THEMED: AtomicBool = AtomicBool::new(false);
-
-pub fn themed() -> bool {
-    THEMED.load(Ordering::Relaxed)
-}
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -43,7 +38,7 @@ pub fn run(launch: Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    THEMED.store(launch.theme.is_some(), Ordering::Relaxed);
+    term::set_themed(launch.theme.is_some());
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> =
@@ -90,10 +85,9 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
 /// The app: its terminals, its one window, and Bots' requests.
 pub struct Multiplex {
     launch: Launch,
-    terms: Vec<Entity<Terminal>>,
-    selected: usize,
+    /// Its tabs (Baude's ☰ → Terminal's are the same: frontend_gpui::term_pane).
+    pane: Entity<Pane>,
     window: Option<gpui::WindowHandle<Root>>,
-    n: u32,
     pending: Vec<(Pending, Entity<Terminal>, Call)>,
     checking: bool,
     _server: Option<link::Server>,
@@ -130,16 +124,26 @@ impl Multiplex {
             }
         })
         .detach();
+        let pane = cx.new(|_| Pane::default());
+        let sub = cx.subscribe(&pane, |this, _, event: &PaneEvent, cx| match event {
+            PaneEvent::NewTab => {
+                this.open(None, None, None, true, cx);
+            }
+            // (its last tab closed: Multiplex goes)
+            PaneEvent::Empty => {
+                this._server.take();
+                cx.quit();
+            }
+            PaneEvent::Changed => cx.notify(),
+        });
         Self {
             launch,
-            terms: Vec::new(),
-            selected: 0,
+            pane,
             window: None,
-            n: 0,
             pending: Vec::new(),
             checking: false,
             _server: server,
-            _subscriptions: Vec::new(),
+            _subscriptions: vec![sub],
             backdrop: None,
             frame: None,
             dress,
@@ -190,23 +194,17 @@ impl Multiplex {
                     true
                 });
             });
-            let current = this
-                .update(cx, |this, cx| {
-                    this.window = Some(window);
-                    this.opening = false;
-                    if let Some(path) = scene {
-                        this.start_backdrop(path, cx);
-                    }
-                    cx.notify();
-                    this.terms.get(this.selected).cloned()
-                })
-                .ok()?;
-            let _ = window.update(cx, |_, window, cx| {
-                if let Some(term) = current {
-                    { let handle = term.read(cx).focus_handle(); window.focus(&handle, cx) };
+            this.update(cx, |this, cx| {
+                this.window = Some(window);
+                this.opening = false;
+                if let Some(path) = scene {
+                    this.start_backdrop(path, cx);
                 }
-                window.activate_window();
-            });
+                this.pane.update(cx, |p, cx| p.set_window(Some(window.into()), cx));
+                cx.notify();
+            })
+            .ok()?;
+            let _ = window.update(cx, |_, window, _| window.activate_window());
             Some(())
         })
         .detach();
@@ -245,104 +243,24 @@ impl Multiplex {
         cx: &mut Context<Self>,
     ) -> Entity<Terminal> {
         let window = self.ensure_window(cx);
-        self.n += 1;
-        let id = format!("{}.{}", std::process::id(), self.n);
         let cwd = cwd.unwrap_or_else(|| self.launch.cwd.clone());
-        let term = cx.new(|cx| Terminal::new(id, argv.unwrap_or_default(), cwd, title, cx));
-        let sub = cx.subscribe(&term, |this, term, event: &Emitted, cx| match event {
-            Emitted::Exited => {
-                if term.read(cx).kept_to_read() {
-                    cx.notify();
-                } else {
-                    this.close_tab(&term, cx);
-                }
-            }
-            Emitted::Titled => cx.notify(),
-            Emitted::NewTab => {
-                this.open(None, None, None, true, cx);
-            }
-            Emitted::CloseTab => this.close_tab(&term, cx),
-            Emitted::Step(by) => {
-                let n = this.terms.len() as isize;
-                if n > 0 {
-                    let at = (this.selected as isize + by).rem_euclid(n) as usize;
-                    this.pick_soon(at, cx);
-                }
-            }
-            Emitted::Pick(at) => {
-                if *at < this.terms.len() {
-                    this.pick_soon(*at, cx);
-                }
-            }
-        });
-        self._subscriptions.push(sub);
-        self.terms.push(term.clone());
-        self.selected = self.terms.len() - 1;
-        let focus = term.clone();
-        if let Some(window) = window {
-            let _ = window.update(cx, |_, window, cx| {
-                { let handle = focus.read(cx).focus_handle(); window.focus(&handle, cx) };
-                if show {
-                    window.activate_window();
-                }
-            });
+        let run = Run::Local { argv: argv.unwrap_or_default(), cwd };
+        let term = self.pane.update(cx, |p, cx| p.add(run, title, cx));
+        if let Some(window) = window.filter(|_| show) {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
         }
         cx.notify();
         term
     }
 
-    fn close_tab(&mut self, term: &Entity<Terminal>, cx: &mut Context<Self>) {
-        let Some(at) = self.terms.iter().position(|t| t == term) else { return };
-        let term = self.terms.remove(at);
-        term.update(cx, |t, _| t.stop());
-        if self.selected >= self.terms.len() {
-            self.selected = self.terms.len().saturating_sub(1);
-        } else if at < self.selected {
-            self.selected -= 1;
-        }
-        if self.terms.is_empty() {
-            self._server.take();
-            cx.quit();
-            return;
-        }
-        if let (Some(window), Some(current)) = (self.window, self.terms.get(self.selected).cloned()) {
-            let _ = window.update(cx, |_, window, cx| { let handle = current.read(cx).focus_handle(); window.focus(&handle, cx) });
-        }
-        cx.notify();
-    }
-
     fn close_all(&mut self, cx: &mut Context<Self>) {
-        for term in &self.terms {
-            term.update(cx, |t, _| t.stop());
-        }
+        self.pane.update(cx, |p, cx| p.stop_all(cx));
         self._server.take();
         cx.quit();
     }
 
-    fn pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(term) = self.terms.get(at) {
-            self.selected = at;
-            { let handle = term.read(cx).focus_handle(); window.focus(&handle, cx) };
-            cx.notify();
-        }
-    }
-
-    /// The tab at, picked from a terminal's key (its window's taken outside the terminal's update).
-    fn pick_soon(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.selected = at;
-        let (Some(window), Some(term)) = (self.window, self.terms.get(at).cloned()) else { return cx.notify() };
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| { let handle = term.read(cx).focus_handle(); window.focus(&handle, cx) });
-        });
-        cx.notify();
-    }
-
     fn find(&self, id: &str, cx: &App) -> Result<Entity<Terminal>, String> {
-        self.terms
-            .iter()
-            .find(|t| t.read(cx).id == id)
-            .cloned()
-            .ok_or_else(|| format!("no terminal {id} (list_terminals: the ones there are)"))
+        self.pane.read(cx).find(id, cx)
     }
 
     fn take(&mut self, call: Call, cx: &mut Context<Self>) {
@@ -363,8 +281,8 @@ impl Multiplex {
                 opens: true,
             }),
             Op::List { query } => {
-                let out = self
-                    .terms
+                let terms = self.pane.read(cx).terms.clone();
+                let out = terms
                     .iter()
                     .filter_map(|t| link::listed(t.read(cx) as &dyn Screen, "multiplex", &query))
                     .collect();
@@ -500,11 +418,10 @@ impl Render for WindowView {
             }
         });
         let app = self.app.read(cx);
-        let terms = app.terms.clone();
-        let selected = app.selected;
+        let pane = app.pane.clone();
         let frame = app.frame.clone();
         let dress = app.dress.clone();
-        let current = terms.get(selected).cloned();
+        let current = pane.read(cx).current();
         let host = current.as_ref().map(|t| t.read(cx).host_label()).unwrap_or_default();
         let ink = theme.foreground;
         let head_ink = dress.header_ink.unwrap_or(ink);
@@ -533,54 +450,15 @@ impl Render for WindowView {
                 el.child(div().text_color(sub).text_size(px(12.)).child(host.clone()))
             });
         let bar = frontend_gpui::header::Header::new().start(new_tab).title(heading);
-        let strip = (terms.len() > 1).then(|| {
-            let mut strip = div().flex().flex_row().w_full().h(px(34.)).gap(px(2.)).p(px(3.));
-            for (i, term) in terms.iter().enumerate() {
-                let label = term.read(cx).label();
-                let picked = i == selected;
-                let app = self.app.clone();
-                let close_app = self.app.clone();
-                let closing = term.clone();
-                strip = strip.child(
-                    div()
-                        .id(("tab", i))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .relative()
-                        .rounded(px(6.))
-                        .px(px(28.))
-                        .text_size(if dress.title_font.is_some() { px(16.25) } else { theme.font_size })
-                        .when_some(dress.title_font.clone(), |el, font| el.font_family(font))
-                        .text_color(ink)
-                        .when(picked, |el| el.bg(ink.opacity(0.1)))
-                        .hover(|el| el.bg(ink.opacity(0.07)))
-                        .child(div().truncate().child(label))
-                        .when(picked, |el| el.child(
-                            div()
-                                .id(("close", i))
-                                .absolute()
-                                .right(px(6.))
-                                .size(px(20.))
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)).text_color(ink))
-                                .cursor_pointer().on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    close_app.update(cx, |this, cx| this.close_tab(&closing, cx));
-                                }),
-                        ))
-                        .on_click(move |_, window, cx| app.update(cx, |this, cx| this.pick(i, window, cx))),
-                );
-            }
-            strip
-        });
+        let (strip, _) = term_pane::view(
+            &pane,
+            term_pane::StripLook {
+                ink,
+                font: dress.title_font.clone(),
+                size: if dress.title_font.is_some() { px(16.25) } else { theme.font_size },
+            },
+            cx,
+        );
         div()
             .size_full()
             .relative()

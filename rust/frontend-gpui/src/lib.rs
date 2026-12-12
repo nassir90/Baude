@@ -12,6 +12,10 @@ pub mod theme;
 pub mod header;
 #[cfg(feature = "gpui")]
 pub mod alert;
+#[cfg(feature = "gpui")]
+pub mod term;
+#[cfg(feature = "gpui")]
+pub mod term_pane;
 
 /// GPUI's own warnings and errors (a window it couldn't draw, a font it couldn't load) on stderr; RUST_LOG for more.
 #[cfg(feature = "gpui")]

@@ -23,6 +23,8 @@ pub struct Header {
     title: Option<AnyElement>,
     /// The title as wide as the bar leaves it (fill_title).
     fill: bool,
+    /// No window buttons of its own (a bar over a window that has them: ☰ → Terminal's).
+    bare: bool,
     end: Vec<AnyElement>,
 }
 
@@ -46,6 +48,13 @@ impl Header {
     pub fn fill_title(mut self, el: impl IntoElement) -> Self {
         self.title = Some(el.into_any_element());
         self.fill = true;
+        self
+    }
+
+    /// No minimise, maximise and close of its own on Linux and Windows: a bar drawn over a window's own (a view over
+    /// it, as ☰ → Terminal's), whose close would close that window.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -112,7 +121,7 @@ fn control(id: &'static str, icon: IconName, area: WindowControlArea, cx: &App, 
 impl RenderOnce for Header {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let moving = window.use_state(cx, |_, _| Moving(false));
-        let controls = !cfg!(target_os = "macos");
+        let controls = !cfg!(target_os = "macos") && !self.bare;
         let maximized = window.is_maximized();
         let ends = window.use_state(cx, |_, _| Ends::default());
         let fill = self.fill;

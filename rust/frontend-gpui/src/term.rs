@@ -1,9 +1,11 @@
-//! A terminal in GPUI: its program in a pty here (client_core's, clears done as iTerm2 does them), what it writes
-//! parsed by alacritty_terminal into its grid, the grid painted cell by cell; keys, paste and selection as VTE has
-//! them; the glow over it while a Bot is at its tools there.
+//! A terminal in GPUI (Multiplex's, Baude's ☰ → Terminal): its program in a pty here (client_core's, clears done as
+//! iTerm2 does them) or run on a host by its host process (client_core's HostedPty), what it writes parsed by
+//! alacritty_terminal into its grid, the grid painted cell by cell; keys, paste and selection as VTE has them; the glow
+//! over it while a Bot is at its tools there.
 
 use std::{
     cell::Cell as StdCell,
+    sync::atomic::{AtomicBool, Ordering},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -22,6 +24,7 @@ use client_core::{
     glow::{Glow, GlowTokens, glow_frame},
     terminal::{
         link::{BotInfo, SCROLLBACK, Screen},
+        hosted::{HostedOpen, HostedPty},
         pty::{LocalPty, Pty, PtyEvent},
     },
 };
@@ -32,6 +35,37 @@ use gpui::{
     size,
 };
 use gpui_kit::ActiveTheme;
+
+static THEMED: AtomicBool = AtomicBool::new(false);
+
+/// A theme other than Default is drawn (its window colours are the terminals' then).
+pub fn themed() -> bool {
+    THEMED.load(Ordering::Relaxed)
+}
+
+pub fn set_themed(themed: bool) {
+    THEMED.store(themed, Ordering::Relaxed);
+}
+
+/// Where a terminal's program runs: here, or on a host (its host process runs it: a new one, or one there attached
+/// to), as GTK's terminal::Run.
+pub enum Run {
+    Local { argv: Vec<String>, cwd: PathBuf },
+    Hosted(Hosted),
+}
+
+pub struct Hosted {
+    /// The host's key in the network (what ☰ → Terminal's host is), its name as the window says it.
+    pub key: String,
+    pub name: String,
+    pub endpoint: client_core::connection::Endpoint,
+    pub identity: client_core::connection::Identity,
+    pub runtime: tokio::runtime::Handle,
+    pub argv: Option<Vec<String>>,
+    pub cwd: Option<String>,
+    /// The id of the one running there to attach to.
+    pub attach: Option<String>,
+}
 
 #[derive(Clone)]
 struct Listener(Arc<Mutex<Vec<TermEvent>>>);
@@ -76,6 +110,9 @@ pub struct Terminal {
     named: Option<String>,
     title: Option<String>,
     host: String,
+    /// Run on a host: where, and the id its host gave it (to attach to again).
+    hosted: Option<Hosted>,
+    pub host_id: Option<String>,
     pty: Option<Box<dyn Pty>>,
     pub status: Option<i32>,
     ready_at: Option<Instant>,
@@ -134,7 +171,19 @@ pub fn font_size() -> Pixels {
 }
 
 impl Terminal {
-    pub fn new(id: String, argv: Vec<String>, cwd: PathBuf, title: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub fn new(id: String, run: Run, title: Option<String>, cx: &mut Context<Self>) -> Self {
+        let (argv, cwd, host, hosted) = match run {
+            Run::Local { argv, cwd } => {
+                let argv = if argv.is_empty() { client_core::terminal::pty::login_shell() } else { argv };
+                (argv, cwd, client_core::terminal::this_name(), None)
+            }
+            Run::Hosted(hosted) => (
+                hosted.argv.clone().unwrap_or_default(),
+                hosted.cwd.clone().map(PathBuf::from).unwrap_or_default(),
+                hosted.name.clone(),
+                Some(hosted),
+            ),
+        };
         let events = Arc::new(Mutex::new(Vec::new()));
         let config = Config { scrolling_history: SCROLLBACK as usize, ..Config::default() };
         let term = Term::new(config, &TermSize::new(80, 24), Listener(Arc::clone(&events)));
@@ -144,11 +193,13 @@ impl Terminal {
             events,
             parser: Processor::new(),
             focus: cx.focus_handle(),
-            argv: if argv.is_empty() { client_core::terminal::pty::login_shell() } else { argv },
+            argv,
             cwd,
             named: title,
             title: None,
-            host: client_core::terminal::this_name(),
+            host,
+            hosted,
+            host_id: None,
             pty: None,
             status: None,
             ready_at: None,
@@ -181,10 +232,32 @@ impl Terminal {
         }
         self.spawned = true;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        match LocalPty::spawn(&self.argv, &self.cwd, self.size.0, self.size.1, &Default::default(), tx) {
+        // (on a host: its host process runs it, a new one or the one there by its id; typing's held till it's opened)
+        let started = match &self.hosted {
+            Some(h) => Ok(Box::new(HostedPty::start(
+                &h.runtime,
+                h.endpoint.clone(),
+                h.identity.clone(),
+                HostedOpen {
+                    argv: h.argv.clone(),
+                    cwd: h.cwd.clone(),
+                    title: self.named.clone(),
+                    attach: h.attach.clone(),
+                    columns: self.size.0,
+                    rows: self.size.1,
+                },
+                tx,
+            )) as Box<dyn Pty>),
+            None => LocalPty::spawn(&self.argv, &self.cwd, self.size.0, self.size.1, &Default::default(), tx)
+                .map(|p| Box::new(p) as Box<dyn Pty>),
+        };
+        match started {
             Ok(pty) => {
-                self.pty = Some(Box::new(pty));
-                self.started_typing();
+                let hosted = self.hosted.is_some();
+                self.pty = Some(pty);
+                if !hosted {
+                    self.started_typing();
+                }
             }
             Err(error) => {
                 self.say(&say("multiplex.not_started", &[("error", Arg::from(error.as_str()))]));
@@ -199,7 +272,12 @@ impl Terminal {
                     .update(cx, |this, cx| {
                         match event {
                             PtyEvent::Output(data) => this.feed(&data, cx),
-                            PtyEvent::Opened(_) => this.started_typing(),
+                            PtyEvent::Opened(id) => {
+                                if id.is_some() {
+                                    this.host_id = id;
+                                }
+                                this.started_typing();
+                            }
                             PtyEvent::Exited(status, said) => {
                                 if let Some(said) = said {
                                     this.say(&said);
@@ -358,8 +436,15 @@ impl Terminal {
     }
 
     pub fn running_title(&self) -> String {
+        // (as GTK's: a host's login shell, its host's name till it says a title)
         self.title.clone().filter(|t| !t.is_empty()).or_else(|| self.named.clone()).unwrap_or_else(|| {
-            std::path::Path::new(&self.argv[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            match (&self.hosted, self.argv.first()) {
+                (Some(h), _) => h.name.clone(),
+                (None, Some(program)) => {
+                    std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                }
+                (None, None) => String::new(),
+            }
         })
     }
 
@@ -669,7 +754,7 @@ impl Render for Terminal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let dark = theme.mode.is_dark();
-        let themed = crate::gpui::themed();
+        let themed = themed();
         let palette = if themed {
             Palette { fg: theme.foreground, bg: theme.background }
         } else if dark {

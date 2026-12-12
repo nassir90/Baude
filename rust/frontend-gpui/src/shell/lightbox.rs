@@ -485,7 +485,7 @@ impl Shell {
                     cx.stop_propagation();
                 }))
                 // (a mouse wheel's notch zooms about the pointer; a trackpad's scroll goes round it, zoomed)
-                .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, window, cx| {
+                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, window, cx| {
                     let zoom = this.lightbox.as_ref().map_or(1., |l| l.zoom);
                     // (a wheel's notch zooms, and a smooth scroll while it's fitted; zoomed, a smooth scroll goes round)
                     match ev.delta {

@@ -45,6 +45,7 @@ mod host_pages;
 mod main_menu;
 mod markdown_input;
 mod prefs_kit;
+mod row_menu;
 mod scene;
 mod settings_view;
 mod side_panel;
@@ -332,6 +333,12 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
+    picks: client_core::row_menu::Picks,
+    /// A row's right-click menu, open where it was asked for (row_menu.rs).
+    row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
+    /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
+    scene_row_menu: Option<usize>,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
@@ -479,6 +486,11 @@ impl Shell {
                 Rc::new(blocks)
             }),
             attached: None,
+            picks: Default::default(),
+            row_menu_open: None,
+            scene_row_menu: launch.scene.iter().find_map(|s| {
+                (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
+            }),
             lightbox: None,
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),

@@ -115,6 +115,7 @@ impl Render for Shell {
             self.scene_lightbox = false;
             self.open_picture(&last, None, window, cx);
         }
+        self.scene_row_menu(window, cx);
         let overlays = self.area_overlays(window, cx);
         let capture = self.capture_pending.then(|| {
             let look = super::prefs_kit::Look::of(cx);
@@ -225,6 +226,7 @@ impl Render for Shell {
             .children(dismiss)
             .children(super::side_panel::files::lightbox(self, window, cx))
             .children(self.lightbox_view(window, cx))
+            .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .on_action(cx.listener(Self::on_open_settings))
@@ -1246,12 +1248,32 @@ impl Shell {
                     }));
                 let tip = chat_row.chat.cwd.clone().flatten().filter(|c| !c.is_empty()).map(|cwd| format!("{title}\n{cwd}"));
                 let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
+                let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
+                let menu_item = chat.clone();
                 let rowed = |el: gpui::Stateful<Div>| {
                     el.when_some(tip.clone(), |el, tip| {
                         el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)))
+                    // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
+                    .when(picked, |el| el.bg(theme.primary.opacity(0.22)))
+                    .when(cut, |el| el.opacity(0.45))
+                    .child(super::row_menu::place(menu_item.clone()))
+                    // (its menu, Python's whole: client_core::row_menu)
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    // (Ctrl/⌘ or Shift and a click picks it; a plain click lets what's picked go and opens it)
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        let m = ev.modifiers();
+                        if !this.pick_click(&item, m.secondary(cx) || m.control, m.shift, cx) {
+                            this.open_chat(item.clone(), window, cx)
+                        }
+                    }))
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
                 rows = rows.child(if dressed {

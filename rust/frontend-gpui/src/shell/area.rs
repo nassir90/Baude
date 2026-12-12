@@ -84,6 +84,16 @@ pub struct Choice {
     pub kind: super::prefs_kit::Response,
 }
 
+impl Choice {
+    pub fn plain(id: &'static str, label: String) -> Self {
+        Self { id, label, kind: super::prefs_kit::Response::Plain }
+    }
+
+    pub fn destructive(id: &'static str, label: String) -> Self {
+        Self { id, label, kind: super::prefs_kit::Response::Destructive }
+    }
+}
+
 /// What's open over the window.
 pub enum Overlay {
     Settings,
@@ -138,6 +148,17 @@ pub enum Overlay {
         name: Entity<InputState>,
         picked: Vec<String>,
     },
+    /// A chat's row's Rename…: its chat, whether it's a Bot's name, the entry.
+    RowRename {
+        item: client_core::state::HostItem,
+        bot: bool,
+        name: Entity<InputState>,
+    },
+    /// Move to Group's New Group…: the chat put in it, if one's given; the entry.
+    NewGroup {
+        chat: Option<String>,
+        name: Entity<InputState>,
+    },
     /// ☰ → Mesh's Rename: the host's key, its entry.
     MeshRename {
         key: String,
@@ -171,6 +192,15 @@ pub enum AlertAction {
         key: String,
     },
     Quit,
+    /// A Bot's Rotate (or Demote) asked again past what it's running in the background.
+    RotateAnyway {
+        item: client_core::state::HostItem,
+        demote: bool,
+    },
+    /// Chats moved to their hosts' trash.
+    Trash {
+        items: Vec<client_core::state::HostItem>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

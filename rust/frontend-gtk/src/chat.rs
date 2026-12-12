@@ -526,6 +526,7 @@ fn render_linked_with(
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
         ChatBlock::Tools(tools) => tool_group(tools, disclosed).upcast(),
+        ChatBlock::InboxReply(reply) => inbox_reply_card(reply).upcast(),
         ChatBlock::ApiError(text) => {
             let escape = gtk::glib::markup_escape_text;
             let markup = match text.strip_prefix("API Error") {
@@ -662,6 +663,55 @@ fn linked_text(text: &str) -> String {
     }
     out.push_str(&escape(&text[at..]));
     out
+}
+
+/// An Inbox answer in its chat (inboxreply.card), on the right as what you said: its title (a task's name over it),
+/// the button pressed (by a Bot, if one did), the form's values as a table, what was written, or that it was
+/// dismissed; the ask itself folded under "See original question".
+fn inbox_reply_card(reply: &client_core::history::InboxReply) -> gtk::Box {
+    let card = column(8);
+    card.set_halign(gtk::Align::End);
+    card.add_css_class("user-bubble");
+    card.add_css_class("inbox-reply");
+    if let Some(task) = &reply.task {
+        card.append(&gtk::Label::builder().label(say("inbox_reply.task", &[("task", task.as_str().into())])).xalign(0.0).css_classes(["dim-label", "caption"]).build());
+    }
+    card.append(&gtk::Label::builder().label(reply.title.as_str()).xalign(0.0).wrap(true).css_classes(["heading"]).build());
+    if let Some(pressed) = &reply.pressed {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.append(&gtk::Label::builder().label(say("inbox_reply.pressed", &[])).css_classes(["dim-label"]).build());
+        row.append(&gtk::Label::builder().label(pressed.as_str()).css_classes(["inbox-reply-button"]).build());
+        if let Some(by) = &reply.by {
+            row.append(&gtk::Label::builder().label(say("inbox_reply.by", &[("bot", by.as_str().into())])).css_classes(["dim-label"]).build());
+        }
+        card.append(&row);
+    }
+    if !reply.fields.is_empty() {
+        let grid = gtk::Grid::builder().column_spacing(14).row_spacing(4).build();
+        for (i, (name, value)) in reply.fields.iter().enumerate() {
+            grid.attach(&gtk::Label::builder().label(name.as_str()).xalign(0.0).css_classes(["dim-label"]).build(), 0, i as i32, 1, 1);
+            let v = paragraph(value);
+            v.set_xalign(0.0);
+            grid.attach(&v, 1, i as i32, 1, 1);
+        }
+        card.append(&grid);
+    }
+    if let Some(wrote) = &reply.wrote {
+        card.append(&markdown(wrote));
+    }
+    if reply.dismissed {
+        card.append(&gtk::Label::builder().label(say("inbox_reply.dismissed", &[])).xalign(0.0).css_classes(["dim-label"]).build());
+    }
+    if let Some(ask) = reply.the_ask.clone() {
+        let fold = gtk::Expander::builder().label(say("inbox_reply.the_ask", &[])).build();
+        fold.connect_expanded_notify(move |fold| {
+            if fold.is_expanded() && fold.child().is_none() {
+                fold.set_child(Some(&markdown(&ask)));
+            }
+        });
+        card.append(&fold);
+    }
+    card
 }
 
 /// A paragraph's label (markdownview.sel_label): wrapped, selectable, its web links opened.

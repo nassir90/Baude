@@ -17,6 +17,7 @@ pub fn block_text(block: &ChatBlock) -> &str {
         ChatBlock::Fold { text, .. } => text,
         ChatBlock::Tools(_) | ChatBlock::Interrupted => "",
         ChatBlock::ApiError(t) => t,
+        ChatBlock::InboxReply(r) => r.wrote.as_deref().unwrap_or(&r.title),
     }
 }
 

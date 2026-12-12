@@ -350,10 +350,14 @@ impl Client {
         if attachments.is_empty() {
             return self.send_chat(session, content).await;
         }
-        let mut blocks = vec![OutgoingBlock::Text {
-            kind: "text",
-            text: content.to_owned(),
-        }];
+        // (no text block when nothing's written: an empty one is refused)
+        let mut blocks = Vec::new();
+        if !content.trim().is_empty() {
+            blocks.push(OutgoingBlock::Text {
+                kind: "text",
+                text: content.to_owned(),
+            });
+        }
         blocks.extend(
             attachments
                 .iter()

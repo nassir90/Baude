@@ -45,6 +45,9 @@ pub mod host_filter;
 pub mod hosts;
 pub mod inbox;
 pub mod inboxask;
+/// Images, PDFs and paths attached to a message as it's written.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod attach;
 pub mod lines;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;

@@ -1,6 +1,8 @@
 {
   "description": "Files attached to a message: the composer's attach button.",
   "messages": {
-    "attach_tip": "Attach images, PDFs or files (or paste / drop them)"
+    "attach_tip": "Attach images, PDFs or files (or paste / drop them)",
+    "pasted": "pasted image.png",
+    "too_many": "At most {$most} attachments go with one message"
   }
 }

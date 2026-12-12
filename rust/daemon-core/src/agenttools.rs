@@ -135,6 +135,11 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         spec(vec![cmd.to_owned(), "--socket".into(), socket.clone()], env)
     };
     servers.insert("emission".into(), server_of("emission-tools"));
+    // (the tools its head runs itself, start's app_tools: a relay each, to this host; all of each server's allowed)
+    for (name, args) in crate::apptools::servers(server, sid, &socket) {
+        rules.push(format!("mcp__{name}"));
+        servers.insert(name, spec(args, BTreeMap::new()));
+    }
     let unattended = session.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty()) || session.meta.task_run.is_some();
     let mesh_tools = session.meta.bot.is_some() || bot.is_some();
     if mesh_tools {

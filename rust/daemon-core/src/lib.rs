@@ -5,6 +5,7 @@ mod accounts;
 mod agent;
 mod agentmsg;
 mod agentproxy;
+mod apptools;
 mod agenttools;
 mod antigravity;
 mod antigravityquota;

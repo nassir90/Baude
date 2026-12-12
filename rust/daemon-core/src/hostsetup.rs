@@ -63,6 +63,11 @@ pub(crate) fn handle(
     msg: &Value,
 ) -> Option<Option<Outgoing>> {
     let op = request.op();
+    // (a head's answer, or close, for one of its chats' app tools, by its relay's number: apptools.rs)
+    if matches!(op, "mcp" | "mcp_close") && crate::apptools::owns(server, conn, msg["conn"].as_u64()) {
+        crate::apptools::take(server, conn, msg);
+        return Some(None);
+    }
     // (an agent run here for this connection's caller: what it says to its program)
     if matches!(op, "in" | "close" | "kill" | "mcp" | "mcp_close")
         && crate::agentproxy::runs_on(server, conn)
@@ -70,9 +75,10 @@ pub(crate) fn handle(
         crate::agentproxy::take(server, conn, msg);
         return Some(None);
     }
-    // (a relay of an agent run's program: its line carried to the run's caller)
+    // (a relay of an agent run's program: its line carried to the run's caller; or of a chat's app tools, to its head)
     if let Request::McpLine(line) = request
-        && crate::agentproxy::relay_line(server, conn, line).is_some()
+        && (crate::agentproxy::relay_line(server, conn, line).is_some()
+            || crate::apptools::relay_line(server, conn, line).is_some())
     {
         return Some(None);
     }
@@ -198,6 +204,8 @@ pub(crate) struct Setup {
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
     /// Agents run here for chats on other hosts (agentproxy.rs).
     pub agents: crate::agentproxy::Runs,
+    /// Chats' tools that are a head's own (apptools.rs: start's app_tools, Meta's).
+    pub apps: crate::apptools::Apps,
     /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto (selfupdate.rs).
     pub restart_owners: std::collections::BTreeSet<&'static str>,
     pub restart_to: Option<String>,
@@ -213,6 +221,7 @@ pub(crate) struct Setup {
 pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
     crate::accounts::connection_gone(server, conn);
     crate::agentproxy::connection_gone(server, conn);
+    crate::apptools::connection_gone(server, conn);
 }
 
 /// The host's telemetry, made the first time it's asked.

@@ -7,7 +7,7 @@ use crate::server::Server;
 
 /// mcp_relay: one of an agent run's MCP servers, relayed on this connection.
 pub(crate) fn relay(server: &mut Server, conn: u64, asked: &wire::McpRelay) -> Outgoing {
-    if crate::agentproxy::relay(server, conn, asked).is_none() {
+    if crate::agentproxy::relay(server, conn, asked).is_none() && crate::apptools::relay(server, conn, asked).is_none() {
         return crate::server::failed(asked.req.clone(), "no such agent here").into();
     }
     wire::Relaying { req: asked.req.clone(), ..Default::default() }.into()

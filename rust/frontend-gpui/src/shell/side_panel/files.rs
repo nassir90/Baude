@@ -57,8 +57,9 @@ pub struct State {
     menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     /// "Path copied", while it shows.
     copied: Option<std::time::Instant>,
-    /// The large view: its pictures and the one shown.
-    lightbox: Option<(Vec<String>, usize)>,
+    /// A picture clicked: its folder's pictures and the one clicked, opened in the large view as the window's next
+    /// drawn (Shell::lightbox_view: the chat's own, GTK's Lightbox.open_files).
+    pub lightbox: Option<(Vec<String>, usize)>,
     scened: BTreeSet<String>,
 }
 
@@ -241,7 +242,7 @@ fn reveal(state: &mut State, path: &str) {
 }
 
 /// A file clicked: a picture large with its folder's others; anything else in its app (no Code page here yet).
-pub(super) fn open_file(shell: &mut Shell, path: &str) {
+pub(crate) fn open_file(shell: &mut Shell, path: &str) {
     if core::is_picture(path) {
         shell.side.files.lightbox = Some(core::pictures_beside(path));
     } else {
@@ -821,79 +822,3 @@ fn menu(
     .into_any_element()
 }
 
-/// The large view (Lightbox.open_files), over the whole window: one picture as big as it lets it be, ‹ › to go
-/// through the folder's others, a click outside to close.
-pub fn lightbox(
-    shell: &mut Shell,
-    window: &mut Window,
-    cx: &mut Context<Shell>,
-) -> Option<AnyElement> {
-    let (paths, at) = shell.side.files.lightbox.clone()?;
-    let theme = cx.theme().clone();
-    let path = paths.get(at)?.clone();
-    let size = window.viewport_size();
-    let n = paths.len();
-    let step = move |d: i64| {
-        move |this: &mut Shell, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
-            if let Some((paths, at)) = this.side.files.lightbox.as_mut() {
-                let n = paths.len() as i64;
-                *at = ((*at as i64 + d).rem_euclid(n.max(1))) as usize;
-            }
-            cx.notify();
-        }
-    };
-    Some(
-        div()
-            .id("lightbox")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .bg(gpui::black().opacity(0.82))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                this.side.files.lightbox = None;
-                cx.notify();
-            }))
-            .child(
-                img(std::path::PathBuf::from(&path))
-                    .max_w(size.width * 0.86)
-                    .max_h(size.height * 0.8)
-                    .object_fit(gpui::ObjectFit::Contain),
-            )
-            .child(
-                div()
-                    .text_color(gpui::white().opacity(0.75))
-                    .text_size(px(12.5))
-                    .child(format!("{} · {}/{}", core::base(&path), at + 1, n)),
-            )
-            .when(n > 1, |el| {
-                el.child(
-                    div().absolute().left(px(16.)).top(size.height / 2.).child(
-                        flat("lightbox-prev")
-                            .child(
-                                icon("adwaita/go-previous-symbolic.svg").text_color(gpui::white()),
-                            )
-                            .on_click(cx.listener(step(-1))),
-                    ),
-                )
-                .child(
-                    div().absolute().right(px(16.)).top(size.height / 2.).child(
-                        flat("lightbox-next")
-                            .child(icon("adwaita/go-next-symbolic.svg").text_color(gpui::white()))
-                            .on_click(cx.listener(step(1))),
-                    ),
-                )
-            })
-            .into_any_element(),
-    )
-    .map(|el: AnyElement| {
-        let _ = theme;
-        el
-    })
-}

@@ -24,7 +24,8 @@ use super::{
     view::{column, icon, row},
 };
 
-/// A picture as it's shown and acted on: its bytes, what it's called, and the file it came from if there is one.
+/// A picture as it's shown and acted on: its bytes, what it's called, and the file it came from if there is one. A
+/// file's bytes can be left empty (a folder's pictures, Files): read as it's shown (Lightbox::read_shown).
 #[derive(Clone)]
 pub struct Shown {
     pub data: Arc<[u8]>,
@@ -88,6 +89,29 @@ pub struct Lightbox {
     focus: FocusHandle,
 }
 
+impl Lightbox {
+    /// The picture shown read from its file if it wasn't yet (Files' pictures: a folder's not read all at once).
+    fn read_shown(&mut self) {
+        let Some(shown) = self.items.get_mut(self.at) else { return };
+        if !shown.data.is_empty() {
+            return;
+        }
+        let Some(bytes) = shown.path.as_ref().and_then(|p| std::fs::read(p).ok()) else { return };
+        shown.data = Arc::from(bytes);
+        if let Some(size) = self.sizes.get_mut(self.at) {
+            *size = dims(&shown.data);
+        }
+    }
+}
+
+/// A folder's pictures (paths) as the large view goes through them, each read as it's shown.
+pub(super) fn files(paths: &[String]) -> Vec<Shown> {
+    paths
+        .iter()
+        .map(|p| Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()) })
+        .collect()
+}
+
 fn ease(t: f32) -> f32 {
     // (in and out, cubic: libadwaita's EaseInOutCubic)
     if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. }
@@ -103,6 +127,11 @@ fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
 
 /// Its size in pixels, read from its bytes' header.
 pub(super) fn dims(data: &[u8]) -> (f32, f32) {
+    // (an SVG's from its own size: it has no raster header)
+    if is_svg(data) {
+        return resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default())
+            .map_or((1., 1.), |t| (t.size().width().max(1.), t.size().height().max(1.)));
+    }
     image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .ok()
@@ -110,11 +139,25 @@ pub(super) fn dims(data: &[u8]) -> (f32, f32) {
         .map_or((1., 1.), |(w, h)| (w.max(1) as f32, h.max(1) as f32))
 }
 
+/// Whether the bytes are an SVG's (text, an <svg> in its first kilobyte).
+fn is_svg(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(1024)];
+    std::str::from_utf8(head).is_ok_and(|t| t.trim_start().starts_with('<') && t.contains("<svg"))
+}
+
+/// What gpui's to read the bytes as (Files' pictures can be any of the kinds it reads, not only what tools send).
 fn format_of(data: &[u8]) -> gpui::ImageFormat {
+    if is_svg(data) {
+        return gpui::ImageFormat::Svg;
+    }
     match image::guess_format(data) {
         Ok(image::ImageFormat::Jpeg) => gpui::ImageFormat::Jpeg,
         Ok(image::ImageFormat::Gif) => gpui::ImageFormat::Gif,
         Ok(image::ImageFormat::WebP) => gpui::ImageFormat::Webp,
+        Ok(image::ImageFormat::Bmp) => gpui::ImageFormat::Bmp,
+        Ok(image::ImageFormat::Tiff) => gpui::ImageFormat::Tiff,
+        Ok(image::ImageFormat::Ico) => gpui::ImageFormat::Ico,
+        Ok(image::ImageFormat::Pnm) => gpui::ImageFormat::Pnm,
         _ => gpui::ImageFormat::Png,
     }
 }
@@ -281,7 +324,7 @@ impl Shell {
         let before = window.focused(cx);
         window.focus(&focus, cx);
         let generation = self.lightbox.as_ref().map_or(0, |l| l.generation + 1);
-        self.lightbox = Some(Lightbox {
+        let mut lightbox = Lightbox {
             sizes: items.iter().map(|s| dims(&s.data)).collect(),
             before,
             generation,
@@ -295,7 +338,9 @@ impl Shell {
             closing: None,
             press: None,
             focus,
-        });
+        };
+        lightbox.read_shown();
+        self.lightbox = Some(lightbox);
         cx.notify();
     }
 
@@ -333,6 +378,7 @@ impl Shell {
             let n = l.items.len() as i64;
             if n > 0 {
                 l.at = (l.at as i64 + step).rem_euclid(n) as usize;
+                l.read_shown();
                 l.zoom = 1.;
                 l.pan = Point::default();
             }
@@ -358,6 +404,13 @@ impl Shell {
 
     /// The large view, while it's open (or flying back into its picture).
     pub(super) fn lightbox_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // (a picture clicked in Files: opened among its folder's, out of the middle)
+        if let Some((paths, at)) = self.side.files.lightbox.take() {
+            let items = files(&paths);
+            if let Some(me) = items.get(at).cloned() {
+                self.open_picture_among(&me, Some(items), None, window, cx);
+            }
+        }
         let l = self.lightbox.as_ref()?;
         let shown = l.items.get(l.at)?.clone();
         let n = l.items.len();

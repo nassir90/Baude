@@ -471,6 +471,10 @@ fn pull_pill(p: &Pull) -> gtk::Widget {
         .valign(gtk::Align::Start)
         .css_classes(["git-pr"])
         .build();
+    // (its colour: .git-pr.<state>, git.pr-* tokens)
+    if let Some(state) = p.state.as_deref() {
+        pill.add_css_class(state);
+    }
     let state = p.state.clone();
     let logo = gtk::DrawingArea::builder()
         .content_width(10)

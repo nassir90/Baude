@@ -424,6 +424,9 @@ fn css_value(
                 css_value(flat, target, depth + 1)
             } else if let Some(made) = token.gtk {
                 substitute(made, &|inner| css_value(flat, inner, depth + 1))
+            } else if let Some(hex) = token.value["hex"].as_str().filter(|_| token.value.get("alpha").is_none()) {
+                // (a fixed colour, the same in light and dark: a PR's state, the accent palette's)
+                Ok(hex.to_owned())
             } else {
                 Err(invalid(format!("{path}: no colour GTK's CSS can name")))
             }

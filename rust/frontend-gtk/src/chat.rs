@@ -1957,17 +1957,23 @@ fn output_view(tool: &ToolCall, text: &str) -> gtk::Widget {
 fn diff_block(hunk: &client_core::tool_view::Hunk) -> gtk::Overlay {
     let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
     let mut markup = String::new();
-    let mut line = |sign: char, text: &str, color: &str| {
+    // (the diff.*-line tints, light or dark: .diff-del / .diff-add's, red and green as the theme has them)
+    let tint = |path: &str, fallback: [u8; 4]| {
+        let [r, g, b, a] = crate::widgets::token_color(path).unwrap_or(fallback);
+        (format!("#{r:02x}{g:02x}{b:02x}"), (u32::from(a) * 100 / 255).max(1))
+    };
+    let (removed, added) = (tint("diff.removed-line", [0xc3, 0, 0, 41]), tint("diff.added-line", [0, 0x7c, 0x3d, 46]));
+    let mut line = |sign: char, text: &str, (color, alpha): &(String, u32)| {
         if !markup.is_empty() {
             markup.push('\n');
         }
-        let _ = write!(markup, "<span background=\"{color}\" bgalpha=\"22%\">{sign} {}</span>", escape(text));
+        let _ = write!(markup, "<span background=\"{color}\" bgalpha=\"{alpha}%\">{sign} {}</span>", escape(text));
     };
     for l in &hunk.old {
-        line('−', l, "#e5534b");
+        line('−', l, &removed);
     }
     for l in &hunk.new {
-        line('+', l, "#57ab5a");
+        line('+', l, &added);
     }
     if hunk.more > 0 {
         markup.push('\n');
@@ -2125,14 +2131,18 @@ fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
             continue;
         }
         let attrs = gtk::pango::AttrList::new();
+        // (the found.* tints, light or dark: chatfind.find_tints)
+        let tint = |path: &str, fallback: [u8; 4]| crate::widgets::token_color(path).unwrap_or(fallback);
+        let (lit, current_tint) = (tint("found.match", [0xff, 0xc8, 0x00, 89]), tint("found.current", [0xff, 0x96, 0x00, 179]));
         for (start, end) in found {
             let strong = current == Some(nth);
             nth += 1;
-            let mut bg = gtk::pango::AttrColor::new_background(0xf5 * 257, 0xc2 * 257, 0x11 * 257);
+            let [r, g, b, a] = if strong { current_tint } else { lit };
+            let mut bg = gtk::pango::AttrColor::new_background(u16::from(r) * 257, u16::from(g) * 257, u16::from(b) * 257);
             bg.set_start_index(start as u32);
             bg.set_end_index(end as u32);
             attrs.insert(bg);
-            let mut alpha = gtk::pango::AttrInt::new_background_alpha(if strong { 65535 } else { 26000 });
+            let mut alpha = gtk::pango::AttrInt::new_background_alpha(u16::from(a) * 257);
             alpha.set_start_index(start as u32);
             alpha.set_end_index(end as u32);
             attrs.insert(alpha);

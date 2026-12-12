@@ -71,28 +71,52 @@ fn half_anchor(rows: &[SidebarRow], at: usize, bots: bool) -> f32 {
 
 impl Geometry {
     pub fn of(rows: &[SidebarRow], at: usize, bots: bool) -> Self {
-        let depth = rows[at].depth;
+        let depths: Vec<usize> = rows.iter().map(|r| r.depth).collect();
+        Self::of_depths(&depths, at, |i| anchor(rows, i, bots).0, |i| half_anchor(rows, i, bots))
+    }
+
+    /// A tree's lines for row `at` of rows this deep: anchor, where a row's picture or name starts; half, half the
+    /// height of what its children hang from (the Inbox's Running rows use it too).
+    pub fn of_depths(depths: &[usize], at: usize, anchor: impl Fn(usize) -> f32, half: impl Fn(usize) -> f32) -> Self {
+        let depth = depths[at];
         let mut downs = Vec::new();
         for level in 1..=depth {
             // (the ancestor at level-1 this line hangs from: the nearest row above at that depth)
-            let Some(parent) = (0..at).rev().find(|&i| rows[i].depth == level - 1) else { continue };
-            let continuing = rows[at + 1..]
-                .iter()
-                .take_while(|r| r.depth >= level)
-                .any(|r| r.depth == level);
-            let x = anchor(rows, parent, bots).0 + LINE_X;
+            let Some(parent) = (0..at).rev().find(|&i| depths[i] == level - 1) else { continue };
+            let continuing = depths[at + 1..].iter().take_while(|&&d| d >= level).any(|&d| d == level);
+            let x = anchor(parent) + LINE_X;
             if continuing {
                 downs.push((x, Down::Through));
             } else if level == depth {
                 downs.push((x, Down::ToMiddle));
             }
         }
-        let (own, _) = anchor(rows, at, bots);
-        let stem = rows
-            .get(at + 1)
-            .filter(|next| next.depth == depth + 1)
-            .map(|_| (own + LINE_X, half_anchor(rows, at, bots) + 1.));
+        let own = anchor(at);
+        let stem = depths.get(at + 1).filter(|&&next| next == depth + 1).map(|_| (own + LINE_X, half(at) + 1.));
         Self { downs, stem, corner_end: own - 4. }
+    }
+
+    /// The pieces of line crossing a row of no set height, its own middle (its first line's) `middle` down: the
+    /// lines through it to its foot whatever its height.
+    pub fn segments_filling(&self, middle: f32, colour: Hsla) -> Vec<Div> {
+        let bar = |x: f32| div().absolute().left(px(x)).w(px(1.)).bg(colour);
+        let mut out = Vec::new();
+        for (x, down) in &self.downs {
+            match down {
+                Down::Through => out.push(bar(*x).top_0().bottom_0()),
+                Down::ToMiddle => {
+                    out.push(bar(*x).top_0().h(px(middle + 1.)));
+                    out.push(
+                        div().absolute().left(px(x + 1.)).top(px(middle)).h(px(1.))
+                            .w(px((self.corner_end - x - 1.).max(2.))).bg(colour),
+                    );
+                }
+            }
+        }
+        if let Some((x, below)) = self.stem {
+            out.push(bar(x).top(px(middle + below)).bottom_0());
+        }
+        out
     }
 
     /// The pieces of line crossing a row this tall (its space above it included), in colour.

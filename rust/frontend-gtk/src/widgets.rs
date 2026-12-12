@@ -24,8 +24,9 @@ pub fn paragraph(text: &str) -> gtk::Label {
     let label = label(text);
     label.set_wrap(true);
     label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    // (focusable, as a selectable label is: its selection and ⌘C/Ctrl+C go through focus; the chat doesn't jump to it,
+    // its viewport doesn't scroll to focus: TranscriptView::attach_scroller)
     label.set_selectable(true);
-    label.set_focusable(false);
     label
 }
 
@@ -171,6 +172,10 @@ fn clickable_cursor(widget: &gtk::Widget) -> Option<&'static str> {
         return None;
     }
     // (a menu's items made from its model are GtkModelButtons, not buttons; a dropdown's are its list's rows)
+    // (selectable text: the text cursor, whatever's under it, as GTK's own text has: BaudeInternal#639)
+    if widget.downcast_ref::<gtk::Label>().is_some_and(|l| l.is_selectable()) {
+        return Some("text");
+    }
     let clicks = widget.is::<gtk::Button>()
         || matches!(widget.type_().name(), "GtkModelButton" | "GtkPopoverMenuBarItem")
         || widget.is::<gtk::Switch>()

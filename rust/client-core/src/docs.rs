@@ -1222,3 +1222,40 @@ mod tests {
         assert_eq!(t.written(), "xa\nB\n");
     }
 }
+
+/// Whether a host's Shared notebook has pages, as the host itself judges it (shared.rs has_pages): a page besides
+/// Home.md, or a Home.md with something written in it.
+pub async fn shared_has_pages(client: &Client) -> bool {
+    let ask = |action: BotDocsAction, path: Option<String>| {
+        DocsRequest::BotDocs(BotDocs {
+            op: BotDocsOp::Value,
+            req: None,
+            trace: None,
+            session: SHARED.to_owned(),
+            action,
+            path,
+            text: None,
+            review: None,
+            seen: None,
+            revision: None,
+            decision: None,
+        })
+    };
+    let Ok(DocsReply::BotDocs(listed)) = ask(BotDocsAction::List, None).send(client).await else { return false };
+    let entries = listed.entries.unwrap_or_default();
+    if entries.iter().any(|e| !e.directory && e.path != "Home.md" && e.path.ends_with(".md")) {
+        return true;
+    }
+    if !entries.iter().any(|e| e.path == "Home.md") {
+        return false;
+    }
+    matches!(ask(BotDocsAction::Read, Some("Home.md".into())).send(client).await,
+        Ok(DocsReply::BotDocs(home)) if home.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+}
+
+/// The host whose Shared notebook to show (shareddocs.SharedPage.show): this machine's if its own has pages, else the
+/// first host's that has, else this machine's (where what's written starts it). hosts: the hosts there, this
+/// machine's first; has: which of them have pages.
+pub fn shared_keeper<'a>(hosts: &'a [String], has: &[bool]) -> Option<&'a String> {
+    hosts.iter().zip(has).find(|(_, h)| **h).map(|(k, _)| k).or_else(|| hosts.first())
+}

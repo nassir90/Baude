@@ -1771,11 +1771,12 @@ impl Shell {
                     .top_0()
                     .bottom_0()
                     .w(relative(fraction))
-                    .when(fraction > 0., |el| el.min_w(px(12.)))
                     .rounded(px(6.))
-                    // (the accent a fifth darker, as libadwaita fills a level bar's block: #2f6ab3 for #3584e4)
-                    .bg(gpui::black())
-                    .child(div().size_full().rounded(px(6.)).bg(theme.primary.opacity(0.79))),
+                    // (the accent a fifth darker, as the GTK window's level bar's block reads: #2f6ab3 for #3584e4)
+                    .bg({
+                        let p = theme.primary.to_rgb();
+                        gpui::Hsla::from(gpui::Rgba { r: p.r * 0.8, g: p.g * 0.8, b: p.b * 0.8, a: p.a })
+                    }),
             )
             .child(
                 div()

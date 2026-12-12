@@ -365,8 +365,14 @@ impl Element for Inline {
 
         state.selection = selection;
         // (a word asked for under a point in it (a double-click): its ends found, the view drawn again to shade it)
-        if let Some(at) = super::hooks::word_asked_in(window.window_handle().window_id(), &bounds) {
-            if let Some(ends) = word_ends(&self.text, &text_layout, at, window.line_height()) {
+        // (only a view under the shared selection: what it finds is what that selection shades)
+        if let Some((at, whole)) = GlobalState::global(cx)
+            .text_view_state()
+            .is_some_and(|s| s.read(cx).is_shared)
+            .then(|| super::hooks::word_asked_in(window.window_handle().window_id(), &bounds))
+            .flatten()
+        {
+            if let Some(ends) = word_ends(&self.text, &text_layout, at, whole, window.line_height()) {
                 super::hooks::word_found(window.window_handle().window_id(), ends);
             }
             cx.notify(current_view);
@@ -440,11 +446,16 @@ impl Element for Inline {
     }
 }
 
-/// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
-/// from a on, on b's line up to b, every line between whole.
-/// The word in text under a window point, as its ends' window points (in_flow's: its first letter's middle after the
-/// first, its last's before the second); a space or a mark under it is a word of its own.
-fn word_ends(text: &str, layout: &TextLayout, at: Point<Pixels>, line_height: Pixels) -> Option<(Point<Pixels>, Point<Pixels>)> {
+/// The word in text under a window point (whole: the whole paragraph, all of text), as its ends' window points
+/// (in_flow's: its first letter's middle after the first, its last's before the second); a space or a mark under it
+/// is a word of its own.
+fn word_ends(
+    text: &str,
+    layout: &TextLayout,
+    at: Point<Pixels>,
+    whole: bool,
+    line_height: Pixels,
+) -> Option<(Point<Pixels>, Point<Pixels>)> {
     let index = match layout.index_for_position(at) {
         Ok(i) | Err(i) => i.min(text.len()),
     };
@@ -453,7 +464,10 @@ fn word_ends(text: &str, layout: &TextLayout, at: Point<Pixels>, line_height: Pi
     let (start_of, under) = text[..].char_indices().take_while(|(i, _)| *i <= index).last().or_else(|| text.char_indices().next())?;
     let mut start = start_of;
     let mut end = start_of + under.len_utf8();
-    if wordy(under) {
+    if whole {
+        start = 0;
+        end = text.len();
+    } else if wordy(under) {
         start = text[..start].char_indices().rev().take_while(|(_, c)| wordy(*c)).last().map_or(start, |(i, _)| i);
         end += text[end..].char_indices().take_while(|(_, c)| wordy(*c)).map(|(_, c)| c.len_utf8()).sum::<usize>();
     }
@@ -465,6 +479,8 @@ fn word_ends(text: &str, layout: &TextLayout, at: Point<Pixels>, line_height: Pi
     Some((Point::new(first.x + px(1.), first.y + half), Point::new(last.x + last_w - px(1.), last.y + half)))
 }
 
+/// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
+/// from a on, on b's line up to b, every line between whole.
 fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels) -> bool {
     let middle = pos.x + width.half();
     let bottom = pos.y + line_height;

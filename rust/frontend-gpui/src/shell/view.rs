@@ -178,7 +178,7 @@ impl Render for Shell {
                 None => *since = Some(std::time::Instant::now()),
                 Some(at) if at.elapsed() > std::time::Duration::from_secs(7) && self.chat_sel.is_none() => {
                     if from == to {
-                        gpui_kit::text::ask_word_at(window.window_handle().window_id(), from);
+                        gpui_kit::text::ask_word_at(window.window_handle().window_id(), from, false);
                     } else {
                         self.chat_select_between(from, to, cx);
                     }

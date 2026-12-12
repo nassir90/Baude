@@ -131,23 +131,9 @@ impl Shell {
         }
         let Some((ix, place)) = self.block_at(ev.position) else { return };
         // (a double-click: the word under it, as the view it's in finds it (gpui-kit's take_word, next frame); a triple:
-        // its whole paragraph, as GTK's labels select)
-        if ev.click_count == 2 {
-            gpui_kit::text::ask_word_at(window.window_handle().window_id(), ev.position);
-            cx.notify();
-            return;
-        }
-        if ev.click_count >= 3 {
-            let block = self.block_ptr(ix);
-            self.chat_sel = Some(ChatSel {
-                chat: self.view.selected_chat.clone(),
-                anchor: (block, point(px(0.), px(0.))),
-                head: (block, point(px(FAR), px(FAR))),
-                pressed: false,
-                moved: true,
-                all: false,
-                down_at: ev.position,
-            });
+        // its whole paragraph, as GTK's labels select, found the same way)
+        if ev.click_count >= 2 {
+            gpui_kit::text::ask_word_at(window.window_handle().window_id(), ev.position, ev.click_count >= 3);
             cx.notify();
             return;
         }

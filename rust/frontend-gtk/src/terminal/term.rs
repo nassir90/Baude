@@ -1,5 +1,6 @@
 //! A terminal drawn by VTE (multiplexterm.Terminal): its program run in a pty here (client_core's, clears done as
-//! iTerm2 does them) and fed to VTE, what's typed sent back; the glow over it while a Bot is at its tools there.
+//! iTerm2 does them) or on a host by its host process (multiplexterm.HostedTerminal: the wire's terminal op), fed to
+//! VTE, what's typed sent back; the glow over it while a Bot is at its tools there.
 
 use std::{
     cell::{Cell, RefCell},
@@ -12,6 +13,7 @@ use client_core::{
     copy::{Arg, say},
     glow::{Glow, GlowTokens, glow_frame},
     terminal::{
+        hosted::{HostedOpen, HostedPty},
         link::{BotInfo, SCROLLBACK, Screen},
         pty::{LocalPty, Pty, PtyEvent},
     },
@@ -21,13 +23,33 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use vte4::{Format, TerminalExt, TerminalExtManual};
 
-type Hook = Box<dyn Fn(&Rc<Term>)>;
+/// (called with no borrow of the hooks held: a hook may take them away, as a tab's closing does)
+type Hook = Rc<dyn Fn(&Rc<Term>)>;
 
 #[derive(Default)]
 pub struct Hooks {
     pub exited: Option<Hook>,
     pub titled: Option<Hook>,
     pub closed: Option<Hook>,
+}
+
+/// Where its program runs: here, or on a host (its host process runs it: a new one, or one there attached to).
+pub enum Run {
+    Local { argv: Vec<String>, cwd: PathBuf },
+    Hosted(Hosted),
+}
+
+pub struct Hosted {
+    /// The host's key in the network (what ☰ → Terminal's host is), its name as the window says it.
+    pub key: String,
+    pub name: String,
+    pub endpoint: client_core::connection::Endpoint,
+    pub identity: client_core::connection::Identity,
+    pub runtime: tokio::runtime::Handle,
+    pub argv: Option<Vec<String>>,
+    pub cwd: Option<String>,
+    /// The id of the one running there to attach to.
+    pub attach: Option<String>,
 }
 
 pub struct Term {
@@ -40,6 +62,13 @@ pub struct Term {
     cwd: PathBuf,
     named: Option<String>,
     host: String,
+    hosted: Option<Hosted>,
+    /// Its id on its host, once it's said (a hosted one's: attach's).
+    pub host_id: RefCell<Option<String>>,
+    /// Closed here: what its host still sends isn't drawn, and it's never started now.
+    stopped: Cell<bool>,
+    /// It couldn't start, or its host was lost: kept in its tab to say why.
+    failed: Cell<bool>,
     pty: RefCell<Option<Box<dyn Pty>>>,
     pub status: Cell<Option<i32>>,
     ready_at: Cell<Option<Instant>>,
@@ -92,7 +121,7 @@ pub fn shortcuts(widget: &impl IsA<gtk::Widget>, actions: Vec<(&str, Box<dyn Fn(
 }
 
 impl Term {
-    pub fn new(id: String, argv: Vec<String>, cwd: PathBuf, title: Option<String>) -> Rc<Self> {
+    pub fn new(id: String, run: Run, title: Option<String>) -> Rc<Self> {
         let vte = vte4::Terminal::builder()
             .hexpand(true)
             .vexpand(true)
@@ -112,16 +141,32 @@ impl Term {
         root.add_css_class("multiplex-terminal");
         let glow_area = gtk::DrawingArea::builder().can_target(false).hexpand(true).vexpand(true).build();
         root.add_overlay(&glow_area);
+        let (argv, cwd, host, hosted) = match run {
+            Run::Local { argv, cwd } => {
+                let argv = if argv.is_empty() { client_core::terminal::pty::login_shell() } else { argv };
+                (argv, cwd, client_core::terminal::this_name(), None)
+            }
+            Run::Hosted(hosted) => (
+                hosted.argv.clone().unwrap_or_default(),
+                hosted.cwd.clone().map(PathBuf::from).unwrap_or_default(),
+                hosted.name.clone(),
+                Some(hosted),
+            ),
+        };
         let term = Rc::new(Self {
             id,
             vte,
             root,
             glow_area,
             glow: RefCell::new(Glow::new(glow_tokens())),
-            argv: if argv.is_empty() { client_core::terminal::pty::login_shell() } else { argv },
+            argv,
             cwd,
             named: title,
-            host: client_core::terminal::this_name(),
+            host,
+            hosted,
+            host_id: RefCell::new(None),
+            stopped: Cell::new(false),
+            failed: Cell::new(false),
             pty: RefCell::new(None),
             status: Cell::new(None),
             ready_at: Cell::new(None),
@@ -172,10 +217,11 @@ impl Term {
         let weak = Rc::downgrade(self);
         #[allow(deprecated)]
         self.vte.connect_window_title_changed(move |_| {
-            if let Some(term) = weak.upgrade()
-                && let Some(hook) = &term.hooks.borrow().titled
-            {
-                hook(&term);
+            if let Some(term) = weak.upgrade() {
+                let hook = term.hooks.borrow().titled.clone();
+                if let Some(hook) = hook {
+                    hook(&term);
+                }
             }
         });
         // (its user's keys: not what VTE answers a program with, nor a Bot's typing)
@@ -251,7 +297,7 @@ impl Term {
         let dark = adw::StyleManager::default().is_dark();
         let mut fg = gdk::RGBA::parse(if dark { "#e8e6e3" } else { "#1f1f1f" }).expect("a colour");
         let mut bg = gdk::RGBA::parse(if dark { "#1e1e1e" } else { "#ffffff" }).expect("a colour");
-        if crate::gtk::themed() {
+        if super::themed() {
             #[allow(deprecated)]
             let style = self.root.style_context();
             #[allow(deprecated)]
@@ -276,13 +322,34 @@ impl Term {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let size = (self.vte.column_count().max(2) as u16, self.vte.row_count().max(2) as u16);
         self.size.set(size);
-        match LocalPty::spawn(&self.argv, &self.cwd, size.0, size.1, &Default::default(), tx) {
+        let started = match &self.hosted {
+            // (typed to once its host says it's open)
+            Some(h) => {
+                let open = HostedOpen {
+                    argv: h.argv.clone(),
+                    cwd: h.cwd.clone(),
+                    title: self.named.clone(),
+                    attach: h.attach.clone(),
+                    columns: size.0,
+                    rows: size.1,
+                };
+                Ok(Box::new(HostedPty::start(&h.runtime, h.endpoint.clone(), h.identity.clone(), open, tx)) as Box<dyn Pty>)
+            }
+            None => LocalPty::spawn(&self.argv, &self.cwd, size.0, size.1, &Default::default(), tx).map(|pty| {
+                self.ready_at.set(Some(Instant::now()));
+                Box::new(pty) as Box<dyn Pty>
+            }),
+        };
+        match started {
             Ok(pty) => {
-                *self.pty.borrow_mut() = Some(Box::new(pty));
-                self.started_typing();
+                *self.pty.borrow_mut() = Some(pty);
+                if self.ready_at.get().is_some() {
+                    self.started_typing();
+                }
             }
             Err(error) => {
                 self.say(&say("multiplex.not_started", &[("error", Arg::from(error.as_str()))]));
+                self.failed.set(true);
                 self.ended(-1);
                 return;
             }
@@ -292,17 +359,29 @@ impl Term {
             while let Some(event) = rx.recv().await {
                 let Some(term) = weak.upgrade() else { break };
                 match event {
-                    PtyEvent::Output(data) => term.vte.feed(&data),
-                    PtyEvent::Opened(_) => term.started_typing(),
+                    PtyEvent::Output(data) => {
+                        if !term.stopped.get() {
+                            term.vte.feed(&data)
+                        }
+                    }
+                    PtyEvent::Opened(id) => {
+                        if id.is_some() {
+                            *term.host_id.borrow_mut() = id;
+                        }
+                        term.started_typing()
+                    }
                     PtyEvent::Exited(status, said) => {
-                        if let Some(said) = said {
+                        if let Some(said) = said.filter(|_| !term.stopped.get()) {
                             term.say(&said);
                         }
                         term.ended(status);
                         break;
                     }
                     PtyEvent::Failed(why) => {
-                        term.say(&say("multiplex.not_started", &[("error", Arg::from(why.as_str()))]));
+                        if !term.stopped.get() {
+                            term.say(&say("multiplex.not_started", &[("error", Arg::from(why.as_str()))]));
+                            term.failed.set(true);
+                        }
                         term.ended(-1);
                         break;
                     }
@@ -329,7 +408,8 @@ impl Term {
             return;
         }
         self.status.set(Some(status));
-        if let Some(hook) = &self.hooks.borrow().exited {
+        let hook = self.hooks.borrow().exited.clone();
+        if let Some(hook) = hook {
             hook(self);
         }
     }
@@ -353,19 +433,36 @@ impl Term {
         Ok(())
     }
 
-    /// Its program ended (SIGHUP, as a terminal closed sends it).
+    /// Its program ended (SIGHUP, as a terminal closed sends it; a hosted one's host told to end it).
     pub fn stop(&self) {
         self.spawned.set(true);
+        self.stopped.set(true);
         if let Some(pty) = &*self.pty.borrow() {
             pty.hang_up();
         }
+    }
+
+    /// Stopped here (its tab closed): not one to show again.
+    pub fn stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    /// The host it runs on, by its key in the network: None for one run here by this app.
+    pub fn host_key(&self) -> Option<&str> {
+        self.hosted.as_ref().map(|h| h.key.as_str())
+    }
+
+    /// The id of the one on its host it was opened to attach to.
+    pub fn attached_to(&self) -> Option<&str> {
+        self.hosted.as_ref().and_then(|h| h.attach.as_deref())
     }
 
     /// Closed (by a Bot): its program stopped, and one that ended already is taken from its window.
     pub fn close(self: &Rc<Self>) {
         self.closing.set(true);
         if self.status.get().is_some() {
-            if let Some(hook) = &self.hooks.borrow().closed {
+            let hook = self.hooks.borrow().closed.clone();
+            if let Some(hook) = hook {
                 hook(self);
             }
         } else {
@@ -374,7 +471,11 @@ impl Term {
     }
 
     /// Kept in its tab once its program has ended, to be read: a Bot's at it, and was since its user last typed.
+    /// One that couldn't start is kept too, saying why.
     pub fn kept_to_read(&self) -> bool {
+        if self.failed.get() && !self.closing.get() {
+            return true;
+        }
         self.bot.borrow().is_some()
             && !self.closing.get()
             && match (self.bot_at.get(), self.typed_at.get()) {
@@ -449,8 +550,12 @@ impl Term {
     pub fn running_title(&self) -> String {
         #[allow(deprecated)]
         let said = self.vte.window_title().map(|t| t.to_string()).filter(|t| !t.is_empty());
-        said.or_else(|| self.named.clone()).unwrap_or_else(|| {
-            std::path::Path::new(&self.argv[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        said.or_else(|| self.named.clone()).unwrap_or_else(|| match (&self.hosted, self.argv.first()) {
+            (Some(h), _) => h.name.clone(),
+            (None, Some(program)) => {
+                std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            }
+            (None, None) => String::new(),
         })
     }
 
@@ -476,7 +581,10 @@ impl Screen for Term {
             .current_directory_uri()
             .and_then(|uri| glib::filename_from_uri(&uri).ok())
             .map(|(path, _)| path.display().to_string())
-            .unwrap_or_else(|| self.cwd.display().to_string())
+            .unwrap_or_else(|| match &self.hosted {
+                Some(h) => h.cwd.clone().unwrap_or_default(),
+                None => self.cwd.display().to_string(),
+            })
     }
 
     fn command(&self) -> Vec<String> {
@@ -489,6 +597,10 @@ impl Screen for Term {
 
     fn status(&self) -> Option<i32> {
         self.status.get()
+    }
+
+    fn host(&self) -> Option<String> {
+        self.hosted.as_ref().map(|h| h.name.clone())
     }
 
     fn rows(&self) -> (i64, i64, i64) {

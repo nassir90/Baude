@@ -12,7 +12,7 @@ identifier = "ie.mpts.baude.gtk"
 formats = ["app"]
 
 [features]
-gtk = ["baude-theme/pictures", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera"]
+gtk = ["baude-theme/pictures", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera", "dep:vte4"]
 # Hot patching under `dx serve --hot-patch` (Dioxus's subsecond): an edit to the window's drawing code is patched into
 # the running app, which redraws. See rust/frontend-gtk/HOTPATCH.md.
 hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]
@@ -33,6 +33,8 @@ baude-scene = { workspace = true, optional = true }
 pango = { version = "0.22", features = ["v1_56"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 etcetera = { version = "0.11", optional = true }
+# Terminals (☰ → Terminal, and Multiplex's window, which draws its tabs from here)
+vte4 = { version = "0.10", optional = true, features = ["v0_76"] }
 
 [[test]]
 name = "transcript_bench"

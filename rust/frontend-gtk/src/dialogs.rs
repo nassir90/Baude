@@ -48,6 +48,7 @@ pub fn install(shell: &Rc<Shell>) {
     let _ = prefs_running_font();
     crate::settings::follow_app(shell);
     crate::main_menu::install(shell);
+    crate::terminal::view::register(shell);
     restored(shell);
     feedback::keep_filing();
 }
@@ -2246,6 +2247,9 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),
             "health" => shell.open_health(),
+            // (☰ → Terminal on this machine's host, arg typed into it and Enter; the scene terminal-window: then
+            // moved out to a window of its own)
+            "terminal" => crate::terminal::view::scene(&shell, arg.as_deref()),
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note)
             "compose" => {

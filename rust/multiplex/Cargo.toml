@@ -13,7 +13,7 @@ path = "src/main.rs"
 [features]
 # The gtk-rs frontend (terminals drawn by VTE), the GPUI one (alacritty_terminal's grid, drawn by GPUI), or both:
 # `multiplex --frontend gpui` picks one when both are built.
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:vte4", "dep:frontend-gtk", "frontend-gtk/gtk"]
+gtk = ["dep:gtk4", "dep:libadwaita", "dep:frontend-gtk", "frontend-gtk/gtk"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:alacritty_terminal", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:image", "dep:smallvec", "dep:baude-scene", "dep:futures-util"]
 
@@ -26,7 +26,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
 libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
-vte4 = { version = "0.10", optional = true, features = ["v0_76"] }
 frontend-gtk = { path = "../frontend-gtk", optional = true }
 gpui = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }

@@ -3330,6 +3330,7 @@ dependencies = [
  "serde_json",
  "subsecond",
  "tokio",
+ "vte4",
 ]
 
 [[package]]
@@ -7367,7 +7368,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tokio",
- "vte4",
 ]
 
 [[package]]

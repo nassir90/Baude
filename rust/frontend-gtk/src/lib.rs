@@ -48,6 +48,8 @@ pub mod skin;
 #[cfg(feature = "gtk")]
 pub mod style;
 #[cfg(feature = "gtk")]
+pub mod terminal;
+#[cfg(feature = "gtk")]
 pub mod widgets;
 
 #[cfg(feature = "gtk")]

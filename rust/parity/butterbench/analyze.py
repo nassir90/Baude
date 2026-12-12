@@ -44,6 +44,8 @@ def judge(frames):
     for a, b in zip(frames, frames[1:]):
         asked = -(b["input"] - a["input"])  # (how far rows should move down)
         common = set(a["rows"]) & set(b["rows"])
+        # (rows in sight in both, none the same: every row drawn again, so whether it jumped can't be seen)
+        blind = bool(a["rows"]) and bool(b["rows"]) and not common
         moved = statistics.median(b["rows"][k] - a["rows"][k] for k in common) if common else None
         top = b["value"] <= 0.5 and asked > 0  # (at the top: it can't go on, rows rightly stop)
         # (at the end, going down: it can't go on either, and a live chat's end follows what's added)
@@ -52,7 +54,7 @@ def judge(frames):
         ideal += asked
         actual += moved if moved is not None else asked
         loaded = (b["start"], b["total"]) != (a["start"], a["total"])
-        out.append(dict(t=b["t"], dt=b["dt"], asked=asked, moved=moved, err=err, top=top, end=end, loaded=loaded, ideal=ideal,
+        out.append(dict(t=b["t"], dt=b["dt"], asked=asked, moved=moved, err=err, top=top, end=end, blind=blind, loaded=loaded, ideal=ideal,
                         actual=actual, start=b["start"], total=b["total"]))
     return out
 
@@ -67,9 +69,11 @@ def summary(per):
              over_25ms=sum(1 for d in dts if d > 25), over_50ms=sum(1 for d in dts if d > 50),
              err_max_px=round(max(errs, default=0), 1), err_frames_over_2px=sum(1 for e in errs if e > ERR_PX),
              jump_total_px=round(sum(e for e in errs if e > ERR_PX), 1), frames_stuck_at_top=tops,
-             loads=sum(1 for p in per if p["loaded"]),
+             loads=sum(1 for p in per if p["loaded"]), blind_frames=sum(1 for p in per if p["blind"]),
              blocks_first=per[0]["total"] if per else 0, blocks_last=per[-1]["total"] if per else 0)
-    s["pass"] = s["err_frames_over_2px"] == 0 and s["dt_p95"] <= P95_MS and s["over_50ms"] == 0 and tops == 0
+    # (a run that never got going (a covered window gets no frames), and frames where no row could be followed, fail)
+    s["pass"] = (len(per) >= 30 and s["err_frames_over_2px"] == 0 and s["dt_p95"] <= P95_MS and s["over_50ms"] == 0
+                 and tops == 0 and s["blind_frames"] == 0)
     return s
 
 
@@ -129,6 +133,9 @@ def main():
     a = ap.parse_args()
     per = judge(read(a.csv))
     s = summary(per)
+    if not per:
+        print(json.dumps(s) if a.json else "no frames: the probe never ran (its window covered, or the chat never drawn)")
+        sys.exit(1)
     if a.out:
         plot(per, s, a.out, a.title)
     print(json.dumps(s) if a.json else "\n".join(f"{k}: {v}" for k, v in s.items()))

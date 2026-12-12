@@ -171,6 +171,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 None => Bounds::centered(None, size(px(width), px(height)), cx),
             };
             let snapshot = launch.snapshot.clone();
+            // (wait:MS, as GTK's scene: the snapshot taken that much later than the window's settled)
+            let wait = launch.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok()).unwrap_or(0);
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
@@ -200,7 +202,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -224,6 +226,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn snapshot_once_settled(
     opening: gpui::Task<gpui::Result<gpui::WindowHandle<Root>>>,
     path: PathBuf,
+    wait: u64,
     cx: &mut App,
 ) {
     let ready = path.with_extension("ready");
@@ -253,6 +256,12 @@ fn snapshot_once_settled(
                 .await;
         }
         let _ = std::fs::remove_file(&ready);
+        // (wait:MS longer, drawn meanwhile, for what comes after the window's settled (another head's draft))
+        let until = std::time::Instant::now() + Duration::from_millis(wait);
+        while std::time::Instant::now() < until {
+            draw(cx);
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
         // (a frame more, for what the last change asked to be drawn)
         cx.background_executor()
             .timer(Duration::from_millis(500))
@@ -602,6 +611,13 @@ impl Shell {
             view: ViewState::default(),
         };
         shell.disclosed.extend(disclosed_scene);
+        // (quitting: the open chat's box saved to its host, and a moment given for the save to go)
+        cx.on_app_quit(|this, cx| {
+            this.leave_draft(cx);
+            let timer = cx.background_executor().timer(Duration::from_millis(400));
+            async move { timer.await }
+        })
+        .detach();
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -1187,6 +1203,8 @@ impl Shell {
         }
         self.view.inbox_open = false;
         if self.view.selected_chat.as_ref() != Some(&chat) {
+            // (the chat left: its box saved to its host while it still holds its text)
+            self.leave_draft(cx);
             let text = self.composer.read(cx).value();
             if let Some(previous) = &self.view.selected_chat {
                 self.drafts.insert(previous.clone(), text);
@@ -1231,6 +1249,12 @@ impl Shell {
         let Some(host) = self.host_for_new() else {
             return;
         };
+        // (the chat left saved first; a new one's box starts empty, not with the last chat's text; one started with a
+        // first message keeps it in the box till it's delivered)
+        self.leave_draft(cx);
+        if prompt.is_none() {
+            self.draft_put = Some(String::new());
+        }
         let Some(client) = self.network.client(&host) else {
             return;
         };

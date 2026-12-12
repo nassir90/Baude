@@ -17,6 +17,8 @@ use super::Shell;
 /// The open chat's box's draft.
 pub(super) struct HostDraft {
     item: HostItem,
+    /// Which opening this is (each its own): a save's answer or a timer of an earlier one finds it changed.
+    id: u64,
     draft: BoxDraft,
     /// The host's draft as last seen: one that's changed came from another head (BoxDraft::came).
     seen: Option<Draft>,
@@ -88,7 +90,7 @@ impl Shell {
     /// with_draft's body, not generic: its answers and timers call with_draft again, each with a closure of its own.
     fn with_draft_dyn(&mut self, cx: &mut Context<Self>, act: &mut dyn FnMut(&mut BoxDraft, &mut Effects)) {
         let Some(hd) = self.host_draft.as_mut() else { return };
-        let item = hd.item.clone();
+        let (item, id) = (hd.item.clone(), hd.id);
         let text = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
         let mut io = Effects {
             text,
@@ -104,13 +106,16 @@ impl Shell {
             cx.notify();
         }
         for (message, flight) in saves {
-            let Some(client) = self.network.client(&item.host) else { continue };
+            // (its host gone meanwhile: answered as one that couldn't be given, so the draft isn't left waiting on it)
+            let Some(client) = self.network.client(&item.host) else {
+                self.with_draft(cx, move |draft, io| draft.done(io, flight, None));
+                continue;
+            };
             let task = self.runtime.spawn(async move { client.call_or_error::<DraftSave, DraftSaved>(&message).await });
-            let for_chat = item.clone();
             cx.spawn(async move |weak, cx| {
                 let reply = task.await.ok().and_then(Result::ok);
                 let _ = weak.update(cx, |this, cx| {
-                    if this.host_draft.as_ref().is_some_and(|hd| hd.item == for_chat) {
+                    if this.host_draft.as_ref().is_some_and(|hd| hd.id == id) {
                         this.with_draft(cx, |draft, io| draft.done(io, flight, reply.as_ref()));
                     }
                 });
@@ -121,12 +126,12 @@ impl Shell {
             let Some(hd) = self.host_draft.as_mut() else { break };
             let slot = if retry { &mut hd.retry } else { &mut hd.timer };
             *slot += 1;
-            let (generation, for_chat) = (*slot, item.clone());
+            let generation = *slot;
             let Some(ms) = ms else { continue };
             cx.spawn(async move |weak, cx| {
                 cx.background_executor().timer(Duration::from_millis(ms.into())).await;
                 let _ = weak.update(cx, |this, cx| {
-                    let now = this.host_draft.as_ref().filter(|hd| hd.item == for_chat).map(|hd| {
+                    let now = this.host_draft.as_ref().filter(|hd| hd.id == id).map(|hd| {
                         if retry { hd.retry } else { hd.timer }
                     });
                     if now == Some(generation) {
@@ -143,19 +148,17 @@ impl Shell {
     pub(super) fn keep_draft(&mut self, cx: &mut Context<Self>) {
         let open = self.view.selected_chat.clone().filter(|c| !c.host.is_empty());
         if self.host_draft.as_ref().map(|hd| &hd.item) != open.as_ref() {
-            // (the chat left: what's typed in it saved now, its box let go of)
-            if self.host_draft.is_some() {
-                self.with_draft(cx, |draft, io| {
-                    draft.flush(io);
-                    draft.close(io);
-                });
-                // (its text was this chat's: none of it put in the next one's box)
-                self.draft_put = None;
-            }
-            self.host_draft = None;
+            self.leave_draft(cx);
             let Some(item) = open else { return };
+            // (opened once the chat's attached: its host's draft known by then, not taken for none and the box's
+            // text saved over it)
+            if !self.network.read(|app| app.hosts.remotes.get(&item.host).is_some_and(|r| r.attached.contains_key(&item.id))) {
+                return;
+            }
             let seen = self.hosted_draft(&item);
-            self.host_draft = Some(HostDraft { draft: BoxDraft::new("session", item.id.clone()), item, seen: seen.clone(), timer: 0, retry: 0 });
+            static OPENINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.host_draft = Some(HostDraft { draft: BoxDraft::new("session", item.id.clone()), item, id, seen: seen.clone(), timer: 0, retry: 0 });
             self.with_draft(cx, |draft, io| draft.open(io, seen, false, 0, ""));
             return;
         }
@@ -168,6 +171,19 @@ impl Shell {
             }
             self.with_draft(cx, |draft, io| draft.came(io, now));
         }
+    }
+
+    /// The open chat's box let go of: what's typed in it saved now (before the box holds another chat's text).
+    pub(super) fn leave_draft(&mut self, cx: &mut Context<Self>) {
+        if self.host_draft.is_some() {
+            self.with_draft(cx, |draft, io| {
+                draft.flush(io);
+                draft.close(io);
+            });
+            // (its text was this chat's: none of it put in the next one's box)
+            self.draft_put = None;
+        }
+        self.host_draft = None;
     }
 
     /// Whether the open chat's box is kept by its host now.

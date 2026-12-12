@@ -140,6 +140,10 @@ cargo build -p emission --features gtk     # Linux: one frontend per build
 cargo build -p emission --features gpui
 ```
 
+On macOS Emission's gtk-rs frontend shows pages in WKWebView, laid over their place in the GTK window, so it builds
+without WebKitGTK: `cargo build -p emission --features gtk` is the Emission Baude (gtk-rs) starts there, and the
+one a Bot's browser runs as.
+
 On Linux Emission's GPUI frontend shows pages through wry, which is WebKitGTK on GTK 3, and GTK 4 won't start in a
 process that has GTK 3 in it, so its two frontends are built one at a time there. On macOS add `runtime-shaders` to
 the GPUI builds when Xcode's Metal compiler isn't installed.

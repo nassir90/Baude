@@ -11,9 +11,11 @@ use std::{
 };
 
 use client_core::emission::{
+    address::download_path,
     control::{Fut, PageState, Picture, Web},
     page::{CONSOLE_JS, failure_page},
     profiles::{blocks_tracking, data_home},
+    protocol::Cookie,
 };
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
@@ -22,7 +24,13 @@ use webkit6::{
     prelude::*,
 };
 
-use super::xtest::XTest;
+use super::{
+    engine::{DialogAnswer, DialogKind, Files, PageEvents, SignIn},
+    xtest::XTest,
+};
+
+/// What WebKit gives a page that another opened: the view that opened it (whose session and window.opener it has).
+pub type Opener = WebView;
 
 thread_local! {
     static SESSIONS: RefCell<HashMap<String, NetworkSession>> = RefCell::new(HashMap::new());
@@ -33,8 +41,10 @@ pub fn folder(profile: &str) -> PathBuf {
     data_home().join("profiles").join(profile)
 }
 
-/// profile's network session (its cookies, logins and cache), made once in this process.
-pub fn session(profile: &str, downloads: impl Fn(&NetworkSession) + 'static) -> NetworkSession {
+/// profile's network session (its cookies, logins and cache), made once in this process; its downloads told to
+/// events.
+pub fn session(profile: &str, events: &Rc<dyn PageEvents>) -> NetworkSession {
+    let events = Rc::downgrade(events);
     SESSIONS.with(|s| {
         s.borrow_mut()
             .entry(profile.to_string())
@@ -51,7 +61,31 @@ pub fn session(profile: &str, downloads: impl Fn(&NetworkSession) + 'static) -> 
                     );
                 }
                 track(&net, blocks_tracking(profile));
-                downloads(&net);
+                net.connect_download_started(move |_, download| {
+                    let path: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+                    let why: Rc<RefCell<Option<String>>> = Rc::default();
+                    {
+                        let path = Rc::clone(&path);
+                        download.connect_decide_destination(move |d, name| {
+                            let p = download_path(name);
+                            d.set_destination(&p.to_string_lossy());
+                            *path.borrow_mut() = Some(p);
+                            true
+                        });
+                    }
+                    {
+                        let why = Rc::clone(&why);
+                        download.connect_failed(move |_, e| {
+                            *why.borrow_mut() = Some(e.message().to_string())
+                        });
+                    }
+                    let events = events.clone();
+                    download.connect_finished(move |_| {
+                        if let (Some(events), Some(p)) = (events.upgrade(), path.borrow().clone()) {
+                            events.saved(&p, why.borrow_mut().take());
+                        }
+                    });
+                });
                 net
             })
             .clone()
@@ -79,30 +113,87 @@ pub fn block_tracking(profile: &str, on: bool) {
     });
 }
 
-pub fn forget_session(profile: &str) -> Option<NetworkSession> {
+fn forget_session(profile: &str) -> Option<NetworkSession> {
     SESSIONS.with(|s| s.borrow_mut().remove(profile))
 }
 
-pub struct GtkWeb {
+/// profile's data deleted (its cookies, logins, cache and sites' data): done(None), or why not.
+pub fn forget_profile_data(profile: &str, done: impl FnOnce(Option<String>) + 'static) {
+    let root = folder(profile);
+    let wipe = move |why: Option<String>| {
+        done(why.or_else(|| {
+            root.exists()
+                .then(|| std::fs::remove_dir_all(&root).err().map(|e| format!("{}: {e}", root.display())))
+                .flatten()
+        }))
+    };
+    match forget_session(profile).and_then(|net| net.website_data_manager()) {
+        Some(data) => {
+            let wipe = glib::thread_guard::ThreadGuard::new(wipe); // (called back on this thread: GLib's main loop)
+            data.clear(
+                webkit6::WebsiteDataTypes::ALL,
+                glib::TimeSpan(0),
+                None::<&gtk::gio::Cancellable>,
+                move |r| (wipe.into_inner())(r.err().map(|e| e.message().to_string())),
+            )
+        }
+        None => wipe(None),
+    }
+}
+
+/// profile's cookies.
+pub fn cookies(profile: &str) -> Fut<Result<Vec<Cookie>, String>> {
+    let Some(manager) = SESSIONS.with(|s| s.borrow().get(profile).and_then(|n| n.cookie_manager())) else {
+        return Box::pin(async { Err("no cookies here".to_string()) });
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    manager.all_cookies(None::<&gtk::gio::Cancellable>, move |got| {
+        let _ = tx.send(got.map_err(|e| e.message().to_string()).map(|cookies| {
+            cookies
+                .iter()
+                .map(|c| {
+                    let mut c = c.clone();
+                    let text = |s: Option<glib::GString>| s.map(|s| s.to_string()).unwrap_or_default();
+                    Cookie {
+                        name: text(c.name()),
+                        value: text(c.value()),
+                        domain: text(c.domain()),
+                        path: text(c.path()),
+                        expires: None,
+                        secure: c.is_secure(),
+                        http_only: c.is_http_only(),
+                        same_site: None,
+                    }
+                })
+                .collect()
+        }));
+    });
+    Box::pin(async move { rx.await.unwrap_or_else(|_| Err("no answer".into())) })
+}
+
+pub struct Page {
     pub view: RefCell<Option<WebView>>,
     /// The address a load failed at (not where its tab's been: history leaves it out).
     pub failure: RefCell<Option<String>>,
 }
 
-impl GtkWeb {
+impl Page {
     /// A page in place, on profile's session (opener: the view that opened it in a window of its own, whose session
-    /// and window.opener it has).
+    /// and window.opener it has); what it asks told to events.
     pub fn new(
         place: &gtk::Box,
-        session: &NetworkSession,
-        opener: Option<&WebView>,
+        profile: &str,
+        opener: Option<Opener>,
         for_bots: bool,
+        events: Rc<dyn PageEvents>,
     ) -> Rc<Self> {
+        let session = session(profile, &events);
+        let opener = opener.as_ref();
         let view = match opener {
             Some(opener) => glib::Object::builder::<WebView>()
                 .property("related-view", opener)
                 .build(),
-            None => WebView::builder().network_session(session).build(),
+            None => WebView::builder().network_session(&session).build(),
         };
         view.set_hexpand(true);
         view.set_vexpand(true);
@@ -151,7 +242,102 @@ impl GtkWeb {
             view.load_alternate_html(&failure_page(url, error.message()), url, None);
             true
         });
+        me.listen(&view, events);
         me
+    }
+
+    /// What the page asks (a page of its own, to close, a dialog, a sign-in, files) told to events.
+    fn listen(self: &Rc<Self>, view: &WebView, events: Rc<dyn PageEvents>) {
+        let ev = Rc::clone(&events);
+        view.connect_create(move |v, _| ev.opened(v.clone()).and_then(|p| p.view()).map(|v| v.upcast()));
+        let (ev, weak) = (Rc::clone(&events), Rc::downgrade(self));
+        view.connect_close(move |_| {
+            if let Some(me) = weak.upgrade() {
+                let ev = Rc::clone(&ev);
+                glib::idle_add_local_once(move || ev.closed(&me));
+            }
+        });
+        let (ev, weak) = (Rc::clone(&events), Rc::downgrade(self));
+        view.connect_script_dialog(move |_, dialog| {
+            use webkit6::ScriptDialogType as T;
+            let Some(me) = weak.upgrade() else { return false };
+            let kind = match dialog.dialog_type() {
+                T::Confirm | T::BeforeUnloadConfirm => DialogKind::Confirm,
+                T::Prompt => DialogKind::Prompt,
+                _ => DialogKind::Alert,
+            };
+            let message = dialog.message().map(|m| m.to_string()).unwrap_or_default();
+            let default = if kind == DialogKind::Prompt {
+                dialog.prompt_get_default_text().map(|m| m.to_string()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let held = dialog.clone();
+            ev.dialog(
+                &me,
+                kind,
+                message,
+                default,
+                Box::new(move |answer| {
+                    match answer {
+                        DialogAnswer::Confirm(ok) => held.confirm_set_confirmed(ok),
+                        DialogAnswer::Prompt(Some(text)) => held.prompt_set_text(&text),
+                        DialogAnswer::Alert | DialogAnswer::Prompt(None) => {}
+                    }
+                    held.close();
+                }),
+            );
+            true
+        });
+        let (ev, weak) = (Rc::clone(&events), Rc::downgrade(self));
+        view.connect_authenticate(move |_, request| {
+            use webkit6::AuthenticationScheme as S;
+            let Some(me) = weak.upgrade() else { return false };
+            if !matches!(request.scheme(), S::HttpBasic | S::HttpDigest | S::Default) {
+                return false;
+            }
+            let asked = SignIn {
+                host: request.host().map(|h| h.to_string()).unwrap_or_default(),
+                realm: request.realm().map(|r| r.to_string()).unwrap_or_default(),
+                failed_before: request.is_retry(),
+            };
+            let held = request.clone();
+            ev.sign_in(
+                &me,
+                asked,
+                Box::new(move |got| match got {
+                    Some((user, password)) => held.authenticate(Some(&webkit6::Credential::new(
+                        &user,
+                        &password,
+                        webkit6::CredentialPersistence::ForSession,
+                    ))),
+                    None => held.cancel(),
+                }),
+            );
+            true
+        });
+        let weak = Rc::downgrade(self);
+        view.connect_run_file_chooser(move |_, request| {
+            let Some(me) = weak.upgrade() else { return false };
+            let asked = Files {
+                multiple: request.selects_multiple(),
+                folders: false,
+            };
+            let held = request.clone();
+            events.files(
+                &me,
+                asked,
+                Box::new(move |paths| match paths.filter(|p| !p.is_empty()) {
+                    Some(paths) => {
+                        let names: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        held.select_files(if held.selects_multiple() { &names } else { &names[..1] });
+                    }
+                    None => held.cancel(),
+                }),
+            );
+            true
+        });
     }
 
     pub fn view(&self) -> Option<WebView> {
@@ -209,7 +395,7 @@ impl GtkWeb {
     }
 }
 
-impl Web for GtkWeb {
+impl Web for Page {
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>> {
         let Some(view) = self.view() else {
             return Box::pin(async { Err("its tab's closed".to_string()) });

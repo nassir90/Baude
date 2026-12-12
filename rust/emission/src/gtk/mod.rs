@@ -3,7 +3,13 @@
 //! prompts, downloads and Save as PDF…, and the requests its profile's socket brings (Control's, a Bot's tools').
 
 mod chrome;
+mod engine;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
 mod web;
+#[cfg(target_os = "linux")]
+mod web;
+#[cfg(target_os = "linux")]
 mod xtest;
 
 use std::{
@@ -20,7 +26,7 @@ use client_core::{
     copy::say,
     emission::{
         AGENT_IDLE_S, APP_ID, POLL_MS,
-        address::{HOME_PAGE, address, download_path, downloads_folder, pdf_name},
+        address::{HOME_PAGE, address, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
         profiles::{
@@ -36,20 +42,20 @@ use client_core::{
     lines::{self, Asked},
 };
 use frontend_gtk::style::Style;
-use gtk::{gio, glib, prelude::*};
+use gtk::{gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use web::GtkWeb;
-use webkit6::prelude::*;
+use web::Page;
 
 use crate::Launch;
 use chrome::Chrome;
+use engine::{DialogAnswer, DialogKind, Files, PageEvents, SignIn};
 
 /// A tab: its page, and where it's drawn.
 struct Tab {
     id: String,
     page: adw::TabPage,
-    web: Rc<GtkWeb>,
+    web: Rc<Page>,
     last: RefCell<(PageState, f64)>,
     noted: RefCell<(String, String)>,
 }
@@ -57,8 +63,10 @@ struct Tab {
 struct Waiting {
     about: PromptInfo,
     answer: Box<dyn FnOnce(&PromptAnswer)>,
-    web: std::rc::Weak<GtkWeb>,
+    web: std::rc::Weak<Page>,
     dialog: Option<adw::AlertDialog>,
+    /// A file chooser it opened: cancelled once it's answered otherwise.
+    chooser: Option<gio::Cancellable>,
 }
 
 pub struct Window {
@@ -93,6 +101,10 @@ pub struct Window {
 
 pub fn run(launch: Launch) -> ExitCode {
     client_core::fonts::setup_fontconfig("JetBrains Mono");
+    #[cfg(target_os = "macos")]
+    if launch.agent {
+        web::stay_offscreen(); // (before GTK starts: a Bot's browser is on no one's screen)
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -817,45 +829,23 @@ impl Window {
             );
             return;
         }
-        let folder = web::folder(&pid);
         let weak = Rc::downgrade(self);
         let name = name.to_string();
-        let session = pid.clone();
-        let wipe = move |why: Option<String>| {
+        let gone = pid.clone();
+        web::forget_profile_data(&pid, move |why| {
             let Some(me) = weak.upgrade() else { return };
-            let why = why.or_else(|| {
-                if folder.exists() {
-                    std::fs::remove_dir_all(&folder)
-                        .err()
-                        .map(|e| format!("{}: {e}", folder.display()))
-                } else {
-                    None
-                }
-            });
             if let Some(why) = why {
-                me.give_back(&pid);
+                me.give_back(&gone);
                 me.say(&format!("Couldn't remove “{name}”"), &why);
                 return;
             }
-            note_leftover(&pid, true); // (deleted again next time: its closed pages may still write here)
+            note_leftover(&gone, true); // (deleted again next time: its closed pages may still write here)
             forget_profile(&name);
-            keep_pages(&pid, &[], 0, None);
-            client_core::emission::history::forget(&data_home(), &pid);
-            let _ = std::fs::remove_file(data_home().join("profiles").join(format!("{pid}.lock")));
-            me.give_back(&pid);
-        };
-        match web::forget_session(&session).and_then(|net| net.website_data_manager()) {
-            Some(data) => {
-                let wipe = glib::thread_guard::ThreadGuard::new(wipe); // (called back on this thread: GLib's main loop)
-                data.clear(
-                    webkit6::WebsiteDataTypes::ALL,
-                    glib::TimeSpan(0),
-                    None::<&gio::Cancellable>,
-                    move |r| (wipe.into_inner())(r.err().map(|e| e.message().to_string())),
-                )
-            }
-            None => wipe(None),
-        }
+            keep_pages(&gone, &[], 0, None);
+            client_core::emission::history::forget(&data_home(), &gone);
+            let _ = std::fs::remove_file(data_home().join("profiles").join(format!("{gone}.lock")));
+            me.give_back(&gone);
+        });
     }
 
     /// The tabs of another profile (its own, as it left them). False if that profile's open in another Emission.
@@ -937,7 +927,7 @@ impl Window {
         dlg.present(Some(&self.window));
     }
 
-    fn host_of(web: &GtkWeb) -> String {
+    fn host_of(web: &Page) -> String {
         let url = web.state().url;
         client_core::emission::address::domain(&url)
             .split('/')
@@ -949,7 +939,7 @@ impl Window {
     /// A page's prompt kept for the tools (prompts, answer_prompt): answer given what they say. Its id.
     fn waits(
         &self,
-        web: &Rc<GtkWeb>,
+        web: &Rc<Page>,
         kind: &str,
         mut about: PromptInfo,
         answer: Box<dyn FnOnce(&PromptAnswer)>,
@@ -972,59 +962,39 @@ impl Window {
                 answer,
                 web: Rc::downgrade(web),
                 dialog: None,
+                chooser: None,
             },
         );
         id
     }
 
-    /// A page's alert, confirm or prompt (WebKit's script-dialog), Emission's own so the tools can answer it.
-    fn page_dialog(self: &Rc<Self>, web: &Rc<GtkWeb>, dialog: &webkit6::ScriptDialog) -> bool {
-        use webkit6::ScriptDialogType as T;
-        enum DialogAnswer {
-            Alert,
-            Confirm(bool),
-            Prompt(Option<String>),
-        }
-        let kind = match dialog.dialog_type() {
-            T::Confirm | T::BeforeUnloadConfirm => "confirm",
-            T::Prompt => "prompt",
-            _ => "alert",
-        };
-        let message = dialog.message().map(|m| m.to_string()).unwrap_or_default();
-        let default = if kind == "prompt" {
-            dialog
-                .prompt_get_default_text()
-                .map(|m| m.to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let held = dialog.clone();
-        let finish = Rc::new(RefCell::new(Some(move |answer: DialogAnswer| {
-            match answer {
-                DialogAnswer::Confirm(ok) => held.confirm_set_confirmed(ok),
-                DialogAnswer::Prompt(Some(text)) => held.prompt_set_text(&text),
-                DialogAnswer::Alert | DialogAnswer::Prompt(None) => {}
-            }
-            held.close();
-        })));
+    /// A page's alert, confirm or prompt, Emission's own so the tools can answer it: finish told how it's answered.
+    fn page_dialog(
+        self: &Rc<Self>,
+        web: &Rc<Page>,
+        kind: DialogKind,
+        message: String,
+        default: String,
+        finish: Box<dyn FnOnce(DialogAnswer)>,
+    ) {
+        let finish = Rc::new(RefCell::new(Some(finish)));
         let about = PromptInfo {
             message: Some(message.clone()),
-            default: (kind == "prompt").then(|| default.clone()),
+            default: (kind == DialogKind::Prompt).then(|| default.clone()),
             ..PromptInfo::default()
         };
         let f = Rc::clone(&finish);
         let id = self.waits(
             web,
-            kind,
+            kind.name(),
             about,
             Box::new(move |m| {
                 let answer = match kind {
-                    "alert" => DialogAnswer::Alert,
-                    "confirm" => DialogAnswer::Confirm(m.accept),
-                    _ => DialogAnswer::Prompt(
-                        m.accept.then(|| m.text.clone().unwrap_or_default()),
-                    ),
+                    DialogKind::Alert => DialogAnswer::Alert,
+                    DialogKind::Confirm => DialogAnswer::Confirm(m.accept),
+                    DialogKind::Prompt => {
+                        DialogAnswer::Prompt(m.accept.then(|| m.text.clone().unwrap_or_default()))
+                    }
                 };
                 if let Some(f) = f.borrow_mut().take() {
                     f(answer);
@@ -1032,14 +1002,14 @@ impl Window {
             }),
         );
         if self.agent {
-            return true;
+            return;
         }
         let dlg = adw::AlertDialog::builder()
             .heading(format!("{} says", Self::host_of(web)))
             .body(&message)
             .close_response("cancel")
             .build();
-        let entry = (kind == "prompt").then(|| {
+        let entry = (kind == DialogKind::Prompt).then(|| {
             let e = gtk::Entry::builder()
                 .text(&default)
                 .activates_default(true)
@@ -1047,12 +1017,12 @@ impl Window {
             dlg.set_extra_child(Some(&e));
             e
         });
-        if kind != "alert" {
+        if kind != DialogKind::Alert {
             dlg.add_response("cancel", &say("common.cancel", &[]));
         }
         dlg.add_response("ok", &say("common.ok", &[]));
         dlg.set_default_response(Some("ok"));
-        if kind == "alert" {
+        if kind == DialogKind::Alert {
             dlg.set_close_response("ok");
         }
         let weak = Rc::downgrade(self);
@@ -1062,9 +1032,9 @@ impl Window {
                 me.waiting.borrow_mut().remove(&id2);
             }
             let answer = match kind {
-                "alert" => DialogAnswer::Alert,
-                "confirm" => DialogAnswer::Confirm(r == "ok"),
-                _ => DialogAnswer::Prompt((r == "ok").then(|| {
+                DialogKind::Alert => DialogAnswer::Alert,
+                DialogKind::Confirm => DialogAnswer::Confirm(r == "ok"),
+                DialogKind::Prompt => DialogAnswer::Prompt((r == "ok").then(|| {
                     entry
                         .as_ref()
                         .map(|e| e.text().to_string())
@@ -1075,11 +1045,145 @@ impl Window {
                 f(answer);
             }
         });
-        if let Some(w) = self.waiting.borrow_mut().get_mut(&id) {
+        self.present_waiting(&id, &dlg);
+    }
+
+    /// dlg shown for the prompt id (closed if the tools answer it first).
+    fn present_waiting(&self, id: &str, dlg: &adw::AlertDialog) {
+        if let Some(w) = self.waiting.borrow_mut().get_mut(id) {
             w.dialog = Some(dlg.clone());
         }
         dlg.present(Some(&self.window));
-        true
+    }
+
+    /// A site's own sign-in (HTTP authentication): answer(user, password), or None. Kept for the session only.
+    fn sign_in(self: &Rc<Self>, web: &Rc<Page>, asked: SignIn, answer: Box<dyn FnOnce(Option<(String, String)>)>) {
+        let answer = Rc::new(RefCell::new(Some(answer)));
+        let a = Rc::clone(&answer);
+        let about = PromptInfo {
+            host: Some(asked.host.clone()),
+            realm: Some(asked.realm.clone()),
+            failed_before: Some(asked.failed_before),
+            ..PromptInfo::default()
+        };
+        let id = self.waits(
+            web,
+            "sign_in",
+            about,
+            Box::new(move |m| {
+                if let Some(a) = a.borrow_mut().take() {
+                    a(m.accept.then(|| {
+                        (
+                            m.user.clone().unwrap_or_default(),
+                            m.password.clone().unwrap_or_default(),
+                        )
+                    }));
+                }
+            }),
+        );
+        if self.agent {
+            return;
+        }
+        let user = gtk::Entry::builder()
+            .placeholder_text(say("browser.user_name", &[]))
+            .activates_default(true)
+            .build();
+        let password = gtk::PasswordEntry::builder()
+            .placeholder_text(say("browser.password", &[]))
+            .activates_default(true)
+            .show_peek_icon(true)
+            .build();
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        fields.append(&user);
+        fields.append(&password);
+        let mut body = if asked.realm.is_empty() {
+            say("browser.sign_in", &[("host", asked.host.as_str().into())])
+        } else {
+            say(
+                "browser.sign_in_realm",
+                &[("host", asked.host.as_str().into()), ("realm", asked.realm.as_str().into())],
+            )
+        };
+        if asked.failed_before {
+            body = format!("That didn't work. {body}");
+        }
+        let dlg = adw::AlertDialog::builder()
+            .heading("Sign In")
+            .body(&body)
+            .extra_child(&fields)
+            .default_response("ok")
+            .close_response("cancel")
+            .build();
+        dlg.add_response("cancel", &say("common.cancel", &[]));
+        dlg.add_response("ok", "Sign In");
+        dlg.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+        let weak = Rc::downgrade(self);
+        let id2 = id.clone();
+        dlg.connect_response(None, move |_, r| {
+            if let Some(me) = weak.upgrade() {
+                me.waiting.borrow_mut().remove(&id2);
+            }
+            if let Some(a) = answer.borrow_mut().take() {
+                a((r == "ok").then(|| (user.text().to_string(), password.text().to_string())));
+            }
+        });
+        self.present_waiting(&id, &dlg);
+    }
+
+    /// Files for a page's file input: finish(the paths), or None.
+    fn choose_files(self: &Rc<Self>, web: &Rc<Page>, asked: Files, finish: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
+        let finish = Rc::new(RefCell::new(Some(finish)));
+        let f = Rc::clone(&finish);
+        let about = PromptInfo {
+            multiple: Some(asked.multiple),
+            folders: Some(asked.folders),
+            ..PromptInfo::default()
+        };
+        let id = self.waits(
+            web,
+            "files",
+            about,
+            Box::new(move |m| {
+                let paths: Vec<PathBuf> = m
+                    .files
+                    .iter()
+                    .map(PathBuf::from)
+                    .filter(|p| p.exists())
+                    .collect();
+                if let Some(f) = f.borrow_mut().take() {
+                    f((m.accept && !paths.is_empty()).then_some(paths));
+                }
+            }),
+        );
+        if self.agent {
+            return;
+        }
+        let dialog = gtk::FileDialog::builder().modal(true).build();
+        let cancel = gio::Cancellable::new();
+        if let Some(w) = self.waiting.borrow_mut().get_mut(&id) {
+            w.chooser = Some(cancel.clone());
+        }
+        let weak = Rc::downgrade(self);
+        let done = move |files: Vec<gio::File>| {
+            if let Some(me) = weak.upgrade() {
+                me.waiting.borrow_mut().remove(&id);
+            }
+            let paths: Vec<PathBuf> = files.iter().filter_map(|f| f.path()).collect();
+            if let Some(f) = finish.borrow_mut().take() {
+                f((!paths.is_empty()).then_some(paths));
+            }
+        };
+        let many = |r: Result<gio::ListModel, glib::Error>| {
+            r.map(|l| (0..l.n_items()).filter_map(|i| l.item(i).and_downcast::<gio::File>()).collect())
+                .unwrap_or_default()
+        };
+        let none = Some(&cancel);
+        match (asked.folders, asked.multiple) {
+            (true, true) => dialog.select_multiple_folders(Some(&self.window), none, move |r| done(many(r))),
+            (true, false) => dialog.select_folder(Some(&self.window), none, move |r| done(r.into_iter().collect())),
+            (false, true) => dialog.open_multiple(Some(&self.window), none, move |r| done(many(r))),
+            (false, false) => dialog.open(Some(&self.window), none, move |r| done(r.into_iter().collect())),
+        }
     }
 
     /// A download finished (or why it didn't): said in the banner, and kept for the tools.
@@ -1188,44 +1292,16 @@ impl Window {
             .collect()
     }
 
-    fn open(self: &Rc<Self>, url: Option<&str>, opener: Option<&webkit6::WebView>) -> Rc<Tab> {
+    fn open(self: &Rc<Self>, url: Option<&str>, opener: Option<web::Opener>) -> Rc<Tab> {
         self.made.set(self.made.get() + 1);
         let id = format!("tab{}{}", self.made.get(), self.run);
         let place = gtk::Box::builder().hexpand(true).vexpand(true).build();
         let pid = self.profile_id.borrow().clone();
-        let weak = Rc::downgrade(self);
-        let session = web::session(&pid, move |net| {
-            let weak = weak.clone();
-            net.connect_download_started(move |_, download| {
-                let path: Rc<RefCell<Option<PathBuf>>> = Rc::default();
-                let why: Rc<RefCell<Option<String>>> = Rc::default();
-                {
-                    let path = Rc::clone(&path);
-                    download.connect_decide_destination(move |d, name| {
-                        let p = download_path(name);
-                        d.set_destination(&p.to_string_lossy());
-                        *path.borrow_mut() = Some(p);
-                        true
-                    });
-                }
-                {
-                    let why = Rc::clone(&why);
-                    download.connect_failed(move |_, e| {
-                        *why.borrow_mut() = Some(e.message().to_string())
-                    });
-                }
-                let weak = weak.clone();
-                download.connect_finished(move |_| {
-                    if let (Some(me), Some(p)) = (weak.upgrade(), path.borrow().clone()) {
-                        me.saved(&p, why.borrow_mut().take());
-                    }
-                });
-            });
-        });
         let for_bots = profiles::profiles()
             .iter()
             .any(|p| p.id == pid && p.bot.is_some());
-        let web = GtkWeb::new(&place, &session, opener, for_bots);
+        let events: Rc<dyn PageEvents> = Rc::new(Events(Rc::downgrade(self)));
+        let web = Page::new(&place, &pid, opener, for_bots, events);
         let page = self.view.append(&place);
         page.set_title(&say("browser.untitled_tab", &[]));
         let tab = Rc::new(Tab {
@@ -1236,26 +1312,6 @@ impl Window {
             noted: RefCell::new((String::new(), String::new())),
         });
         self.tabs.borrow_mut().push(Rc::clone(&tab));
-        if let Some(view) = web.view() {
-            let weak = Rc::downgrade(self);
-            view.connect_create(move |v, _| {
-                let me = weak.upgrade()?;
-                me.open(None, Some(v)).web.view().map(|v| v.upcast())
-            });
-            let weak = Rc::downgrade(self);
-            let tw = Rc::downgrade(&tab);
-            view.connect_close(move |_| {
-                if let (Some(me), Some(t)) = (weak.upgrade(), tw.upgrade()) {
-                    me.view.close_page(&t.page);
-                }
-            });
-            let weak = Rc::downgrade(self);
-            let ww = Rc::downgrade(&web);
-            view.connect_script_dialog(move |_, dialog| match (weak.upgrade(), ww.upgrade()) {
-                (Some(me), Some(web)) => me.page_dialog(&web, dialog),
-                _ => false,
-            });
-        }
         self.view.set_selected_page(&page);
         if let Some(url) = url {
             web.load(&address(url));
@@ -1286,6 +1342,9 @@ impl Window {
             if let Some(w) = self.waiting.borrow_mut().remove(&id) {
                 if let Some(d) = &w.dialog {
                     d.force_close();
+                }
+                if let Some(c) = &w.chooser {
+                    c.cancel();
                 }
                 (w.answer)(&PromptAnswer {
                     accept: false,
@@ -1403,9 +1462,9 @@ impl Window {
 }
 
 impl Browser for Window {
-    type Web = GtkWeb;
+    type Web = Page;
 
-    fn tabs(&self) -> Vec<(String, Rc<GtkWeb>)> {
+    fn tabs(&self) -> Vec<(String, Rc<Page>)> {
         self.ordered()
             .iter()
             .map(|t| (t.id.clone(), Rc::clone(&t.web)))
@@ -1422,7 +1481,7 @@ impl Browser for Window {
         }
     }
 
-    fn open(&self, url: &str) -> (String, Rc<GtkWeb>) {
+    fn open(&self, url: &str) -> (String, Rc<Page>) {
         // (Control holds the window as an Rc: found again through the control it made)
         let me = self.control().win.clone();
         let t = Window::open(&me, Some(url), None);
@@ -1470,10 +1529,14 @@ impl Browser for Window {
             }
         };
         let w = w.ok_or("no such prompt waiting: prompts lists them")?;
+        // (answered first: its dialog, closed after, answers as cancelled, which is then too late)
+        (w.answer)(ans);
         if let Some(d) = &w.dialog {
             d.force_close();
         }
-        (w.answer)(ans);
+        if let Some(c) = &w.chooser {
+            c.cancel();
+        }
         Ok(())
     }
 
@@ -1484,35 +1547,7 @@ impl Browser for Window {
     }
 
     fn cookies(&self) -> Fut<Result<Vec<Cookie>, String>> {
-        let pid = self.profile_id.borrow().clone();
-        let Some(manager) = web::session(&pid, |_| {}).cookie_manager() else {
-            return Box::pin(async { Err("no cookies here".to_string()) });
-        };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        manager.all_cookies(None::<&gio::Cancellable>, move |got| {
-            let _ = tx.send(got.map_err(|e| e.message().to_string()).map(|cookies| {
-                cookies
-                    .iter()
-                    .map(|c| {
-                        let mut c = c.clone();
-                        let text = |s: Option<glib::GString>| {
-                            s.map(|s| s.to_string()).unwrap_or_default()
-                        };
-                        Cookie {
-                            name: text(c.name()),
-                            value: text(c.value()),
-                            domain: text(c.domain()),
-                            path: text(c.path()),
-                            expires: None,
-                            secure: c.is_secure(),
-                            http_only: c.is_http_only(),
-                            same_site: None,
-                        }
-                    })
-                    .collect()
-            }));
-        });
-        Box::pin(async move { rx.await.unwrap_or_else(|_| Err("no answer".into())) })
+        web::cookies(&self.profile_id.borrow())
     }
 
     fn sleep(&self, d: Duration) -> Fut<()> {
@@ -1522,3 +1557,59 @@ impl Browser for Window {
 
 #[allow(dead_code)]
 fn _profile_kept(_p: &Profile) {}
+
+/// What a window's pages tell it (engine::PageEvents), the window held weakly (its pages are its own).
+struct Events(std::rc::Weak<Window>);
+
+impl PageEvents for Events {
+    fn opened(&self, opener: web::Opener) -> Option<Rc<Page>> {
+        let me = self.0.upgrade()?;
+        Some(Rc::clone(&me.open(None, Some(opener)).web))
+    }
+
+    fn closed(&self, page: &Rc<Page>) {
+        let Some(me) = self.0.upgrade() else { return };
+        let tab = me.tabs.borrow().iter().find(|t| Rc::ptr_eq(&t.web, page)).map(|t| t.page.clone());
+        if let Some(tab) = tab {
+            me.view.close_page(&tab);
+        }
+    }
+
+    fn dialog(
+        &self,
+        page: &Rc<Page>,
+        kind: DialogKind,
+        message: String,
+        default: String,
+        finish: Box<dyn FnOnce(DialogAnswer)>,
+    ) {
+        match self.0.upgrade() {
+            Some(me) => me.page_dialog(page, kind, message, default, finish),
+            None => finish(match kind {
+                DialogKind::Alert => DialogAnswer::Alert,
+                DialogKind::Confirm => DialogAnswer::Confirm(false),
+                DialogKind::Prompt => DialogAnswer::Prompt(None),
+            }),
+        }
+    }
+
+    fn sign_in(&self, page: &Rc<Page>, asked: SignIn, answer: Box<dyn FnOnce(Option<(String, String)>)>) {
+        match self.0.upgrade() {
+            Some(me) => me.sign_in(page, asked, answer),
+            None => answer(None),
+        }
+    }
+
+    fn files(&self, page: &Rc<Page>, asked: Files, finish: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
+        match self.0.upgrade() {
+            Some(me) => me.choose_files(page, asked, finish),
+            None => finish(None),
+        }
+    }
+
+    fn saved(&self, path: &std::path::Path, why: Option<String>) {
+        if let Some(me) = self.0.upgrade() {
+            me.saved(path, why);
+        }
+    }
+}

@@ -19,7 +19,7 @@ compile_error!(
 
 #[cfg(feature = "gpui")]
 mod gpui;
-#[cfg(all(feature = "gtk", target_os = "linux"))]
+#[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
 mod gtk;
 
 #[derive(Clone, Debug, Default)]
@@ -176,14 +176,14 @@ fn main() -> ExitCode {
         }
     }
     let frontend = launch.frontend.clone().unwrap_or_else(|| {
-        if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") {
+        if cfg!(all(feature = "gtk", any(target_os = "linux", target_os = "macos"))) || !cfg!(feature = "gpui") {
             "gtk".into()
         } else {
             "gpui".into()
         }
     });
     match frontend.as_str() {
-        #[cfg(all(feature = "gtk", target_os = "linux"))]
+        #[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
         "gtk" => gtk::run(launch),
         #[cfg(feature = "gpui")]
         "gpui" => gpui::run(launch),

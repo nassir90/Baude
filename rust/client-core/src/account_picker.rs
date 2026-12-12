@@ -63,8 +63,10 @@ pub fn picker(program: &str, chat: Option<&Session>, draft_pick: Option<&str>, a
         Some(c) => c.account.clone().flatten().map(|a| a.id).unwrap_or_default(),
         None => draft_pick.unwrap_or("").to_owned(),
     };
-    // (the chat's own subscription disabled since its host listed them: as the chat says)
-    if let Some(c) = chat
+    // (the chat's own subscription disabled since its host listed them: as the chat says; not when it's on one since
+    // removed, which isn't among them)
+    if !gone
+        && let Some(c) = chat
         && let Some(off) = c.account_disabled
         && let Some(choice) = choices.iter_mut().find(|ch| ch.id == on)
     {
@@ -78,6 +80,15 @@ pub fn picker(program: &str, chat: Option<&Session>, draft_pick: Option<&str>, a
     }
     let picked = if gone { choices.len() - 1 } else { choices.iter().position(|c| c.id == on).unwrap_or(0) };
     Some(Picker { choices, picked })
+}
+
+/// The program a model value runs on for the picker: "claude", "codex" or "antigravity", or None for another
+/// provider's (a value with another provider before a slash: ollama/…, mlx/…) or none known.
+pub fn program_of(value: &str) -> Option<&'static str> {
+    if value.is_empty() || (value.contains('/') && !value.starts_with("codex/") && !value.starts_with("antigravity/")) {
+        return None;
+    }
+    Some(crate::models::program(value))
 }
 
 /// The chat goes on under the subscription id ("": the CLI's own sign-in) on its host (accounts' use).
@@ -118,5 +129,9 @@ mod tests {
         let none = reply(serde_json::json!({"op": "accounts", "what": "list", "accounts": []}));
         assert!(picker("claude", None, None, &none).is_none());
         assert!(picker("ollama", None, None, &r).is_none());
+        assert_eq!(program_of("ollama/llama3"), None);
+        assert_eq!(program_of(""), None);
+        assert_eq!(program_of("codex/gpt-6"), Some("codex"));
+        assert_eq!(program_of("opus"), Some("claude"));
     }
 }

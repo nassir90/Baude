@@ -278,6 +278,10 @@ const ACCOUNTS_S: u64 = 30;
 pub struct Shell {
     /// Each host's subscriptions as last listed (the header's subscription picker).
     host_accounts: HostAccounts,
+    /// A chat moved onto another subscription here, till its host lists it so (the picker shows it picked meanwhile);
+    /// and a count that redraws the picker as a move's answered either way.
+    account_moved: RefCell<std::collections::HashMap<HostItem, String>>,
+    account_rev: Cell<u32>,
     pub window: adw::ApplicationWindow,
     /// The window's content in an overlay: a theme's scene goes under it (scene.rs).
     pub host: gtk::Overlay,
@@ -521,6 +525,8 @@ impl Shell {
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
             host_accounts: RefCell::default(),
+            account_moved: RefCell::default(),
+            account_rev: Cell::new(0),
             window,
             host,
             network,
@@ -1199,13 +1205,29 @@ impl Shell {
             .unwrap_or_else(|| "default".into());
         // (the chat's subscriptions, where its host has more than one for its model: a chat's, not a new one's draft)
         let account = listing.as_ref().zip(item.as_ref()).and_then(|(chat, item)| {
-            let program = client_core::models::program(shown.as_ref().map_or("", |s| s.value.as_str()));
+            // (its model as picked, else as its host lists it)
+            let value = shown.as_ref().map(|s| s.value.clone()).or_else(|| chat.model.clone().flatten()).unwrap_or_default();
+            let program = client_core::account_picker::program_of(&value)?;
             let accounts = self.accounts_of(&item.host)?;
-            client_core::account_picker::picker(program, Some(chat), None, &accounts)
+            // (moved here, not listed so yet: shown on the one it's moved to)
+            let mut chat = chat.clone();
+            let listed = chat.account.clone().flatten().map(|a| a.id).unwrap_or_default();
+            let moved = self.account_moved.borrow().get(item).cloned();
+            match moved {
+                Some(to) if to == listed => {
+                    self.account_moved.borrow_mut().remove(item);
+                }
+                Some(to) => {
+                    chat.account = Some(accounts.accounts.iter().flatten().find(|a| a.id == to).cloned());
+                    chat.account_gone = Some(false);
+                }
+                None => {}
+            }
+            client_core::account_picker::picker(program, Some(&chat), None, &accounts)
         });
         if !self.changed(
             "header",
-            (&title, &models, &shown, &effort, &mode, options.fast, &account),
+            (&title, &models, &shown, &effort, &mode, options.fast, &account, self.account_rev.get()),
         ) {
             return;
         }
@@ -1344,8 +1366,23 @@ impl Shell {
                 let reply = crate::settings::tokio_call::<_, client_core::wire::types::AccountsReply>(client, client_core::subscriptions::list_msg()).await;
                 let Some(shell) = weak.upgrade() else { return };
                 if let Ok(reply) = reply {
-                    shell.host_accounts.borrow_mut().insert(host, (std::time::Instant::now(), Some(reply)));
+                    // (Antigravity's CLI still being looked for: asked again in a second, not in ACCOUNTS_S)
+                    let pending = reply.antigravity_cli_pending == Some(true);
+                    let at = if pending {
+                        std::time::Instant::now().checked_sub(Duration::from_secs(ACCOUNTS_S - 1)).unwrap_or_else(std::time::Instant::now)
+                    } else {
+                        std::time::Instant::now()
+                    };
+                    shell.host_accounts.borrow_mut().insert(host, (at, Some(reply)));
                     shell.refresh_header();
+                    if pending {
+                        let weak = Rc::downgrade(&shell);
+                        glib::timeout_add_local_once(Duration::from_millis(1100), move || {
+                            if let Some(shell) = weak.upgrade() {
+                                shell.refresh_header();
+                            }
+                        });
+                    }
                 }
             });
         }
@@ -1365,14 +1402,17 @@ impl Shell {
             let Some(shell) = weak.upgrade() else { return };
             let said = match reply {
                 Ok(r) if r.error.is_none() => {
-                    // (its host's list as it answered: the picker drawn from it)
+                    // (its host's list as it answered: the picker drawn from it, on the one it's moved to)
                     shell.host_accounts.borrow_mut().insert(item.host.clone(), (std::time::Instant::now(), Some(r)));
+                    shell.account_moved.borrow_mut().insert(item.clone(), choice.id.clone());
                     client_core::account_picker::moved_note(&choice.label)
                 }
                 Ok(r) => r.error.unwrap_or_else(|| say("subscriptions.gone", &[])),
                 Err(e) => e,
             };
             crate::dialogs::toast(&shell.window, &said);
+            // (redrawn either way: refused, back on the one it's on)
+            shell.account_rev.set(shell.account_rev.get().wrapping_add(1));
             shell.refresh_header();
         });
     }

@@ -2536,7 +2536,9 @@ fn queue_change(
     }
     // (a send-now while a turn's going, to a program that takes a message mid-turn: given to the turn now, not
     // waiting for it to end; never an interrupt, which stops the tool call the agent's in and tells it to wait)
+    // (not while a rewind holds the queue: its turn's process is being restarted)
     let steered = session.busy
+        && !session.queue_held
         && msg["upto"].is_string()
         && steers(session.meta.model.as_deref())
         && !subscription_off(&session.meta);

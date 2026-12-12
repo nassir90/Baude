@@ -1348,10 +1348,10 @@ fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
         .width_request((w as f64 * height as f64 / h as f64).round() as i32)
         .build();
     picture.add_css_class("tool-picture");
-    // (as far from the card's bottom as from its side, and as far below its line: the card's own padding is less
-    // tall than wide)
+    // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth
+    // below its line, clear of the line's toggles)
     let (side, bottom) = (crate::widgets::px("gap.card-h"), crate::widgets::px("gap.card-v"));
-    picture.set_margin_top(side - bottom);
+    picture.set_margin_top(side);
     picture.set_margin_bottom(side - bottom);
     picture
 }

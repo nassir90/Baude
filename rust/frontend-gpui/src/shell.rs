@@ -1294,7 +1294,12 @@ impl Shell {
         };
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered }
+        // (the subagents the side panel lists, as last read: their cards' View opens their page)
+        let agents = side_panel::lists::chat_item(self)
+            .and_then(|item| self.side.lists.chats.get(&item))
+            .map(|chat| chat.work.agent_rows(self.current()).into_iter().map(|r| r.id).collect())
+            .unwrap_or_default();
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents }
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.

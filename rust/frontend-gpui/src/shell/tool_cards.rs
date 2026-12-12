@@ -33,6 +33,8 @@ pub(super) struct Asks {
     pub chat: Option<client_core::state::HostItem>,
     pub list: Vec<client_core::wire::types::Ask>,
     pub answered: BTreeSet<String>,
+    /// The subagents the side panel's Subagents page lists, by their call's id: their card's View opens their page.
+    pub agents: BTreeSet<String>,
 }
 
 pub(super) struct Ctx<'a> {
@@ -110,7 +112,11 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     let theme = cx.theme().clone();
     let m = c.metrics;
     let interrupted = tool_view::interrupted(tool);
-    let output = tool_view::shown_output(tool);
+    // (a subagent's call: View, beside its Prompt where its Output was, opens its page in the side panel rather than
+    // folding open what it said; its Output kept for an Error, or one the panel doesn't list: sidepanel.link_card)
+    let agent_call = matches!(tool.name.rsplit("__").next().unwrap_or(&tool.name), "Agent" | "Task") && !tool.failed;
+    let subagent = agent_call && c.asks.agents.contains(&tool.id);
+    let output = tool_view::shown_output(tool).filter(|_| !subagent);
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
@@ -136,6 +142,27 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .min_w_0()
         .child(div().flex_shrink_0().max_w(px(m.body * 22.)).truncate().font_weight(FontWeight::BOLD).child(label))
         .when(has_input, |el| el.child(pill(history::input_word(&tool.name), false, input_open)))
+        .when(agent_call, |el| {
+            let (shell, id) = (c.shell.clone(), tool.id.clone());
+            el.child(
+                div()
+                    .id(SharedString::from(format!("view:{}", tool.id)))
+                    .flex_shrink_0()
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .text_size(px(m.body * 0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .cursor_pointer()
+                    .bg(theme.foreground.opacity(0.1))
+                    .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("tool_calls.view_tip", &[])).build(window, cx))
+                    .child(say("common.view", &[]))
+                    .on_click(move |_, _, cx| {
+                        let _ = shell.update(cx, |this, cx| this.view_agent(&id, cx));
+                    }),
+            )
+        })
         .when(output.is_some(), |el| {
             el.child(pill(say(if tool.failed { "meta.error" } else { "meta.output" }, &[]), true, output_open))
         })
@@ -598,6 +625,13 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         serde_json::json!({"file_path": "/tmp/x.py"}),
         Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n"),
     );
+    // (a subagent's call: View beside its Prompt)
+    let agent = call(
+        "scene-agent",
+        "Agent",
+        serde_json::json!({"description": "Find the flaky test", "prompt": "Run the suite three times and say which test fails."}),
+        Some("The flaky one is `history::paging` (fails 1 run in 3)."),
+    );
     let mut stopped = call("scene-stopped", "Bash", serde_json::json!({"command": "cargo build --release", "description": "Build it"}), None);
     stopped.interrupted = true;
     let mut asking = call("scene-asking", "Bash", serde_json::json!({"command": "rm -rf build", "description": "Clean the build"}), None);
@@ -617,6 +651,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ("scene-run-0".into(), false),
     ];
     let blocks = [
+        ChatBlock::Tool(agent),
         ChatBlock::Tool(todo),
         ChatBlock::Tool(mcp),
         ChatBlock::Tool(read),

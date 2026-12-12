@@ -1030,8 +1030,11 @@ impl Shell {
             && let Some(host) = self.frame.local.clone()
             && let Some(id) = self.scene_pending.take()
         {
-            // (as a right-click → New session would: the launch's own new chat started under it)
-            self.new_parent = Some(HostItem { host, id });
+            // (as a right-click → New session would: the launch's own new chat started under it, as its child (its
+            // model, effort and subscription: C-67's picker on its parent's))
+            let item = HostItem { host, id };
+            self.new_child = self.network.read(|app| client_core::chat::ChildOf::of(app, &item));
+            self.new_parent = Some(item);
         }
         if let Some(parent) = self.pending_parent.clone() {
             // (gone once the chat it began is listed as sent, or once another chat's open; kept while it's starting)

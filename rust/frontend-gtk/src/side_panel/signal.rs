@@ -833,7 +833,7 @@ fn refresh_popover() {
 }
 
 /// A link's logo as a texture: its SVG (schema/icons/links) drawn in colour, px square.
-fn logo_texture(name: &str, colour: &str, px: i32) -> Option<gdk::Texture> {
+pub(crate) fn logo_texture(name: &str, colour: &str, px: i32) -> Option<gdk::Texture> {
     let file = match name {
         "pr_open" | "pr_merged" | "pr_closed" => "merge",
         "issue_closed" => "issue",

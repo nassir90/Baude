@@ -38,6 +38,7 @@ mod app_dialogs;
 mod area;
 mod attachments;
 mod capture;
+mod fade_text;
 mod find;
 mod host_draft;
 mod inbox;
@@ -374,6 +375,9 @@ struct Shell {
     undoing: bool,
     /// Bullets being made: the box's changes then aren't typing (make_bullets tells the draft once, after).
     bullets_making: bool,
+    /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
+    pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
+    scene_still: bool,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -579,6 +583,8 @@ impl Shell {
             bullets_seen: None,
             undoing: false,
             bullets_making: false,
+            pulse_dots: std::cell::RefCell::default(),
+            scene_still: !launch.scene.is_empty(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

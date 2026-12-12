@@ -399,6 +399,11 @@ impl TranscriptView {
         self.disclosed.borrow_mut().insert((key.to_owned(), false));
     }
 
+    /// A call's input opened, as it's drawn next (a scene's).
+    pub fn open_input(&self, id: &str) {
+        self.disclosed.borrow_mut().insert((id.to_owned(), false));
+    }
+
     /// A call's output opened, as it's drawn next.
     pub fn open_output(&self, id: &str) {
         self.disclosed.borrow_mut().insert((id.to_owned(), true));
@@ -1048,8 +1053,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     line.append(&header);
     grid.attach(&line, 0, 0, 1, 1);
     card.append(&grid);
-    let lang = if tool.is_shell() { "bash" } else { "json" };
-    let body = tool.body.clone();
+    let shown = tool.clone();
     disclosure(
         &toggles,
         &grid,
@@ -1057,9 +1061,11 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         &input_word(name),
         (tool.id.clone(), false),
         disclosed,
-        move || code_block(lang, &body).upcast(),
+        move || input_view(&shown),
     );
-    if let Some(text) = tool.output.clone() {
+    // (a result that only says the edit or write went through: no Output to open, the card says it: said_nothing)
+    let output = tool.output.clone().filter(|text| !client_core::history::said_nothing(name, text, failed));
+    if let Some(text) = output {
         let word = say(if failed { "meta.error" } else { "meta.output" }, &[]);
         disclosure(
             &toggles,
@@ -1160,6 +1166,90 @@ fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
     picture.set_margin_top(side - bottom);
     picture.set_margin_bottom(side - bottom);
     picture
+}
+
+/// What a call was given, as its kind reads best (toolcards.tool_input_view): an edit as its hunk, the lines it took out
+/// on red then those it put in on green; several edits a hunk each under their count; a write its line count and what
+/// it wrote; a command as it is; anything else its input as JSON.
+fn input_view(tool: &ToolCall) -> gtk::Widget {
+    // (the tool's input, free form: only these keys read, as strings)
+    let get = |key: &str| tool.input.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+    let base = tool.name.rsplit("__").next().unwrap_or(&tool.name);
+    let has_path = tool.input.get("file_path").is_some();
+    match base {
+        "Edit" if has_path => {
+            let view = column(6);
+            if tool.input.get("replace_all").and_then(serde_json::Value::as_bool) == Some(true) {
+                view.append(&gtk::Label::builder().label(say("tool_calls.all_occurrences", &[])).xalign(0.0).css_classes(["sysnote"]).build());
+            }
+            view.append(&diff_block(&get("old_string"), &get("new_string")));
+            view.upcast()
+        }
+        "MultiEdit" if has_path => {
+            let view = column(6);
+            let edits = tool.input.get("edits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            view.append(&gtk::Label::builder().label(say("tool_calls.edits", &[("n", (edits.len() as i64).into())])).xalign(0.0).css_classes(["sysnote"]).build());
+            for e in &edits {
+                let s = |k: &str| e.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+                view.append(&diff_block(&s("old_string"), &s("new_string")));
+            }
+            view.upcast()
+        }
+        "Write" if has_path => {
+            let view = column(6);
+            let content = get("content");
+            let lines: Vec<&str> = content.lines().collect();
+            view.append(&gtk::Label::builder().label(say("tool_calls.line_count", &[("n", (lines.len() as i64).into())])).xalign(0.0).css_classes(["sysnote"]).build());
+            let mut shown = lines.iter().take(2000).copied().collect::<Vec<_>>().join("\n");
+            if lines.len() > 2000 {
+                shown.push('\n');
+                shown.push_str(&say("tool_calls.more_lines", &[("n", ((lines.len() - 2000) as i64).into())]));
+            }
+            let path = get("file_path");
+            let file = path.rsplit('/').next().unwrap_or(&path);
+            let lang = file.rsplit_once('.').map_or("", |(_, ext)| ext);
+            view.append(&code_block(lang, &shown));
+            view.upcast()
+        }
+        _ => code_block(if tool.is_shell() { "bash" } else { "json" }, &tool.body).upcast(),
+    }
+}
+
+/// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
+/// what it put in.
+fn diff_block(old: &str, new: &str) -> gtk::Overlay {
+    let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+    let mut markup = String::new();
+    let mut line = |sign: char, text: &str, color: &str| {
+        if !markup.is_empty() {
+            markup.push('\n');
+        }
+        let _ = write!(markup, "<span background=\"{color}\" bgalpha=\"22%\">{sign} {}</span>", escape(text));
+    };
+    // (2000 lines of each at most, as a write's: a huge hunk drawn whole held the window up)
+    const MOST: usize = 2000;
+    for l in old.lines().take(MOST) {
+        line('−', l, "#e5534b");
+    }
+    for l in new.lines().take(MOST) {
+        line('+', l, "#57ab5a");
+    }
+    let more = old.lines().count().saturating_sub(MOST) + new.lines().count().saturating_sub(MOST);
+    if more > 0 {
+        markup.push('\n');
+        markup.push_str(&escape(&say("tool_calls.more_lines", &[("n", (more as i64).into())])));
+    }
+    let block = code_block("", new);
+    if let Some(label) = block
+        .child()
+        .and_downcast::<gtk::ScrolledWindow>()
+        .and_then(|s| s.child())
+        .and_then(|c| c.clone().downcast::<gtk::Label>().ok().or_else(|| c.first_child().and_downcast::<gtk::Label>()))
+    {
+        label.set_markup(&markup);
+    }
+    block.add_css_class("diff-block");
+    block
 }
 
 /// A run's open state's key: its first call's.

@@ -428,6 +428,8 @@ struct Shell {
     header_left: std::rc::Rc<std::cell::Cell<f32>>,
     header_right: std::rc::Rc<std::cell::Cell<f32>>,
     header_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// What each block drawn keeps its views by (rekey).
+    shown_keys: Rc<Vec<usize>>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -668,6 +670,7 @@ impl Shell {
             header_left: std::rc::Rc::default(),
             header_right: std::rc::Rc::default(),
             header_width: std::rc::Rc::default(),
+            shown_keys: Rc::default(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -937,9 +940,15 @@ impl Shell {
                 // (read again from the start, an earlier page come: every block may differ, but the newest are as they
                 // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
                 // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
+                // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
+                // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
+                // 50-70 ms on each older page)
+                // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
+                // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
+                // joined across the page's edge)
                 let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
                 let following = self.list.is_following_tail();
-                self.reshape(None);
+                self.reshape_rebuilt();
                 if !following && old > 0 {
                     let from_end = old.saturating_sub(top.item_ix);
                     self.list.scroll_to(gpui::ListOffset {
@@ -1161,6 +1170,70 @@ impl Shell {
         self.new_host.clone().or_else(|| self.frame.local.clone())
     }
 
+    /// A run with a picture opened by itself, once: closed after, it stays closed.
+    fn open_picture_runs(&mut self, blocks: &[std::sync::Arc<client_core::history::ChatBlock>]) {
+        use client_core::history::ChatBlock;
+        for block in blocks {
+            if let ChatBlock::Tools(run) = block.as_ref()
+                && run.calls().any(|t| !t.images.is_empty())
+            {
+                let key = client_core::tool_view::run_key(run);
+                if self.disclosed.insert((key.clone(), true)) {
+                    self.disclosed.insert((key, false));
+                }
+            }
+        }
+    }
+
+    /// What each block drawn keeps its views by (view::block_key), a block saying what another nearer the end says
+    /// told apart by how many do, counted from the end (an older page in front doesn't move it); made as the blocks
+    /// are, not hashed every frame.
+    fn rekey(&mut self) {
+        let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        let mut keys = vec![0usize; self.shown.len()];
+        for (i, block) in self.shown.iter().enumerate().rev() {
+            let base = view::block_key(block);
+            let n = seen.entry(base).or_default();
+            keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            *n += 1;
+        }
+        self.shown_keys = Rc::new(keys);
+    }
+
+    /// The history read again from its start (an older page come): each block that's as it was kept as the same block
+    /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
+    fn reshape_rebuilt(&mut self) {
+        use client_core::history;
+        use std::sync::Arc;
+        let blocks = &self.history.blocks;
+        let (n_new, n_old) = (blocks.len(), self.arcs.len());
+        let mut arcs: Vec<Arc<history::ChatBlock>> = Vec::with_capacity(n_new);
+        for (i, block) in blocks.iter().enumerate() {
+            // (its place counted from the end, in the blocks held before)
+            let from_end = n_new - i;
+            let kept = n_old.checked_sub(from_end).map(|j| &self.arcs[j]).filter(|a| a.as_ref() == block);
+            arcs.push(kept.cloned().unwrap_or_else(|| Arc::new(block.clone())));
+        }
+        self.arcs = arcs;
+        let old = Rc::clone(&self.shown);
+        let new = history::grouped(&self.arcs, &old);
+        self.open_picture_runs(&new);
+        // (what's the same at the start, then at the end, by identity: the rest spliced)
+        let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        if head == 0 && tail == 0 {
+            self.list.reset(new.len());
+        } else {
+            self.list.splice(head..old.len() - tail, new.len() - tail - head);
+        }
+        self.shown = Rc::new(new);
+        if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
+            self.list.reset(blocks.len());
+            self.shown = blocks;
+        }
+        self.rekey();
+    }
+
     /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
     /// it unchanged but for those the update touched; None, all of them anew (the list reset).
     fn reshape(&mut self, keep: Option<usize>) {
@@ -1178,17 +1251,7 @@ impl Shell {
         self.arcs.extend(blocks[keep..].iter().cloned().map(Arc::new));
         let old = Rc::clone(&self.shown);
         let new = history::grouped(&self.arcs, &old);
-        // (a run with a picture opens by itself, once: closed after, it stays closed)
-        for block in &new {
-            if let ChatBlock::Tools(run) = block.as_ref()
-                && run.calls().any(|t| !t.images.is_empty())
-            {
-                let key = client_core::tool_view::run_key(run);
-                if self.disclosed.insert((key.clone(), true)) {
-                    self.disclosed.insert((key, false));
-                }
-            }
-        }
+        self.open_picture_runs(&new);
         if anew {
             self.list.reset(new.len());
         } else {
@@ -1200,6 +1263,7 @@ impl Shell {
             self.list.reset(blocks.len());
             self.shown = blocks;
         }
+        self.rekey();
     }
 
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't

@@ -411,6 +411,24 @@ fn track(into: std::rc::Rc<std::cell::Cell<f32>>) -> impl IntoElement {
     .inset_0()
 }
 
+/// What a chat block's Markdown views are kept by: its kind and its first words (a reply still coming keeps them as it
+/// grows), the same wherever in the list it's moved to.
+pub(super) fn block_key(block: &ChatBlock) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(block).hash(&mut h);
+    match block {
+        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
+            t.chars().take(80).collect::<String>().hash(&mut h)
+        }
+        ChatBlock::Tool(t) => t.id.hash(&mut h),
+        ChatBlock::Tools(run) => run.calls().next().map(|c| c.id.clone()).hash(&mut h),
+        ChatBlock::Fold { title, text } => (title, text.chars().take(80).collect::<String>()).hash(&mut h),
+        _ => {}
+    }
+    h.finish() as usize
+}
+
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
 fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
     div().relative().child(trigger).children(menu.map(|menu| {
@@ -1862,12 +1880,13 @@ impl Shell {
         let asks = Rc::new(self.chat_asks());
         // (the chat's selection, as window points for its views to shade this frame)
         gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
+        let keys = Rc::clone(&self.shown_keys);
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
             let item = transcript_item(
-                &item_skin, block, index, &disclosed, &asks, &entity, item_metrics, dark, window, cx,
+                &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
             );
             match shades.get(&index) {
                 None => item,
@@ -2346,6 +2365,9 @@ pub(super) fn transcript_item(
     skin: &Skin,
     item: &ChatBlock,
     index: usize,
+    // (what its Markdown views are kept by: the block itself (block_key), so neither an older page coming in in front
+    // nor a newer block at the end hands each block another's view to parse again)
+    key: usize,
     disclosed: &BTreeSet<(String, bool)>,
     asks: &super::tool_cards::Asks,
     shell: &gpui::WeakEntity<Shell>,
@@ -2408,11 +2430,11 @@ pub(super) fn transcript_item(
             })
     };
     let markdown = |id: &'static str, text: &str, window: &mut Window, cx: &mut App| {
-        markdown_as((id, index).into(), text, window, cx)
+        markdown_as((id, key).into(), text, window, cx)
     };
     let markdown_any =
         |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| markdown_as(id, text, window, cx).into_any_element();
-    let cards = super::tool_cards::Ctx { skin, disclosed, asks, shell, index, metrics, markdown: &markdown_any };
+    let cards = super::tool_cards::Ctx { skin, disclosed, asks, shell, index, key, metrics, markdown: &markdown_any };
     let item = match item {
         // (a message another chat or a task sent: its from line over it, grey, the tag hidden: client_core::sender,
         // as GTK's)
@@ -2451,7 +2473,7 @@ pub(super) fn transcript_item(
             let draw = |id: &'static str, md: &str, window: &mut Window, cx: &mut App| {
                 markdown(id, md, window, cx).into_any_element()
             };
-            match super::side_panel::signal::reply(text, index, shell, metrics, &draw, window, cx) {
+            match super::side_panel::signal::reply(text, key, shell, metrics, &draw, window, cx) {
                 Some(linked) => column().child(linked),
                 None => column().child(markdown("reply", text, window, cx)),
             }

@@ -452,9 +452,17 @@ impl Sidebar {
         let view = shell.view.borrow();
         let folded = self.folded.borrow().clone();
         let searching = !view.sidebar_query.trim().is_empty();
+        drop(view);
+        let pending = shell.pending_child();
+        let view = shell.view.borrow();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
-            for group in desktop::sidebar_groups(app, &view, here.as_ref(), &[]) {
+            let mut groups = desktop::sidebar_groups(app, &view, here.as_ref(), &[]);
+            // (a right-click → New session being written: grey where it'll be, under its parent)
+            if let Some((parent, typed)) = &pending {
+                desktop::place_pending(&mut groups, parent, typed);
+            }
+            for group in groups {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -722,6 +730,14 @@ impl Sidebar {
                 };
                 if !tooltip.is_empty() {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
+                }
+                // (a right-click → New session not sent yet, desktop::place_pending: grey, there to see, nothing to
+                // open or right-click till it's a chat)
+                if item.id.is_empty() {
+                    row.add_css_class("dim-label");
+                    row.set_activatable(false);
+                    row.set_selectable(false);
+                    return (row, Some(anchor));
                 }
                 crate::row_menu::mark(&row, &item);
                 unsafe { row.set_data("item", item) };

@@ -659,6 +659,15 @@ impl Shell {
         });
         shell.actions();
         shell.chat.find.connect(&shell);
+        // (a right-click → New session being written: its grey row in the sidebar titled as it's typed)
+        let weak = Rc::downgrade(&shell);
+        shell.chat.input.buffer().connect_changed(move |_| {
+            if let Some(shell) = weak.upgrade()
+                && shell.new_child.borrow().is_some()
+            {
+                shell.sidebar.fill(&shell);
+            }
+        });
         if launch.theme.is_none() {
             shell.follow_theme();
         }
@@ -1171,6 +1180,19 @@ impl Shell {
         }
         *self.new_child.borrow_mut() = child;
         self.refresh_header();
+        self.sidebar.fill(self);
+    }
+
+    /// A right-click → New session being written (not sent: nothing started yet): its parent, and what's typed so far,
+    /// for the sidebar's grey row where it'll be (desktop::place_pending).
+    pub fn pending_child(&self) -> Option<(HostItem, String)> {
+        if self.view.borrow().selected_chat.is_some() {
+            return None;
+        }
+        let child = self.new_child.borrow().clone()?;
+        let buffer = self.chat.input.buffer();
+        let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        Some((HostItem { host: child.host, id: child.spawned_by }, typed))
     }
 
     fn selection_host(&self) -> Option<String> {
@@ -2765,6 +2787,16 @@ impl Shell {
             if let Some(nth) = row_menu.filter(|_| !row_menu_opened && start.elapsed() > Duration::from_millis(2500)) {
                 row_menu_opened = true;
                 shell.sidebar.open_row_menu(&shell, nth);
+            }
+            // (new-child: a right-click → New session on the open chat, as its menu does; with type:TEXT, typed into)
+            if shell.scene.iter().any(|s| s == "new-child") && !row_menu_opened && start.elapsed() > Duration::from_millis(2000) {
+                row_menu_opened = true;
+                if let Some(parent) = shell.view.borrow().selected_chat.clone() {
+                    let folder = shell.current_chat().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from).unwrap_or_else(|| shell.cwd.borrow().clone());
+                    let shell = Rc::clone(&shell);
+                    glib::idle_add_local_once(move || shell.new_child_chat(&parent, folder));
+                }
+                quiet_since = Some(std::time::Instant::now());
             }
             // (model-menu: the header's model palette opened)
             // (model-menu:Q: Q typed in its search)

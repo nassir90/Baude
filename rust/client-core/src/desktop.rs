@@ -209,6 +209,75 @@ pub fn chat_title(chat: &Session) -> String {
         .map_or_else(|| say("sidebar.new_session", &[]), str::to_owned)
 }
 
+/// A right-click → New session not sent yet (nothing started or billed till it is), shown where the chat will be:
+/// a grey row under its parent, after the parent's own children, titled as its host will title it from the first
+/// words typed (whitespace joined, cut at 90), "New session" till then. Its id is empty: a row to see, not to open.
+/// Placed only where the parent's listed; false if it isn't (filtered out, folded away).
+pub fn place_pending(groups: &mut [SidebarGroup], parent: &HostItem, typed: &str) -> bool {
+    let title: String = typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+    for group in groups.iter_mut() {
+        let Some(at) = group.rows.iter().position(|r| r.host == parent.host && r.chat.id == parent.id) else {
+            continue;
+        };
+        let depth = group.rows[at].depth;
+        let after = group.rows[at + 1..].iter().position(|r| r.depth <= depth).map_or(group.rows.len(), |n| at + 1 + n);
+        let chat = Session {
+            title: (!title.is_empty()).then(|| Some(title.clone())),
+            draft: Some(true),
+            ..Session::default()
+        };
+        group.rows.insert(
+            after,
+            SidebarRow { host: parent.host.clone(), chat, depth: depth + 1, dot: Dot::Inactive, dead: false, unsaved: true, asleep: false },
+        );
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    fn row(id: &str, depth: usize) -> SidebarRow {
+        SidebarRow {
+            host: "h".into(),
+            chat: Session { id: id.into(), ..Session::default() },
+            depth,
+            dot: Dot::Inactive,
+            dead: false,
+            unsaved: false,
+            asleep: false,
+        }
+    }
+
+    #[test]
+    fn a_pending_child_sits_after_its_parents_children() {
+        let mut groups = vec![SidebarGroup {
+            key: "g".into(),
+            title: String::new(),
+            tooltip: String::new(),
+            rows: vec![row("a", 0), row("a1", 1), row("a11", 2), row("b", 0)],
+            bots: false,
+            current: false,
+            start_in: None,
+        }];
+        let parent = HostItem { host: "h".into(), id: "a".into() };
+        assert!(place_pending(&mut groups, &parent, "  fix the   build\nplease "));
+        let rows = &groups[0].rows;
+        assert_eq!(rows[3].chat.id, "");
+        assert_eq!(rows[3].depth, 1);
+        assert!(rows[3].unsaved);
+        assert_eq!(chat_title(&rows[3].chat), "fix the build please");
+        assert_eq!(rows[4].chat.id, "b");
+        let mut empty = groups.clone();
+        empty[0].rows.remove(3);
+        place_pending(&mut empty, &parent, "");
+        assert_eq!(chat_title(&empty[0].rows[3].chat), say("sidebar.new_session", &[]));
+        assert!(!place_pending(&mut groups, &HostItem { host: "h".into(), id: "zz".into() }, "x"));
+    }
+}
+
 /// One line describing a host's health item, using schema/copy/health.json.
 pub fn health_item_label(item: &HealthItem) -> String {
     match item.kind {

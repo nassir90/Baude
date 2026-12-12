@@ -16,6 +16,8 @@ mod chat_select;
 #[cfg(feature = "gtk")]
 mod lightbox;
 #[cfg(feature = "gtk")]
+mod lightbox_flight;
+#[cfg(feature = "gtk")]
 mod fuzz;
 #[cfg(feature = "gtk")]
 mod row_menu;

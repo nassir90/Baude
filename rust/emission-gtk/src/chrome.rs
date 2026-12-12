@@ -22,6 +22,7 @@ pub struct Chrome {
     pub entry: gtk::Entry,
     pub new: gtk::Button,
     pub who: gtk::MenuButton,
+    #[allow(dead_code)] // (kept with the bar it's in: its popover lives as long as it)
     pub menu: gtk::MenuButton,
     pub bar: adw::HeaderBar,
     pub tab_bar: adw::TabBar,

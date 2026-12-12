@@ -2749,6 +2749,7 @@ dependencies = [
  "baude-theme",
  "block2 0.6.2",
  "client-core",
+ "emission-gtk",
  "frontend-gpui",
  "frontend-gtk",
  "futures-util",
@@ -2765,6 +2766,27 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "raw-window-handle",
+ "serde_json",
+ "tokio",
+ "webkit6",
+ "x11-dl",
+]
+
+[[package]]
+name = "emission-gtk"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "client-core",
+ "futures-util",
+ "gdk4-x11",
+ "gtk4",
+ "image",
+ "libadwaita",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "serde_json",
  "tokio",
  "webkit6",

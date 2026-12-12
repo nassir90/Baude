@@ -827,9 +827,6 @@ impl Inner {
             Body::Out => self.body.set_visible_child_name("out"),
         }
         // (hosted here: its streamed frames not drawn nor asked for again, its pages shown themselves)
-        if std::env::var_os("BAUDE_BROWSER_DEBUG").is_some() {
-            eprintln!("browser pane: {:?}", self.body.visible_child_name());
-        }
         if self.body.visible_child_name().as_deref() == Some("here") {
             return;
         }

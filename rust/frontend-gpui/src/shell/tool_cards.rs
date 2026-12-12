@@ -149,7 +149,6 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     } else {
         theme.border
     };
-    let id = &tool.id;
     column()
         .w_full()
         .min_w_0()
@@ -164,7 +163,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .when_some(output.filter(|_| output_open), |el, text| {
             el.child(div().pt(px(6.)).child(output_view(tool, text, c, window, cx)))
         })
-        .children(tool.images.iter().enumerate().map(|(n, image)| picture(image, id, n, m, cx)))
+        .children(tool.images.iter().enumerate().map(|(n, image)| picture(tool, image, n, c, cx)))
         .into_any_element()
 }
 
@@ -462,14 +461,16 @@ fn decoded(image: &ToolImage) -> Option<(Arc<gpui::Image>, (u32, u32))> {
 
 /// A picture in a tool's card: at most `PICTURE_MAX_H` tall and as wide as the card, its shape kept (a wide or a long
 /// one shrunk to fit, never off the card's side); as far from the card's bottom as from its side.
-fn picture(image: &ToolImage, id: &str, n: usize, m: Metrics, cx: &mut App) -> AnyElement {
+fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) -> AnyElement {
+    let m = c.metrics;
     let Some((made, (w, h))) = decoded(image) else { return div().into_any_element() };
     let room = (m.chat_max - 2. * CARD_H - 2.).max(40.);
     let (w, h) = (w.max(1) as f32, h.max(1) as f32);
     let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
     let theme = cx.theme().clone();
-    div()
-        .id(SharedString::from(format!("picture:{id}:{n}")))
+    let key = format!("picture:{}:{n}", tool.id);
+    let el = div()
+        .id(SharedString::from(key.clone()))
         .mt(px(CARD_H))
         .mb(px(CARD_H - CARD_V))
         .rounded(px(4.))
@@ -478,8 +479,9 @@ fn picture(image: &ToolImage, id: &str, n: usize, m: Metrics, cx: &mut App) -> A
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
         .h(px(h * scale))
-        .child(img(made).size_full())
-        .into_any_element()
+        .child(img(made).size_full());
+    // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
+    super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
 
 fn fxhash(text: &str) -> u64 {

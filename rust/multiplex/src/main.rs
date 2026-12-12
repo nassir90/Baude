@@ -26,6 +26,8 @@ pub struct Launch {
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
+    /// --install (true) or --uninstall: done, and nothing else.
+    pub install: Option<bool>,
 }
 
 impl Launch {
@@ -53,8 +55,13 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
-                "--install" => std::process::exit(install(true)),
-                "--uninstall" => std::process::exit(install(false)),
+                "--install" | "--uninstall" => {
+                    let adding = arg == "--install";
+                    if launch.install.is_some_and(|had| had != adding) {
+                        return Err("Use --install or --uninstall, not both".into());
+                    }
+                    launch.install = Some(adding);
+                }
                 "--size" => {
                     let size = value()?;
                     launch.size = size
@@ -159,6 +166,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(adding) = launch.install {
+        return ExitCode::from(install(adding) as u8);
+    }
     if let Some(why) = with_display() {
         eprintln!("{why}");
         return ExitCode::FAILURE;

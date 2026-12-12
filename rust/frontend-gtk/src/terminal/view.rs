@@ -1,4 +1,4 @@
-//! ☰ → Terminal (terminalpane.TerminalView): over Baude's window as the other ☰ views are, tabs of terminals each run
+//! ☰ → Terminal (terminalpane.TerminalView): over Baude's (or Record's) window as the other ☰ views are, tabs of terminals each run
 //! on a host by its host process and drawn here, a new one on the host picked in the window's host dropdown; or out in
 //! a window of their own (TerminalWindow: Multiplex's look), put back over the window when that's closed. Closed, its
 //! terminals keep running (on their hosts) and are there again when it opens; the last one's closing closes it.
@@ -17,12 +17,20 @@ use adw::prelude::*;
 use super::{Hosted, Pane, Run, Term};
 use crate::app::Shell;
 
+/// The hosts a window's terminals go on: the one picked (by its key), and what a terminal on one runs (attach: the id
+/// of one running there).
+pub struct Hosts {
+    pub picked: Box<dyn Fn() -> Option<String>>,
+    pub run: Box<dyn Fn(&str, Option<String>) -> Option<Run>>,
+}
+
 pub struct TerminalView {
     pub root: gtk::Box,
+    hosts: Rc<Hosts>,
     body: gtk::Box,
     host_label: gtk::Label,
     pub pane: Rc<Pane>,
-    shell: glib::WeakRef<adw::ApplicationWindow>,
+    window: glib::WeakRef<adw::ApplicationWindow>,
     /// Out in a window of its own.
     out: RefCell<Option<Rc<OutWindow>>>,
     focus_back: RefCell<Option<Box<dyn Fn()>>>,
@@ -34,15 +42,26 @@ thread_local! {
 
 /// ☰ → Terminal (and its host caret) opens the view on this window.
 pub fn register(shell: &Rc<Shell>) {
-    let view = TerminalView::new(shell);
+    let (picked, run) = (Rc::downgrade(shell), Rc::downgrade(shell));
+    let hosts = Hosts {
+        picked: Box::new(move || picked.upgrade().and_then(|shell| picked_host(&shell))),
+        run: Box::new(move |key, attach| hosted(&*run.upgrade()?, key, attach)),
+    };
+    let weak = Rc::downgrade(shell);
+    let focus_back = move || {
+        if let Some(shell) = weak.upgrade() {
+            shell.chat.input.grab_focus();
+        }
+    };
+    let view = TerminalView::new(&shell.window, hosts, focus_back);
     shell.host.add_overlay(&view.root);
     VIEW.with(|v| *v.borrow_mut() = Some(Rc::clone(&view)));
     let weak = Rc::downgrade(&view);
     crate::main_menu::register_view(
         client_core::main_menu::Action::Terminal,
-        Rc::new(move |shell, host| {
+        Rc::new(move |_, host| {
             if let Some(view) = weak.upgrade() {
-                view.open(shell, host);
+                view.open(host);
             }
         }),
     );
@@ -57,7 +76,7 @@ pub fn view() -> Option<Rc<TerminalView>> {
 /// of its own when the scene terminal-window asks.
 pub fn scene(shell: &Rc<Shell>, typed: Option<&str>) {
     let Some(view) = view() else { return };
-    view.open(shell, None);
+    view.open(None);
     if let (Some(term), Some(text)) = (view.pane.current(), typed) {
         let _ = term.type_bytes(format!("{text}\r").as_bytes());
     }
@@ -74,6 +93,19 @@ pub fn out_window() -> Option<gtk::Window> {
 }
 
 /// What a new terminal on the host by key runs on: its endpoint, its name.
+pub fn hosted_on(key: &str, name: String, endpoint: Endpoint, runtime: tokio::runtime::Handle, attach: Option<String>) -> Run {
+    Run::Hosted(Hosted {
+        key: key.to_owned(),
+        name,
+        endpoint,
+        identity: Identity::default(),
+        runtime,
+        argv: None,
+        cwd: None,
+        attach,
+    })
+}
+
 fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
     let (address, name) = shell.network.read(|app| {
         let remote = app.hosts.remotes.get(key)?;
@@ -85,16 +117,7 @@ fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
         Some((remote.address.clone(), name))
     })?;
     let endpoint = Endpoint::try_from(address).ok()?;
-    Some(Run::Hosted(Hosted {
-        key: key.to_owned(),
-        name,
-        endpoint,
-        identity: Identity::default(),
-        runtime: tokio::runtime::Handle::current(),
-        argv: None,
-        cwd: None,
-        attach,
-    }))
+    Some(hosted_on(key, name, endpoint, tokio::runtime::Handle::current(), attach))
 }
 
 /// The host a new terminal goes on: the one picked in the window's host dropdown, else this machine's.
@@ -112,7 +135,9 @@ fn view_bar() -> gtk::Box {
 }
 
 impl TerminalView {
-    fn new(shell: &Rc<Shell>) -> Rc<Self> {
+    /// The view over window (put in its overlay by the caller); focus_back: where the keys go as it closes.
+    pub fn new(window: &adw::ApplicationWindow, hosts: Hosts, focus_back: impl Fn() + 'static) -> Rc<Self> {
+        let hosts = Rc::new(hosts);
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).focusable(true).build();
         root.add_css_class("baude-frame");
         root.add_css_class("over-scene");
@@ -134,12 +159,11 @@ impl TerminalView {
         close.add_css_class("circular");
         bar.append(&close);
         root.append(&gtk::WindowHandle::builder().child(&bar).build());
-        let weak_shell = Rc::downgrade(shell);
+        let made = Rc::clone(&hosts);
         let pane = Pane::new(
             move || {
-                let shell = weak_shell.upgrade()?;
-                let key = picked_host(&shell)?;
-                Some((hosted(&shell, &key, None)?, None))
+                let key = (made.picked)()?;
+                Some(((made.run)(&key, None)?, None))
             },
             true,
         );
@@ -152,16 +176,11 @@ impl TerminalView {
             body,
             host_label,
             pane,
-            shell: shell.window.downgrade(),
+            hosts,
+            window: window.downgrade(),
             out: RefCell::new(None),
-            focus_back: RefCell::new(None),
+            focus_back: RefCell::new(Some(Box::new(focus_back))),
         });
-        let weak = Rc::downgrade(shell);
-        *view.focus_back.borrow_mut() = Some(Box::new(move || {
-            if let Some(shell) = weak.upgrade() {
-                shell.chat.input.grab_focus();
-            }
-        }));
         let weak = Rc::downgrade(&view);
         *view.pane.changed.borrow_mut() = Some(Rc::new(move || {
             if let Some(view) = weak.upgrade() {
@@ -206,7 +225,7 @@ impl TerminalView {
         });
         view.root.add_controller(keys);
         let weak = Rc::downgrade(&view);
-        shell.window.connect_close_request(move |_| {
+        window.connect_close_request(move |_| {
             if let Some(view) = weak.upgrade() {
                 view.window_closing();
             }
@@ -238,10 +257,10 @@ impl TerminalView {
     }
 
     /// Shown (or, out, its window brought up) on a terminal of yours on host (the one picked, if none).
-    pub fn open(self: &Rc<Self>, shell: &Rc<Shell>, host: Option<String>) {
+    pub fn open(self: &Rc<Self>, host: Option<String>) {
         self.shown();
-        if let Some(key) = host.or_else(|| picked_host(shell)) {
-            self.on_host(shell, &key);
+        if let Some(key) = host.or_else(|| (self.hosts.picked)()) {
+            self.on_host(&key);
         }
     }
 
@@ -254,7 +273,7 @@ impl TerminalView {
 
     /// A terminal of yours on the host by key shown: the one shown if it's that, else another there, else a new one.
     /// Yours: opened here (not one attached to), no Bot at its tools, its program still running.
-    fn on_host(self: &Rc<Self>, shell: &Shell, key: &str) {
+    fn on_host(self: &Rc<Self>, key: &str) {
         let yours = |term: &Term| {
             term.host_key() == Some(key)
                 && term.attached_to().is_none()
@@ -270,19 +289,19 @@ impl TerminalView {
         if let Some(term) = self.pane.terms().into_iter().find(|t| yours(t)) {
             return self.pane.pick(&term);
         }
-        if let Some(run) = hosted(shell, key, None) {
+        if let Some(run) = (self.hosts.run)(key, None) {
             self.pane.open_run(run, None);
         }
     }
 
     /// Shown on the terminal id on the host by key: its tab, or one attached to it.
-    pub fn show(self: &Rc<Self>, shell: &Shell, key: &str, id: &str) {
+    pub fn show(self: &Rc<Self>, key: &str, id: &str) {
         self.shown();
         let there = self.pane.terms().into_iter().find(|t| t.host_key() == Some(key) && t.host_id.borrow().as_deref() == Some(id));
         match there {
             Some(term) => self.pane.pick(&term),
             None => {
-                if let Some(run) = hosted(shell, key, Some(id.to_owned())) {
+                if let Some(run) = (self.hosts.run)(key, Some(id.to_owned())) {
                     self.pane.open_run(run, None);
                 }
             }
@@ -310,7 +329,7 @@ impl TerminalView {
 
     /// Out to a window of its own (Multiplex's look); closed, it's put back here.
     fn put_out(self: &Rc<Self>) {
-        let Some(app) = self.shell.upgrade().and_then(|w| w.application()) else { return };
+        let Some(app) = self.window.upgrade().and_then(|w| w.application()) else { return };
         let Ok(app) = app.downcast::<adw::Application>() else { return };
         self.body.remove(&self.pane.root);
         let weak = Rc::downgrade(self);

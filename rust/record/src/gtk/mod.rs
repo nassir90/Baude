@@ -80,6 +80,10 @@ impl Tab {
 
 pub struct Win {
     window: adw::ApplicationWindow,
+    /// The window's content, with the views over it.
+    over: gtk::Overlay,
+    /// ☰ → Terminal's view, made as it's first opened.
+    terminal: RefCell<Option<Rc<frontend_gtk::terminal::view::TerminalView>>>,
     store: RefCell<Store>,
     /// The notebook open, by id.
     current: RefCell<Option<String>>,
@@ -146,6 +150,20 @@ pub fn run(launch: Launch) -> ExitCode {
                 let w = win.window.clone();
                 glib::timeout_add_seconds_local_once(1, move || {
                     let _ = WidgetExt::activate_action(&w, &format!("win.{act}"), None);
+                });
+            }
+            // (RECORD_SHOT: the window drawn to that PNG a few seconds on (after RECORD_ACT's), then closed)
+            if let Ok(path) = std::env::var("RECORD_SHOT") {
+                let (w, app) = (win.window.clone(), app.clone());
+                glib::timeout_add_seconds_local_once(5, move || {
+                    let shot = gtk::Snapshot::new();
+                    gtk::WidgetPaintable::new(Some(&w)).snapshot(&shot, f64::from(w.width()), f64::from(w.height()));
+                    if let (Some(node), Some(renderer)) = (shot.to_node(), w.renderer())
+                        && let Err(error) = renderer.render_texture(&node, None).save_to_png(&path)
+                    {
+                        eprintln!("record: {path}: {error}");
+                    }
+                    app.quit();
                 });
             }
             *held.borrow_mut() = Some((win, style));
@@ -425,6 +443,10 @@ impl Win {
             Some("win.fullwidth"),
         );
         menu.append_section(None, &view);
+        // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
+        let tools = gio::Menu::new();
+        tools.append(Some(&say("multiplex.terminal_menu", &[])), Some("win.terminal"));
+        menu.append_section(None, &tools);
         let notebooks = gio::Menu::new();
         notebooks.append(
             Some(&format!("Export {}…", book(false))),
@@ -480,8 +502,12 @@ impl Win {
                 )
             })
         };
-        window.set_content(Some(&shown));
+        // (views over the whole window: ☰ → Terminal's)
+        let over = gtk::Overlay::builder().child(&shown).build();
+        window.set_content(Some(&over));
         let me = Rc::new(Self {
+            over,
+            terminal: RefCell::new(None),
             window,
             store: RefCell::new(store),
             current: RefCell::new(None),
@@ -722,6 +748,51 @@ impl Win {
         self.store.borrow().find(&id).map(f)
     }
 
+    /// ☰ → Terminal's view over the window (terminalpane.TerminalView, Baude's): terminals run by this machine's host
+    /// process, the host Record reaches.
+    fn terminal(self: &Rc<Self>) -> Rc<frontend_gtk::terminal::view::TerminalView> {
+        use frontend_gtk::terminal::view::{Hosts, TerminalView, hosted_on};
+        if let Some(view) = &*self.terminal.borrow() {
+            return Rc::clone(view);
+        }
+        frontend_gtk::terminal::bots::terminals().set_app("record", None);
+        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+        let runtime = RUNTIME
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .expect("a runtime for the terminals' connections")
+            })
+            .handle()
+            .clone();
+        const HERE: &str = "here";
+        let hosts = Hosts {
+            picked: Box::new(|| Some(HERE.to_owned())),
+            run: Box::new(move |key, attach| {
+                (key == HERE).then(|| {
+                    hosted_on(
+                        HERE,
+                        client_core::terminal::this_name(),
+                        client_core::connection::Endpoint::Local,
+                        runtime.clone(),
+                        attach,
+                    )
+                })
+            }),
+        };
+        let weak = Rc::downgrade(self);
+        let view = TerminalView::new(&self.window, hosts, move || {
+            if let Some(me) = weak.upgrade() {
+                me.tabs.grab_focus();
+            }
+        });
+        self.over.add_overlay(&view.root);
+        *self.terminal.borrow_mut() = Some(Rc::clone(&view));
+        view
+    }
+
     fn actions(self: &Rc<Self>, app: &adw::Application) {
         let add = |name: &str, f: Box<dyn Fn(&Rc<Win>)>| {
             let a = gio::SimpleAction::new(name, None);
@@ -755,6 +826,7 @@ impl Win {
             }),
         );
         add("settings", Box::new(|me| dialogs::settings(me)));
+        add("terminal", Box::new(|me| me.terminal().open(None)));
         let wide = gio::SimpleAction::new_stateful(
             "fullwidth",
             None,

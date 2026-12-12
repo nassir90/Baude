@@ -1528,6 +1528,7 @@ impl Shell {
             metrics.chat_max,
             metrics.chat_tighten,
         );
+        super::lightbox::new_frame();
         let shown = Rc::clone(&self.shown);
         let entity = cx.entity().downgrade();
         let disclosed = self.disclosed.clone();

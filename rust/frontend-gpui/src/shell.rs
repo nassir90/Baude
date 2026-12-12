@@ -1072,8 +1072,11 @@ impl Shell {
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        // (a chat picked shows the chat again, the one already open too)
+        // (a chat picked shows the chat again, the one already open too; another's pictures aren't stepped through)
         self.aside = None;
+        if self.view.selected_chat.as_ref() != Some(&chat) {
+            self.lightbox = None;
+        }
         self.view.inbox_open = false;
         if self.view.selected_chat.as_ref() != Some(&chat) {
             let text = self.composer.read(cx).value();

@@ -51,15 +51,29 @@ fn fly() -> Duration {
 }
 
 thread_local! {
-    /// Where each chat picture was drawn last (window coordinates), by its key: what a flight starts from.
+    /// Where each chat picture is drawn this frame (window coordinates), by its key, and where those in sight were
+    /// last frame: what a flight starts from (one scrolled out of sight isn't there: out of the middle then).
     static PLACES: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::default();
+    static LAST: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::default();
     /// The picture a flight is flying out of or into: hidden in its card meanwhile (the one image that moves).
     static FLYING: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// A new frame of the chat: last frame's pictures kept as where they are, this frame's taken afresh.
+pub fn new_frame() {
+    let now = PLACES.with_borrow_mut(std::mem::take);
+    LAST.with_borrow_mut(|last| *last = now);
 }
 
 /// The large view's state.
 pub struct Lightbox {
     items: Vec<Shown>,
+    /// Each picture's size, read once.
+    sizes: Vec<(f32, f32)>,
+    /// Where the focus was as it opened: given back as it closes (the box you write in, mostly).
+    before: Option<FocusHandle>,
+    /// Which opening this is: a closing's timer only takes away the view it closed.
+    generation: u64,
     at: usize,
     /// The one opened, and its picture's key in the chat (flown from and back into while it's the one shown).
     first: usize,
@@ -192,8 +206,10 @@ pub fn interactive(
             .absolute()
             .size_full(),
         )
-        .on_click(move |_, window, cx| {
-            let _ = s.update(cx, |this, cx| this.open_picture(&m, Some(k.clone()), window, cx));
+        .on_click(move |ev, window, cx| {
+            if ev.click_count() <= 1 {
+                let _ = s.update(cx, |this, cx| this.open_picture(&m, Some(k.clone()), window, cx));
+            }
         })
         .context_menu(move |menu, _, _| {
             let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
@@ -237,8 +253,13 @@ impl Shell {
             None => (vec![me.clone()], 0),
         };
         let focus = cx.focus_handle();
+        let before = window.focused(cx);
         window.focus(&focus, cx);
+        let generation = self.lightbox.as_ref().map_or(0, |l| l.generation + 1);
         self.lightbox = Some(Lightbox {
+            sizes: items.iter().map(|s| dims(&s.data)).collect(),
+            before,
+            generation,
             items,
             at,
             first: at,
@@ -253,20 +274,25 @@ impl Shell {
         cx.notify();
     }
 
-    fn lightbox_close(&mut self, cx: &mut Context<Self>) {
+    fn lightbox_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(l) = self.lightbox.as_mut() else { return };
         if l.closing.is_some() {
             return;
         }
         l.zoom = 1.;
         l.pan = Point::default();
-        // (from where it's got to, if it's still on its way in)
+        // (the focus given back at once: typing goes to where it was as the view flies home)
+        if let Some(before) = l.before.take() {
+            window.focus(&before, cx);
+        }
+        // (from where it's got to, if it's still on its way in: as long back as it's come)
         let gone = l.opened.elapsed().min(fly());
         l.closing = Some(Instant::now() - (fly() - gone));
+        let generation = l.generation;
         cx.spawn(async move |weak, cx| {
-            cx.background_executor().timer(fly()).await;
+            cx.background_executor().timer(gone).await;
             let _ = weak.update(cx, |this, cx| {
-                if this.lightbox.as_ref().is_some_and(|l| l.closing.is_some()) {
+                if this.lightbox.as_ref().is_some_and(|l| l.closing.is_some() && l.generation == generation) {
                     this.lightbox = None;
                     FLYING.with_borrow_mut(|f| *f = None);
                     cx.notify();
@@ -278,7 +304,7 @@ impl Shell {
     }
 
     fn lightbox_step(&mut self, step: i64, cx: &mut Context<Self>) {
-        if let Some(l) = self.lightbox.as_mut() {
+        if let Some(l) = self.lightbox.as_mut().filter(|l| l.closing.is_none()) {
             let n = l.items.len() as i64;
             if n > 0 {
                 l.at = (l.at as i64 + step).rem_euclid(n) as usize;
@@ -292,7 +318,7 @@ impl Shell {
     /// Zoomed to z about the point at (in window coordinates), as much of the picture under it kept there.
     fn lightbox_zoom(&mut self, z: f32, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
         let stage = stage(window);
-        let Some(l) = self.lightbox.as_mut() else { return };
+        let Some(l) = self.lightbox.as_mut().filter(|l| l.closing.is_none()) else { return };
         let z = z.clamp(1., ZOOM_MOST);
         let k = z / l.zoom;
         let middle = stage.center();
@@ -323,7 +349,7 @@ impl Shell {
         let source = l.source.clone().filter(|_| l.at == l.first);
         FLYING.with_borrow_mut(|f| *f = source.clone().filter(|_| flying));
         let stage_box = stage(window);
-        let (iw, ih) = dims(&shown.data);
+        let (iw, ih) = l.sizes.get(l.at).copied().unwrap_or((1., 1.));
         let fit = (f32::from(stage_box.size.width) / iw).min(f32::from(stage_box.size.height) / ih);
         let (w, h) = (iw * fit * l.zoom, ih * fit * l.zoom);
         let middle = stage_box.center();
@@ -332,7 +358,7 @@ impl Shell {
             size: gpui::size(px(w), px(h)),
         };
         // (where it flies from: its picture in the chat, if it was drawn; else out of the middle, a little smaller)
-        let from = source.as_ref().and_then(|k| PLACES.with_borrow(|p| p.get(k).copied()));
+        let from = source.as_ref().and_then(|k| LAST.with_borrow(|p| p.get(k).copied()));
         let (rect, opacity) = match from {
             Some(from) if flying => (lerp(from, to, e), 1.),
             _ if flying => {
@@ -397,8 +423,17 @@ impl Shell {
                     .hover(|s| s.bg(gpui::white().opacity(0.18)))
                     .child(icon("adwaita/window-close-symbolic.svg").text_color(gpui::white()))
                     .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("images.close", &[])).build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.lightbox_close(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.lightbox_close(window, cx))),
             );
+        let viewport = window.viewport_size();
+        let arrows: Vec<Bounds<Pixels>> = if n > 1 {
+            [px(10.), viewport.width - px(54.)]
+                .into_iter()
+                .map(|x| Bounds { origin: Point { x, y: middle.y - px(22.) }, size: gpui::size(px(44.), px(44.)) })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let arrow = |id: &'static str, path: &'static str, step: i64| {
             div()
                 .id(id)
@@ -416,10 +451,12 @@ impl Shell {
                 .child(icon(path).text_color(gpui::white()))
                 .on_click(cx.listener(move |this, _, _, cx| this.lightbox_step(step, cx)))
         };
+        // (inside the stage, which clips it zoomed; flying, it's drawn over the whole window)
+        let inner = if flying { Point::default() } else { stage_box.origin };
         let picture = img(image_of(&shown))
             .absolute()
-            .left(rect.origin.x)
-            .top(rect.origin.y)
+            .left(rect.origin.x - inner.x)
+            .top(rect.origin.y - inner.y)
             .w(rect.size.width)
             .h(rect.size.height)
             .opacity(opacity);
@@ -437,7 +474,7 @@ impl Shell {
                 .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                     let zoom = this.lightbox.as_ref().map_or(1., |l| l.zoom);
                     match ev.keystroke.key.as_str() {
-                        "escape" => this.lightbox_close(cx),
+                        "escape" => this.lightbox_close(window, cx),
                         "left" if zoom <= 1. => this.lightbox_step(-1, cx),
                         "right" if zoom <= 1. => this.lightbox_step(1, cx),
                         "+" | "=" => this.lightbox_zoom(zoom * ZOOM_KEY, None, window, cx),
@@ -450,13 +487,17 @@ impl Shell {
                 // (a mouse wheel's notch zooms about the pointer; a trackpad's scroll goes round it, zoomed)
                 .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, window, cx| {
                     let zoom = this.lightbox.as_ref().map_or(1., |l| l.zoom);
+                    // (a wheel's notch zooms, and a smooth scroll while it's fitted; zoomed, a smooth scroll goes round)
                     match ev.delta {
                         ScrollDelta::Lines(d) if d.y != 0. => {
                             this.lightbox_zoom(zoom * if d.y > 0. { ZOOM_WHEEL } else { 1. / ZOOM_WHEEL }, Some(ev.position), window, cx)
                         }
+                        ScrollDelta::Pixels(d) if zoom <= 1. && d.y != px(0.) => {
+                            this.lightbox_zoom(zoom * (1. + f32::from(d.y) / 200.).max(0.5), Some(ev.position), window, cx)
+                        }
                         ScrollDelta::Pixels(d) if zoom > 1. => {
                             let stage = stage(window);
-                            if let Some(l) = this.lightbox.as_mut() {
+                            if let Some(l) = this.lightbox.as_mut().filter(|l| l.closing.is_none()) {
                                 l.pan.x += f32::from(d.x);
                                 l.pan.y += f32::from(d.y);
                                 clamp(l, stage);
@@ -472,9 +513,11 @@ impl Shell {
                 }))
                 // (a press: dragged, zoomed, it goes round it; let go where it was pressed, a click: off the picture it
                 // closes; twice on it, zoomed in there or fitted again)
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
-                    if let Some(l) = this.lightbox.as_mut() {
-                        l.press = Some((ev.position, l.pan, false));
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, _| {
+                    if let Some(l) = this.lightbox.as_mut().filter(|l| l.closing.is_none()) {
+                        // (one on the bar or a side arrow is theirs: no drag, no click on the stage)
+                        let on_control = ev.position.y < px(BAR) || arrows.iter().any(|a| a.contains(&ev.position));
+                        l.press = (!on_control).then_some((ev.position, l.pan, false));
                     }
                 }))
                 .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
@@ -498,8 +541,8 @@ impl Shell {
                 }))
                 .on_mouse_up(MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseUpEvent, window, cx| {
                     let Some(l) = this.lightbox.as_mut() else { return };
-                    let moved = l.press.take().is_some_and(|(_, _, moved)| moved);
-                    if moved || ev.position.y < px(BAR) {
+                    let Some((_, _, moved)) = l.press.take() else { return };
+                    if moved {
                         return;
                     }
                     let on_picture = l.zoom > 1. || to.contains(&ev.position);
@@ -507,20 +550,26 @@ impl Shell {
                         let z = if l.zoom > 1. { 1. } else { 2.5 };
                         this.lightbox_zoom(z, Some(ev.position), window, cx);
                     } else if ev.click_count == 1 && !on_picture {
-                        this.lightbox_close(cx);
+                        this.lightbox_close(window, cx);
                     }
                 }))
                 .child(column().size_full().child(bar))
-                .child(
-                    div()
-                        .absolute()
-                        .left(stage_box.origin.x)
-                        .top(stage_box.origin.y)
-                        .w(stage_box.size.width)
-                        .h(stage_box.size.height)
-                        .when(!flying, |el| el.overflow_hidden()),
-                )
-                .child(picture)
+                .map(|el| {
+                    if flying {
+                        el.child(picture)
+                    } else {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(stage_box.origin.x)
+                                .top(stage_box.origin.y)
+                                .w(stage_box.size.width)
+                                .h(stage_box.size.height)
+                                .overflow_hidden()
+                                .child(picture),
+                        )
+                    }
+                })
                 .when(n > 1, |el| {
                     el.child(arrow("lightbox-prev", "adwaita/go-previous-symbolic.svg", -1).left(px(10.)))
                         .child(arrow("lightbox-next", "adwaita/go-next-symbolic.svg", 1).right(px(10.)))
@@ -557,8 +606,7 @@ fn stage(window: &Window) -> Bounds<Pixels> {
 
 /// The pan kept so a zoomed picture always covers the stage it's larger than, and stays in its middle where it isn't.
 fn clamp(l: &mut Lightbox, stage: Bounds<Pixels>) {
-    let Some(shown) = l.items.get(l.at) else { return };
-    let (iw, ih) = dims(&shown.data);
+    let Some(&(iw, ih)) = l.sizes.get(l.at) else { return };
     let (sw, sh) = (f32::from(stage.size.width), f32::from(stage.size.height));
     let fit = (sw / iw).min(sh / ih);
     let (w, h) = (iw * fit * l.zoom, ih * fit * l.zoom);

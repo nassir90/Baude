@@ -22,6 +22,7 @@ pub mod desktop;
 pub mod disk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dock;
+pub mod macos_cursor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
 pub mod dots;

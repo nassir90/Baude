@@ -52,10 +52,12 @@ impl WidgetImpl for Imp {
         match orientation {
             // (any width down to none: it shrinks to what it's given)
             gtk::Orientation::Horizontal => (0, self.fit(None).0, -1, -1),
-            _ => {
-                let h = self.fit((for_size >= 0).then_some(for_size)).1;
+            // (given a width, its height there; not given one, none at least, its own at most: it may be given any width)
+            _ if for_size >= 0 => {
+                let h = self.fit(Some(for_size)).1;
                 (h, h, -1, -1)
             }
+            _ => (0, self.fit(None).1, -1, -1),
         }
     }
 

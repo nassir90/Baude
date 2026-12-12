@@ -155,7 +155,11 @@ pub fn run() -> ExitCode {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     let result = Rc::new(Cell::new(ExitCode::SUCCESS));
-    app.connect_startup(|_| watch_stalls());
+    app.connect_startup(|_| {
+        watch_stalls();
+        // (the pointer's shape shown on macOS as it moves, and the magnifying glass over images: pointers.start)
+        crate::pointers::start();
+    });
     app.connect_activate({
         let result = Rc::clone(&result);
         move |app| match {

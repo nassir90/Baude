@@ -12,6 +12,8 @@ mod fit_picture;
 #[cfg(feature = "gtk")]
 mod palette;
 #[cfg(feature = "gtk")]
+mod model_palette;
+#[cfg(feature = "gtk")]
 mod pointers;
 #[cfg(feature = "gtk")]
 mod chat_select;

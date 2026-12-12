@@ -159,27 +159,28 @@ impl ModelChoices {
                 .filter(|(id, _)| Some(id.as_str()) != preferred)
                 .map(|(_, host)| host),
         );
-        let mut listed = Vec::new();
-        for info in hosts.filter_map(|host| host.info.as_ref()) {
-            if let Some(init) = info.init.as_ref().and_then(Option::as_ref) {
-                listed.extend(models_from_init(init));
-            }
-            // Schema Info.json `models` items are open `{value, displayName, ...}` objects.
-            listed.extend(info.models.iter().flatten().filter_map(|model| {
-                serde_json::from_value::<RawModel>(serde_json::Value::Object(
-                    model.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                ))
-                .ok()
-            }));
-            listed.extend(
-                info.providers
-                    .iter()
-                    .flatten()
-                    .flat_map(|p| p.models.iter().flatten())
-                    .map(RawModel::from),
-            );
-        }
+        let listed: Vec<RawModel> = hosts.filter_map(|host| host.info.as_ref()).flat_map(host_models).collect();
         Self::new(&listed)
+    }
+
+    /// The hosts (their keys) that offer value, preferred first if it does: where a new session on it can start.
+    pub fn hosts_with(app: &AppState, value: &str, preferred: Option<&str>) -> Vec<String> {
+        let mut out: Vec<String> = app
+            .hosts
+            .remotes
+            .iter()
+            .filter(|(_, host)| {
+                host.info.as_ref().is_some_and(|info| {
+                    Self::new(&host_models(info)).models.iter().any(|m| m.value.eq_ignore_ascii_case(value))
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Some(at) = preferred.and_then(|p| out.iter().position(|h| h == p)) {
+            let first = out.remove(at);
+            out.insert(0, first);
+        }
+        out
     }
 
     /// The choice a chat's model is: by value first, then by what it resolves to.
@@ -255,6 +256,47 @@ fn families() -> &'static Families {
 }
 
 /// The program a model runs on as its value says (models.model_program, without the scan for MLX's downloads).
+/// A host's models: its claude's (its initialize, else the catalog it last heard) and its other providers'.
+fn host_models(info: &baude_wire::types::Info) -> Vec<RawModel> {
+    let mut listed = Vec::new();
+    if let Some(init) = info.init.as_ref().and_then(Option::as_ref) {
+        listed.extend(models_from_init(init));
+    }
+    // Schema Info.json `models` items are open `{value, displayName, ...}` objects.
+    listed.extend(info.models.iter().flatten().filter_map(|model| {
+        serde_json::from_value::<RawModel>(serde_json::Value::Object(model.iter().map(|(k, v)| (k.clone(), v.clone())).collect())).ok()
+    }));
+    listed.extend(info.providers.iter().flatten().flat_map(|p| p.models.iter().flatten()).map(RawModel::from));
+    listed
+}
+
+/// The program a model runs on, as its host decides (daemon-core sessions::program, kept the same): claude, codex,
+/// antigravity, apple, or pi (a served one, ollama/ or openai/, an MLX one, or a mesh member's agent/<member>/<model>).
+/// A chat can't be carried on by a model of another (its host refuses the switch).
+pub fn runs_on(value: &str) -> &'static str {
+    if value.is_empty() || matches!(value, "opus" | "sonnet" | "haiku" | "fable" | "default") || value.starts_with("claude-") {
+        return "claude";
+    }
+    if let Some(rest) = value.strip_prefix("agent/")
+        && let Some((member, inner)) = rest.split_once('/')
+        && !member.is_empty()
+        && !inner.is_empty()
+    {
+        return if inner == "apple" { "apple" } else { "pi" };
+    }
+    if value.starts_with("codex/") {
+        "codex"
+    } else if value.starts_with("antigravity/") {
+        "antigravity"
+    } else if value == "apple" {
+        "apple"
+    } else if ["ollama/", "openai/"].iter().any(|p| value.starts_with(p)) || value.starts_with("mlx-") {
+        "pi"
+    } else {
+        "claude"
+    }
+}
+
 pub fn program(value: &str) -> &'static str {
     if value.starts_with("codex/") {
         "codex"

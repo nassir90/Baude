@@ -56,7 +56,8 @@ def judge(frames):
         ideal += asked
         actual += moved if moved is not None else asked
         loaded = (b["start"], b["total"]) != (a["start"], a["total"])
-        out.append(dict(layout=a.get("layout"), paint=a.get("paint"), t=b["t"], dt=b["dt"], asked=asked, moved=moved, err=err, top=top, end=end, blind=blind, loaded=loaded, ideal=ideal,
+        # (the phases written with b are the frame b's interval measures)
+        out.append(dict(layout=b.get("layout"), paint=b.get("paint"), t=b["t"], dt=b["dt"], asked=asked, moved=moved, err=err, top=top, end=end, blind=blind, loaded=loaded, ideal=ideal,
                         actual=actual, start=b["start"], total=b["total"]))
     return out
 
@@ -72,7 +73,7 @@ def summary(per):
              err_max_px=round(max(errs, default=0), 1), err_frames_over_2px=sum(1 for e in errs if e > ERR_PX),
              jump_total_px=round(sum(e for e in errs if e > ERR_PX), 1), frames_stuck_at_top=tops,
              loads=sum(1 for p in per if p["loaded"]), blind_frames=sum(1 for p in per if p["blind"]),
-             # (the long frames' time, where it went: layout, paint, the rest)
+             # (the long frames' time, where it went: ticks and layout, paint and render, the rest)
              long_layout_ms=round(sum(p["layout"] or 0 for p in per if p["dt"] > 25), 1),
              long_paint_ms=round(sum(p["paint"] or 0 for p in per if p["dt"] > 25), 1),
              long_other_ms=round(sum(p["dt"] - (p["layout"] or 0) - (p["paint"] or 0) for p in per if p["dt"] > 25), 1),
@@ -126,7 +127,7 @@ def plot(per, s, path, title):
     if any(lay) or any(pnt):
         ax[2].vlines(t, 0, [l + q for l, q in zip(lay, pnt)], color="#6250d6", linewidth=2, label="Paint")
         ax[2].vlines(t, 0, lay, color="#1baf7a", linewidth=2, label="Layout")
-        ax[2].legend(frameon=False, fontsize=9, loc="upper left", ncols=3)
+        ax[2].legend(frameon=False, fontsize=9, loc="upper left")
     ax[2].axhline(16.7, color=muted, linewidth=1, linestyle=":")
     ax[2].set_ylabel("Frame time (ms)", color=ink)
     ax[2].set_xlabel("Seconds (orange lines: more of the chat drawn or read)", color=ink)

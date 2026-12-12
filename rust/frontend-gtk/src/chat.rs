@@ -73,13 +73,20 @@ pub struct TranscriptView {
 #[derive(Clone, Default)]
 struct Anchor(Rc<RefCell<Vec<(Arc<ChatBlock>, f64)>>>);
 
+/// The width the column's rows are laid out at (its own, less its padding): what they're measured at here, so the
+/// sizes GTK keeps for them are the ones asked for (measured at another width, they pushed GTK's out, and a layout
+/// then measured every row's text again: 60 ms frames).
+fn row_width(rows: &[Row], list: &gtk::Box) -> i32 {
+    rows.iter().map(|r| r.clamp.width()).find(|w| *w > 0).unwrap_or_else(|| list.width()).max(1)
+}
+
 impl Anchor {
     /// The rows in sight now, as they're laid out (after a paint).
     fn note(&self, rows: &[Row], list: &gtk::Box, adj: &gtk::Adjustment) {
         let mut seen = Vec::new();
         // (at the end it follows what's added instead: crate::follow)
         if adj.value() < adj.upper() - adj.page_size() - 1.0 {
-            let (bottom, width) = (adj.value() + adj.page_size(), list.width().max(1));
+            let (bottom, width) = (adj.value() + adj.page_size(), row_width(rows, list));
             // (each one's top kept as hold works it out, the heights of the rows above it summed: the column's padding
             // and spacing left out of both, so they agree)
             let mut above = 0.0;
@@ -109,7 +116,7 @@ impl Anchor {
         }) else {
             return;
         };
-        let width = list.width().max(1);
+        let width = row_width(rows, list);
         let top: f64 = rows[..at]
             .iter()
             .filter(|r| r.clamp.is_visible())
@@ -305,8 +312,6 @@ impl TranscriptView {
                 (list.clone(), Rc::clone(&full_width), Rc::clone(&disclosed), Rc::clone(&find), adj.clone(), anchor.clone());
             glib::idle_add_local(move || {
                 let began = std::time::Instant::now();
-                let width = list.width().max(1);
-                let mut grown = 0;
                 while left > 0 && began.elapsed() < STEP_BUDGET {
                     let at = window_start.get();
                     let Some(block) = at.checked_sub(1).and_then(|i| all_blocks.borrow().get(i).cloned()) else {
@@ -315,13 +320,11 @@ impl TranscriptView {
                     };
                     let row = row_of(&block, at - 1, full_width.get(), &disclosed, &find);
                     list.prepend(&row.clamp);
-                    grown += row.clamp.measure(gtk::Orientation::Vertical, width).1;
                     rows.borrow_mut().insert(0, row);
                     window_start.set(at - 1);
                     left -= 1;
                 }
                 // (the view held where it was: the anchor's row moved down by what's put in above)
-                let _ = grown;
                 anchor.hold(&rows.borrow(), &list, &adj, false);
                 if std::env::var_os("BAUDE_TIMING").is_some() {
                     eprintln!("timing page step: {:.1} ms, {} rows left", began.elapsed().as_secs_f64() * 1e3, left);

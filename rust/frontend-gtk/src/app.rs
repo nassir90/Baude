@@ -2539,26 +2539,29 @@ impl Shell {
                 let secs = profile.seconds();
                 let profile = Rc::new(profile);
                 let state = Rc::new(Cell::new((None::<i64>, 0.0f64, 0.0f64)));
-                // (each frame's phases, for the judge to say where a long one went: its layout, its paint (the
-                // snapshot and its render), and the rest (work between frames, waiting on the screen))
-                let phases = Rc::new(Cell::new((std::time::Instant::now(), 0.0f64, 0.0f64)));
-                if let Some(clock) = shell.chat.scroller.frame_clock() {
-                    let mark = |phases: &Rc<Cell<(std::time::Instant, f64, f64)>>, which: u8| {
-                        let p = Rc::clone(phases);
-                        move |_: &gtk::gdk::FrameClock| {
-                            let (at, layout, paint) = p.get();
-                            let ms = at.elapsed().as_secs_f64() * 1000.0;
-                            p.set(match which {
-                                0 => (std::time::Instant::now(), layout, paint),
-                                1 => (at, ms, paint),
-                                _ => (at, layout, ms - layout),
-                            });
-                        }
-                    };
-                    clock.connect_layout(mark(&phases, 0));
-                    clock.connect_after_paint(mark(&phases, 2));
-                    clock.connect_paint(mark(&phases, 1));
+                // (each frame's phases, for the judge to say where a long one went, timed from its start (before-paint):
+                // to the end of its layout (its ticks and GTK's layout: these handlers run after GTK's own), then to the
+                // end of its paint (GTK's snapshot and render); a frame with no layout, its layout nothing. None: not
+                // known (no clock yet))
+                let phases: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+                let mut hooked = Vec::new();
+                let clock = shell.chat.scroller.frame_clock();
+                if let Some(clock) = &clock {
+                    let stamps = Rc::new(Cell::new((std::time::Instant::now(), None::<std::time::Instant>)));
+                    let s = Rc::clone(&stamps);
+                    hooked.push(clock.connect_before_paint(move |_| s.set((std::time::Instant::now(), None))));
+                    let s = Rc::clone(&stamps);
+                    hooked.push(clock.connect_layout(move |_| s.set((s.get().0, Some(std::time::Instant::now())))));
+                    let (s, p) = (Rc::clone(&stamps), Rc::clone(&phases));
+                    hooked.push(clock.connect_paint(move |_| {
+                        let (start, laid) = s.get();
+                        let ms = |a: std::time::Instant, b: std::time::Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+                        let now = std::time::Instant::now();
+                        let layout = laid.map_or(0.0, |l| ms(start, l));
+                        p.set(Some((layout, ms(start, now) - layout)));
+                    }));
                 }
+                let unhook = Rc::new(RefCell::new(clock.map(|c| (c, hooked))));
                 let weak = Rc::downgrade(&shell);
                 shell.chat.scroller.add_tick_callback(move |scroller, clock| {
                     let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
@@ -2572,13 +2575,18 @@ impl Shell {
                     let step = profile.position(t / 1000.0) - input;
                     let (start, total) = shell.chat.transcript.probe_window();
                     let mut w = out.borrow_mut();
-                    let (_, layout, paint) = phases.get();
-                    let _ = writeln!(w, "F,{t:.2},{dt:.2},{input:.2},{:.2},{:.2},{:.2},{start}/{total},{layout:.2},{paint:.2}", adj.value(), adj.upper(), adj.page_size());
+                    let (layout, paint) = phases.get().map_or((String::new(), String::new()), |(l, p)| (format!("{l:.2}"), format!("{p:.2}")));
+                    let _ = writeln!(w, "F,{t:.2},{dt:.2},{input:.2},{:.2},{:.2},{:.2},{start}/{total},{layout},{paint}", adj.value(), adj.upper(), adj.page_size());
                     for (key, y, h) in shell.chat.transcript.probe_rows(scroller.upcast_ref()) {
                         let _ = writeln!(w, "R,{t:.2},{key},{y:.2},{h:.2},,,");
                     }
                     if t >= secs * 1000.0 + 300.0 {
                         let _ = w.flush();
+                        if let Some((clock, ids)) = unhook.borrow_mut().take() {
+                            for id in ids {
+                                clock.disconnect(id);
+                            }
+                        }
                         eprintln!("scrollprobe done");
                         return glib::ControlFlow::Break;
                     }

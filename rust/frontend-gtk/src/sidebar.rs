@@ -37,7 +37,6 @@ pub struct Sidebar {
     new_host: gtk::DropDown,
     /// The new-session host picker's keys, in its list's order.
     new_hosts: RefCell<Vec<String>>,
-    folder_btn: gtk::Button,
     inbox_row: gtk::Button,
     inbox_count: gtk::Label,
     meta_row: gtk::Button,
@@ -119,12 +118,6 @@ impl Sidebar {
         new_row.append(&new_btn);
         new_row.append(&new_host);
         top.append(&new_row);
-        let folder_btn = sidebar_action(
-            "folder-open-symbolic",
-            &say("feedback.open_folder", &[]),
-            &say("sidebar.open_folder_tip", &[]),
-        );
-        top.append(&folder_btn);
         let inbox_line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         inbox_line.append(&gtk::Image::from_icon_name("mail-unread-symbolic"));
         inbox_line.append(
@@ -202,7 +195,6 @@ impl Sidebar {
             scroller,
             new_host,
             new_hosts: RefCell::default(),
-            folder_btn,
             inbox_row,
             inbox_count,
             meta_row,
@@ -230,7 +222,6 @@ impl Sidebar {
             let cwd = shell.cwd.borrow().clone();
             shell.new_chat(cwd)
         });
-        clicked(&self.folder_btn, shell, |shell| shell.choose_folder());
         clicked(&self.inbox_row, shell, |shell| shell.show_main("inbox"));
         clicked(&self.meta_row, shell, |shell| shell.show_main("meta"));
         clicked(&self.shared_row, shell, |shell| shell.show_main("shared"));

@@ -1352,18 +1352,6 @@ impl Shell {
             )
             .child(
                 nav_row(
-                    "folder",
-                    "adwaita/folder-open-symbolic.svg",
-                    say("feedback.open_folder", &[]),
-                )
-                .tooltip(|window, cx| {
-                    gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
-                        .build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
-            )
-            .child(
-                nav_row(
                     "inbox",
                     "adwaita/mail-unread-symbolic.svg",
                     say("inbox.title", &[]),
@@ -2202,7 +2190,23 @@ impl Shell {
             .text_color(theme.muted_foreground)
             .child(dots)
             .child(chip(host))
-            .child(div().flex_1().min_w_0().truncate().child(cwd))
+            // (the folder: click to work in another, as ☰'s Open folder did: change_folder)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("chat-folder")
+                            .max_w_full()
+                            .truncate()
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.foreground))
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("status_bar.folder_tip", &[])).build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.change_folder(window, cx)))
+                            .child(cwd),
+                    ),
+            )
             // (what runs in the background, the panel a click away: update_tasks_indicator)
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),

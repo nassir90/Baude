@@ -2746,7 +2746,7 @@ impl Shell {
 }
 
 /// The popovers open in window (a menu: a surface of its own, so not in the window's paintable) painted over shot,
-/// each under the widget it hangs from, centred on it, as GTK places one below (--snapshot's).
+/// each under the widget it hangs from (over it if it opens above), centred on it, as GTK places one (--snapshot's).
 fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
     let mut stack = vec![window.clone().upcast::<gtk::Widget>()];
     while let Some(widget) = stack.pop() {
@@ -2757,16 +2757,19 @@ fn snapshot_popovers(window: &adw::ApplicationWindow, shot: &gtk::Snapshot) {
         {
             let (w, h) = (pop.width() as f32, pop.height() as f32);
             // (where it points, if it's told: a spot in a label, as a Signal link's popover is; else its parent's foot)
-            let (cx, bottom) = match pop.pointing_to() {
+            let (cx, top, bottom) = match pop.pointing_to() {
                 (true, r) => (
                     at.x() + r.x() as f32 + r.width() as f32 / 2.,
+                    at.y() + r.y() as f32,
                     at.y() + (r.y() + r.height()) as f32,
                 ),
-                _ => (at.x() + at.width() / 2., at.y() + at.height()),
+                _ => (at.x() + at.width() / 2., at.y(), at.y() + at.height()),
             };
             let x = (cx - w / 2.).max(0.);
+            // (one asked to open above, as the box's @ list is, over it, where there's room)
+            let y = if pop.position() == gtk::PositionType::Top && top >= h { top - h } else { bottom };
             shot.save();
-            shot.translate(&gtk::graphene::Point::new(x, bottom));
+            shot.translate(&gtk::graphene::Point::new(x, y));
             gtk::WidgetPaintable::new(Some(pop)).snapshot(shot, f64::from(w), f64::from(h));
             shot.restore();
         }

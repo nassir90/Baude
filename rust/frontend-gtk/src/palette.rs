@@ -59,8 +59,10 @@ pub fn ref_row(shell: &Rc<Shell>, item: &RefItem, words: &[&str]) -> gtk::Box {
         .build();
     let said = if item.summary != item.what { item.summary.as_str() } else { "" };
     lit(&about, said, words, false);
-    if let Some(tip) = item.tip.as_deref().filter(|t| !t.is_empty()) {
-        about.set_tooltip_text(Some(tip));
+    // (its whole place under the pointer, or over its relative time the time in full)
+    let full_time = item.at.and_then(|at| glib::DateTime::from_unix_local(at as i64).ok()).and_then(|t| t.format("%-d %B %Y, %H:%M").ok());
+    if let Some(tip) = item.tip.as_deref().filter(|t| !t.is_empty()).map(str::to_owned).or(full_time.map(Into::into)) {
+        about.set_tooltip_text(Some(&tip));
     }
     row.append(&name);
     row.append(&about);
@@ -206,7 +208,7 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .max_content_height(360)
-        .min_content_width(520)
+        .width_request(520)
         .build();
     let count = gtk::Label::builder().xalign(1.0).css_classes(["dim-label", "caption"]).build();
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -214,6 +216,31 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
     column.append(&count);
     let pop = gtk::Popover::builder().child(&column).has_arrow(false).autohide(false).can_focus(false).position(gtk::PositionType::Top).build();
     pop.set_parent(view);
+    // (the pointer picks a row only once it's moved over the list: resting where the list came up as you typed, it
+    // picked the row that came under it, and Enter took that, not the first)
+    list.set_can_target(false);
+    let rest: Rc<std::cell::Cell<Option<(f64, f64)>>> = Rc::default();
+    let moves = gtk::EventControllerMotion::new();
+    let (r, l, p) = (rest.clone(), list.clone(), pop.downgrade());
+    // (where the pointer is in the window, not the list: the list moves as it's filled, under a still pointer)
+    let moved = move |x: f64, y: f64| match {
+        let at = p.upgrade().and_then(|p| p.surface()).and_downcast::<gdk::Popup>().map(|s| (s.position_x() as f64, s.position_y() as f64));
+        let (x, y) = at.map_or((x, y), |(sx, sy)| (x + sx, y + sy));
+        (r.get(), x, y)
+    } {
+        (None, x, y) => r.set(Some((x, y))),
+        (Some((a, b)), x, y) if (x - a).abs() + (y - b).abs() > 2.0 => l.set_can_target(true),
+        _ => {}
+    };
+    let m = moved.clone();
+    moves.connect_enter(move |_, x, y| m(x, y));
+    moves.connect_motion(move |_, x, y| moved(x, y));
+    pop.add_controller(moves);
+    let (r, l) = (rest.clone(), list.clone());
+    pop.connect_closed(move |_| {
+        l.set_can_target(false);
+        r.set(None);
+    });
     struct At {
         mark: Option<gtk::TextMark>,
         shown: Vec<RefItem>,

@@ -35,6 +35,9 @@ pub(super) struct Asks {
     pub answered: BTreeSet<String>,
     /// The subagents the side panel's Subagents page lists, by their call's id: their card's View opens their page.
     pub agents: BTreeSet<String>,
+    /// The mesh calls' lines (start_session, message_chat) by their call's id, as the hosts' listings read now: their
+    /// cards' (mesh_card).
+    pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
 }
 
 pub(super) struct Ctx<'a> {
@@ -111,6 +114,9 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
 /// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
 /// carried under it, no toggle to open.
 pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    if let Some(card) = mesh_card(tool, c, window, cx) {
+        return card;
+    }
     let theme = cx.theme().clone();
     let m = c.metrics;
     let interrupted = tool_view::interrupted(tool);
@@ -338,14 +344,15 @@ fn kv_table(id: &str, rows: &[KvRow], m: Metrics, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (the names' column as wide as its widest: measured by eye, a character's width each)
     let widest = rows.iter().map(|r| r.key.chars().count()).max().unwrap_or(0) as f32;
-    let key_w = (widest * m.body * 0.55).clamp(40., 200.);
+    let key_w = (widest * m.body * 0.62).clamp(40., 200.);
     column()
         .gap(px(4.))
         .children(rows.iter().enumerate().map(|(n, r)| {
             row()
                 .gap(px(12.))
                 .items_start()
-                .child(div().flex_shrink_0().w(px(key_w)).text_right().text_color(theme.muted_foreground).child(r.key.clone()))
+                // (a name's never broken over two lines: "promp / t")
+                .child(div().flex_shrink_0().w(px(key_w)).truncate().text_right().text_color(theme.muted_foreground).child(r.key.clone()))
                 .child(div().flex_1().min_w_0().child(if r.block {
                     code_box(&format!("{id}:arg:{n}"), &r.value, "", m, cx)
                 } else if r.mono {
@@ -754,4 +761,317 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     .collect();
     let open = vec![(format!("compaction:{:x}", hash(summary)), false), (format!("the-ask:{:x}", hash(ask)), false)];
     (blocks, open)
+}
+
+/// A call of the mesh's tools that starts a session on a host or messages a chat there (windowremote.MeshCard, GTK's
+/// mesh_card), else None. A start: a line as a subagent's row is, [mark] its title in bold over its host and model and
+/// what became of it, its Prompt toggle, ›, the whole line opening that chat as the sidebar does; a message: a grey
+/// bubble at the left, "to <chat> on <host>" at its top (the chat a link to it), its words cut at MESSAGE_CUT with Show
+/// more. Under either, once it's come, what the chat said back in a raised box. What's on it is
+/// client_core::mesh_card::line's.
+fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    use client_core::mesh_card::{Kind, Mark};
+    client_core::mesh_card::kind(&tool.name)?;
+    // (as the window last read the hosts' listings: Shell::chat_asks; a card drawn elsewhere reads it without them)
+    let line = c
+        .asks
+        .mesh
+        .get(&tool.id)
+        .cloned()
+        .or_else(|| client_core::mesh_card::line(tool, None, &client_core::state::AppState::default()))?;
+    let theme = cx.theme().clone();
+    let m = c.metrics;
+    // (a click on its line or its link: the chat opened as the sidebar does; one not listed here says so)
+    let open = {
+        let (shell, item, title, host, has_chat) =
+            (c.shell.clone(), line.open.clone(), line.title.clone(), line.host.clone(), line.tip.is_some());
+        move |window: &mut Window, cx: &mut App| {
+            let _ = shell.update(cx, |this, cx| match &item {
+                Some(item) => this.open_chat(item.clone(), window, cx),
+                None if has_chat => {
+                    let tip = match &host {
+                        Some(h) => say("mesh_card.not_listed_on", &[("host", h.as_str().into())]),
+                        None => say("mesh_card.not_listed", &[]),
+                    };
+                    this.toast(format!("{title}: {tip}"), cx);
+                }
+                None => {}
+            });
+        }
+    };
+    let answer = line.answer.as_ref().map(|(said, whole)| {
+        column()
+            .gap(px(4.))
+            .mt(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(m.bubble))
+            .bg(theme.foreground.opacity(0.06))
+            .when(!whole, |el| {
+                el.child(div().text_color(theme.foreground.opacity(0.6)).child(say("mesh_card.said_so_far", &[])))
+            })
+            .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-answer", c.key, tool.id)).into(), said, window, cx))
+    });
+    if line.kind == Kind::Message {
+        let lead = line.host.iter().count();
+        let mut after: Vec<String> = line.sub.split(" · ").skip(lead).filter(|b| !b.is_empty()).map(str::to_owned).collect();
+        if line.failure.is_some() {
+            after.push(say("senders.not_sent", &[]));
+        } else if tool.running() {
+            // (the message tool's own wait argument: free form, read as a bool)
+            let waits = tool.input.get("wait").and_then(serde_json::Value::as_bool) != Some(false);
+            after.push(say(if waits { "senders.waiting_answer" } else { "senders.sending" }, &[]));
+        }
+        // ("to <chat> on <host>", the chat's name a link: the words around it as the copy puts them)
+        let to = say("senders.to_who", &[("who", "\u{1}".into())]);
+        let to = match &line.host {
+            Some(h) => say("senders.on", &[("who", to.into()), ("where", h.as_str().into())]),
+            None => to,
+        };
+        let (before, rest) = to.split_once('\u{1}').unwrap_or((to.as_str(), ""));
+        let mut rest = rest.to_owned();
+        for bit in &after {
+            rest.push_str(" · ");
+            rest.push_str(bit);
+        }
+        let open_link = open.clone();
+        let head = div()
+            .flex()
+            .flex_wrap()
+            .text_size(px(m.caption))
+            .text_color(theme.muted_foreground)
+            .child(before.to_owned())
+            .child(
+                div()
+                    .id(SharedString::from(format!("mesh-to:{}", tool.id)))
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .when_some(line.tip.clone(), |el, tip| {
+                        el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .child(line.title.clone())
+                    .on_click(move |_, window, cx| open_link(window, cx)),
+            )
+            .child(rest);
+        // (its words cut MESSAGE_CUT down, Show more under them where they're long)
+        let more_key = (format!("{}:more", tool.id), false);
+        let more = c.disclosed.contains(&more_key);
+        // (long: its words laid out taller than the cut, as last drawn (GTK's vadjustment.upper > CUT); measured again
+        // as it's drawn, its item measured again where that's changed)
+        let tall_key = tool.id.clone();
+        let long = MESSAGE_TALL.with_borrow(|t| t.get(&tall_key).copied().unwrap_or(false));
+        let (shell, index) = (c.shell.clone(), c.index);
+        let (measure_shell, measure_index) = (c.shell.clone(), c.index);
+        let bubble = column()
+            .max_w(gpui::relative(0.86))
+            .gap(px(6.))
+            .rounded(px(m.bubble))
+            .bg(theme.foreground.opacity(0.08))
+            .px(px(12.))
+            .py(px(8.))
+            .child(head)
+            .child(
+                div()
+                    .when(!more, |el| el.max_h(px(MESSAGE_CUT)).overflow_hidden())
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let Some(words) = bounds.first() else { return };
+                        let tall = f32::from(words.size.height) > MESSAGE_CUT + 1.;
+                        let was = MESSAGE_TALL.with_borrow_mut(|t| t.insert(tall_key.clone(), tall));
+                        if was != Some(tall) {
+                            let shell = measure_shell.clone();
+                            cx.defer(move |cx| {
+                                let _ = shell.update(cx, |this, cx| {
+                                    if measure_index < this.list.item_count() {
+                                        this.list.remeasure_items(measure_index..measure_index + 1);
+                                    }
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
+                    .child((c.markdown)(SharedString::from(format!("{}:{}:mesh-said", c.key, tool.id)).into(), &line.said, window, cx)),
+            )
+            .when(long, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("mesh-more:{}", tool.id)))
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .child(say(if more { "inbox.show_less" } else { "git.show_more" }, &[]))
+                        .on_click(move |_, _, cx| toggle(&shell, more_key.clone(), index, cx)),
+                )
+            });
+        return Some(
+            column()
+                .w_full()
+                .items_start()
+                .child(bubble)
+                .when_some(line.failure.clone(), |el, why| {
+                    el.child(div().pl(px(4.)).text_size(px(m.caption)).text_color(theme.danger).child(why))
+                })
+                .children(answer)
+                .into_any_element(),
+        );
+    }
+    let mark = match line.mark {
+        Mark::Running => gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground).into_any_element(),
+        Mark::Interrupted => icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
+        Mark::Error => icon("adwaita/window-close-symbolic.svg").text_color(theme.danger).into_any_element(),
+        Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),
+    };
+    let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
+    // (a reply it couldn't read as one, or a refusal: under Output / Error, as the tool said it)
+    let read = tool.output.as_deref().is_some_and(|t| !tool.failed && serde_json::from_str::<client_core::mesh_card::Reply>(t).is_ok());
+    let unread = tool.output.clone().filter(|_| !read);
+    let output_open = unread.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
+    let pill = |word: String, out: bool, open: bool| {
+        let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
+        div()
+            .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
+            .flex_shrink_0()
+            .px(px(7.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .text_size(px(m.body * 0.85))
+            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .bg(theme.foreground.opacity(if open { 0.18 } else { 0.1 }))
+            .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+            .child(word)
+            // (its own click: not the line's opening of the chat)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                toggle(&shell, key.clone(), index, cx)
+            })
+    };
+    let openable = line.tip.is_some();
+    let head = row()
+        .id(SharedString::from(format!("mesh-head:{}", tool.id)))
+        .gap(px(10.))
+        .px(px(CARD_H))
+        .py(px(7.))
+        .rounded(px(7.))
+        .child(div().flex_shrink_0().size(px(16.)).flex().items_center().justify_center().child(mark))
+        .child(
+            column()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().font_weight(FontWeight::BOLD).child(line.title.clone()))
+                .when(!line.sub.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("mesh-sub:{}", tool.id)))
+                            .truncate()
+                            .text_size(px(m.caption))
+                            .text_color(theme.muted_foreground)
+                            .when_some(line.slug.clone(), |el, slug| {
+                                el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(slug.clone()).build(window, cx))
+                            })
+                            .child(line.sub.clone()),
+                    )
+                }),
+        )
+        .child(pill(say("common.prompt", &[]), false, prompt_open))
+        .when_some(unread.as_ref(), |el, _| {
+            el.child(pill(say(if tool.failed { "meta.error" } else { "meta.output" }, &[]), true, output_open))
+        })
+        .when(openable, |el| {
+            let tip = line.tip.clone().unwrap_or_default();
+            el.child(icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground.opacity(0.55)))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.foreground.opacity(0.05)))
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(move |_, window, cx| open(window, cx))
+        });
+    let border = if line.mark == Mark::Error { theme.danger } else { theme.border };
+    Some(
+        column()
+            .w_full()
+            .min_w_0()
+            .child(
+                column()
+                    .w_full()
+                    .min_w_0()
+                    .border_1()
+                    .border_color(border)
+                    .rounded(px(m.card))
+                    .map(|el| c.skin.dress(el, &c.skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])])))
+                    .child(head)
+                    .when(prompt_open, |el| el.child(div().px(px(CARD_H)).pb(px(8.)).child(input_view(tool, c, window, cx))))
+                    .when_some(unread.filter(|_| output_open), |el, text| {
+                        el.child(div().px(px(CARD_H)).pb(px(8.)).child(output_view(tool, &text, c, window, cx)))
+                    }),
+            )
+            .children(answer)
+            .into_any_element(),
+    )
+}
+
+/// A message's words, at most this tall till Show more (GTK's CUT).
+const MESSAGE_CUT: f32 = 160.;
+
+thread_local! {
+    /// The messages' words laid out taller than MESSAGE_CUT, by their call's id, as last drawn: their Show more's.
+    static MESSAGE_TALL: RefCell<std::collections::HashMap<String, bool>> = RefCell::default();
+}
+
+/// The `mesh` scene: the mesh's calls as their cards draw them (GTK's tool-output:x mcp and message): a start done with
+/// its answer, one still going, one whose host was lost (what it had said so far), its Prompt opened; a message
+/// waiting for its answer, one answered (long: Show more), one that couldn't be sent.
+pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)>) {
+    use history::ChatBlock;
+    let call = |id: &str, name: &str, input: serde_json::Value, output: Option<&str>| ToolCall {
+        id: id.into(),
+        name: format!("mcp__mesh__{name}"),
+        description: String::new(),
+        body: serde_json::to_string_pretty(&input).unwrap_or_default(),
+        input,
+        output: output.map(str::to_owned),
+        images: Vec::new(),
+        failed: false,
+        ended: output.is_some(),
+        interrupted: false,
+    };
+    let done = call(
+        "mesh-done",
+        "start_session",
+        serde_json::json!({"title": "Fix the flaky paging test", "host": "build-box", "model": "opus", "prompt": "Run the paging tests three times and fix the one that fails."}),
+        Some(r#"{"session":"scene-s1","host_name":"build-box","answer":"Fixed: `history::paging` raced the page fetch. It passes 20 runs in a row now."}"#),
+    );
+    let going = call(
+        "mesh-going",
+        "start_session",
+        serde_json::json!({"title": "Render the Settings pages", "host": "build-box", "model": "sonnet", "prompt": "Render every Settings page."}),
+        None,
+    );
+    let lost = call(
+        "mesh-lost",
+        "start_session",
+        serde_json::json!({"prompt": "Measure  the scroll\nframe times on a long chat", "host": "laptop"}),
+        Some(r#"{"session":"scene-s2","host_name":"laptop","lost":true,"said_so_far":"Wheel scrolling holds 60 fps; flinging dips to"}"#),
+    );
+    let waiting = call(
+        "mesh-waiting",
+        "message_chat",
+        serde_json::json!({"session": "scene-c1", "host": "build-box", "text": "Can you rebase onto main and push?"}),
+        None,
+    );
+    let long = "Here's what changed since yesterday:\n\n- the sidebar rows are taller\n- the popover tails end on the border\n- ⌘K lost its Glossary header\n- the model palette is shared\n- scrolling holds 60 fps\n- the pending row is grey\n- pictures you send show on your side\n- the mesh cards are drawn\n\nTell me if anything looks off.";
+    let answered = call(
+        "mesh-answered",
+        "message_chat",
+        serde_json::json!({"session": "scene-c2", "host": "laptop", "text": long}),
+        Some(r#"{"session":"scene-c2","host_name":"laptop","answer":"Thanks, all of it's in."}"#),
+    );
+    let mut refused = call(
+        "mesh-refused",
+        "message_chat",
+        serde_json::json!({"session": "scene-c3", "host": "laptop", "text": "Stop the build."}),
+        Some("That chat is archived: unarchive it first."),
+    );
+    refused.failed = true;
+    let blocks = [going, lost, waiting, answered, refused, done].into_iter().map(|t| Arc::new(ChatBlock::Tool(t))).collect();
+    (blocks, vec![("mesh-going".into(), false)])
 }

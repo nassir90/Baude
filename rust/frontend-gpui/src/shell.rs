@@ -434,6 +434,8 @@ struct Shell {
     /// A right-click → New session being written: the chat it's under (its grey row's), and the title it last had.
     pending_parent: Option<HostItem>,
     pending_title: String,
+    /// The mesh calls' lines by their call's id (read_mesh_lines).
+    mesh_lines: Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
     /// The chat that New session started (its draft's), once its host has it: the grey row goes when it's listed as
     /// sent or another chat's open.
     pending_chat: Option<HostItem>,
@@ -667,9 +669,12 @@ impl Shell {
                 })
             }.or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet").map(|which| {
-                let (blocks, open) =
-                    if which == "quiet" { tool_cards::quiet_blocks() } else { tool_cards::scene_blocks() };
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+                let (blocks, open) = match which.as_str() {
+                    "quiet" => tool_cards::quiet_blocks(),
+                    "mesh" => tool_cards::mesh_blocks(),
+                    _ => tool_cards::scene_blocks(),
+                };
                 disclosed_scene.extend(open);
                 Rc::new(blocks)
             }))),
@@ -723,6 +728,7 @@ impl Shell {
             // (pending:ID, a scene: a New session under the local chat ID, grey where it'll be)
             scene_pending: launch.scene.iter().find_map(|s| s.strip_prefix("pending:")).map(str::to_owned),
             pending_title: String::new(),
+            mesh_lines: Rc::default(),
             pending_chat: None,
             new_parent: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
@@ -983,6 +989,7 @@ impl Shell {
         });
         let (before, settled, rebuilds) = before;
         self.frame = frame;
+        self.read_mesh_lines();
         // (a right-click → New session being written: grey where it'll be, titled as its first words will title it,
         // till it's sent and its host lists it: desktop::place_pending, as GTK's)
         if self.scene_pending.is_some()
@@ -1315,6 +1322,7 @@ impl Shell {
             self.shown = blocks;
         }
         self.rekey();
+        self.read_mesh_lines();
     }
 
     /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
@@ -1347,6 +1355,7 @@ impl Shell {
             self.shown = blocks;
         }
         self.rekey();
+        self.read_mesh_lines();
     }
 
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't
@@ -1452,6 +1461,32 @@ impl Shell {
         self.frame.current.as_ref()
     }
 
+    /// The mesh calls' lines (their cards'), the chats' titles and states as their hosts list them now: made as the
+    /// window's refreshed (the hosts' listings or the chat changed), not as each frame's drawn.
+    fn read_mesh_lines(&mut self) {
+        let me = self.view.selected_chat.as_ref().map(|c| c.id.clone());
+        let calls: Vec<client_core::history::ToolCall> = self
+            .shown
+            .iter()
+            .flat_map(|block| match block.as_ref() {
+                client_core::history::ChatBlock::Tool(t) => vec![t.clone()],
+                client_core::history::ChatBlock::Tools(run) => run.calls().cloned().collect(),
+                _ => vec![],
+            })
+            .filter(|t| client_core::mesh_card::kind(&t.name).is_some())
+            .collect();
+        if calls.is_empty() && self.mesh_lines.is_empty() {
+            return;
+        }
+        let lines = self.network.read(|app| {
+            calls
+                .iter()
+                .filter_map(|t| client_core::mesh_card::line(t, me.as_deref(), app).map(|l| (t.id.clone(), l)))
+                .collect()
+        });
+        self.mesh_lines = Rc::new(lines);
+    }
+
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
         let list = if self.scene_asks.is_empty() {
@@ -1462,7 +1497,7 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone() }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone() }
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.

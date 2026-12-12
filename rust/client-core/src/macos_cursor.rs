@@ -276,10 +276,15 @@ pub fn pointer_in_focus() -> Option<(f64, f64)> {
     if app.mainWindow().as_deref().is_none_or(|m| !std::ptr::eq(m, &*window)) {
         return None;
     }
+    // (not with a button down: a drag or a window's resize, where GTK's told of no moves)
+    if NSEvent::pressedMouseButtons() != 0 {
+        return None;
+    }
     let screen = NSEvent::mouseLocation();
-    let frame = window.frame();
+    // (its content only: a title bar's moves aren't GTK's)
+    let frame = window.contentRectForFrameRect(window.frame());
     let (x, y) = (screen.x - frame.origin.x, screen.y - frame.origin.y);
-    (x >= 0.0 && y >= 0.0 && x < frame.size.width && y < frame.size.height).then(|| (x, frame.size.height - y))
+    (x >= 2.0 && y >= 2.0 && x < frame.size.width - 2.0 && y < frame.size.height - 2.0).then(|| (x, frame.size.height - y))
 }
 
 #[cfg(not(target_os = "macos"))]

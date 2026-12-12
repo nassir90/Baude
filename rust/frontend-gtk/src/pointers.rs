@@ -44,7 +44,12 @@ mod watch {
         let Some(home) = std::env::var_os("HOME") else { return };
         let dir = std::path::Path::new(&home).join("Library/Logs/Baude");
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("pointer.log")) {
+        let file = dir.join("pointer.log");
+        // (kept small: past 256 KB it starts again, the last kept beside it)
+        if std::fs::metadata(&file).is_ok_and(|m| m.len() > 256 * 1024) {
+            let _ = std::fs::rename(&file, dir.join("pointer.old.log"));
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
             let recent = HAPPENED.with_borrow(|h| h.iter().cloned().collect::<Vec<_>>().join("\n    "));
             let at = glib::DateTime::now_local().ok().and_then(|t| t.format("%F %H:%M:%S").ok()).map(|t| t.to_string()).unwrap_or_default();
             let _ = writeln!(f, "{at} {line}\n  before it:\n    {recent}\n  windows: {}", client_core::macos_cursor::windows_said());
@@ -62,9 +67,10 @@ mod watch {
             let (was_at, was_moves) = last.replace((at, moves));
             // (the real pointer moved over the focused window, GTK told of no move)
             let moved = matches!((at, was_at), (Some(a), Some(b)) if (a.0 - b.0).abs() + (a.1 - b.1).abs() > 2.0);
+            // (in a row: a tick the pointer's still, or GTK's told, starts the count again)
             if moved && moves == was_moves {
                 blind.set(blind.get() + 1);
-            } else if moves != was_moves {
+            } else {
                 blind.set(0);
             }
             if blind.get() >= 3 && !in_blind.replace(true) {
@@ -152,13 +158,9 @@ fn realized(widget: &gtk::Widget) {
     let pressed = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
     pressed.connect_pressed(|g, _, x, y| {
         let on = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
-        let said = on.map(|w| {
-            let name = w.type_().name().to_string();
-            let tip = w.tooltip_text().or_else(|| w.parent().and_then(|p| p.tooltip_text())).map(|t| format!(" \"{t}\"")).unwrap_or_default();
-            format!("{name}{tip}")
-        });
+        // (what kind of widget, and its parent's: no text of the app's written down)
+        let said = on.map(|w| format!("{} in {}", w.type_().name(), w.parent().map(|p| p.type_().name().to_string()).unwrap_or_default()));
         watch::happened(format!("pressed on {}", said.unwrap_or_default()));
-        g.set_state(gtk::EventSequenceState::None);
     });
     widget.add_controller(pressed);
     let watch = gtk::EventControllerMotion::new();

@@ -13,6 +13,90 @@ use libadwaita as adw;
 #[cfg(target_os = "macos")]
 const TOOLTIP_UP_MS: u64 = 150;
 
+/// The pointer's watch (owner, 2026-12-12: after opening panes the pointer's shape stops following what's under it,
+/// and posted moves never show it): GTK's moves counted, what opened and closed last, and every 250 ms whether the
+/// real pointer moved over the focused window with no move reaching GTK, or GTK's cursor and macOS's disagree. Each
+/// time it starts and ends, a line in ~/Library/Logs/Baude/pointer.log with what had just happened.
+#[cfg(target_os = "macos")]
+mod watch {
+    use std::{cell::{Cell, RefCell}, collections::VecDeque, io::Write, time::Duration};
+
+    use gtk::{glib, prelude::*};
+    use gtk4 as gtk;
+
+    thread_local! {
+        pub static MOVES: Cell<u64> = const { Cell::new(0) };
+        static HAPPENED: RefCell<VecDeque<String>> = RefCell::default();
+    }
+
+    /// Something that may matter to the pointer, kept with the last few.
+    pub fn happened(what: String) {
+        let at = glib::DateTime::now_local().ok().and_then(|t| t.format("%H:%M:%S%.3f").ok()).map(|t| t.to_string()).unwrap_or_default();
+        HAPPENED.with_borrow_mut(|h| {
+            h.push_back(format!("{at} {what}"));
+            while h.len() > 12 {
+                h.pop_front();
+            }
+        });
+    }
+
+    fn log(line: &str) {
+        let Some(home) = std::env::var_os("HOME") else { return };
+        let dir = std::path::Path::new(&home).join("Library/Logs/Baude");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("pointer.log")) {
+            let recent = HAPPENED.with_borrow(|h| h.iter().cloned().collect::<Vec<_>>().join("\n    "));
+            let at = glib::DateTime::now_local().ok().and_then(|t| t.format("%F %H:%M:%S").ok()).map(|t| t.to_string()).unwrap_or_default();
+            let _ = writeln!(f, "{at} {line}\n  before it:\n    {recent}\n  windows: {}", client_core::macos_cursor::windows_said());
+        }
+    }
+
+    pub fn start() {
+        let last = Cell::new((None::<(f64, f64)>, 0u64));
+        let blind = Cell::new(0u32);
+        let differ = Cell::new(0u32);
+        let (in_blind, in_differ) = (Cell::new(false), Cell::new(false));
+        glib::timeout_add_local(Duration::from_millis(250), move || {
+            let at = client_core::macos_cursor::pointer_in_focus();
+            let moves = MOVES.get();
+            let (was_at, was_moves) = last.replace((at, moves));
+            // (the real pointer moved over the focused window, GTK told of no move)
+            let moved = matches!((at, was_at), (Some(a), Some(b)) if (a.0 - b.0).abs() + (a.1 - b.1).abs() > 2.0);
+            if moved && moves == was_moves {
+                blind.set(blind.get() + 1);
+            } else if moves != was_moves {
+                blind.set(0);
+            }
+            if blind.get() >= 3 && !in_blind.replace(true) {
+                log(&format!("moves stopped reaching GTK: the pointer's moving at {at:?}, GTK's last move count {moves}"));
+            } else if blind.get() == 0 && in_blind.replace(false) {
+                log("moves reach GTK again");
+            }
+            // (GTK's cursor for where the pointer is, and what macOS shows)
+            if at.is_some() {
+                let pointer = gtk::gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.pointer());
+                let gdk_name = pointer.as_ref().and_then(|p| {
+                    let (surface, _, _) = p.surface_at_position();
+                    surface?.device_cursor(p)
+                }).and_then(|c| c.name()).map_or_else(|| "default".to_owned(), |n| n.to_string());
+                let shown = client_core::macos_cursor::shown();
+                let known = matches!(gdk_name.as_str(), "text" | "default" | "pointer" | "ew-resize");
+                if known && shown != "?" && shown != gdk_name {
+                    differ.set(differ.get() + 1);
+                } else {
+                    differ.set(0);
+                }
+                if differ.get() >= 4 && !in_differ.replace(true) {
+                    log(&format!("cursor stuck: GTK wants {gdk_name}, macOS shows {shown}, at {at:?}"));
+                } else if differ.get() == 0 && in_differ.replace(false) {
+                    log("cursor follows again");
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+}
+
 /// What GTK says the pointer is on native (a window or a popover), if it's there, shown now.
 #[cfg(target_os = "macos")]
 fn show(native: &gtk::Native, watch: Option<&gtk::EventControllerMotion>) {
@@ -56,6 +140,27 @@ fn realized(widget: &gtk::Widget) {
         });
     }
     // (the window's own: after the widget under the pointer's, which may change it, has seen the move)
+    let kind = widget.type_().name().to_string();
+    let k = kind.clone();
+    widget.connect_map(move |_| watch::happened(format!("{k} shown")));
+    let k = kind.clone();
+    widget.connect_unmap(move |_| watch::happened(format!("{k} hidden")));
+    // (the watch's: every move GTK hands this window or popover counted, and each press, with what it's on)
+    let counted = gtk::EventControllerMotion::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    counted.connect_motion(|_, _, _| watch::MOVES.set(watch::MOVES.get() + 1));
+    widget.add_controller(counted);
+    let pressed = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+    pressed.connect_pressed(|g, _, x, y| {
+        let on = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
+        let said = on.map(|w| {
+            let name = w.type_().name().to_string();
+            let tip = w.tooltip_text().or_else(|| w.parent().and_then(|p| p.tooltip_text())).map(|t| format!(" \"{t}\"")).unwrap_or_default();
+            format!("{name}{tip}")
+        });
+        watch::happened(format!("pressed on {}", said.unwrap_or_default()));
+        g.set_state(gtk::EventSequenceState::None);
+    });
+    widget.add_controller(pressed);
     let watch = gtk::EventControllerMotion::new();
     watch.connect_motion(|c, _, _| {
         if let Some(native) = c.widget().and_then(|w| w.native()) {
@@ -75,6 +180,7 @@ fn realized(widget: &gtk::Widget) {
 pub fn start() {
     use glib::translate::{FromGlibPtrBorrow, IntoGlib};
     client_core::macos_cursor::mend_zoom_cursor();
+    watch::start();
     unsafe extern "C" fn hook(
         _hint: *mut glib::gobject_ffi::GSignalInvocationHint,
         n: u32,

@@ -125,12 +125,13 @@ pub fn post_move(x: f64, y: f64) {
     use objc2_foundation::NSPoint;
     let Some(mtm) = objc2::MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
-    let Some(window) = app.keyWindow() else { return };
+    // (the app's own window, focused or not: a scene runs while the Mac's used for other things)
+    let Some(window) = app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().iter().find(|w| w.isVisible())) else { return };
     let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
         NSEventType::MouseMoved,
         NSPoint::new(x, y),
         NSEventModifierFlags::empty(),
-        0.0,
+        objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
         window.windowNumber(),
         None,
         0,
@@ -144,6 +145,79 @@ pub fn post_move(x: f64, y: f64) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn post_move(_x: f64, _y: f64) {}
+
+/// A click of the left button at (x, y) in the key window's content (from its bottom left), posted as macOS sends
+/// one, the real pointer left where it is (a scene's).
+#[cfg(target_os = "macos")]
+pub fn post_click(x: f64, y: f64) {
+    post_buttons(x, y, true);
+}
+
+/// The left button let go at (x, y) alone (a scene's: what a press left held lets go).
+#[cfg(target_os = "macos")]
+pub fn post_release(x: f64, y: f64) {
+    post_buttons(x, y, false);
+}
+
+#[cfg(target_os = "macos")]
+fn post_buttons(x: f64, y: f64, press: bool) {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+    use objc2_foundation::NSPoint;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow().or_else(|| app.mainWindow()).or_else(|| app.windows().iter().find(|w| w.isVisible())) else { return };
+    let now = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+    let kinds: &[(NSEventType, f32)] = if press { &[(NSEventType::LeftMouseDown, 1.0), (NSEventType::LeftMouseUp, 0.0)] } else { &[(NSEventType::LeftMouseUp, 0.0)] };
+    for &(kind, pressure) in kinds {
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            NSPoint::new(x, y),
+            NSEventModifierFlags::empty(),
+            now,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            pressure,
+        );
+        if let Some(event) = event {
+            app.postEvent_atStart(&event, false);
+        }
+    }
+}
+
+/// What macOS shows now, by the name show() takes (a scene's): "?" for one it doesn't know.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+pub fn shown() -> &'static str {
+    use objc2_app_kit::NSCursor;
+    if objc2::MainThreadMarker::new().is_none() {
+        return "?";
+    }
+    let now = NSCursor::currentCursor();
+    for (name, c) in [
+        ("text", NSCursor::IBeamCursor()),
+        ("default", NSCursor::arrowCursor()),
+        ("pointer", NSCursor::pointingHandCursor()),
+        ("ew-resize", NSCursor::resizeLeftRightCursor()),
+    ] {
+        if now == c {
+            return name;
+        }
+    }
+    "?"
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn shown() -> &'static str {
+    ""
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn post_click(_x: f64, _y: f64) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn post_release(_x: f64, _y: f64) {}
 
 /// After a menu or popover closes: macOS sends no move (the pointer didn't), so GDK goes on taking the pointer to be
 /// over the surface that's gone, and what's under it (its cursor, its hover, its clicks' target) isn't looked at again
@@ -187,3 +261,28 @@ pub fn nudge() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn nudge() {}
+
+/// Where the real pointer is in the app's focused main window, from its top left (None: the app isn't the one in
+/// use, or the pointer's outside that window). For pointers' watch: is the pointer moving over Baude.
+#[cfg(target_os = "macos")]
+pub fn pointer_in_focus() -> Option<(f64, f64)> {
+    use objc2_app_kit::{NSApplication, NSEvent};
+    let mtm = objc2::MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    if !app.isActive() {
+        return None;
+    }
+    let window = app.keyWindow()?;
+    if app.mainWindow().as_deref().is_none_or(|m| !std::ptr::eq(m, &*window)) {
+        return None;
+    }
+    let screen = NSEvent::mouseLocation();
+    let frame = window.frame();
+    let (x, y) = (screen.x - frame.origin.x, screen.y - frame.origin.y);
+    (x >= 0.0 && y >= 0.0 && x < frame.size.width && y < frame.size.height).then(|| (x, frame.size.height - y))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pointer_in_focus() -> Option<(f64, f64)> {
+    None
+}

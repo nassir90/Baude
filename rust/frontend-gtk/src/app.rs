@@ -1972,6 +1972,7 @@ impl Shell {
         let mut last = 0u64;
         let mut scrolled = false;
         let mut attached_scene = false;
+        let mut row_menu_opened = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
         let mut churn_until = None::<std::time::Instant>;
@@ -2042,6 +2043,11 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's composer filled, not sent, type:TEXT, \n a new line: once, then the shot after it's drawn)
+            // (row-menu: the open chat's row's right-click menu, once it's had time to be listed)
+            if shell.scene.iter().any(|s| s == "row-menu") && !row_menu_opened && start.elapsed() > Duration::from_millis(2500) {
+                row_menu_opened = true;
+                shell.sidebar.open_row_menu(&shell);
+            }
             // (attach:PATH: a file attached, as the box's + would)
             if !attached_scene {
                 attached_scene = true;

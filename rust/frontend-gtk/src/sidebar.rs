@@ -246,6 +246,7 @@ impl Sidebar {
                 shell.refresh();
             }
         });
+        crate::row_menu::wire(shell, &self.list);
         let weak = Rc::downgrade(shell);
         self.list.connect_row_activated(move |_, row| {
             let Some(shell) = weak.upgrade() else { return };
@@ -257,6 +258,11 @@ impl Sidebar {
                 shell.open(item);
             }
         });
+    }
+
+    /// The open chat's row's menu, opened (the row-menu scene).
+    pub fn open_row_menu(&self, shell: &Rc<crate::app::Shell>) {
+        crate::row_menu::open_selected(shell, &self.list);
     }
 
     /// The host New session makes its chat on, as picked (None: this machine's).

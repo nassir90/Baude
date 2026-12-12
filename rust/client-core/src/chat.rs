@@ -784,3 +784,39 @@ pub fn effort_label(effort: &str) -> String {
         other => other.to_owned(),
     }
 }
+
+/// What's done to a chat from its row's menu (sidebarmenu.SidebarMenu): renamed, archived or brought back, its turn
+/// stopped, or moved to the trash, by its host.
+impl Client {
+    pub async fn rename_chat(&self, session: &str, title: &str) -> Result<(), Error> {
+        let _: baude_wire::types::Renamed = self
+            .call(&baude_wire::types::Rename { session: session.to_owned(), title: Some(title.to_owned()), ..Default::default() })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn archive_chat(&self, session: &str, archived: bool) -> Result<(), Error> {
+        let session = session.to_owned();
+        if archived {
+            let _: baude_wire::types::Archived =
+                self.call(&baude_wire::types::Archive { session, ..Default::default() }).await?;
+        } else {
+            let _: baude_wire::types::Unarchived =
+                self.call(&baude_wire::types::Unarchive { session, ..Default::default() }).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn stop_chat(&self, session: &str) -> Result<(), Error> {
+        let _: baude_wire::types::Stopped =
+            self.call(&baude_wire::types::Stop { session: session.to_owned(), ..Default::default() }).await?;
+        Ok(())
+    }
+
+    /// Moved to the trash on its host (its agent stopped first): the paths moved.
+    pub async fn trash_chat(&self, session: &str) -> Result<Vec<String>, Error> {
+        let trashed: baude_wire::types::Deleted =
+            self.call(&baude_wire::types::Delete { session: session.to_owned(), ..Default::default() }).await?;
+        Ok(trashed.trashed.unwrap_or_default())
+    }
+}

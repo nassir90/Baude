@@ -1,0 +1,793 @@
+//! Meta, the helper in the app's right bar (meta.py, metaagent.py, metatools.py, baudemeta.py): a Claude chat its host
+//! runs (start's system and as_meta), whose tools are the app's own (start's app_tools: one MCP server, "app", relayed
+//! to the app by its host, answered here with baude_mcp's server). Here: what it's started with, the index it reads the
+//! app through (its parts, opened in full with app_index), the settings it may change, its tools' calls, and the
+//! actions they make, each undone and done again by its id. What a head draws (the conversation, the actions under a
+//! reply, a setting's row, a highlighted chat) is the head's: it's told through Env.
+
+use std::cell::RefCell;
+
+use baude_mcp::server::{Tool, ToolResult};
+use baude_wire::types as wire;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::{
+    copy::say,
+    history::{ChatBlock, ChatHistory},
+    network::Network,
+    state::{AppState, HostItem, Settings},
+};
+
+/// The app's tool server's name, as the chat's claude knows it (mcp__app__*).
+pub const SERVER: &str = "app";
+/// Its tools (tools/meta.json: Meta's own, as metaagent.py's and baudemeta.py's said them).
+const TOOLS: &str = include_str!("../tools/meta.json");
+/// The most of a chat read_chat gives, from its end.
+const READ_MOST: usize = 12_000;
+/// The most app_index gives.
+const INDEX_MOST: usize = 12_000;
+
+/// Meta's tools, as tools/list says them.
+pub fn tools() -> Vec<Tool> {
+    baude_mcp::server::listed(TOOLS, None)
+}
+
+/// What a head does for Meta that only it can: draw.
+pub trait Env {
+    /// Settings changed by Meta: written (the file's watched: every window takes it).
+    fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String>;
+    /// The chats pointed out in the left bar, changing nothing (none: the highlight let go of).
+    fn highlight(&self, chats: &[HostItem]);
+    /// UI under Meta's reply: a setting's row ("setting:<name>"), or chats as rows to click ("chats", items).
+    fn show(&self, what: &str, items: &[HostItem]);
+}
+
+/// Meta's system prompt (start's system): who it is, how it works, and (commands on) the part about commands.
+pub fn system_prompt(app: &str, commands: bool) -> String {
+    let mut out = say(
+        "meta_prompt.system",
+        &[("name", say("meta_settings.title", &[]).into()), ("app", app.into()), ("what", say("meta_prompt.what_baude", &[]).into())],
+    );
+    if commands {
+        out.push_str("\n\n");
+        out.push_str(&say("meta_prompt.commands", &[]));
+    }
+    out
+}
+
+/// What Meta's chat is started with: its model and effort (Settings → Meta), the app's tools relayed back to this
+/// head, its prompt and the app's index with the user's first message, held to Auto at most (as_meta).
+pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -> wire::Start {
+    let model = crate::meta_settings::model(settings);
+    let commands = crate::meta_settings::commands_on(settings);
+    wire::Start {
+        op: wire::StartOp::Value,
+        cwd: Some(cwd.to_owned()),
+        model: Some(Some(model)),
+        effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
+        prompt: Some(first_message(settings, app_state, said)),
+        app_tools: Some(vec![SERVER.to_owned()]),
+        system: Some(system_prompt("Baude", commands)),
+        as_meta: Some(true),
+        mode: Some(Some(if commands { "auto" } else { "default" }.to_owned())),
+        title: Some(Some(say("meta_settings.title", &[]))),
+        attach: Some(true),
+        ..Default::default()
+    }
+}
+
+/// The user's first message to a new conversation: the index first, then what they said.
+pub fn first_message(settings: &Settings, app: &AppState, said: &str) -> String {
+    format!("<app_index>\n{}\n</app_index>\n\n{said}", index_text(settings, app))
+}
+
+// ---- the link: the app's tool server, answering what the host relays of Meta's chat
+
+/// What the app does with a line the host relayed: send a line back (an answer said at once), or run a tool and send
+/// its result (result_line) once it has one.
+#[derive(Debug, PartialEq)]
+pub enum LinkOut {
+    Send { host: String, conn: u64, line: String },
+    Call { host: String, conn: u64, id: baude_mcp::server::RpcId, tool: String, args: Value },
+}
+
+/// Meta's chat's relays (its claude's app server, opened by its host), answered here: which chat they're for, and
+/// which are open on which host.
+#[derive(Default)]
+pub struct Link {
+    /// Meta's chat (its host and id), once it's started.
+    pub chat: RefCell<Option<HostItem>>,
+    open: RefCell<std::collections::BTreeSet<(String, u64)>>,
+    tools: std::sync::OnceLock<Vec<Tool>>,
+}
+
+impl Link {
+    /// A host's relayed event: what to do with it (none: it isn't Meta's).
+    pub fn take(&self, host: &str, event: &crate::state::AppToolEvent) -> Vec<LinkOut> {
+        use crate::state::AppToolKind;
+        match event.kind {
+            AppToolKind::Open => {
+                let ours = self.chat.borrow().as_ref().is_some_and(|c| c.host == host && Some(&c.id) == event.session.as_ref());
+                if ours && event.name.as_deref() == Some(SERVER) {
+                    self.open.borrow_mut().insert((host.to_owned(), event.conn));
+                }
+                Vec::new()
+            }
+            AppToolKind::Close => {
+                self.open.borrow_mut().remove(&(host.to_owned(), event.conn));
+                Vec::new()
+            }
+            // (an answer that came after its call was failed: nothing of Meta's waits on one)
+            AppToolKind::Late => Vec::new(),
+            AppToolKind::Line => {
+                if !self.open.borrow().contains(&(host.to_owned(), event.conn)) {
+                    return Vec::new();
+                }
+                let tools = self.tools.get_or_init(tools);
+                let server = baude_mcp::server::Server { name: SERVER, title: "Baude", tools };
+                match server.step(event.line.as_deref().unwrap_or_default().as_bytes()) {
+                    baude_mcp::server::Step::Reply(line) => vec![LinkOut::Send { host: host.to_owned(), conn: event.conn, line }],
+                    baude_mcp::server::Step::Call { id, tool, args } => {
+                        vec![LinkOut::Call { host: host.to_owned(), conn: event.conn, id, tool, args }]
+                    }
+                    baude_mcp::server::Step::Cancel(_) | baude_mcp::server::Step::Nothing => Vec::new(),
+                }
+            }
+        }
+    }
+}
+
+/// A line sent to a relay of the app's tools on host (an answer, or a call's result: result_line's).
+pub async fn send_line(network: &Network, host: &str, conn: u64, line: &str) -> Result<(), String> {
+    let client = network.client(host).ok_or_else(|| say("meta_prompt.host_away", &[("host", host.into())]))?;
+    let msg = wire::Mcp { op: wire::McpOp::Value, conn: Some(baude_wire::Integer::from(conn as i64)), line: Some(line.trim_end().to_owned()) };
+    client.send(&msg).await.map_err(|e| e.to_string())
+}
+
+// ---- the index
+
+/// A chat as Meta names it: its id's first 8 (as the index lists it).
+fn short(id: &str) -> &str {
+    &id[..id.len().min(8)]
+}
+
+/// Every chat the app knows, with its host's name: newest first.
+fn all_chats(app: &AppState) -> Vec<(String, String, &crate::wire::types::Session)> {
+    let mut out: Vec<(String, String, &crate::wire::types::Session)> = app
+        .hosts
+        .remotes
+        .iter()
+        .flat_map(|(key, remote)| {
+            let name = remote.label().unwrap_or(key).to_owned();
+            remote.chats.iter().map(move |c| (key.clone(), name.clone(), c))
+        })
+        .collect();
+    out.sort_by(|a, b| crate::desktop::last_used(b.2).total_cmp(&crate::desktop::last_used(a.2)));
+    out
+}
+
+/// The chat Meta named: by its short id (or its whole id), else by its title (one that says it exactly, any case).
+fn find_chat(app: &AppState, named: &str) -> Option<HostItem> {
+    let named = named.trim();
+    let chats = all_chats(app);
+    chats
+        .iter()
+        .find(|(_, _, c)| !named.is_empty() && (c.id == named || short(&c.id) == named))
+        .or_else(|| chats.iter().find(|(_, _, c)| crate::desktop::chat_title(c).eq_ignore_ascii_case(named)))
+        .map(|(host, _, c)| HostItem { host: host.clone(), id: c.id.clone() })
+}
+
+/// A part of the index: its rows, a line each.
+fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String>> {
+    Some(match part {
+        "settings" => SETTINGS
+            .iter()
+            .map(|s| {
+                let title = say(s.title, &[]);
+                format!("{} = {} ({}) · {title}{}", s.name, (s.get)(settings), s.takes.said(), s.note.map(|n| format!(" · {n}")).unwrap_or_default())
+            })
+            .collect(),
+        "chats" => {
+            let assigned = settings.chat_groups.clone().unwrap_or_default();
+            all_chats(app)
+                .into_iter()
+                .map(|(_, host, c)| {
+                    let group = assigned.get(&c.id).cloned().or_else(|| c.group.clone().flatten()).filter(|g| !g.is_empty());
+                    let folder = c.cwd.clone().flatten().unwrap_or_default();
+                    let mut line = format!("{} {} · {folder}", short(&c.id), Value::from(crate::desktop::chat_title(c)));
+                    if let Some(g) = group {
+                        line += &format!(" · group {g}");
+                    }
+                    line += &format!(" · {host}");
+                    if c.archived == Some(true) {
+                        line += " · archived";
+                    }
+                    line
+                })
+                .collect()
+        }
+        "groups" => crate::desktop::filter_groups(app, settings).into_iter().collect(),
+        "hosts" => app.hosts.remotes.iter().map(|(key, r)| r.label().unwrap_or(key).to_owned()).collect(),
+        _ => return None,
+    })
+}
+
+const PARTS: [&str; 4] = ["settings", "chats", "groups", "hosts"];
+
+/// The light index, with the first message: the settings, how many chats, and the parts to open.
+pub fn index_text(settings: &Settings, app: &AppState) -> String {
+    let parts = PARTS.join(", ");
+    let mut lines = vec![say("meta_prompt.index_head", &[("parts", parts.as_str().into())])];
+    lines.push(format!("settings: {}", SETTINGS.iter().map(|s| format!("{}={}", s.name, (s.get)(settings))).collect::<Vec<_>>().join(" ")));
+    let chats = all_chats(app);
+    lines.push(format!("chats: {} (newest: {})", chats.len(), chats.iter().take(5).map(|(_, _, c)| format!("{} {}", short(&c.id), Value::from(crate::desktop::chat_title(c)))).collect::<Vec<_>>().join(", ")));
+    lines.join("\n")
+}
+
+fn cut(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let tail: String = text.chars().rev().take(most).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("…{tail}")
+}
+
+// ---- the settings Meta may change
+
+/// What a setting takes.
+#[derive(Clone, Copy)]
+enum Takes {
+    Bool,
+    Range(f64, f64),
+    OneOf(&'static [&'static str]),
+    Text,
+}
+
+impl Takes {
+    fn said(self) -> String {
+        match self {
+            Takes::Bool => "true or false".into(),
+            Takes::Range(lo, hi) => format!("{lo} to {hi}"),
+            Takes::OneOf(all) => all.join(", "),
+            Takes::Text => "text".into(),
+        }
+    }
+}
+
+struct SettingDef {
+    name: &'static str,
+    title: &'static str,
+    takes: Takes,
+    note: Option<&'static str>,
+    get: fn(&Settings) -> String,
+    set: fn(&mut Settings, &Value),
+}
+
+fn as_f64(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+fn as_bool(v: &Value) -> Option<bool> {
+    v.as_bool().or_else(|| match v.as_str()?.trim() {
+        "true" | "on" | "yes" => Some(true),
+        "false" | "off" | "no" => Some(false),
+        _ => None,
+    })
+}
+
+const SETTINGS: &[SettingDef] = &[
+    SettingDef {
+        name: "accent",
+        title: "shared_settings.accent_colour",
+        takes: Takes::Text,
+        note: Some("a colour name or #rrggbb; system: the system's"),
+        get: |s| s.accent.clone().unwrap_or_else(|| "system".into()),
+        set: |s, v| s.accent = v.as_str().map(str::to_owned).filter(|a| a != "system"),
+    },
+    SettingDef {
+        name: "theme",
+        title: "shared_settings.theme",
+        takes: Takes::Text,
+        note: None,
+        get: |s| s.theme.clone().unwrap_or_default(),
+        set: |s, v| s.theme = v.as_str().map(str::to_owned).filter(|t| !t.is_empty()),
+    },
+    SettingDef {
+        name: "text_scale",
+        title: "meta_settings.text_scale",
+        takes: Takes::Range(0.5, 2.0),
+        note: None,
+        get: |s| s.text_scale.unwrap_or(1.0).to_string(),
+        set: |s, v| s.text_scale = as_f64(v),
+    },
+    SettingDef {
+        name: "icon_scale",
+        title: "meta_settings.icon_scale",
+        takes: Takes::Range(0.5, 2.0),
+        note: None,
+        get: |s| s.icon_scale.unwrap_or(1.0).to_string(),
+        set: |s, v| s.icon_scale = as_f64(v),
+    },
+    SettingDef {
+        name: "global_scale",
+        title: "meta_settings.global_scale",
+        takes: Takes::Range(0.6, 2.5),
+        note: Some("what ⌘0 / Ctrl+0 goes back to"),
+        get: |s| s.zoom_default.unwrap_or(1.0).to_string(),
+        set: |s, v| s.zoom_default = as_f64(v),
+    },
+    SettingDef {
+        name: "full_width",
+        title: "meta_settings.full_width",
+        takes: Takes::Bool,
+        note: None,
+        get: |s| s.full_width.unwrap_or(false).to_string(),
+        set: |s, v| s.full_width = as_bool(v),
+    },
+    SettingDef {
+        name: "group_by",
+        title: "sidebar.group_by",
+        takes: Takes::OneOf(&["folder", "created", "updated"]),
+        note: Some("the left bar's chats, under their folders, the days they were made, or the days they were last used"),
+        get: |s| serde_json::to_value(s.sidebar_group.clone().unwrap_or_default()).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "folder".into()),
+        set: |s, v| s.sidebar_group = serde_json::from_value(v.clone()).ok(),
+    },
+    SettingDef {
+        name: "meta_model",
+        title: "common.model",
+        takes: Takes::Text,
+        note: Some("Meta's own model, from its next message"),
+        get: crate::meta_settings::model,
+        set: |s, v| s.meta_model = v.as_str().map(str::to_owned).filter(|m| !m.is_empty()),
+    },
+    SettingDef {
+        name: "meta_effort",
+        title: "meta_settings.effort",
+        takes: Takes::Text,
+        note: Some("how hard Meta thinks, of the levels its model takes, from its next message"),
+        get: |s| s.meta_effort.clone().unwrap_or_else(|| "default".into()),
+        set: |s, v| s.meta_effort = v.as_str().map(str::to_owned).filter(|e| !e.is_empty() && e != "default"),
+    },
+];
+
+/// value as setting takes it, checked: Err says what it takes.
+fn checked(def: &SettingDef, value: &Value) -> Result<Value, String> {
+    let bad = || {
+        say(
+            "meta_prompt.bad_value",
+            &[("setting", def.name.into()), ("takes", def.takes.said().as_str().into()), ("value", value.to_string().as_str().into())],
+        )
+    };
+    match def.takes {
+        Takes::Bool => as_bool(value).map(Value::from).ok_or_else(bad),
+        Takes::Range(lo, hi) => as_f64(value).filter(|n| (lo..=hi).contains(n)).map(Value::from).ok_or_else(bad),
+        Takes::OneOf(all) => value.as_str().filter(|v| all.contains(v)).map(Value::from).ok_or_else(bad),
+        Takes::Text => value.as_str().map(|t| Value::from(t.trim())).or_else(|| (!value.is_null()).then(|| Value::from(value.to_string()))).ok_or_else(bad),
+    }
+}
+
+// ---- actions
+
+/// What an action changed, to put back (undo) or again (redo).
+#[derive(Clone, Debug)]
+enum Change {
+    Setting { name: &'static str, before: String, after: Value },
+    Groups { before: (Option<std::collections::BTreeMap<String, String>>, Option<Vec<String>>), after: (Option<std::collections::BTreeMap<String, String>>, Option<Vec<String>>) },
+    Rename { chat: HostItem, before: String, after: String },
+    Archive { chats: Vec<HostItem>, archived: bool },
+}
+
+/// One of Meta's actions: its id (a1, a2…), what it says, the turn it was in, whether it's undone now.
+#[derive(Clone, Debug)]
+pub struct Action {
+    pub id: String,
+    pub label: String,
+    pub turn: u64,
+    pub undone: bool,
+    change: Change,
+}
+
+/// Meta's actions this conversation, and the turn it's at.
+#[derive(Default)]
+pub struct Journal {
+    actions: RefCell<Vec<Action>>,
+    turn: RefCell<u64>,
+}
+
+impl Journal {
+    /// The user's next message: a new turn.
+    pub fn next_turn(&self) {
+        *self.turn.borrow_mut() += 1;
+    }
+
+    /// Every action, oldest first (what a head lists under the replies).
+    pub fn actions(&self) -> Vec<Action> {
+        self.actions.borrow().clone()
+    }
+
+    fn record(&self, label: String, change: Change) -> String {
+        let mut actions = self.actions.borrow_mut();
+        let id = format!("a{}", actions.len() + 1);
+        actions.push(Action { id: id.clone(), label, turn: *self.turn.borrow(), undone: false, change });
+        id
+    }
+}
+
+/// A tool's arguments, as Meta gave them (the tool's own fields; anything missing its default).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Args {
+    section: String,
+    filter: String,
+    name: String,
+    value: Value,
+    what: String,
+    items: Vec<String>,
+    chat: String,
+    title: String,
+    action: String,
+    turn: bool,
+    chats: Vec<String>,
+    group: String,
+    groups: Vec<String>,
+}
+
+fn text(t: impl Into<String>) -> ToolResult {
+    ToolResult::said(t, false)
+}
+
+fn error(t: impl Into<String>) -> ToolResult {
+    ToolResult::said(t, true)
+}
+
+/// A tool call of Meta's, run: its result (said to Meta), its actions recorded in journal.
+pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings: &Settings, tool: &str, args: Value) -> ToolResult {
+    let a: Args = serde_json::from_value(args).unwrap_or_default();
+    let chats_of = |names: &[String]| -> Result<Vec<HostItem>, String> {
+        network.read(|app| {
+            names.iter().map(|n| find_chat(app, n).ok_or_else(|| say("meta_prompt.no_chat", &[("chat", n.as_str().into())]))).collect()
+        })
+    };
+    match tool {
+        "app_index" => {
+            let part = a.section.trim();
+            let Some(rows) = network.read(|app| section(settings, app, part)) else {
+                return error(say("meta_prompt.no_part", &[("part", part.into()), ("parts", PARTS.join(", ").as_str().into())]));
+            };
+            let f = a.filter.trim().to_lowercase();
+            let rows: Vec<String> = rows.into_iter().filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
+            text(if rows.is_empty() { say("meta_prompt.none", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
+        }
+        "set_setting" => {
+            let Some(def) = SETTINGS.iter().find(|s| s.name == a.name.trim()) else {
+                return error(say("meta_prompt.no_setting", &[("setting", a.name.as_str().into())]));
+            };
+            let value = match checked(def, &a.value) {
+                Ok(v) => v,
+                Err(e) => return error(e),
+            };
+            let before = (def.get)(settings);
+            if let Err(e) = env.update_settings(&mut |s| (def.set)(s, &value)) {
+                return error(e);
+            }
+            let label = say(
+                "meta_actions.setting_changed",
+                &[("setting", say(def.title, &[]).as_str().into()), ("before", before.as_str().into()), ("after", value.to_string().trim_matches('"').into())],
+            );
+            let id = journal.record(label.clone(), Change::Setting { name: def.name, before, after: value });
+            env.show(&format!("setting:{}", def.name), &[]);
+            text(format!("{id}: {label}"))
+        }
+        "show" => {
+            let items = match chats_of(&a.items) {
+                Ok(i) => i,
+                Err(e) => return error(e),
+            };
+            env.show(a.what.trim(), &items);
+            text(say("meta_prompt.shown", &[]))
+        }
+        "highlight_chats" => {
+            let items = match chats_of(&a.chats) {
+                Ok(i) => i,
+                Err(e) => return error(e),
+            };
+            env.highlight(&items);
+            text(say("meta_prompt.highlighted", &[("n", (items.len() as i64).into())]))
+        }
+        "read_chat" => {
+            let Some(item) = network.read(|app| find_chat(app, &a.chat)) else {
+                return error(say("meta_prompt.no_chat", &[("chat", a.chat.as_str().into())]));
+            };
+            let loaded = |net: &Network| net.read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id).map(ChatHistory::read));
+            let history = match loaded(network) {
+                Some(h) if !h.blocks.is_empty() => h,
+                _ => {
+                    let Some(client) = network.client(&item.host) else {
+                        return error(say("meta_prompt.host_away", &[("host", item.host.as_str().into())]));
+                    };
+                    if let Err(e) = client.read_chat(&item.id).await {
+                        return error(say("meta_prompt.chat_unread", &[("why", e.to_string().as_str().into())]));
+                    }
+                    loaded(network).unwrap_or_default()
+                }
+            };
+            text(cut(&conversation_text(&history), READ_MOST))
+        }
+        "rename_chat" => {
+            let Some(item) = network.read(|app| find_chat(app, &a.chat)) else {
+                return error(say("meta_prompt.no_chat", &[("chat", a.chat.as_str().into())]));
+            };
+            let before = network.read(|app| app.session(&item).map(crate::desktop::chat_title)).unwrap_or_default();
+            let after = a.title.split_whitespace().collect::<Vec<_>>().join(" ");
+            match rename(network, &item, &after).await {
+                Ok(()) => {
+                    let label = say("meta_actions.renamed", &[("before", before.as_str().into()), ("after", after.as_str().into())]);
+                    let id = journal.record(label.clone(), Change::Rename { chat: item, before, after });
+                    text(format!("{id}: {label}"))
+                }
+                Err(e) => error(e),
+            }
+        }
+        "archive_chats" | "unarchive_chats" => {
+            let archived = tool == "archive_chats";
+            let items = match chats_of(&a.chats) {
+                Ok(i) => i,
+                Err(e) => return error(e),
+            };
+            if let Err(e) = archive(network, &items, archived).await {
+                return error(e);
+            }
+            let said = said_chats(network, &items);
+            let label = say(if archived { "meta_chats.archived" } else { "meta_chats.unarchived" }, &[("chats", said.as_str().into())]);
+            let id = journal.record(label.clone(), Change::Archive { chats: items, archived });
+            text(format!("{id}: {label}"))
+        }
+        "move_chats" | "make_group" | "rename_group" | "delete_group" | "show_groups" => groups(journal, env, network, settings, tool, &a, chats_of),
+        "undo" | "redo" => {
+            let undo = tool == "undo";
+            let picked: Vec<Action> = {
+                let actions = journal.actions.borrow();
+                let last = actions.iter().rev().find(|x| x.undone != undo).cloned();
+                let named = if a.action.trim() == "last" || a.action.trim().is_empty() { last } else { actions.iter().find(|x| x.id == a.action.trim()).cloned() };
+                match named {
+                    Some(x) if undo && a.turn => actions.iter().filter(|y| y.turn == x.turn && !y.undone).cloned().collect(),
+                    Some(x) => vec![x],
+                    None => Vec::new(),
+                }
+            };
+            if picked.is_empty() {
+                return error(say("meta_prompt.no_action", &[("action", a.action.as_str().into())]));
+            }
+            let mut said = Vec::new();
+            for x in picked.iter().rev() {
+                if let Err(e) = apply(env, network, &x.change, undo).await {
+                    return error(if undo {
+                        say("meta_actions.couldnt_undo", &[("failed", format!("{}: {e}", x.label).as_str().into())])
+                    } else {
+                        say("meta_actions.couldnt_redo", &[("action", x.label.as_str().into()), ("why", e.as_str().into())])
+                    });
+                }
+                if let Some(y) = journal.actions.borrow_mut().iter_mut().find(|y| y.id == x.id) {
+                    y.undone = undo;
+                }
+                said.push(say(if undo { "meta_prompt.undid" } else { "meta_prompt.done_again" }, &[("action", x.label.as_str().into())]));
+            }
+            text(said.join("\n"))
+        }
+        other => error(say("meta_prompt.no_tool", &[("tool", other.into())])),
+    }
+}
+
+/// A chat's conversation as Meta reads it: what was said and replied, a line for each call.
+fn conversation_text(history: &ChatHistory) -> String {
+    let mut out = Vec::new();
+    for block in &history.blocks {
+        match block {
+            ChatBlock::User(t) => out.push(format!("User: {t}")),
+            ChatBlock::Reply(t) => out.push(format!("Assistant: {t}")),
+            ChatBlock::Tool(tool) => out.push(format!("[{}]", tool.name)),
+            ChatBlock::Tools(run) => out.push(format!("[{}]", run.calls().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "))),
+            _ => {}
+        }
+    }
+    out.join("\n\n")
+}
+
+fn said_chats(network: &Network, items: &[HostItem]) -> String {
+    network.read(|app| {
+        let names: Vec<String> = items.iter().filter_map(|i| app.session(i).map(|c| format!("“{}”", crate::desktop::chat_title(c)))).collect();
+        if names.len() > 3 { say("meta_chats.chats", &[("n", (names.len() as i64).into())]) } else { names.join(", ") }
+    })
+}
+
+async fn rename(network: &Network, item: &HostItem, title: &str) -> Result<(), String> {
+    let client = network.client(&item.host).ok_or_else(|| say("meta_prompt.host_away", &[("host", item.host.as_str().into())]))?;
+    client.rename_chat(&item.id, title).await.map_err(|e| e.to_string())
+}
+
+async fn archive(network: &Network, items: &[HostItem], archived: bool) -> Result<(), String> {
+    for item in items {
+        let client = network.client(&item.host).ok_or_else(|| say("meta_prompt.host_away", &[("host", item.host.as_str().into())]))?;
+        client.archive_chat(&item.id, archived).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The groups' tools: groups and which chat's in which are this app's settings (chat_groups, group_names).
+fn groups(
+    journal: &Journal,
+    env: &dyn Env,
+    network: &Network,
+    settings: &Settings,
+    tool: &str,
+    a: &Args,
+    chats_of: impl Fn(&[String]) -> Result<Vec<HostItem>, String>,
+) -> ToolResult {
+    let before = (settings.chat_groups.clone(), settings.group_names.clone());
+    let name = a.name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let group = a.group.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (label, change): (String, Box<dyn Fn(&mut Settings)>) = match tool {
+        "move_chats" => {
+            let items = match chats_of(&a.chats) {
+                Ok(i) => i,
+                Err(e) => return error(e),
+            };
+            let said = said_chats(network, &items);
+            let where_ = if group.is_empty() { say("meta_chats.no_group", &[]) } else { say("meta_chats.group_named", &[("name", group.as_str().into())]) };
+            let ids: Vec<String> = items.into_iter().map(|i| i.id).collect();
+            let g = group.clone();
+            (
+                say("meta_chats.moved", &[("chats", said.as_str().into()), ("where", where_.as_str().into())]),
+                Box::new(move |s: &mut Settings| {
+                    let assigned = s.chat_groups.get_or_insert_with(Default::default);
+                    for id in &ids {
+                        assigned.insert(id.clone(), g.clone());
+                    }
+                }),
+            )
+        }
+        "make_group" => {
+            let n = name.clone();
+            (
+                say("meta_chats.made_group", &[("name", name.as_str().into())]),
+                Box::new(move |s: &mut Settings| {
+                    let made = s.group_names.get_or_insert_with(Vec::new);
+                    if !made.contains(&n) {
+                        made.push(n.clone());
+                    }
+                }),
+            )
+        }
+        "rename_group" => {
+            let (old, new) = (group.clone(), name.clone());
+            (
+                say("meta_chats.renamed_group", &[("old", group.as_str().into()), ("new", name.as_str().into())]),
+                Box::new(move |s: &mut Settings| {
+                    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
+                        if *g == old {
+                            *g = new.clone();
+                        }
+                    }
+                    let made = s.group_names.get_or_insert_with(Vec::new);
+                    made.retain(|g| *g != old);
+                    if !made.contains(&new) {
+                        made.push(new.clone());
+                    }
+                }),
+            )
+        }
+        "delete_group" => {
+            let old = group.clone();
+            (
+                say("meta_chats.deleted_group", &[("name", group.as_str().into())]),
+                Box::new(move |s: &mut Settings| {
+                    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
+                        if *g == old {
+                            g.clear();
+                        }
+                    }
+                    s.group_names.get_or_insert_with(Vec::new).retain(|g| *g != old);
+                }),
+            )
+        }
+        // (show_groups: which the left bar lists is the head's view, not a setting: said, not changed here)
+        _ => {
+            let names = a.groups.join(", ");
+            env.show("groups", &[]);
+            return text(say("meta_chats.listed", &[("names", names.as_str().into())]));
+        }
+    };
+    if let Err(e) = env.update_settings(&mut |s| change(s)) {
+        return error(e);
+    }
+    let mut after_settings = settings.clone();
+    change(&mut after_settings);
+    let after = (after_settings.chat_groups, after_settings.group_names);
+    let id = journal.record(label.clone(), Change::Groups { before, after });
+    text(format!("{id}: {label}"))
+}
+
+/// An action's change put back (undo) or put again.
+async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) -> Result<(), String> {
+    match change {
+        Change::Setting { name, before, after } => {
+            let def = SETTINGS.iter().find(|s| s.name == *name).ok_or("gone")?;
+            let value = if undo { json!(before) } else { after.clone() };
+            env.update_settings(&mut |s| (def.set)(s, &value))
+        }
+        Change::Groups { before, after } => {
+            let (groups, names) = if undo { before.clone() } else { after.clone() };
+            env.update_settings(&mut |s| {
+                s.chat_groups = groups.clone();
+                s.group_names = names.clone();
+            })
+        }
+        Change::Rename { chat, before, after } => rename(network, chat, if undo { before } else { after }).await,
+        Change::Archive { chats, archived } => archive(network, chats, if undo { !archived } else { *archived }).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_tools_are_listed() {
+        let names: Vec<String> = tools().into_iter().map(|t| t.name).collect();
+        for want in ["app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
+            assert!(names.iter().any(|n| n == want), "{want}");
+        }
+    }
+
+    #[test]
+    fn settings_are_checked_against_what_they_take() {
+        let def = SETTINGS.iter().find(|s| s.name == "text_scale").unwrap();
+        assert_eq!(checked(def, &json!(1.2)).unwrap(), json!(1.2));
+        assert_eq!(checked(def, &json!("1.5")).unwrap(), json!(1.5));
+        assert!(checked(def, &json!(9)).is_err());
+        let def = SETTINGS.iter().find(|s| s.name == "full_width").unwrap();
+        assert_eq!(checked(def, &json!("on")).unwrap(), json!(true));
+        let def = SETTINGS.iter().find(|s| s.name == "group_by").unwrap();
+        assert!(checked(def, &json!("weekday")).is_err());
+        let mut s = Settings::default();
+        (def.set)(&mut s, &json!("created"));
+        assert_eq!((def.get)(&s), "created");
+    }
+
+    #[test]
+    fn the_link_answers_only_meta_chats_relays() {
+        use crate::state::{AppToolEvent, AppToolKind};
+        let link = Link::default();
+        *link.chat.borrow_mut() = Some(HostItem { host: "h".into(), id: "s".into() });
+        let ev = |kind, session: Option<&str>, line: Option<&str>| AppToolEvent {
+            kind,
+            session: session.map(str::to_owned),
+            conn: 7,
+            name: Some(SERVER.into()),
+            line: line.map(str::to_owned),
+        };
+        let list = ev(AppToolKind::Line, None, Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
+        assert!(link.take("h", &list).is_empty(), "not open yet");
+        assert!(link.take("h", &ev(AppToolKind::Open, Some("other"), None)).is_empty());
+        assert!(link.take("h", &list).is_empty(), "another chat's relay");
+        link.take("h", &ev(AppToolKind::Open, Some("s"), None));
+        match &link.take("h", &list)[..] {
+            [LinkOut::Send { conn: 7, line, .. }] => assert!(line.contains("set_setting")),
+            other => panic!("{other:?}"),
+        }
+        let call = ev(AppToolKind::Line, None, Some(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_index","arguments":{"section":"hosts"}}}"#));
+        assert!(matches!(&link.take("h", &call)[..], [LinkOut::Call { tool, .. }] if tool == "app_index"));
+        link.take("h", &ev(AppToolKind::Close, None, None));
+        assert!(link.take("h", &list).is_empty(), "closed");
+    }
+
+    #[test]
+    fn its_prompt_and_index_read() {
+        let p = system_prompt("Baude", true);
+        assert!(p.contains("Baude") && p.contains("Commands:"));
+        let index = index_text(&Settings::default(), &AppState::default());
+        assert!(index.contains("settings: accent=system"));
+        assert!(index.contains("chats: 0"));
+    }
+}

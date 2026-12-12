@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+baude-mcp = { workspace = true }
 baude-wire.workspace = true
 baude-notesync.workspace = true
 baude-pipe.workspace = true

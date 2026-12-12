@@ -90,6 +90,33 @@ pub enum DesktopUpdate {
     Stopping(Box<Stopping>),
     AppsUpdate(Box<AppsUpdate>),
     TurnEnded(Box<TurnEnded>),
+    /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
+    AppTool(AppToolEvent),
+}
+
+/// What a host relays of a chat's app tools (apptools.rs): a relay opened (mcp_open, its chat and server's name), a
+/// line from the chat's claude (mcp), one closed (mcp_close), or an answer that came after its call was failed (mcp_late).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct AppToolEvent {
+    #[serde(skip)]
+    pub kind: AppToolKind,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub conn: u64,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppToolKind {
+    #[default]
+    Open,
+    Line,
+    Close,
+    Late,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +183,7 @@ impl DesktopUpdate {
             Self::Stopping(_) => Stopping::OP,
             Self::AppsUpdate(_) => AppsUpdate::OP,
             Self::TurnEnded(_) => TurnEnded::OP,
+            Self::AppTool(_) => "mcp",
         }
     }
 
@@ -203,6 +231,16 @@ impl DesktopUpdate {
             Stopping::OP => Some(Self::Stopping(Box::new(frame.decode()?))),
             AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
+            "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
+                let mut event: AppToolEvent = frame.decode_as()?;
+                event.kind = match frame.op.as_str() {
+                    "mcp_open" => AppToolKind::Open,
+                    "mcp" => AppToolKind::Line,
+                    "mcp_close" => AppToolKind::Close,
+                    _ => AppToolKind::Late,
+                };
+                Some(Self::AppTool(event))
+            }
             _ => None,
         })
     }
@@ -340,6 +378,8 @@ impl HostState {
             DesktopUpdate::TurnEnded(frame) => {
                 self.turn_ended.insert(frame.session.clone(), *frame);
             }
+            // (the app's, handed to it by the network: nothing of the host's state)
+            DesktopUpdate::AppTool(_) => {}
         }
         Ok(())
     }

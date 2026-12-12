@@ -1,0 +1,274 @@
+[
+ {
+  "name": "app_index",
+  "description": "A part of the app's index in full, a row a line (its parts: the index's last line). filter: only rows containing it (any case).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "section"
+   ],
+   "properties": {
+    "section": {
+     "type": "string"
+    },
+    "filter": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "set_setting",
+  "description": "Change a setting at once (app_index settings: their names and values). Its row shows under your reply for the user to adjust.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name",
+    "value"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "value": {
+     "type": [
+      "string",
+      "number",
+      "boolean"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "name": "show",
+  "description": "Show UI under your reply: setting:<name> (its row), chats or pages (rows to click: their ids or names in items), changelog, or button:<action> (a control for the user to press, for what you don't do yourself; its actions: app_index buttons).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "what"
+   ],
+   "properties": {
+    "what": {
+     "type": "string"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "read_chat",
+  "description": "A chat's conversation as text (its end, if it's long).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "chat"
+   ],
+   "properties": {
+    "chat": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename_chat",
+  "description": "Rename a chat.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "chat",
+    "title"
+   ],
+   "properties": {
+    "chat": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "undo",
+  "description": "Undo one of your actions: its id, or last. turn: true undoes all of the turn it was made in.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "action"
+   ],
+   "properties": {
+    "action": {
+     "type": "string"
+    },
+    "turn": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "name": "redo",
+  "description": "Do again an action of yours that was undone: its id.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "action"
+   ],
+   "properties": {
+    "action": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "highlight_chats",
+  "description": "Highlight chats in the left bar, changing nothing, to show the user which you mean (till their next message).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "chats"
+   ],
+   "properties": {
+    "chats": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "move_chats",
+  "description": "Put chats in a group (a new name makes it; \"\" for no group).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "chats",
+    "group"
+   ],
+   "properties": {
+    "chats": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "group": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "make_group",
+  "description": "Make a group, empty till chats are moved to it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "rename_group",
+  "description": "Rename a group; to a group there already, its chats join that one.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "group",
+    "name"
+   ],
+   "properties": {
+    "group": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "delete_group",
+  "description": "Delete a group; its chats are in no group then.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "group"
+   ],
+   "properties": {
+    "group": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "show_groups",
+  "description": "Which groups the left bar lists (\"No group\" for chats in none; none given: all).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "groups"
+   ],
+   "properties": {
+    "groups": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "archive_chats",
+  "description": "Archive chats: listed under Archived, out of the way.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "chats"
+   ],
+   "properties": {
+    "chats": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "unarchive_chats",
+  "description": "Bring archived chats back to the list.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "chats"
+   ],
+   "properties": {
+    "chats": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+]

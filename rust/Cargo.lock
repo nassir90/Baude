@@ -1660,6 +1660,7 @@ version = "0.1.0"
 dependencies = [
  "backon",
  "base64 0.22.1",
+ "baude-mcp",
  "baude-notesync",
  "baude-pipe",
  "baude-tokens",

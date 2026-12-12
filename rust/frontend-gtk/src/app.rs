@@ -260,6 +260,9 @@ struct Controls {
     account_choices: Rc<RefCell<Vec<client_core::account_picker::Choice>>>,
     fast: gtk::ToggleButton,
     model: gtk::MenuButton,
+    /// The chat's own models and the one picked, as the header last worked them out: the palette's made from them
+    /// as it opens (model_menu), so it's never an older one's.
+    model_choices: RefCell<(Vec<ModelChoice>, String)>,
     model_icon: gtk::Image,
     model_label: gtk::Label,
     effort: gtk::DropDown,
@@ -497,6 +500,7 @@ impl Shell {
                 .always_show_arrow(true)
                 .css_classes(["choice", "model-picker"])
                 .build(),
+            model_choices: RefCell::default(),
             model_icon,
             model_label,
             effort: choice_dropdown(&say("chat_header.effort_tip", &[])),
@@ -1411,46 +1415,58 @@ impl Shell {
         controls.syncing.set(false);
     }
 
-    /// The header's model palette (model_palette's, Settings → Meta's too): the chat's own models first, then every
-    /// other the hosts offer; in a chat already going, one of another kind than its own greyed (its host won't carry
-    /// the conversation on with it: start a session with it), in a new one any.
+    /// The header's model palette (model_palette's, Settings → Meta's too), made as it opens from what the header
+    /// last worked out: the chat's own models first, then every other the hosts offer. In a chat already going, one
+    /// that runs on another program than its own is greyed (its host won't carry the conversation on with it); in a
+    /// new session, one the host it'd start on doesn't offer moves New session's host to one that does.
     fn model_menu(self: &Rc<Self>, models: &[ModelChoice], current: &str) {
-        // (not swapped while it's open: a new one put in its place closed it under the pointer)
-        if self.controls.model.popover().is_some_and(|p| p.is_visible()) {
-            return;
-        }
-        let item = self.view.borrow().selected_chat.clone();
+        *self.controls.model_choices.borrow_mut() = (models.to_vec(), current.to_owned());
+        let weak = Rc::downgrade(self);
+        self.controls.model.set_create_popup_func(move |button| {
+            let Some(shell) = weak.upgrade() else { return };
+            button.set_popover(Some(&shell.model_palette()));
+        });
+    }
+
+    fn model_palette(self: &Rc<Self>) -> gtk::Popover {
+        let (models, current) = self.controls.model_choices.borrow().clone();
+        let going = self.view.borrow().selected_chat.is_some();
         let host = self.selection_host();
         let offered = self.network.read(|app| client_core::models::ModelChoices::offered(app, host.as_deref()));
-        let mut all: Vec<ModelChoice> = models.to_vec();
+        let mut all = models;
         for m in offered.models {
             if !all.iter().any(|a| a.value.eq_ignore_ascii_case(&m.value)) {
                 all.push(m);
             }
         }
-        let going = item.is_some();
-        let own = client_core::models::program(current);
+        let own = client_core::models::runs_on(&current);
         let entries: Vec<crate::model_palette::Entry> = all
             .iter()
             .map(|m| crate::model_palette::Entry {
                 value: m.value.clone(),
                 label: m.label.clone(),
-                not_here: (going && !current.is_empty() && client_core::models::program(&m.value) != own)
+                not_here: (going && client_core::models::runs_on(&m.value) != own)
                     .then(|| say("host_errors.other_model", &[])),
             })
             .collect();
         let weak = Rc::downgrade(self);
-        let popover = crate::model_palette::palette(
+        crate::model_palette::palette(
             &entries,
-            Some(current),
+            Some(&current),
             Rc::new(move |value| {
-                if let Some(shell) = weak.upgrade() {
-                    shell.control(ChatSetting::Model(value));
-                    shell.refresh_header();
+                let Some(shell) = weak.upgrade() else { return };
+                if shell.view.borrow().selected_chat.is_none() {
+                    // (a new session: started on a host that offers it, this one if it does)
+                    let here = shell.selection_host();
+                    let hosts = shell.network.read(|app| client_core::models::ModelChoices::hosts_with(app, &value, here.as_deref()));
+                    if let Some(there) = hosts.first().filter(|h| Some(h.as_str()) != here.as_deref()) {
+                        shell.sidebar.pick_new_host(there);
+                    }
                 }
+                shell.control(ChatSetting::Model(value));
+                shell.refresh_header();
             }),
-        );
-        self.controls.model.set_popover(Some(&popover));
+        )
     }
 
     /// The chat's host's subscriptions as last listed (asked for again once they're ACCOUNTS_S old; the header

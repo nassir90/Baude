@@ -350,3 +350,47 @@ pub fn quit_blockers(reply: &Busy, this_machine: &str) -> Vec<String> {
         said
     }
 }
+
+/// This app's own program file as it is now: (modified, size). None if it can't be read (mid-write, say).
+pub fn program_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(std::env::current_exe().ok()?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Watching this app's program file for a rebuild: told each stamp as it's looked at, it says when the file has
+/// changed from the one the app started from and stayed the same for one look since (the build done writing it).
+#[derive(Debug, Default)]
+pub struct Rebuilt {
+    started: Option<(std::time::SystemTime, u64)>,
+    last: Option<(std::time::SystemTime, u64)>,
+}
+
+impl Rebuilt {
+    pub fn new(started: Option<(std::time::SystemTime, u64)>) -> Self {
+        Self { started, last: started }
+    }
+
+    /// The stamp seen now: whether the app should restart onto the rebuilt file.
+    pub fn seen(&mut self, now: Option<(std::time::SystemTime, u64)>) -> bool {
+        let settled = now.is_some() && now == self.last;
+        self.last = now;
+        settled && now != self.started && now.is_some_and(|(_, size)| size > 0)
+    }
+}
+
+#[cfg(test)]
+mod rebuilt_tests {
+    use super::Rebuilt;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn restarts_once_the_new_file_is_settled() {
+        let t0 = SystemTime::UNIX_EPOCH;
+        let t1 = t0 + Duration::from_secs(5);
+        let mut w = Rebuilt::new(Some((t0, 100)));
+        assert!(!w.seen(Some((t0, 100))), "unchanged");
+        assert!(!w.seen(None), "mid-write: unreadable");
+        assert!(!w.seen(Some((t1, 50))), "changed, still being written");
+        assert!(w.seen(Some((t1, 50))), "changed and settled");
+    }
+}

@@ -214,6 +214,7 @@ fn general_page(shell: &Rc<Shell>, dialog: &adw::PreferencesDialog) -> adw::Pref
     group.add(&theme_row(shell));
     group.add(&launcher_row());
     group.add(&auto_restart_row(shell));
+    group.add(&rebuild_row(shell));
     group.add(&switch_row(
         shell,
         &say("shared_settings.notifications", &[]),
@@ -527,6 +528,32 @@ fn launcher_row() -> adw::SwitchRow {
 }
 
 /// Auto restart on update: greyed and off with why outside a checkout following a branch.
+/// Restart when rebuilt: the app opens again as it was when its own program is replaced (app::watch_rebuilds).
+fn rebuild_row(shell: &Rc<Shell>) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder()
+        .title(say("updates.restart_on_rebuild", &[]))
+        .subtitle(say("updates.restart_on_rebuild_tip", &[]))
+        .build();
+    let syncing = Rc::new(Cell::new(false));
+    let quiet = Rc::clone(&syncing);
+    let weak = Rc::downgrade(shell);
+    row.connect_active_notify(move |row| {
+        if !quiet.get()
+            && let Some(shell) = weak.upgrade()
+        {
+            let on = row.is_active();
+            save(&shell, |s| s.restart_on_rebuild = Some(on));
+        }
+    });
+    let shown = row.downgrade();
+    follow(shell, &row, syncing, move |settings| {
+        if let Some(row) = shown.upgrade() {
+            row.set_active(settings.restart_on_rebuild == Some(true));
+        }
+    });
+    row
+}
+
 fn auto_restart_row(shell: &Rc<Shell>) -> adw::SwitchRow {
     let (subtitle, can) = prefs::auto_restart_row();
     let row = adw::SwitchRow::builder()

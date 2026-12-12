@@ -789,6 +789,7 @@ fn paragraph(
         .into_iter()
         .filter(|(r, _)| {
             !linked.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
+                && !counts.iter().any(|c| c.start < r.end && r.start < c.end)
                 && !runs.iter().any(|(c, st)| *st == Style::Code && c.start < r.end && r.start < c.end)
         })
         .collect();

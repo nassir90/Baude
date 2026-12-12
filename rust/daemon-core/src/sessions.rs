@@ -569,6 +569,10 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         if !account.is_empty() && !baude_accounts::account(account).is_some_and(|a| a.provider == program) {
             return Err(invalid(format!("no subscription account {account:?}")));
         }
+        // (a named one only for whoever may pick subscriptions here, as moving a chat onto one asks)
+        if !account.is_empty() && !server.allowed(conn, "subscriptions_write", None) {
+            return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "subscriptions_write"))));
+        }
         meta.profiles.insert(program.to_string(), account.clone());
     }
     for tool in spawner_tools {

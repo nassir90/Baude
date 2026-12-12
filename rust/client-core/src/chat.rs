@@ -291,7 +291,11 @@ impl Client {
         // (a host from before it took a subscription at the start refuses one named: started on its default then, as
         // it was before children took their parent's)
         let reply: Started = match self.call(&request).await {
-            Err(e) if request.account.as_deref().is_some_and(|a| !a.is_empty()) && e.to_string().contains("no subscription account") => {
+            // (or one that may not pick subscriptions here: its own default for new chats, as before)
+            Err(e) if request.account.as_deref().is_some_and(|a| !a.is_empty())
+                && (e.to_string().contains("no subscription account")
+                    || e.code() == Some(&crate::wire::types::ErrorCode::AccessDenied)) =>
+            {
                 let mut again = request.clone();
                 again.account = None;
                 self.call(&again).await?

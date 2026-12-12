@@ -12,7 +12,7 @@ identifier = "ie.mpts.baude.gpui"
 formats = ["app"]
 
 [features]
-gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq"]
+gpui = ["baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame read back into a PNG (gpui's render_to_image, behind its test-support),
 # for drawing pages to compare where there's no screen capture. Only for checking builds.
@@ -38,6 +38,10 @@ resvg = { version = "0.45", default-features = false, optional = true }
 include_dir = { version = "0.7", optional = true }
 allsorts = { version = "0.17", default-features = false, features = ["flate2_rust"], optional = true }
 fontdb = { version = "0.23", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = { version = "0.10", optional = true }
+core-foundation-sys = { version = "0.8", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", optional = true }

@@ -134,7 +134,7 @@ impl Render for Shell {
         let scened = skin.scened();
         // (a theme's ui font; its label font is only for the presents' tags)
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
-        let header = self.header(&skin, metrics, cx);
+        let header = self.header(&skin, metrics, window.is_fullscreen(), cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
@@ -431,6 +431,7 @@ impl Shell {
         &self,
         skin: &Skin,
         metrics: Metrics,
+        fullscreen: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
@@ -606,9 +607,11 @@ impl Shell {
                 )
             };
         let title_font = skin.font("title");
+        // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
+        // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
         let left = row()
             .gap(px(6.))
-            .pl(px(8.))
+            .pl(px(if cfg!(target_os = "macos") && !fullscreen { 78. } else { 8. }))
             .child(wear(
                 "sidebar-toggle",
                 &sidebar_look,

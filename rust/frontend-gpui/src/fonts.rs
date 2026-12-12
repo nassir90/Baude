@@ -154,3 +154,21 @@ mod tests {
         assert!(instances(b"not a font").is_empty());
     }
 }
+
+/// Glyphs drawn as GTK draws them on a Mac: not thickened. GPUI dilates glyphs as macOS's font smoothing does, more the
+/// lighter the text (light text on a dark window up to four steps heavier), unless the app's AppleFontSmoothing says 0;
+/// GTK's text isn't, so GPUI's read bolder beside it. Said for this app's own domain only (the person's global setting
+/// left as it is), before anything's drawn.
+#[cfg(target_os = "macos")]
+pub fn plain_glyphs() {
+    use core_foundation::{base::TCFType, number::CFNumber, string::CFString};
+    use core_foundation_sys::preferences::{CFPreferencesSetAppValue, kCFPreferencesCurrentApplication};
+    let (key, zero) = (CFString::new("AppleFontSmoothing"), CFNumber::from(0i32));
+    // SAFETY: both are live CF objects for the call; the domain constant is CoreFoundation's own.
+    unsafe {
+        CFPreferencesSetAppValue(key.as_concrete_TypeRef(), zero.as_CFTypeRef(), kCFPreferencesCurrentApplication)
+    };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn plain_glyphs() {}

@@ -134,6 +134,8 @@ impl Launch {
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let launch = Launch::parse()?;
+    // (text drawn as GTK's is: not thickened)
+    frontend_gpui::fonts::plain_glyphs();
     let package = load_theme(launch.theme.as_deref())?;
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -205,6 +207,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         Ok(window) => cx.update(|cx| {
                             cx.activate(true);
                             let _ = window.update(cx, |_, window, _| window.activate_window());
+                            client_core::dock::bring_to_front();
                         }),
                         Err(error) => eprintln!("baude: the window: {error}"),
                     })

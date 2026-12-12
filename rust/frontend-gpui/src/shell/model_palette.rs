@@ -149,8 +149,14 @@ impl Shell {
     /// first); in a chat already going, one that runs on another program than its own greyed (its host won't carry
     /// the conversation on with it).
     pub(super) fn header_model_entries(&self) -> Vec<Entry> {
-        let own = client_core::models::runs_on(&self.model_value().unwrap_or_default());
         let going = self.chat_going();
+        // (a going chat's own model, or the default it runs: never one picked earlier for a new session)
+        let own = if going {
+            self.current().and_then(|c| c.model.clone().flatten()).or_else(|| self.frame.models.default.clone())
+        } else {
+            self.model_value()
+        };
+        let own = client_core::models::runs_on(&own.unwrap_or_default());
         self.frame
             .models
             .models
@@ -164,27 +170,33 @@ impl Shell {
             .collect()
     }
 
-    /// The open chat's going (sent to at least once: not a new session's draft).
+    /// The open chat's going (sent to at least once: not a new session's draft; one not listed yet counts as going).
     fn chat_going(&self) -> bool {
-        let Some(open) = self.view.selected_chat.as_ref() else { return false };
-        self.network.read(|app| {
-            app.hosts
-                .remotes
-                .get(&open.host)
-                .and_then(|r| r.chats.iter().find(|c| c.id == open.id))
-                .is_some_and(|c| c.draft != Some(true))
-        })
+        self.view.selected_chat.is_some() && self.current().is_none_or(|c| c.draft != Some(true))
     }
 
     /// A model picked in the header: the chat's (a new session's on a host that offers it, this one if it does).
     pub(super) fn pick_header_model(&mut self, value: String, cx: &mut Context<Self>) {
         if !self.chat_going() {
-            let here = self.host_for_new();
+            // (where it'd start: the open draft's host, else the one beside New session)
+            let draft = self.view.selected_chat.clone();
+            let here = draft.as_ref().map(|d| d.host.clone()).or_else(|| self.host_for_new());
             let hosts = self
                 .network
                 .read(|app| client_core::models::ModelChoices::hosts_with(app, &value, here.as_deref()));
             if let Some(there) = hosts.first().filter(|h| Some(h.as_str()) != here.as_deref()) {
                 self.new_host = Some(there.clone());
+                if draft.is_some() {
+                    // (a draft already on a host that doesn't offer it: begun again on one that does, with it,
+                    // what's typed carried over)
+                    self.menu = None;
+                    self.draft_options.model = Some(value);
+                    let typed = self.composer.read(cx).value().to_string();
+                    self.start(self.cwd.clone(), None, cx);
+                    self.draft_put = Some(typed);
+                    cx.notify();
+                    return;
+                }
             }
         }
         self.setting(client_core::chat::ChatSetting::Model(value), cx);

@@ -34,6 +34,7 @@ use gpui_kit::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+mod account_menu;
 mod app_dialogs;
 mod area;
 mod attachments;
@@ -64,6 +65,8 @@ mod view;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
     Model,
+    /// The chat's subscription (account_menu.rs).
+    Account,
     Effort,
     Mode,
     Host,
@@ -413,6 +416,10 @@ struct Shell {
     scene_drag: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>, Option<std::time::Instant>)>,
     /// The groups made in settings as the Groups filter last took them (settings_changed refreshes when they change).
     applied_made_groups: Option<(Vec<String>, Vec<String>)>,
+    /// Each host's subscriptions as last listed (when asked), and chats moved to another not listed so yet
+    /// (account_menu.rs).
+    host_accounts: std::cell::RefCell<BTreeMap<String, (std::time::Instant, Option<client_core::wire::types::AccountsReply>)>>,
+    account_moved: std::cell::RefCell<BTreeMap<HostItem, String>>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -647,6 +654,8 @@ impl Shell {
             }),
             scene_select_all: launch.scene.iter().any(|s| s == "select-all").then_some(None),
             applied_made_groups: None,
+            host_accounts: std::cell::RefCell::default(),
+            account_moved: std::cell::RefCell::default(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

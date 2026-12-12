@@ -255,7 +255,8 @@ fn colors(
     flat.iter()
         .filter(|(path, token)| {
             token.kind == Some("color")
-                && (path.starts_with("libadwaita.") || path.starts_with("baude."))
+                // (and the tints drawn in code, light and dark: find's, an edit's lines)
+                && ["libadwaita.", "baude.", "found.", "diff."].iter().any(|group| path.starts_with(group))
         })
         .map(|(path, token)| {
             let made = token
@@ -401,6 +402,9 @@ fn substitute(text: &str, value: &dyn Fn(&str) -> Result<String, Error>) -> Resu
     Ok(out)
 }
 
+/// The groups whose colours are the same in light and dark (base.tokens.json's), named by their hex in CSS.
+const FIXED: [&str; 4] = ["accent.", "git.", "signal.", "color."];
+
 fn css_value(
     flat: &BTreeMap<String, Token<'_>>,
     path: &str,
@@ -424,8 +428,9 @@ fn css_value(
                 css_value(flat, target, depth + 1)
             } else if let Some(made) = token.gtk {
                 substitute(made, &|inner| css_value(flat, inner, depth + 1))
-            } else if let Some(hex) = token.value["hex"].as_str().filter(|_| token.value.get("alpha").is_none()) {
-                // (a fixed colour, the same in light and dark: a PR's state, the accent palette's)
+            } else if let Some(hex) = token.value["hex"].as_str().filter(|_| token.value.get("alpha").is_none() && FIXED.iter().any(|g| path.starts_with(g))) {
+                // (a fixed colour, the same in light and dark: a PR's state, the accent palette's; never a light or
+                // dark one, whose light value would be baked into dark)
                 Ok(hex.to_owned())
             } else {
                 Err(invalid(format!("{path}: no colour GTK's CSS can name")))

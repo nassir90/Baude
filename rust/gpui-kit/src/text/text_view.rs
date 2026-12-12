@@ -784,6 +784,19 @@ impl Element for TextView {
 /// Parses kept, the latest last: (kind, text, style, what came of it).
 type Parsed = (TextViewType, SharedString, TextViewStyle, Result<ParsedContent, SharedString>);
 const PARSES_KEPT: usize = 256;
+const PARSES_BYTES: usize = 4 * 1024 * 1024;
+
+/// A parse's copy sharing no state with the one it's of.
+fn fresh_copy(p: &ParsedContent) -> ParsedContent {
+    let mut root_node = p.root_node.clone();
+    root_node.fresh_states();
+    ParsedContent { root_node, node_cx: p.node_cx.clone() }
+}
+
+/// What a parse kept is of: the theme too (its syntax colours, made as it's parsed), cleared when that changes.
+pub fn forget_parses() {
+    PARSES.with_borrow_mut(Vec::clear);
+}
 
 thread_local! {
     static PARSES: std::cell::RefCell<Vec<Parsed>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -795,7 +808,7 @@ fn parsed_before(type_: TextViewType, text: &str, style: &TextViewStyle) -> Opti
             .rev()
             .find(|(t, x, st, _)| *t == type_ && x.as_ref() == text && same_style(st, style))
             .map(|(_, _, _, parsed)| match parsed {
-                Ok(p) => Ok(ParsedContent { root_node: p.root_node.clone(), node_cx: p.node_cx.clone() }),
+                Ok(p) => Ok(fresh_copy(p)),
                 Err(e) => Err(e.clone()),
             })
     })
@@ -809,11 +822,12 @@ fn same_style(a: &TextViewStyle, b: &TextViewStyle) -> bool {
 
 fn keep_parsed(type_: TextViewType, text: &str, style: &TextViewStyle, parsed: &Result<ParsedContent, SharedString>) {
     let kept = match parsed {
-        Ok(p) => Ok(ParsedContent { root_node: p.root_node.clone(), node_cx: p.node_cx.clone() }),
+        Ok(p) => Ok(fresh_copy(p)),
         Err(e) => Err(e.clone()),
     };
     PARSES.with_borrow_mut(|all| {
-        if all.len() >= PARSES_KEPT {
+        // (a count and a size at most: long code kept 256 times was tens of megabytes)
+        while all.len() >= PARSES_KEPT || (!all.is_empty() && all.iter().map(|p| p.1.len()).sum::<usize>() + text.len() > PARSES_BYTES) {
             all.remove(0);
         }
         all.push((type_, SharedString::from(text.to_owned()), style.clone(), kept));

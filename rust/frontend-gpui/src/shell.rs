@@ -1919,6 +1919,8 @@ impl Shell {
     }
 
     fn set_theme(&mut self, package: Theme, window: &mut Window, cx: &mut Context<Self>) {
+        // (the Markdown parses kept were coloured for the theme that's going)
+        gpui_kit::text::forget_parses();
         let mode = cx.theme().mode;
         match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
             Ok(()) => {

@@ -127,6 +127,11 @@ fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
 
 /// Its size in pixels, read from its bytes' header.
 pub(super) fn dims(data: &[u8]) -> (f32, f32) {
+    // (an SVG's from its own size: it has no raster header)
+    if is_svg(data) {
+        return resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default())
+            .map_or((1., 1.), |t| (t.size().width().max(1.), t.size().height().max(1.)));
+    }
     image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .ok()
@@ -134,11 +139,25 @@ pub(super) fn dims(data: &[u8]) -> (f32, f32) {
         .map_or((1., 1.), |(w, h)| (w.max(1) as f32, h.max(1) as f32))
 }
 
+/// Whether the bytes are an SVG's (text, an <svg> in its first kilobyte).
+fn is_svg(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(1024)];
+    std::str::from_utf8(head).is_ok_and(|t| t.trim_start().starts_with('<') && t.contains("<svg"))
+}
+
+/// What gpui's to read the bytes as (Files' pictures can be any of the kinds it reads, not only what tools send).
 fn format_of(data: &[u8]) -> gpui::ImageFormat {
+    if is_svg(data) {
+        return gpui::ImageFormat::Svg;
+    }
     match image::guess_format(data) {
         Ok(image::ImageFormat::Jpeg) => gpui::ImageFormat::Jpeg,
         Ok(image::ImageFormat::Gif) => gpui::ImageFormat::Gif,
         Ok(image::ImageFormat::WebP) => gpui::ImageFormat::Webp,
+        Ok(image::ImageFormat::Bmp) => gpui::ImageFormat::Bmp,
+        Ok(image::ImageFormat::Tiff) => gpui::ImageFormat::Tiff,
+        Ok(image::ImageFormat::Ico) => gpui::ImageFormat::Ico,
+        Ok(image::ImageFormat::Pnm) => gpui::ImageFormat::Pnm,
         _ => gpui::ImageFormat::Png,
     }
 }

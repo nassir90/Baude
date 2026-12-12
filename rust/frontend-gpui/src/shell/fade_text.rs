@@ -2,7 +2,7 @@
 //! (pickers.FadeLabel, snapshot_faded): its last CUT_FADE px (a third of its width at most) going from as it is to
 //! gone, whatever's behind it (a row hovered, picked, a theme's card) showing through, nothing painted over it. gpui
 //! has no alpha mask, so the fade is the line painted again in thin strips, each clipped to its strip and fainter
-//! than the last: a ramp, one strip FADE_STEP px wide.
+//! than the last: a ramp, one strip FADE_STEP px wide. And a working chat's dot pulsing (PulseDot).
 
 use gpui::{
     Bounds, ContentMask, IntoElement, Pixels, SharedString, Styled, TextAlign, TextRun, canvas, point, px, rems, size,
@@ -11,11 +11,13 @@ use gpui::{
 /// How far in from the cut the fade begins (pickers.CUT_FADE).
 const CUT_FADE: f32 = 28.;
 /// One strip of the ramp.
-const FADE_STEP: f32 = 2.;
+const FADE_STEP: f32 = 4.;
 
 /// text in the inherited text style, faded at its end where it's cut; as narrow as anything (its least width nothing).
 pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
+    // (one line: a title with a new line in it drawn on one)
     let text: SharedString = text.into();
+    let text: SharedString = if text.contains('\n') { text.replace('\n', " ").into() } else { text };
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window, cx| {
@@ -63,5 +65,47 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
     )
     .flex_1()
     .min_w_0()
-    .h(rems(1.4))
+    // (room for the line's height at the sidebar's sizes: gpui's line is about 1.6 of the text's size)
+    .h(rems(1.7))
+}
+
+/// A working chat's dot, its opacity pulsing (client_core::desktop::pulse) PULSE_FPS times a second while its window's
+/// the one looked at; a view of its own, so only it's drawn again. Held at full under a scene (shots alike).
+pub(super) struct PulseDot {
+    pub colour: gpui::Hsla,
+    still: bool,
+    due: bool,
+}
+
+impl PulseDot {
+    pub(super) fn new(colour: gpui::Hsla, still: bool) -> Self {
+        PulseDot { colour, still, due: false }
+    }
+}
+
+impl gpui::Render for PulseDot {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        // (every dot in step: one start for all)
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let looked_at = window.is_window_active();
+        let level = if self.still {
+            1.
+        } else {
+            client_core::desktop::pulse(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64(), looked_at)
+        };
+        if looked_at && !self.still && !self.due {
+            self.due = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1000 / client_core::desktop::PULSE_FPS))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.due = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        super::view::tinted("baude/baude-dot-symbolic.svg", self.colour.opacity(level))
+    }
 }

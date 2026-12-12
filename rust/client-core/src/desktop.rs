@@ -61,10 +61,14 @@ pub fn pulse(secs: f64, looked_at: bool) -> f32 {
     if !looked_at {
         return 0.6;
     }
-    let period = match crate::prefs::token("motion.pulse").and_then(|t| t.get("$value")) {
-        Some(crate::prefs::TokenNode::Map(v)) => v.get("value").and_then(crate::prefs::TokenNode::as_f64).unwrap_or(900.) / 1000.,
-        _ => 0.9,
-    };
+    static PERIOD: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let period = *PERIOD.get_or_init(|| {
+        let ms = match crate::prefs::token("motion.pulse").and_then(|t| t.get("$value")) {
+            Some(crate::prefs::TokenNode::Map(v)) => v.get("value").and_then(crate::prefs::TokenNode::as_f64),
+            _ => None,
+        };
+        ms.unwrap_or(900.).max(1.) / 1000.
+    });
     let phase = (secs / period) % 2.;
     let ease = (1. - (std::f64::consts::PI * if phase < 1. { phase } else { 2. - phase }).cos()) / 2.;
     (1. - 0.75 * ease) as f32

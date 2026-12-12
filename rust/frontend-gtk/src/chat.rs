@@ -1488,6 +1488,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     if interrupted {
         card.add_css_class("interrupted");
     }
+    // (everything under its line, below its buttons (what it was given, what it gave back, its pictures, an ask), is
+    // card_gap below it: one rule. Not the grid's row spacing: a closed Input's revealer is a row of its own too)
     let grid = gtk::Grid::new();
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = gtk::Label::builder().xalign(0.0).build();
@@ -1575,7 +1577,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     if let Some((ask, answer)) = ask_for(tool) {
         card.add_css_class("asking");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.set_margin_top(6);
+        row.set_margin_top(card_gap());
         let what = gtk::Label::builder()
             .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))
             .xalign(0.0)
@@ -1749,12 +1751,24 @@ const PICTURE_MAX_H: i32 = 360;
 fn tool_picture(size: (i32, i32)) -> crate::fit_picture::FitPicture {
     let picture = crate::fit_picture::FitPicture::sized(size, PICTURE_MAX_H);
     picture.add_css_class("tool-picture");
-    // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth
-    // below its line, clear of the line's toggles)
+    // (as far from the card's bottom as from its side, the card's padding less tall than wide; card_gap below its line
+    // (and below a message, sent)
     let (side, bottom) = (crate::widgets::px("gap.card-h"), crate::widgets::px("gap.card-v"));
-    picture.set_margin_top(side);
+    picture.set_margin_top(card_gap());
     picture.set_margin_bottom(side - bottom);
     picture
+}
+
+/// How far below a card's line of buttons what's under it starts (what it opens, an ask, its pictures): a card's
+/// side's worth, the same for every part.
+fn card_gap() -> i32 {
+    crate::widgets::px("gap.card-h")
+}
+
+/// What a card's button opened, card_gap under its line.
+fn under_line(widget: gtk::Widget) -> gtk::Widget {
+    widget.set_margin_top(card_gap());
+    widget
 }
 
 /// What a call was given, as its kind reads best (toolcards.tool_input_view): an edit as its hunk, the lines it took out
@@ -2068,7 +2082,7 @@ fn reveals(
     grid.attach(&reveal, 0, row, 1, 1);
     let child = std::cell::Cell::new(Some(child));
     if was_open && let Some(build) = child.take() {
-        reveal.set_child(Some(&build()));
+        reveal.set_child(Some(&under_line(build())));
     }
     let disclosed = Rc::clone(disclosed);
     button.connect_toggled(move |button| {
@@ -2076,7 +2090,7 @@ fn reveals(
         if on {
             disclosed.borrow_mut().insert(key.clone());
             if let Some(build) = child.take() {
-                reveal.set_child(Some(&build()));
+                reveal.set_child(Some(&under_line(build())));
             }
         } else {
             disclosed.borrow_mut().remove(&key);

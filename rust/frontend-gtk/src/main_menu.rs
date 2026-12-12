@@ -146,7 +146,10 @@ pub fn install(shell: &Rc<Shell>) {
         Action::Databases,
         Action::Terminal,
         Action::Browser,
-    ] {
+    ]
+    .into_iter()
+    .filter(|a| cfg!(not(windows)) || !matches!(a, Action::Terminal))
+    {
         simple(action.name(), Box::new(move |s| open_view(s, action, None)));
     }
     // (the check items: settings.json's, so Settings' rows and other apps agree)
@@ -206,7 +209,11 @@ pub fn install(shell: &Rc<Shell>) {
             Action::Databases,
             Action::Terminal,
             Action::Browser,
-        ] {
+        ]
+        .into_iter()
+        // (Windows has no VTE: no terminals there)
+        .filter(|a| cfg!(not(windows)) || !matches!(a, Action::Terminal))
+        {
             popover.add_child(&family_row(shell, &popover, action), action.name());
         }
         let usage = UsageView::new(shell, &popover);

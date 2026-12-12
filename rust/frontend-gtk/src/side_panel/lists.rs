@@ -271,6 +271,20 @@ impl FinishedHeader {
         near.connect_enter(move |_, _, _| a.add_css_class("hover"));
         near.connect_leave(move |_| b.remove_css_class("hover"));
         root.add_controller(near);
+        // (a click anywhere on it folds or opens it, as a run of tool calls' line does, not only on its arrow)
+        root.set_cursor_from_name(Some("pointer"));
+        let click = gtk::GestureClick::new();
+        let (on, button) = (root.downgrade(), arrow.downgrade());
+        click.connect_released(move |gesture, _, x, y| {
+            let (Some(on), Some(button)) = (on.upgrade(), button.upgrade()) else { return };
+            // (on the arrow: the arrow's own click does it)
+            if on.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| w == button || w.is_ancestor(&button)) {
+                return;
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            button.emit_clicked();
+        });
+        root.add_controller(click);
         let header = Self { root, arrow };
         header.set_collapsed(true);
         header

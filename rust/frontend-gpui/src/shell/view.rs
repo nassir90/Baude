@@ -116,6 +116,7 @@ impl Render for Shell {
             self.open_picture(&last, None, window, cx);
         }
         self.scene_row_menu(window, cx);
+        self.older_if_near_top(cx);
         let overlays = self.area_overlays(window, cx);
         let capture = self.capture_pending.then(|| {
             let look = super::prefs_kit::Look::of(cx);

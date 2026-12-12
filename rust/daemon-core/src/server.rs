@@ -121,8 +121,9 @@ fn look(host: &Host) {
                 .into_iter()
                 .map(|e| e.into_session(&dir))
                 .collect();
-            // (and Claude Code's chats here the host hasn't taken up, listed only)
-            listing.extend(crate::plain_chats::listings());
+            // (and Claude Code's chats here the host hasn't taken up, listed only: not one it's taken up since)
+            let have: std::collections::HashSet<String> = listing.iter().map(|s| s.id.clone()).collect();
+            listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
             let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
             listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
             host.lock().unwrap().tick_publish(listing);

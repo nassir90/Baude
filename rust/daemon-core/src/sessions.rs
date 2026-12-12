@@ -111,13 +111,24 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
                 }
             });
         }
+        // (taking it up writes: only for one who may write here; titled and grouped as it was listed, Desktop's still
+        // marked as Desktop's)
+        if !server.allowed(conn, "manage_write", None) {
+            return Some(Outgoing::from(denied(req_of(msg), "manage_write")));
+        }
         let adopt = wire::Start {
             adopt: Some(sid.to_owned()),
             cwd: listing.cwd.clone().flatten(),
+            title: Some(listing.title.clone().flatten()),
+            group: Some(listing.group.clone().flatten()),
             ..Default::default()
         };
         if let Err(e) = start(server, conn, &adopt, msg) {
             return Some(failure(msg, e));
+        }
+        if let Some(taken) = server.sessions.get_mut(sid) {
+            taken.meta.desktop = listing.desktop == Some(true);
+            let _ = taken.save(&server.dir);
         }
         crate::plain_chats::forget(sid);
     }

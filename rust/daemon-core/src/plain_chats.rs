@@ -182,20 +182,31 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
             return;
         }
     }
-    let old_seen = SEEN.lock().unwrap().take().unwrap_or_default();
-    let old = old_seen.heads;
+    // (what was kept, copied: what's listed stays listed while this look reads, and is swapped for its result after)
+    let (old, kept_desktop) = {
+        let seen = SEEN.lock().unwrap();
+        seen.as_ref().map(|s| (s.heads.clone(), s.desktop.clone())).unwrap_or_default()
+    };
     // (Desktop's own list: read again every DESKTOP_LOOK, not each look: hundreds of files)
-    let desktop = match old_seen.desktop {
+    let desktop = match kept_desktop {
         Some((at, titles)) if at.elapsed() < DESKTOP_LOOK => (at, titles),
         _ => (Instant::now(), crate::desktopchats::titles()),
     };
+    let mut ids = HashSet::new();
     let mut heads = HashMap::new();
     let mut listed = Vec::new();
     for project in fs::read_dir(projects()).into_iter().flatten().flatten() {
         for file in fs::read_dir(project.path()).into_iter().flatten().flatten() {
             let path = file.path();
             let Some(sid) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !crate::state::is_id(&sid) || taken.contains(&sid) {
+            // (a chat's own transcript: named by its UUID (an older Claude Code's agent-<hash>.jsonl beside them is a
+            // subagent's), once (the same chat in two folders: the first)
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+                || sid.len() != 36
+                || !crate::state::is_id(&sid)
+                || taken.contains(&sid)
+                || ids.contains(&sid)
+            {
                 continue;
             }
             let Ok(st) = file.metadata() else { continue };
@@ -229,6 +240,7 @@ pub(crate) fn look(taken: &HashSet<String>, group: &str) {
                 taken_up: Some(false),
                 ..wire::Session::default()
             };
+            ids.insert(sid.clone());
             listed.push((session, path.clone()));
             heads.insert(path, head);
         }

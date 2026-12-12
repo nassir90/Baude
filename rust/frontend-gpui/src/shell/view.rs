@@ -49,6 +49,8 @@ pub(super) struct Metrics {
     pub(super) chat_tighten: f32,
     pub(super) chat_h: f32,
     pub(super) message: f32,
+    /// The chat's padding above its first message and under its last (gap.chat-v).
+    pub(super) chat_v: f32,
     pub(super) bubble: f32,
     pub(super) card: f32,
     pub(super) code: f32,
@@ -85,6 +87,7 @@ impl Metrics {
             chat_tighten: n("gap.chat-tighten", 600.),
             chat_h: n("gap.chat-h", 16.),
             message: n("gap.message", 8.),
+            chat_v: n("gap.chat-v", 12.),
             bubble: n("radius.bubble", 12.),
             card: n("radius.card", 8.),
             code: n("radius.code", 6.),
@@ -1713,7 +1716,10 @@ impl Shell {
             .selected_chat
             .clone()
             .map(|chat| {
-                let turns = self.network.read(|app| client_core::queue::queued(app, &chat));
+                let mut turns = self.network.read(|app| client_core::queue::queued(app, &chat));
+                // (the queued:TEXT scene: a message queued, as the host would list it)
+                turns.extend(self.scene_queued.iter().cloned());
+                let shown = !self.scene_queued.is_empty();
                 turns
                     .into_iter()
                     .map(|turn| {
@@ -1727,12 +1733,11 @@ impl Shell {
                             .justify_end()
                             .items_end()
                             .gap(px(6.))
-                            .py(px(5.))
                             .child(
                                 row()
                                     .gap(px(2.))
-                                    .opacity(0.)
-                                    .group_hover(group.clone(), |s| s.opacity(1.))
+                                    // (shown in the queued scene, as GTK's: the shot shows them)
+                                    .when(!shown, |r| r.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
                                     .child(
                                         flat(SharedString::from(format!("queued-drop-{i1}")))
                                             .tooltip(say("chat_turns.queued_delete", &[]))
@@ -1778,6 +1783,16 @@ impl Shell {
                                     .py(px(8.))
                                     .child(turn.text.clone()),
                             )
+                    })
+                    // (each in the chat's column, as far from the one above as two sent messages are: C-20)
+                    .map(|queued| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .px(px(item_metrics.chat_h))
+                            .py(px(item_metrics.message / 2.))
+                            .child(div().w_full().max_w(px(metrics.chat_max)).child(queued))
                             .into_any_element()
                     })
                     .collect()
@@ -2083,7 +2098,8 @@ impl Shell {
                     .children(self.find_bar(cx))
                     .child(transcript)
                     .when(!queued_rows.is_empty(), |el| {
-                        el.child(column().w_full().px(px(16.)).children(queued_rows))
+                        // (the chat's end padding under the last of them: gap.chat-v under the bubble, as GTK's)
+                        el.child(column().w_full().pb(px((metrics.chat_v - metrics.message / 2.).max(0.))).children(queued_rows))
                     })
                     .into_any_element()
             })

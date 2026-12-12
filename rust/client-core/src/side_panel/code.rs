@@ -48,7 +48,8 @@ const SCOPES: [(&str, &str); 27] = [
 
 /// A syntax.* colour token of the light or dark set (schema/tokens), as rgb.
 fn token_rgb(mode: &str, name: &str) -> Option<[u8; 3]> {
-    let text = baude_tokens::DOCUMENTS.iter().find(|(file, _)| file.starts_with(mode))?.1;
+    let file = format!("{mode}.tokens.json");
+    let text = baude_tokens::DOCUMENTS.iter().find(|(name, _)| *name == file)?.1;
     let doc: serde_json::Value = serde_json::from_str(text).ok()?;
     let hex = doc["syntax"][name]["$value"]["hex"].as_str()?.strip_prefix('#')?;
     let byte = |i: usize| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok();
@@ -112,6 +113,14 @@ mod tests {
         let spans = super::spans("sleep 2; make build > /tmp/x", "bash", false);
         assert!(!spans.is_empty());
         assert!(spans.iter().all(|(a, b, _)| a < b && *b <= 28));
+    }
+
+    #[test]
+    fn every_scope_and_colour_is_read() {
+        // (a selector that doesn't parse, or a token not found, would be dropped from the theme silently)
+        for mode in ["light", "dark"] {
+            assert_eq!(super::from_tokens(mode).scopes.len(), super::SCOPES.len(), "{mode}");
+        }
     }
 
     #[test]

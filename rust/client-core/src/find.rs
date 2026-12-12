@@ -12,6 +12,9 @@ pub fn block_text(block: &ChatBlock) -> &str {
     match block {
         ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) => t,
         ChatBlock::Tool(_) => "",
+        ChatBlock::Compaction(c) => c.summary.as_deref().unwrap_or(""),
+        ChatBlock::TaskNote(n) => &n.desc,
+        ChatBlock::Fold { text, .. } => text,
     }
 }
 

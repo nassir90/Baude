@@ -790,7 +790,12 @@ impl Shell {
             .parts
             .borrow()
             .iter()
-            .position(|p| matches!(p.as_ref(), ChatBlock::Tool(t) if t.id == id));
+            .rposition(|p| match p.as_ref() {
+                ChatBlock::Tool(t) => t.id == id,
+                // (a scene's tool:compaction: the newest compaction's mark)
+                ChatBlock::Compaction(_) => id == "compaction",
+                _ => false,
+            });
         let Some(at) = at else {
             return false;
         };

@@ -457,7 +457,82 @@ fn render_linked_with(
             view.upcast()
         }
         ChatBlock::Tool(tool) => tool_card(tool, disclosed).upcast(),
+        ChatBlock::Compaction(compaction) => compact_mark(compaction).upcast(),
+        // (a background task's ending: one quiet line, chatparts.task_note_line)
+        ChatBlock::TaskNote(note) => {
+            let escape = gtk::glib::markup_escape_text;
+            let line = sel_label(&format!("<b>{}</b> · {} — {}", escape(&note.what), escape(&note.desc), escape(&note.ending)));
+            line.add_css_class("sysnote");
+            if note.failed {
+                line.add_css_class("error");
+            }
+            line.upcast()
+        }
+        // (a CI event: folded under its title, quiet)
+        ChatBlock::Fold { title, text } => {
+            let fold = gtk::Expander::builder().label(title.as_str()).build();
+            fold.add_css_class("sysnote");
+            let text = text.clone();
+            fold.connect_expanded_notify(move |fold| {
+                if fold.is_expanded() && fold.child().is_none() {
+                    fold.set_child(Some(&markdown(&text)));
+                }
+            });
+            fold.upcast()
+        }
     }
+}
+
+/// Where Claude Code compacted the conversation (chatparts.CompactMark): a quiet line between two rules saying what it
+/// did (its spinner going while it runs), and the summary it wrote folded under it, its heading's tooltip the tools
+/// the conversation had used.
+fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
+    use client_core::history::CompactState;
+    let mark = column(2);
+    mark.add_css_class("compact-mark");
+    mark.set_margin_top(6);
+    mark.set_margin_bottom(6);
+    mark.set_tooltip_text(Some(&say("compaction.tooltip", &[])));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let rule = || gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build();
+    let said = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let label = gtk::Label::builder()
+        .label(compaction.line())
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .selectable(true)
+        .css_classes(["sysnote"])
+        .build();
+    if matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished) {
+        label.add_css_class("error");
+    }
+    said.append(&label);
+    if matches!(compaction.state, CompactState::Running(_)) {
+        said.append(&gtk::Spinner::builder().spinning(true).width_request(12).height_request(12).build());
+    }
+    row.append(&rule());
+    row.append(&said);
+    row.append(&rule());
+    mark.append(&row);
+    if let Some(summary) = compaction.summary.clone().filter(|s| !s.is_empty()) {
+        let head = gtk::Label::builder().label(say("compaction.summary", &[])).css_classes(["sysnote"]).build();
+        if !compaction.tools.is_empty() {
+            head.set_tooltip_text(Some(&compaction.tools.join(", ")));
+        }
+        let fold = gtk::Expander::builder().label_widget(&head).build();
+        // (its body made the first time it's opened: a summary runs to many screens)
+        fold.connect_expanded_notify(move |fold| {
+            if fold.is_expanded() && fold.child().is_none() {
+                let body = column(6);
+                body.set_margin_start(18);
+                body.set_margin_bottom(6);
+                body.append(&markdown(&summary));
+                fold.set_child(Some(&body));
+            }
+        });
+        mark.append(&fold);
+    }
+    mark
 }
 
 /// A paragraph's label (markdownview.sel_label): wrapped, selectable, its web links opened.

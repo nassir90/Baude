@@ -21,6 +21,230 @@ pub enum ChatBlock {
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
+    /// Where Claude Code compacted the conversation: a quiet line, its summary folded under it (chatparts.CompactMark).
+    Compaction(Compaction),
+    /// A background task's ending, as one quiet line (a <task-notification>: chatparts.task_note_line).
+    TaskNote(TaskNote),
+    /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
+    Fold { title: String, text: String },
+}
+
+/// A background task's ending: "**Background command** · what it was — finished (exit 0)".
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskNote {
+    pub what: String,
+    pub desc: String,
+    pub ending: String,
+    pub failed: bool,
+}
+
+/// The inside of a tag in text, trimmed: `<name>…</name>`.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let from = text.find(&open)? + open.len();
+    let to = text[from..].find(&format!("</{name}>")).map_or(text.len(), |at| from + at);
+    Some(text[from..to].trim())
+}
+
+/// What a <task-notification> says, as its line (transcripts.task_notification, chatparts.task_note_line).
+fn task_note(text: &str) -> Option<TaskNote> {
+    let text = text.trim_start();
+    if !text.starts_with("<task-notification>") {
+        return None;
+    }
+    let body = tag(text, "task-notification")?;
+    let status = tag(body, "status").filter(|s| !s.is_empty()).unwrap_or("completed");
+    let summary = tag(body, "summary").map(unescape).unwrap_or_default();
+    let what = if summary.starts_with("Agent") || summary.starts_with("Subagent") {
+        say("common.agent", &[])
+    } else {
+        say("task_notes.background_command", &[])
+    };
+    // (what it was: the quoted part of its summary, else the summary's first line, 80 characters at most)
+    let quoted = summary.find('"').and_then(|a| summary.rfind('"').filter(|b| *b > a).map(|b| &summary[a + 1..b]));
+    let mut desc = quoted.unwrap_or(&summary).trim().lines().next().unwrap_or("").to_owned();
+    if desc.is_empty() {
+        desc = say("task_notes.unnamed", &[]);
+    }
+    if desc.chars().count() > 80 {
+        desc = desc.chars().take(79).collect::<String>() + "…";
+    }
+    let mut ending = match status {
+        "completed" => say("task_notes.finished", &[]),
+        "failed" => say("task_notes.failed", &[]),
+        "killed" | "stopped" => say("task_notes.stopped", &[]),
+        other => other.to_owned(),
+    };
+    if let Some(code) = summary.split("exit code ").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|c| !c.is_empty()) {
+        ending = say("task_notes.ending_exit", &[("ending", ending.as_str().into()), ("code", code.as_str().into())]);
+    }
+    Some(TaskNote { what, desc, ending, failed: matches!(status, "failed" | "killed" | "error") })
+}
+
+/// What a <ci-monitor-event> says (transcripts.ci_event): its title (what happened: its second paragraph's first
+/// words) and all of it.
+fn ci_event(text: &str) -> Option<(String, String)> {
+    let rest = text.trim_start().strip_prefix("<ci-monitor-event>")?;
+    let body = rest.split("</ci-monitor-event>").next().unwrap_or(rest).trim().to_owned();
+    let said = body.split("\n\n").nth(1).unwrap_or("");
+    let cut = [" at head commit ", ". ", "\n"].iter().filter_map(|sep| said.find(sep)).min().unwrap_or(said.len());
+    let title: String = said[..cut].trim().chars().take(120).collect();
+    let title = if title.is_empty() { say("transcript_notes.ci_event", &[]) } else { title };
+    Some((title, body))
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// Text a client put before what you typed: the <system-reminder> blocks at its start (transcripts.strip_reminders).
+fn strip_reminders(text: &str) -> &str {
+    let mut rest = text;
+    while let Some(after) = rest.trim_start().strip_prefix("<system-reminder>") {
+        let Some(end) = after.find("</system-reminder>") else { break };
+        rest = &after[end + "</system-reminder>".len()..];
+    }
+    if std::ptr::eq(rest, text) { text } else { rest.trim_start() }
+}
+
+/// What a message of yours is as it's drawn (transcripts' _prompt_texts, task_notification, ci_event, _command_text,
+/// clean_prompt): what you typed, a note, a fold, or nothing (what Claude Code or a client put in: a reminder, a
+/// local command's output, a caveat, the mark of a stopped turn).
+fn said(text: &str) -> Option<ChatBlock> {
+    let text = strip_reminders(text);
+    if let Some(note) = task_note(text) {
+        return Some(ChatBlock::TaskNote(note));
+    }
+    if let Some((title, text)) = ci_event(text) {
+        return Some(ChatBlock::Fold { title, text });
+    }
+    let start = text.trim_start();
+    if start.is_empty()
+        || stopped_mark(start)
+        || ["<system-reminder", "<local-command", "Caveat:"].iter().any(|p| start.starts_with(p))
+    {
+        return None;
+    }
+    // ("<command-name>/foo</command-name><command-args>x</command-args>": "/foo x")
+    let text = match tag(text, "command-name") {
+        Some(name) => format!("{name} {}", tag(text, "command-args").unwrap_or("")).trim().to_owned(),
+        None => text.to_owned(),
+    };
+    // (the wrappers clients put round what's pasted)
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("<pasted_content").or_else(|| rest.find("</pasted_content")) {
+        clean.push_str(&rest[..at]);
+        rest = rest[at..].find('>').map_or("", |end| &rest[at + end + 1..]);
+    }
+    clean.push_str(rest);
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| ChatBlock::User(clean.to_owned()))
+}
+
+/// A compaction: how it went, what it did, and the summary it wrote once that's come.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Compaction {
+    pub state: CompactState,
+    pub meta: CompactMeta,
+    /// The summary, without the list of tools Claude Code puts in it (`tools`).
+    pub summary: Option<String>,
+    /// The tools the conversation had used before it (its <tools-used-before-summary>).
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum CompactState {
+    /// Under way (claude's status "compacting"), and how many characters of its summary it says are written.
+    Running(Option<u64>),
+    #[default]
+    Done,
+    /// Failed, and claude's compact_error if it gave one.
+    Failed(Option<String>),
+    /// Its status ended with no result: none made (a PreCompact hook stopped it; nothing to do).
+    Unfinished,
+}
+
+/// A compact_boundary's metadata: as claude streams it (snake case) or as the transcript keeps it (camel case).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct CompactMeta {
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default, alias = "preTokens")]
+    pub pre_tokens: Option<u64>,
+    #[serde(default, alias = "postTokens")]
+    pub post_tokens: Option<u64>,
+    #[serde(default, alias = "durationMs")]
+    pub duration_ms: Option<f64>,
+}
+
+impl Compaction {
+    /// What its line says (chatparts.compact_text and CompactMark's states): "Conversation compacted automatically ·
+    /// 167k tokens of context → 18k · 41s"; "Compacting the conversation"; "Compaction failed: …".
+    pub fn line(&self) -> String {
+        match &self.state {
+            CompactState::Running(Some(written)) if *written > 0 => {
+                say("compaction.running_written", &[("written", (*written as i64).into())])
+            }
+            CompactState::Running(_) => say("compaction.running", &[]),
+            CompactState::Failed(Some(error)) => say("compaction.failed_because", &[("error", error.as_str().into())]),
+            CompactState::Failed(None) => say("compaction.failed", &[]),
+            CompactState::Unfinished => say("compaction.unfinished", &[]),
+            CompactState::Done => {
+                let meta = &self.meta;
+                let mut parts = vec![say(
+                    match meta.trigger.as_deref() {
+                        Some("auto") => "compaction.compacted_auto",
+                        Some("manual") => "compaction.compacted_manual",
+                        _ => "compaction.compacted",
+                    },
+                    &[],
+                )];
+                if let Some(pre) = meta.pre_tokens.filter(|n| *n > 0) {
+                    let pre = crate::chat::fmt_tokens(pre);
+                    parts.push(match meta.post_tokens.filter(|n| *n > 0) {
+                        Some(post) => say(
+                            "compaction.tokens_before_after",
+                            &[("pre", pre.as_str().into()), ("post", crate::chat::fmt_tokens(post).as_str().into())],
+                        ),
+                        None => say("compaction.tokens_before", &[("pre", pre.as_str().into())]),
+                    });
+                }
+                if let Some(ms) = meta.duration_ms.filter(|ms| *ms >= 1000.0) {
+                    parts.push(crate::telemetry_page::span(ms / 1000.0));
+                }
+                parts.join(" · ")
+            }
+        }
+    }
+}
+
+/// A compaction's summary as it's read (transcripts.summary_tools): its text without the list of tools the
+/// conversation had used that Claude Code puts in it (<tools-used-before-summary>, in a <system-reminder> or not;
+/// a reminder left with nothing else in it goes too), and those tools' names.
+pub fn summary_tools(text: &str) -> (String, Vec<String>) {
+    const OPEN: &str = "<tools-used-before-summary>";
+    const CLOSE: &str = "</tools-used-before-summary>";
+    let mut text = text.to_owned();
+    let mut names = Vec::new();
+    while let Some(from) = text.find(OPEN) {
+        let Some(to) = text[from..].find(CLOSE).map(|at| from + at) else { break };
+        names.extend(text[from + OPEN.len()..to].split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned));
+        text.replace_range(from..to + CLOSE.len(), "");
+    }
+    // (a reminder that held only the list, emptied)
+    loop {
+        let Some(from) = text.find("<system-reminder>") else { break };
+        let Some(to) = text[from..].find("</system-reminder>").map(|at| from + at) else { break };
+        if !text[from + "<system-reminder>".len()..to].trim().is_empty() {
+            break;
+        }
+        text.replace_range(from..to + "</system-reminder>".len(), "");
+    }
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    (text.trim().to_owned(), names)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +320,37 @@ struct TranscriptRow {
     message: Option<RowMessage>,
     #[serde(default)]
     event: Option<StreamEvent>,
+    #[serde(default)]
+    subtype: Option<String>,
+    /// Claude Code's own rows kept as the user's (a command's caveat, a reminder): never drawn.
+    #[serde(default, rename = "isMeta")]
+    is_meta: Option<bool>,
+    /// A compaction's summary, as the transcript keeps it.
+    #[serde(default, rename = "isCompactSummary")]
+    is_compact_summary: Option<bool>,
+    /// The summary as claude streams it: the message after its boundary (not one of the conversation's replayed).
+    #[serde(default, rename = "isSynthetic")]
+    is_synthetic: Option<bool>,
+    #[serde(default, rename = "isReplay")]
+    is_replay: Option<bool>,
+    #[serde(default, rename = "compactMetadata", alias = "compact_metadata")]
+    compact_metadata: Option<CompactMeta>,
+    /// A status row's status: absent, null (one ended) or a word ("compacting").
+    #[serde(default, deserialize_with = "present")]
+    status: Option<Option<String>>,
+    #[serde(default)]
+    compact_result: Option<String>,
+    #[serde(default)]
+    compact_error: Option<String>,
+    #[serde(default)]
+    compact_output_chars: Option<u64>,
+    #[serde(default, rename = "permissionMode")]
+    permission_mode: Option<String>,
+}
+
+/// A field there, even null (Some(None)), told from one missing (None, by serde's default).
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -292,6 +547,86 @@ impl ChatHistory {
 
     /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
     /// older than what's streaming in, so they don't end it).
+    /// A row of a compaction's (chatparts.compact_said; transcripts' compact_boundary and isCompactSummary), taken
+    /// into its mark: true if it was one.
+    fn compaction(&mut self, row: &TranscriptRow) -> bool {
+        // (the mark still running, the last block, if there is one)
+        fn running(blocks: &mut [ChatBlock]) -> Option<&mut Compaction> {
+            match blocks.last_mut() {
+                Some(ChatBlock::Compaction(c)) if matches!(c.state, CompactState::Running(_)) => Some(c),
+                _ => None,
+            }
+        }
+        let system = row.kind == "system";
+        match row.subtype.as_deref() {
+            Some("compact_boundary") if system => {
+                if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
+                    return true;
+                }
+                let meta = row.compact_metadata.clone().unwrap_or_default();
+                match running(&mut self.blocks) {
+                    Some(c) => *c = Compaction { meta, ..Compaction::default() },
+                    None => self.blocks.push(ChatBlock::Compaction(Compaction { meta, ..Compaction::default() })),
+                }
+                return true;
+            }
+            Some("status") if system => {
+                match &row.status {
+                    Some(Some(status)) if status == "compacting" => match running(&mut self.blocks) {
+                        Some(c) => c.state = CompactState::Running(row.compact_output_chars),
+                        None => self.blocks.push(ChatBlock::Compaction(Compaction {
+                            state: CompactState::Running(row.compact_output_chars),
+                            ..Compaction::default()
+                        })),
+                    },
+                    Some(None) if row.permission_mode.is_none() => {
+                        let state = match row.compact_result.as_deref() {
+                            Some("failed") => Some(CompactState::Failed(row.compact_error.clone())),
+                            Some("success") => None,
+                            _ => Some(CompactState::Unfinished),
+                        };
+                        if let (Some(state), Some(c)) = (state, running(&mut self.blocks)) {
+                            c.state = state;
+                        }
+                    }
+                    _ => {}
+                }
+                return true;
+            }
+            _ => {}
+        }
+        let summary = row.kind == "user"
+            && (row.is_compact_summary == Some(true) || (row.is_synthetic == Some(true) && row.is_replay != Some(true)));
+        if !summary {
+            return false;
+        }
+        let text = match row.message.as_ref().and_then(|m| m.content.as_ref()) {
+            Some(RowContent::Text(text)) => text.clone(),
+            Some(RowContent::Blocks(blocks)) if row.is_compact_summary == Some(true) => {
+                blocks.iter().find_map(|b| b.text.clone()).unwrap_or_default()
+            }
+            // (a synthetic row whose content isn't a string isn't a summary: drawn as any other)
+            _ => return false,
+        };
+        if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
+            return true;
+        }
+        let (text, tools) = summary_tools(&text);
+        // (under the mark it follows; one drawn before its mark, alone: LoneSummary)
+        let mark = self.blocks.iter_mut().rev().take(3).find_map(|b| match b {
+            ChatBlock::Compaction(c) if c.summary.is_none() => Some(c),
+            _ => None,
+        });
+        match mark {
+            Some(c) => {
+                c.summary = Some(text);
+                c.tools = tools;
+            }
+            None => self.blocks.push(ChatBlock::Compaction(Compaction { summary: Some(text), tools, ..Compaction::default() })),
+        }
+        true
+    }
+
     fn take(&mut self, row: TranscriptRow, live: bool) {
         if row.kind == "_said" {
             let text = match row.message.and_then(|m| m.content) {
@@ -317,7 +652,10 @@ impl ChatHistory {
             }
             return;
         }
-        if row.is_sidechain == Some(true) || row.parent_tool_use_id.is_some() {
+        if row.is_sidechain == Some(true) || row.parent_tool_use_id.is_some() || row.is_meta == Some(true) {
+            return;
+        }
+        if self.compaction(&row) {
             return;
         }
         let id = row
@@ -362,14 +700,8 @@ impl ChatHistory {
         let user = role == "user";
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
-                RowContent::Text(text) if user && stopped_mark(&text) => {}
-                RowContent::Text(text) if !text.is_empty() => {
-                    self.blocks.push(if user {
-                        ChatBlock::User(text)
-                    } else {
-                        ChatBlock::Reply(text)
-                    });
-                }
+                RowContent::Text(text) if user => self.blocks.extend(said(&text)),
+                RowContent::Text(text) if !text.is_empty() => self.blocks.push(ChatBlock::Reply(text)),
                 RowContent::Blocks(blocks) => {
                     for block in &blocks {
                         self.block(block, user);
@@ -395,12 +727,10 @@ impl ChatHistory {
     fn block(&mut self, block: &ContentBlock, user: bool) {
         match block.kind.as_str() {
             "text" => {
-                if let Some(text) = block.text.as_deref().filter(|t| !t.is_empty() && !(user && stopped_mark(t))) {
-                    self.blocks.push(if user {
-                        ChatBlock::User(text.into())
-                    } else {
-                        ChatBlock::Reply(text.into())
-                    });
+                match block.text.as_deref().filter(|t| !t.is_empty()) {
+                    Some(text) if user => self.blocks.extend(said(text)),
+                    Some(text) => self.blocks.push(ChatBlock::Reply(text.into())),
+                    None => {}
                 }
             }
             "thinking" if !user => {
@@ -816,6 +1146,39 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn what_isnt_typed_isnt_drawn_as_yours() {
+        let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Rebuild the app\" completed (exit code 0)</summary>\n</task-notification>";
+        let Some(ChatBlock::TaskNote(n)) = said(note) else { panic!("{:?}", said(note)) };
+        assert_eq!((n.what.as_str(), n.desc.as_str(), n.ending.as_str(), n.failed), ("Background command", "Rebuild the app", "finished (exit 0)", false));
+        assert_eq!(said("<system-reminder>be nice</system-reminder>\nhello"), Some(ChatBlock::User("hello".into())));
+        assert_eq!(said("<local-command-stdout>x</local-command-stdout>"), None);
+        assert_eq!(said("Caveat: the messages below"), None);
+        assert_eq!(said("<command-name>/compact</command-name><command-args>keep it short</command-args>"), Some(ChatBlock::User("/compact keep it short".into())));
+        assert_eq!(said("<pasted_content id=\"1\">some text</pasted_content>"), Some(ChatBlock::User("some text".into())));
+        let ci = "<ci-monitor-event>Watching PR\n\n2 CI checks failed on owner/repo PR #2243. More\n</ci-monitor-event>";
+        assert!(matches!(said(ci), Some(ChatBlock::Fold { title, .. }) if title == "2 CI checks failed on owner/repo PR #2243"));
+    }
+
+    #[test]
+    fn a_compaction_is_one_mark_with_its_summary_under_it() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"m0","isMeta":true,"message":{"content":"<local-command-caveat>x</local-command-caveat>"}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"auto","preTokens":167000,"postTokens":18000,"durationMs":41000}}"#,
+            r#"{"type":"user","uuid":"s1","isCompactSummary":true,"message":{"content":"This session is being continued.\n<system-reminder>\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\n</system-reminder>\nSummary: did things"}}"#,
+        ] {
+            transcript.push_live(v(row));
+        }
+        let history = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks.len(), 1, "{:?}", history.blocks);
+        let ChatBlock::Compaction(c) = &history.blocks[0] else { panic!("{:?}", history.blocks) };
+        assert_eq!(c.tools, ["Bash", "Read"]);
+        assert_eq!(c.summary.as_deref(), Some("This session is being continued.\n\nSummary: did things"));
+        assert_eq!(c.line(), "Conversation compacted automatically · 167k tokens of context → 18k · 41s");
+    }
 
     #[test]
     fn an_image_a_tool_read_is_kept_with_its_call() {

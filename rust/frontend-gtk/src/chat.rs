@@ -172,6 +172,9 @@ impl TranscriptView {
         // (a press on a paragraph half in view focuses it to select: the chat isn't moved to show it)
         if let Some(view) = scroller.child().and_downcast::<gtk::Viewport>() {
             view.set_scroll_to_focus(false);
+            // (what's in it given its natural height, not its least: a viewport's default gives a column taller than
+            // the view its minimum, and every code block in a long chat came out its least, 34 px, cut off)
+            view.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
         }
         let (all_blocks, window_start, rows, paging) = (
             Rc::clone(&self.all_blocks),
@@ -389,6 +392,36 @@ impl TranscriptView {
         self.list.insert_child_after(&new.clamp, Some(&row.clamp));
         self.list.remove(&row.clamp);
         *row = new;
+    }
+
+    /// A run opened by its key, as it's drawn next (a scene's).
+    pub fn open_run_key(&self, key: &str) {
+        self.disclosed.borrow_mut().insert((key.to_owned(), false));
+    }
+
+    /// A call's output opened, as it's drawn next.
+    pub fn open_output(&self, id: &str) {
+        self.disclosed.borrow_mut().insert((id.to_owned(), true));
+    }
+
+    /// Every drawn call's output, and every run, opened (the open-outputs scene).
+    pub fn open_all_outputs(&self) {
+        let start = self.window_start.get();
+        let count = self.rows.borrow().len();
+        for index in start..start + count {
+            let tools: Vec<ToolCall> = match self.all_blocks.borrow().get(index).map(|b| b.as_ref().clone()) {
+                Some(ChatBlock::Tool(t)) => vec![t],
+                Some(ChatBlock::Tools(run)) => {
+                    self.disclosed.borrow_mut().insert((run_key(&run), false));
+                    run
+                }
+                _ => continue,
+            };
+            for t in tools {
+                self.disclosed.borrow_mut().insert((t.id.clone(), true));
+            }
+            self.redraw_at(index);
+        }
     }
 
     pub fn jump_to(&self, index: usize) -> bool {
@@ -855,6 +888,30 @@ pub fn set_code_max_height(root: &gtk::Widget, h: f64) {
         }
     }
     walk(root, h);
+}
+
+/// Each code block's height said against its text's natural height and its cap (the measure-code scene).
+pub fn measure_code(root: &gtk::Widget) {
+    let mut stack = vec![root.clone()];
+    while let Some(w) = stack.pop() {
+        if let Some(scroll) = w.downcast_ref::<gtk::ScrolledWindow>()
+            && scroll.has_css_class("code-scroll")
+        {
+            let child = scroll.child();
+            let (_, nat, _, _) = child.as_ref().map_or((0, 0, 0, 0), |c| c.measure(gtk::Orientation::Vertical, -1));
+            let (_, snat, _, _) = scroll.measure(gtk::Orientation::Vertical, scroll.width());
+            eprintln!(
+                "code-scroll: allocated {}x{}, child natural {}, scroller natural-for-width {}, max {}, mapped {}",
+                scroll.width(), scroll.height(), nat, snat, scroll.max_content_height(), scroll.is_mapped()
+            );
+            continue;
+        }
+        let mut c = w.first_child();
+        while let Some(x) = c {
+            stack.push(x.clone());
+            c = x.next_sibling();
+        }
+    }
 }
 
 /// A block of code: its text in a scroller at most 2/3 of the chat tall (set_code_max_height), its language and Copy over its top right corner

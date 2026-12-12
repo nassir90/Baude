@@ -2015,6 +2015,8 @@ impl Shell {
         let mut scrolled = false;
         let mut attached_scene = false;
         let mut lightbox_opened = false;
+        let mut measured = false;
+        let mut outputs_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
@@ -2092,6 +2094,36 @@ impl Shell {
                 row_menu_opened = true;
                 shell.sidebar.open_row_menu(&shell);
             }
+            // (tool-output:TEXT: a call whose output is TEXT, drawn with its output open)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("tool-output:")).filter(|_| !md_drawn) {
+                md_drawn = true;
+                let tool = client_core::history::ToolCall {
+                    id: "scene-tool".into(),
+                    name: "Agent".into(),
+                    input: serde_json::Value::Null,
+                    description: "a scene's call".into(),
+                    body: String::new(),
+                    output: Some(text.replace("\\n", "\n")),
+                    images: Vec::new(),
+                    failed: false,
+                    ended: true,
+                };
+                shell.chat.transcript.open_output("scene-tool");
+                // (tool-output-run:TEXT: the same, second of a run of two, the run open)
+                let run = shell.scene.iter().any(|s| s == "in-run");
+                let mut list = vec![std::sync::Arc::new(ChatBlock::Tool(tool.clone()))];
+                if run {
+                    let mut first = tool.clone();
+                    first.id = "scene-tool-0".into();
+                    first.output = Some("ok".into());
+                    list.insert(0, std::sync::Arc::new(ChatBlock::Tool(first)));
+                    shell.chat.transcript.open_run_key("run:scene-tool-0");
+                }
+                let blocks = std::sync::Arc::new(list);
+                shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
             // (md:TEXT: a reply drawn into the chat as it is, \n a new line, for a shot of how Markdown's drawn)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("md:")).filter(|_| !md_drawn) {
                 md_drawn = true;
@@ -2110,6 +2142,18 @@ impl Shell {
                 }
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
+            }
+            // (open-outputs: every drawn call's output opened, for a shot of their code blocks)
+            if shell.scene.iter().any(|s| s == "open-outputs") && !outputs_opened && start.elapsed() > Duration::from_secs(6) {
+                outputs_opened = true;
+                shell.chat.transcript.open_all_outputs();
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            // (measure-code: each code block's height against its text's, on stderr, once it's all settled)
+            if shell.scene.iter().any(|s| s == "measure-code") && !measured && start.elapsed() > Duration::from_secs(12) {
+                measured = true;
+                crate::chat::measure_code(shell.window.upcast_ref());
             }
             // (attach:PATH: a file attached, as the box's + would)
             if !attached_scene {

@@ -169,6 +169,10 @@ impl TranscriptView {
 
     /// Older blocks drawn above as scroller's scrolled near the top of what's drawn, the view held where it was.
     pub fn attach_scroller(&self, scroller: &gtk::ScrolledWindow) {
+        // (a press on a paragraph half in view focuses it to select: the chat isn't moved to show it)
+        if let Some(view) = scroller.child().and_downcast::<gtk::Viewport>() {
+            view.set_scroll_to_focus(false);
+        }
         let (all_blocks, window_start, rows, paging) = (
             Rc::clone(&self.all_blocks),
             Rc::clone(&self.window_start),

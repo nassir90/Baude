@@ -9,6 +9,12 @@ use serde_json::Value;
 
 use crate::{copy::say, state::Transcript};
 
+/// Claude Code's note, kept as a message of yours, that a turn was stopped ("[Request interrupted by user]", "… for
+/// tool use]"): not something you typed, so not shown as yours (transcripts._stopped_mark).
+fn stopped_mark(text: &str) -> bool {
+    text.trim_start().starts_with("[Request interrupted by user")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatBlock {
     User(String),
@@ -333,6 +339,7 @@ impl ChatHistory {
         let user = role == "user";
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
+                RowContent::Text(text) if user && stopped_mark(&text) => {}
                 RowContent::Text(text) if !text.is_empty() => {
                     self.blocks.push(if user {
                         ChatBlock::User(text)
@@ -365,7 +372,7 @@ impl ChatHistory {
     fn block(&mut self, block: &ContentBlock, user: bool) {
         match block.kind.as_str() {
             "text" => {
-                if let Some(text) = block.text.as_deref().filter(|t| !t.is_empty()) {
+                if let Some(text) = block.text.as_deref().filter(|t| !t.is_empty() && !(user && stopped_mark(t))) {
                     self.blocks.push(if user {
                         ChatBlock::User(text.into())
                     } else {
@@ -620,6 +627,8 @@ mod tests {
         ));
         let mut history = ChatHistory::read(&transcript);
         assert_eq!(history.blocks, vec![ChatBlock::User("hello".into())]);
+        assert!(super::stopped_mark("[Request interrupted by user for tool use]"));
+        assert!(!super::stopped_mark("I was interrupted by a user"));
         // (the transcript's copy, as claude writes it with the uuid it was sent with: left out)
         let first = page(
             0,

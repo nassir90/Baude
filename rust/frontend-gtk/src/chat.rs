@@ -1447,7 +1447,13 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)
     for (n, image) in tool.images.iter().enumerate() {
         // (laid out from its header at once; its pixels as they're decoded)
-        let Some((w, h)) = client_core::pictures::size(&image.data) else { continue };
+        // (a header it can't read: GDK's decoder for its size, as before)
+        let Some((w, h)) = client_core::pictures::size(&image.data).or_else(|| {
+            let t = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&image.data[..])).ok()?;
+            Some((t.width() as u32, t.height() as u32))
+        }) else {
+            continue;
+        };
         let picture = tool_picture((w as i32, h as i32));
         let weak = picture.downgrade();
         tool_texture(image, move |texture| {
@@ -1506,20 +1512,35 @@ fn tool_texture(image: &client_core::history::ToolImage, done: impl FnOnce(gtk::
     if let Some(texture) = kept {
         return done(texture);
     }
+    // (one being decoded already, for a card drawn again meanwhile: told too, not decoded twice)
+    type Waiting = Vec<(std::sync::Weak<[u8]>, Vec<Box<dyn FnOnce(gtk::gdk::Texture)>>)>;
+    thread_local!(static DECODING: RefCell<Waiting> = RefCell::default());
+    let mut done = Some(done);
+    DECODING.with_borrow_mut(|waiting| {
+        waiting.retain(|(bytes, _)| bytes.strong_count() > 0);
+        match waiting.iter_mut().find(|(bytes, _)| bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &image.data))) {
+            Some((_, those)) => those.push(Box::new(done.take().expect("not taken yet"))),
+            None => waiting.push((Arc::downgrade(&image.data), Vec::new())),
+        }
+    });
+    let Some(done) = done else { return };
     let data = Arc::clone(&image.data);
     gtk::glib::spawn_future_local(async move {
         let bytes = Arc::clone(&data);
-        let Ok(Some((w, h, rgba))) = gtk::gio::spawn_blocking(move || client_core::pictures::decoded_to_fit(&bytes, MOST.0, MOST.1)).await else {
-            return;
+        let decoded = gtk::gio::spawn_blocking(move || client_core::pictures::decoded_to_fit(&bytes, MOST.0, MOST.1)).await.ok().flatten();
+        let texture: Option<gtk::gdk::Texture> = match decoded {
+            Some((w, h, rgba)) => Some(
+                gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &gtk::glib::Bytes::from_owned(rgba), w as usize * 4)
+                    .upcast(),
+            ),
+            // (a format the decoder here doesn't read, GDK's may: its own, whole)
+            None => gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&data[..])).ok(),
         };
-        let texture: gtk::gdk::Texture = gtk::gdk::MemoryTexture::new(
-            w as i32,
-            h as i32,
-            gtk::gdk::MemoryFormat::R8g8b8a8,
-            &gtk::glib::Bytes::from_owned(rgba),
-            w as usize * 4,
-        )
-        .upcast();
+        let others = DECODING.with_borrow_mut(|waiting| {
+            let at = waiting.iter().position(|(bytes, _)| bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &data)))?;
+            Some(waiting.remove(at).1)
+        });
+        let Some(texture) = texture else { return };
         DECODED.with(|decoded| {
             let mut decoded = decoded.borrow_mut();
             decoded.retain(|(bytes, _)| bytes.strong_count() > 0);
@@ -1528,6 +1549,9 @@ fn tool_texture(image: &client_core::history::ToolImage, done: impl FnOnce(gtk::
             }
             decoded.push((Arc::downgrade(&data), texture.clone()));
         });
+        for other in others.into_iter().flatten() {
+            other(texture.clone());
+        }
         done(texture);
     });
 }

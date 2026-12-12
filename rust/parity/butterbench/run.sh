@@ -19,7 +19,8 @@ for p in $profiles; do
       rm -f "$out/$p-$r.csv"
       BAUDE_SCROLL_PROBE="$out/$p-$r.csv" "$bin" --session "$session" --scene "butterbench:$p" --size 1100x800 \
         --snapshot "$out/$p-shot.png" >/dev/null 2>&1
-      [ -s "$out/$p-$r.csv" ] && break
+      # (finished: its last line's past its input; a crashed run's half a file is tried again)
+      [ -s "$out/$p-$r.csv" ] && [ "$(tail -c 200 "$out/$p-$r.csv" | grep -c '^F,')" -gt 0 ] && break
     done
   done
   "$py" - "$here/analyze.py" "$out" "$p" "$runs" >> "$out/summary.md" <<'PY'

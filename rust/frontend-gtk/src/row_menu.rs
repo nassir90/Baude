@@ -120,6 +120,8 @@ pub fn wire(shell: &Rc<Shell>, list: &gtk::ListBox) {
                         }
                     }
                 }
+                // (Shift with nothing to run from: nothing)
+                (true, _, _) => {}
                 _ if picked.contains(&item) => picked.retain(|p| *p != item),
                 _ => picked.push(item.clone()),
             }
@@ -262,10 +264,20 @@ fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: Hos
     add("trash", info.alive, Box::new(move |shell| ask_trash(shell, &i.item, &i.title)));
     let i = info.clone();
     add("hide", true, Box::new(move |shell| {
-        let (id, host) = (i.item.id.clone(), i.item.host.clone());
-        let _ = shell.settings.update(|s| {
-            s.hidden_remote.get_or_insert_with(Default::default).insert(id, host);
+        let id = i.item.id.clone();
+        let updated = shell.network.read(|app| {
+            app.hosts.remotes.get(&i.item.host)?.chats.iter().find(|c| c.id == id)?.updated.clone().flatten()
         });
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let hidden = client_core::state::HiddenChat { updated: updated.and_then(|n| n.as_f64()), dead: Some(true), at: Some(at) };
+        let _ = shell.settings.update(|s| {
+            s.hidden_remote.get_or_insert_with(Default::default).insert(id.clone(), hidden);
+        });
+        // (the open chat taken off the list: a new one in its place, as Python's)
+        if shell.view.borrow().selected_chat.as_ref() == Some(&i.item) {
+            let cwd = shell.cwd.borrow().clone();
+            shell.new_chat(cwd);
+        }
     }));
     let cut: Vec<HostItem> = PICKS.with_borrow(|(_, c, _)| c.clone());
     let (i, l) = (info.clone(), list_w.clone());
@@ -274,9 +286,18 @@ fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: Hos
 
     let can_be_bot = info.alive
         && info.takes("bot")
-        && (info.bot.is_some() || matches!(shell.network.read(|app| {
-            app.hosts.remotes.get(&info.item.host).and_then(|r| r.chats.iter().find(|c| c.id == info.item.id)).and_then(|c| c.model.clone().flatten())
-        }).as_deref().map(client_core::models::program), Some("claude" | "pi" | "codex") | None));
+        && (info.bot.is_some() || {
+            // (a model whose program's told who it is and given a Bot's tools: claude's, pi's, codex's; not Apple's or
+            // a local MLX model, which Python's program() named apart)
+            let model = shell.network.read(|app| {
+                app.hosts.remotes.get(&info.item.host).and_then(|r| r.chats.iter().find(|c| c.id == info.item.id)).and_then(|c| c.model.clone().flatten())
+            });
+            match model.as_deref() {
+                None => true,
+                Some(m) if m == "apple" || m.starts_with("mlx") => false,
+                Some(m) => matches!(client_core::models::program(m), "claude" | "codex"),
+            }
+        });
     let can_rotate = info.bot.is_some() && info.alive && info.takes("rotate");
 
     if !info.alive {
@@ -318,9 +339,6 @@ fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: Hos
         }
         section(moves);
         let mut last = Vec::new();
-        if info.child_clock {
-            last.push(item_of(say("sidebar.persist", &[]), "persist"));
-        }
         last.push(item_of(say(if info.archived { "sidebar.unarchive" } else { "sidebar.archive" }, &[]), "archive"));
         last.push(item_of(say("trash.move", &[]), "trash"));
         section(last);
@@ -328,7 +346,7 @@ fn show(shell: &Rc<Shell>, list: &gtk::ListBox, row: &gtk::ListBoxRow, item: Hos
         // (a chat's: as Python's list, its order and its conditions)
         menu.append_item(&item_of(say("common.rename", &[]), "rename"));
         menu.append_item(&item_of(say("sidebar.new_session", &[]), "new-session"));
-        if can_be_bot && (info.top || info.bot_of) {
+        if can_be_bot && (info.top || (info.bot_of && !info.archived)) {
             menu.append_item(&item_of(say("bot_settings.promote", &[]), "make-bot"));
         }
         menu.append_submenu(Some(&say("sidebar.move_to_group", &[])), &groups);
@@ -357,9 +375,19 @@ fn group_submenu(shell: &Rc<Shell>, info: &Rc<Info>, actions: &gio::SimpleAction
         r.chats.iter().find(|c| c.id == info.item.id)?.group.clone().flatten().filter(|g| Some(g) != own.as_ref())
     });
     let now = assigned.get(&info.item.id).cloned().or(started).unwrap_or_default();
-    let mut groups: std::collections::BTreeSet<String> = shell.network.read(|app| app.hosts.groups()).into_iter().collect();
+    // (the groups chats were started in, but not a host's own (that's no group), the groups made, those put in)
+    let mut groups: std::collections::BTreeSet<String> = shell.network.read(|app| {
+        let owns: std::collections::BTreeSet<String> =
+            app.hosts.remotes.values().filter_map(|r| r.info.as_ref().and_then(|i| i.group.clone())).collect();
+        app.hosts.remotes.values().flat_map(|r| {
+            let own = r.info.as_ref().and_then(|i| i.group.clone());
+            r.chats.iter().filter_map(move |c| c.group.clone().flatten().filter(|g| Some(g) != own.as_ref()))
+        }).filter(|g| !owns.contains(g)).collect()
+    });
     groups.extend(settings.group_names.clone().unwrap_or_default());
     groups.extend(assigned.values().filter(|g| !g.is_empty()).cloned());
+    let mut groups: Vec<String> = groups.into_iter().collect();
+    groups.sort_by_key(|g| g.to_lowercase());
     let move_group = gio::SimpleAction::new_stateful("move-group", Some(glib::VariantTy::STRING), &now.to_variant());
     let weak = Rc::downgrade(shell);
     let id = info.item.id.clone();
@@ -596,7 +624,9 @@ fn archive_picked(shell: &Rc<Shell>, picked: &[HostItem], list: &glib::WeakRef<g
             Some(info) if info.alive && !info.busy => {
                 host_does(shell, item, "archive", |c, id| async move { c.archive_chat(&id, true).await });
             }
-            _ => left.push(item.clone()),
+            // (gone from its host's list since: let go of)
+            None => {}
+            Some(_) => left.push(item.clone()),
         }
     }
     let n = left.len();

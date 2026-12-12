@@ -634,6 +634,18 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
     Some(typed)
 }
 
+/// A chat taken off the list while its host was away (sidebarmenu.hide_remote): when it was last updated, that it
+/// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HiddenChat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+}
+
 settings! {
     /// Full-width text: the chat's column as wide as the window.
     full_width: bool,
@@ -662,8 +674,8 @@ settings! {
     chat_groups: std::collections::BTreeMap<String, String>,
     /// The groups made (New Group…), empty or not (sessionlist.made_groups).
     group_names: Vec<String>,
-    /// Chats of hosts not there, taken off the list (Delete): their id, their host's key (sidebarmenu.hide_remote).
-    hidden_remote: std::collections::BTreeMap<String, String>,
+    /// Chats of hosts not there, taken off the list (Delete), by id: as Python keeps them (sidebarmenu.hide_remote).
+    hidden_remote: std::collections::BTreeMap<String, HiddenChat>,
     /// How a file's link opens in the person's editor: a command with {path} and {line} (markdownview.editor_command).
     editor: String,
     /// How the sidebar groups regular chats.

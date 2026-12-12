@@ -777,6 +777,7 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
         let base = match self.current_chat() {
             Some(chat) if self.view.borrow().selected_chat.as_ref().is_some_and(|i| self.is_here(&i.host)) => {
@@ -911,6 +912,40 @@ impl Shell {
             return;
         }
         self.chat.transcript.set_full_width(full);
+    }
+
+    /// Chats taken off the list while their host was away brought back (sidebarmenu.unhide_remote): their host there
+    /// again, or the chat updated since, or at a turn.
+    fn unhide_returned(&self) {
+        let hidden = self.settings.current().hidden_remote.clone().unwrap_or_default();
+        if hidden.is_empty() {
+            return;
+        }
+        let back: Vec<String> = self.network.read(|app| {
+            hidden
+                .iter()
+                .filter(|(id, h)| {
+                    app.hosts.remotes.values().any(|r| {
+                        r.chats.iter().find(|c| &c.id == *id).is_some_and(|c| {
+                            let updated = c.updated.clone().flatten().and_then(|n| n.as_f64());
+                            r.alive()
+                                || updated.zip(h.updated).is_some_and(|(now, then)| now > then)
+                                || matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
+                        })
+                    })
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        });
+        if !back.is_empty() {
+            let _ = self.settings.update(|s| {
+                if let Some(h) = s.hidden_remote.as_mut() {
+                    for id in &back {
+                        h.remove(id);
+                    }
+                }
+            });
+        }
     }
 
     /// The open chat's permission asks, put in its running calls' cards (chat::set_asks) as they change.

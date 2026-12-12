@@ -275,10 +275,10 @@ impl Shell {
     /// A subagent's card's View (sidepanel.link_card): the side panel opened on Subagents, on that subagent's page;
     /// one the panel doesn't list (yet), its list.
     pub(in crate::shell) fn view_agent(&mut self, tool_use_id: &str, cx: &mut Context<Shell>) {
-        let known = lists::with(self, cx, |chat, listing, _| chat.work.agent_rows(listing).iter().any(|r| r.id == tool_use_id))
-            .unwrap_or(false);
-        let id = known.then(|| tool_use_id.to_owned());
-        lists::with(self, cx, |chat, _, _| chat.agent_shown = id);
+        lists::with(self, cx, |chat, listing, _| {
+            let known = chat.work.agent_rows(listing).iter().any(|r| r.id == tool_use_id);
+            chat.agent_shown = known.then(|| tool_use_id.to_owned());
+        });
         self.show_page(Page::Subagents, cx);
     }
 }

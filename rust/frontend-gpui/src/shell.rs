@@ -420,6 +420,8 @@ struct Shell {
     /// (account_menu.rs).
     host_accounts: std::cell::RefCell<BTreeMap<String, (std::time::Instant, Option<client_core::wire::types::AccountsReply>)>>,
     account_moved: std::cell::RefCell<BTreeMap<HostItem, String>>,
+    /// The subagents the open chat's side panel lists, by their call's id (read each refresh).
+    known_agents: BTreeSet<String>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -656,6 +658,7 @@ impl Shell {
             applied_made_groups: None,
             host_accounts: std::cell::RefCell::default(),
             account_moved: std::cell::RefCell::default(),
+            known_agents: BTreeSet::new(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),
@@ -968,7 +971,15 @@ impl Shell {
         }
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
-        side_panel::lists::with(self, cx, |_, _, _| ());
+        // (and the subagents it lists, kept for the cards' View; a card that loses its Output measured again)
+        let agents: BTreeSet<String> = side_panel::lists::with(self, cx, |chat, listing, _| {
+            chat.work.agent_rows(listing).into_iter().map(|r| r.id).collect()
+        })
+        .unwrap_or_default();
+        if agents != self.known_agents {
+            self.known_agents = agents;
+            self.list.remeasure();
+        }
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
         // (the Shared page open with no notebook found yet, a host come back: looked for again)
@@ -1294,12 +1305,8 @@ impl Shell {
         };
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
-        // (the subagents the side panel lists, as last read: their cards' View opens their page)
-        let agents = side_panel::lists::chat_item(self)
-            .and_then(|item| self.side.lists.chats.get(&item))
-            .map(|chat| chat.work.agent_rows(self.current()).into_iter().map(|r| r.id).collect())
-            .unwrap_or_default();
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents }
+        // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone() }
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.

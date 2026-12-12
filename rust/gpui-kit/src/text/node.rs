@@ -333,14 +333,25 @@ impl CodeBlock {
     pub(crate) fn new(
         code: SharedString,
         lang: Option<SharedString>,
-        _: &TextViewStyle,
+        style: &TextViewStyle,
         highlight_theme: &HighlightTheme,
     ) -> Self {
         let mut styles = vec![];
         if let Some(lang) = &lang {
-            let mut highlighter = SyntaxHighlighter::new(&lang);
-            highlighter.update(None, &Rope::from_str(code.as_str()));
-            styles = highlighter.styles(&(0..code.len()), highlight_theme);
+            // (the app's colours where it gives them (Baude: client-core's, as its other heads'), else gpui-kit's)
+            match super::hooks::code_colours(code.as_str(), lang, style.is_dark) {
+                Some(spans) => {
+                    styles = spans
+                        .into_iter()
+                        .map(|(range, color)| (range, HighlightStyle { color: Some(color), ..Default::default() }))
+                        .collect();
+                }
+                None => {
+                    let mut highlighter = SyntaxHighlighter::new(&lang);
+                    highlighter.update(None, &Rope::from_str(code.as_str()));
+                    styles = highlighter.styles(&(0..code.len()), highlight_theme);
+                }
+            }
         };
 
         let state = Arc::new(Mutex::new(InlineState::default()));
@@ -581,6 +592,8 @@ impl Paragraph {
         let mut text = String::new();
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
         let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
+        // (Baude) the ranges of inline code, drawn in the code font
+        let mut monos: Vec<Range<usize>> = vec![];
         let mut offset = 0;
 
         let mut ix = 0;
@@ -636,6 +649,7 @@ impl Paragraph {
                             links.clone(),
                             highlights.clone(),
                         )
+                        .mono(monos.clone())
                         .into_any_element(),
                     );
                 }
@@ -662,6 +676,7 @@ impl Paragraph {
                 text.clear();
                 links.clear();
                 highlights.clear();
+                monos.clear();
                 offset = 0;
             } else {
                 let mut node_highlights = vec![];
@@ -683,6 +698,7 @@ impl Paragraph {
                     }
                     if style.code {
                         highlight.background_color = Some(cx.theme().accent);
+                        monos.push(inner_range.clone());
                     }
 
                     if let Some(mut link_mark) = style.link.clone() {
@@ -705,6 +721,29 @@ impl Paragraph {
                     node_highlights.push((inner_range, highlight));
                 }
 
+                // (Baude) paths and addresses in plain text linked, as the app finds them: not in code, not in a link
+                let taken: Vec<Range<usize>> = inline_node
+                    .marks
+                    .iter()
+                    .filter(|(_, style)| style.code || style.link.is_some())
+                    .map(|(range, _)| range.clone())
+                    .collect();
+                for (range, url) in super::hooks::find_links(&inline_node.text) {
+                    if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
+                        continue;
+                    }
+                    let inner = (offset + range.start)..(offset + range.end);
+                    node_highlights.push((
+                        inner.clone(),
+                        HighlightStyle {
+                            color: Some(cx.theme().link),
+                            underline: Some(gpui::UnderlineStyle { thickness: gpui::px(1.), ..Default::default() }),
+                            ..Default::default()
+                        },
+                    ));
+                    links.push((inner, LinkMark { url: url.into(), identifier: None, title: None }));
+                }
+                node_highlights.sort_by_key(|(r, _)| r.start);
                 highlights = gpui::combine_highlights(highlights, node_highlights).collect();
                 offset += text_len;
             }
@@ -715,7 +754,7 @@ impl Paragraph {
         if text.len() > 0 {
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).mono(monos).into_any_element());
         }
 
         div().id(span.unwrap_or_default()).children(child_nodes)

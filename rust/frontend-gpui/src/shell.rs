@@ -45,6 +45,7 @@ pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
 mod markdown_input;
+mod md_links;
 mod prefs_kit;
 mod row_menu;
 mod scene;
@@ -618,6 +619,7 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
+        md_links::install(cx.entity().downgrade());
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -809,6 +811,16 @@ impl Shell {
                 self.reshape(Some(settled.min(before).min(now)));
             }
         }
+        // (paths in replies linked against the open chat's folder, while it's on this machine)
+        let folder = self
+            .view
+            .selected_chat
+            .as_ref()
+            .filter(|c| self.frame.local.as_deref() == Some(c.host.as_str()))
+            .and_then(|_| self.current())
+            .and_then(|c| c.cwd.clone().flatten())
+            .map(PathBuf::from);
+        md_links::set_base(folder);
         self.open_asked_runs();
         self.keep_attached(cx);
         self.keep_draft(cx);

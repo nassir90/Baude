@@ -21,6 +21,8 @@ pub(super) struct Inline {
     text: SharedString,
     links: Rc<Vec<(Range<usize>, LinkMark)>>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    /// (Baude) the ranges drawn in the code font: inline `code`.
+    mono: Vec<Range<usize>>,
     styled_text: StyledText,
 
     state: Arc<Mutex<InlineState>>,
@@ -54,10 +56,17 @@ impl Inline {
             id: id.into(),
             links: Rc::new(links),
             highlights,
+            mono: Vec::new(),
             text: text.clone(),
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    /// (Baude) These ranges drawn in the code font (inline `code`: a highlight can't change the font).
+    pub(super) fn mono(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.mono = ranges;
+        self
     }
 
     /// Get link at given mouse position.
@@ -250,6 +259,35 @@ impl Element for Inline {
         if ix < self.text.len() {
             runs.push(text_style.to_run(self.text.len() - ix));
         }
+        // (inline code in the code font: its runs split where a code range starts or ends, those inside it given it)
+        if !self.mono.is_empty() {
+            let family = cx.theme().mono_font_family.clone();
+            let mut split = Vec::with_capacity(runs.len() + 2 * self.mono.len());
+            let mut at = 0;
+            for run in runs {
+                let end = at + run.len;
+                let mut cuts: Vec<usize> = self
+                    .mono
+                    .iter()
+                    .flat_map(|r| [r.start, r.end])
+                    .filter(|&c| c > at && c < end)
+                    .collect();
+                cuts.sort_unstable();
+                cuts.dedup();
+                let mut from = at;
+                for to in cuts.into_iter().chain(std::iter::once(end)) {
+                    let mut piece = run.clone();
+                    piece.len = to - from;
+                    if self.mono.iter().any(|r| r.start <= from && to <= r.end) {
+                        piece.font.family = family.clone();
+                    }
+                    split.push(piece);
+                    from = to;
+                }
+                at = end;
+            }
+            runs = split;
+        }
 
         self.styled_text = StyledText::new(self.text.clone()).with_runs(runs);
         let (layout_id, _) =
@@ -339,7 +377,7 @@ impl Element for Inline {
                 let links = self.links.clone();
                 let text_layout = text_layout.clone();
 
-                move |event: &MouseUpEvent, phase, _, cx| {
+                move |event: &MouseUpEvent, phase, window, cx| {
                     if !bounds.contains(&event.position) || !phase.bubble() {
                         return;
                     }
@@ -348,7 +386,10 @@ impl Element for Inline {
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
                         cx.stop_propagation();
-                        cx.open_url(&link.url);
+                        // (the app's own links, a file's at its line, opened by it; anything else as an address)
+                        if !super::hooks::open_link(&link.url, window, cx) {
+                            cx.open_url(&link.url);
+                        }
                     }
                 }
             });

@@ -1658,7 +1658,7 @@ impl Shell {
         let room = f32::from(window.viewport_size().width) - left - right - 2.;
         // (Settings → Full-width text: the chat's column as wide as the window, not at most gap.chat-max)
         metrics.chat_max = if self.area.settings.full_width() {
-            room
+            room.max(200.)
         } else {
             clamp_width(room, metrics.chat_max, metrics.chat_tighten)
         };

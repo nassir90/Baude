@@ -123,6 +123,17 @@ pub fn with_kept_pictures(text: &str, version: &InboxVersion, kept: impl Fn(&str
     pointed(text, |name| picture(version, name).is_some(), kept)
 }
 
+/// A path as a file:// URL's: every byte but the unreserved ones and / percent-encoded (a %, #, ?, ( or ) in a name
+/// or the cache's folder read back as the path it is).
+fn file_url_path(path: &str) -> String {
+    path.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 fn pointed(
     text: &str,
     listed: impl Fn(&str) -> bool,
@@ -136,7 +147,7 @@ fn pointed(
                 return c[0].to_owned();
             }
             match kept(name) {
-                Some(path) => format!("![{}](file://{})", &c[1], path.to_string_lossy().replace(' ', "%20")),
+                Some(path) => format!("![{}](file://{})", &c[1], file_url_path(&path.to_string_lossy())),
                 None => {
                     if !missing.iter().any(|m| m == name) {
                         missing.push(name.to_owned());
@@ -497,6 +508,8 @@ mod picture_tests {
         let (out, missing) = pointed(text, listed, |n| Some(std::path::PathBuf::from(format!("/k/my {n}"))));
         assert_eq!(out, "see ![the dialog](file:///k/my%20a.png) and ![x](https://e.com/b.png)");
         assert!(missing.is_empty());
+        let (out, _) = pointed("![a](a.png)", listed, |_| Some(std::path::PathBuf::from("/k/100%#?(1).png")));
+        assert_eq!(out, "![a](file:///k/100%25%23%3F%281%29.png)");
         let p = kept_picture("h", "../x", 2, "../../etc");
         assert!(p.ends_with("baude/inbox/h/.._x/2/.._.._etc"));
     }

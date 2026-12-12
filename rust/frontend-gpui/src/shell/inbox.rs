@@ -100,7 +100,12 @@ impl Shell {
             col = col.child(heading(title, &theme));
             // (a chat under the one that started it hangs from it by a line, as the sidebar's tree: no gap between
             // the rows, so the lines meet)
-            let depths: Vec<usize> = rows.iter().map(|r| r.depth).collect();
+            // (deep only under a row of this section: one whose parent's in the other is at its top)
+            let mut depths: Vec<usize> = Vec::with_capacity(rows.len());
+            for r in rows.iter() {
+                let most = depths.last().map_or(0, |d| d + 1);
+                depths.push(r.depth.min(most));
+            }
             let mut block = div().flex().flex_col();
             for (i, row) in rows.iter().enumerate() {
                 block = block.child(self.chat_row(row, pending, i, &depths, cx));
@@ -140,7 +145,7 @@ impl Shell {
         for name in missing {
             self.fetch_ask_picture(&host, &id, number, name, cx);
         }
-        card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{}", body.len())), body, window, cx));
+        card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             return card.into_any_element();
         }
@@ -272,7 +277,7 @@ impl Shell {
         }
         // (its indent kept: a px after it had taken it back)
         let open = div().id(("inbox-row", i + if pending { 0 } else { 10_000 })).flex().flex_1().min_w_0()
-            .pl(px(ROW_PAD + row.depth as f32 * super::sidebar_tree::INDENT)).pr(px(ROW_PAD)).py(px(4.)).rounded(px(6.)).cursor_pointer()
+            .pl(px(ROW_PAD + depths[i] as f32 * super::sidebar_tree::INDENT)).pr(px(ROW_PAD)).py(px(4.)).rounded(px(6.)).cursor_pointer()
             .hover(|s| s.bg(gpui::black().opacity(0.08)))
             .child(lines)
             .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)));
@@ -304,17 +309,20 @@ impl Shell {
             |_| FACE / 2.,
         )
         .segments_filling(4. + FACE / 2., line_ink);
-        div().relative().flex().items_center().gap(px(4.)).children(lines).child(open).child(actions).into_any_element()
+        // (the lines over the row's hover shade; the row's first line at its top, where the lines meet it)
+        div().relative().flex().items_start().gap(px(4.)).child(open).child(actions).children(lines).into_any_element()
     }
 
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
     /// each asked once.
     fn fetch_ask_picture(&mut self, host: &str, ask: &str, number: usize, name: String, cx: &mut Context<Self>) {
         let key = (host.to_owned(), ask.to_owned(), number, name.clone());
-        if !self.inbox_fetching.insert(key) {
+        // (asked once; one that couldn't be asked or failed asked again 30 s on)
+        if self.inbox_fetching.get(&key).is_some_and(|tried| tried.is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(30))) {
             return;
         }
         let Some(client) = self.network.client(host) else { return };
+        self.inbox_fetching.insert(key.clone(), None);
         let path = inboxask::kept_picture(host, ask, number, &name);
         let ask = ask.to_owned();
         let task = self.runtime.spawn(async move {
@@ -323,14 +331,20 @@ impl Shell {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             // (written whole, then put in place: a half-written file isn't drawn)
-            let part = path.with_extension("part");
+            let mut part = path.clone().into_os_string();
+            part.push(".part");
+            let part = std::path::PathBuf::from(part);
             std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
             std::fs::rename(&part, &path).map_err(|e| e.to_string())
         });
         cx.spawn(async move |weak, cx| {
-            if let Ok(Ok(())) = task.await {
-                let _ = weak.update(cx, |_, cx| cx.notify());
-            }
+            let done = matches!(task.await, Ok(Ok(())));
+            let _ = weak.update(cx, |this, cx| {
+                if !done {
+                    this.inbox_fetching.insert(key, Some(std::time::Instant::now()));
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

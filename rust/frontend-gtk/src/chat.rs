@@ -1263,8 +1263,113 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
             }
             view.upcast()
         }
-        _ => code_block(if tool.is_shell() { "bash" } else { "json" }, &tool.body).upcast(),
+        "Grep" | "Glob" if tool.input.get("pattern").is_some() => {
+            // (the pattern as it's written, never read as markup or Markdown; the rest under it)
+            let view = column(6);
+            view.append(&code_block("", &get("pattern")));
+            if let Some(rest) = kv_rows(&tool.input, &["pattern"]) {
+                view.append(&rest);
+            }
+            view.upcast()
+        }
+        "WebFetch" if tool.input.get("url").is_some() => {
+            let view = column(6);
+            let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+            let url = get("url");
+            view.append(&sel_label(&format!("<a href=\"{}\">{}</a>", escape(&url), escape(&url))));
+            let prompt = get("prompt");
+            if !prompt.is_empty() {
+                view.append(&markdown(&prompt));
+            }
+            view.upcast()
+        }
+        "Task" | "Agent" if tool.input.get("prompt").is_some() => {
+            let view = column(6);
+            view.append(&markdown(&get("prompt")));
+            if let Some(rest) = kv_rows(&tool.input, &["prompt", "description"]) {
+                view.append(&rest);
+            }
+            view.upcast()
+        }
+        "AskUserQuestion" if tool.input.get("questions").is_some_and(serde_json::Value::is_array) => {
+            let view = column(2);
+            let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+            let answers = tool.input.get("answers").and_then(serde_json::Value::as_object);
+            for q in tool.input["questions"].as_array().into_iter().flatten() {
+                let question = q.get("question").and_then(serde_json::Value::as_str).unwrap_or("");
+                view.append(&sel_label(&format!("<b>{}</b>", escape(question))));
+                for o in q.get("options").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                    let label = o.get("label").and_then(serde_json::Value::as_str).map_or_else(|| o.to_string(), str::to_owned);
+                    let desc = o.get("description").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let extra = if desc.is_empty() { String::new() } else { format!("  <span alpha='60%'>{}</span>", escape(desc)) };
+                    view.append(&sel_label(&format!("  •  {}{extra}", escape(&label))));
+                }
+                if let Some(answer) = answers.and_then(|a| a.get(question)) {
+                    let answer = answer.as_str().map_or_else(|| answer.to_string(), str::to_owned);
+                    view.append(&sel_label(&format!("  →  {}", escape(&answer))));
+                }
+            }
+            view.upcast()
+        }
+        _ if tool.is_shell() => code_block("bash", &tool.body).upcast(),
+        // (anything else, an MCP tool's say: its arguments as a table, names in words, not JSON)
+        _ => kv_rows(&tool.input, &[]).map_or_else(|| code_block("json", &tool.body).upcast(), |g| g.upcast()),
     }
+}
+
+/// A call's arguments as a table (toolcards._kv_rows): each name in words, dim, on the left; its value on the right,
+/// text as it is, a list or an object as compact JSON; empty ones left out. None if there's nothing to show.
+fn kv_rows(input: &serde_json::Value, skip: &[&str]) -> Option<gtk::Grid> {
+    // (the tool's arguments, free form: shown, not read)
+    let object = input.as_object()?;
+    let grid = gtk::Grid::builder().column_spacing(12).row_spacing(4).build();
+    let mut row = 0;
+    for (k, v) in object {
+        let empty = v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty) || v.as_object().is_some_and(serde_json::Map::is_empty);
+        if skip.contains(&k.as_str()) || empty {
+            continue;
+        }
+        let key = gtk::Label::builder().label(humanize(k)).xalign(1.0).yalign(0.0).css_classes(["dim-label"]).build();
+        let text = match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let value: gtk::Widget = if text.contains('\n') || text.len() > 200 {
+            code_block("", &text).upcast()
+        } else {
+            let l = paragraph(&text);
+            l.set_xalign(0.0);
+            if !v.is_string() {
+                l.add_css_class("mono");
+            }
+            l.upcast()
+        };
+        value.set_hexpand(true);
+        grid.attach(&key, 0, row, 1, 1);
+        grid.attach(&value, 1, row, 1, 1);
+        row += 1;
+    }
+    (row > 0).then_some(grid)
+}
+
+/// snake_case, camelCase, kebab-case in words (toolnames.humanize): "file_path" → "file path".
+fn humanize(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in name.chars() {
+        if c == '_' || c == '-' {
+            out.push(' ');
+            prev_lower = false;
+        } else if c.is_uppercase() && prev_lower {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+            prev_lower = false;
+        } else {
+            out.push(c);
+            prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        }
+    }
+    out
 }
 
 /// A Read's output coloured as its file's code, its "   12→" line numbers a dim gutter (toolcards' Read output):
@@ -1344,6 +1449,10 @@ fn output_view(tool: &ToolCall, text: &str) -> gtk::Widget {
         let block = code_block("", text);
         read_colours(&block, text, lang);
         return block.upcast();
+    }
+    // (a subagent's report, and a web search's prose, as Markdown: toolcards.build_output)
+    if matches!(tool.name.as_str(), "Task" | "Agent" | "WebSearch") && !tool.failed {
+        return markdown(text).upcast();
     }
     code_block("", text).upcast()
 }

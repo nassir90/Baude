@@ -365,6 +365,31 @@ impl TranscriptView {
 
     /// The conversation scrolled to a block (its index in all the chat's), older ones drawn first if it's among
     /// them: false if there's no such block.
+    /// The run of calls at index opened, as it's drawn next (jump_to_tool: the call jumped to in sight).
+    pub fn open_run(&self, index: usize) {
+        let run = self.all_blocks.borrow().get(index).and_then(|b| match b.as_ref() {
+            ChatBlock::Tools(tools) => Some(run_key(tools)),
+            _ => None,
+        });
+        if let Some(key) = run {
+            self.disclosed.borrow_mut().insert((key, false));
+            self.redraw_at(index);
+        }
+    }
+
+    /// The row of the block at index drawn again in its place, if it's among those drawn.
+    fn redraw_at(&self, index: usize) {
+        let start = self.window_start.get();
+        let all = self.all_blocks.borrow();
+        let mut rows = self.rows.borrow_mut();
+        let (Some(at), Some(block)) = (index.checked_sub(start), all.get(index)) else { return };
+        let Some(row) = rows.get_mut(at) else { return };
+        let new = row_of(block, index, self.full_width.get(), &self.disclosed, &self.find);
+        self.list.insert_child_after(&new.clamp, Some(&row.clamp));
+        self.list.remove(&row.clamp);
+        *row = new;
+    }
+
     pub fn jump_to(&self, index: usize) -> bool {
         let all = self.all_blocks.borrow();
         if index >= all.len() {
@@ -989,6 +1014,11 @@ fn tool_picture(texture: &gtk::gdk::Texture) -> gtk::Picture {
     picture
 }
 
+/// A run's open state's key: its first call's.
+fn run_key(tools: &[ToolCall]) -> String {
+    format!("run:{}", tools.first().map_or("", |t| t.id.as_str()))
+}
+
 /// A run of tool calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it
 /// while one runs; opened, the calls' cards under it. Open by itself where a call has a picture (the point of it).
 fn tool_group(tools: &[ToolCall], disclosed: &Disclosed) -> gtk::Grid {
@@ -996,8 +1026,9 @@ fn tool_group(tools: &[ToolCall], disclosed: &Disclosed) -> gtk::Grid {
     group.add_css_class("tool-group");
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     group.attach(&line, 0, 0, 1, 1);
-    let key = (format!("run:{}", tools.first().map_or("", |t| t.id.as_str())), false);
-    if tools.iter().any(|t| !t.images.is_empty()) {
+    let key = (run_key(tools), false);
+    // (opened by itself once, the first time it has a picture: closed after, it stays closed)
+    if tools.iter().any(|t| !t.images.is_empty()) && disclosed.borrow_mut().insert((key.0.clone(), true)) {
         disclosed.borrow_mut().insert(key.clone());
     }
     let cards: Vec<ToolCall> = tools.to_vec();

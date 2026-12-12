@@ -828,6 +828,7 @@ impl Shell {
             return false;
         };
         self.chat.stick.set(false);
+        self.chat.transcript.open_run(at);
         self.chat.transcript.jump_to(at)
     }
 

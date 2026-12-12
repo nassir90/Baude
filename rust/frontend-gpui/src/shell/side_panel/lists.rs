@@ -538,6 +538,7 @@ pub fn transcript(
                     block,
                     base + i,
                     &shell.disclosed,
+                    &Default::default(),
                     &entity,
                     metrics,
                     dark,

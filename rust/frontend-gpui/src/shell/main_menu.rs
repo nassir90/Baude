@@ -29,7 +29,8 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        OpenPalette
+        OpenPalette,
+        NewWindow
     ]
 );
 
@@ -49,6 +50,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!("0"), ZoomReset, None),
         // (every name: chats and the folder's glossary, palette.rs)
         KeyBinding::new(gpui_kit::secondary!("k"), OpenPalette, None),
+        // (another window: ⌘N on macOS, Ctrl+N elsewhere)
+        KeyBinding::new(gpui_kit::secondary!("n"), NewWindow, None),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
         KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),

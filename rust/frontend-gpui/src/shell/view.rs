@@ -117,6 +117,8 @@ pub(super) fn flat(id: impl Into<gpui::ElementId>) -> Button {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (this window's own page state read while it's drawn: ⌘N's windows each their own)
+        super::side_panel::signal::enter(cx.entity_id());
         if let Some(path) = self.scene_path.take() {
             self.area_ready(path, window, cx);
         }
@@ -156,6 +158,10 @@ impl Render for Shell {
         }
         self.bullets_follow(window, cx);
         self.at_list_follow(cx);
+        // (the new-window scene: ⌘N, as pressed)
+        if std::mem::take(&mut self.scene_new_window) {
+            self.on_new_window(&super::main_menu::NewWindow, window, cx);
+        }
         // (the attach:PATH scene: once the chat's box is its host's, files attached as the box's + would)
         if !self.scene_attach.is_empty() && (self.view.selected_chat.is_none() || self.host_draft_open()) {
             let paths = std::mem::take(&mut self.scene_attach);
@@ -292,9 +298,13 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_send_feedback))
             .on_action(cx.listener(Self::on_maximise))
             .key_context("BaudeShell")
+            // (a mouse press or a key in this window: its own page state read by what it does)
+            .capture_any_mouse_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
+            .capture_key_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
             .on_action(
                 cx.listener(|this, _: &super::main_menu::DialogTab, window, cx| {
                     this.dialog_tab(true, window, cx)

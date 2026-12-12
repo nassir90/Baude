@@ -19,7 +19,7 @@ pub(super) fn set_base(folder: Option<PathBuf>) {
 }
 
 /// The hooks given to gpui-kit's Markdown; editor: settings.json's "editor" command, read as a link's opened.
-pub(super) fn install(shell: gpui::WeakEntity<super::Shell>) {
+pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::WindowId) {
     gpui_kit::text::set_code_colours(|code, lang, dark| {
         // (a huge block left plain, as GTK's: coloured whole it held the window up)
         if code.len() > 100_000 {
@@ -31,8 +31,23 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>) {
             .collect()
     });
     gpui_kit::text::set_link_finder(find);
-    gpui_kit::text::set_link_opener(move |url, _window: &mut Window, cx: &mut App| open_file(&shell, url, cx));
+    // (each window's own shell: a link clicked opens through the window it's in, ⌘N's windows each theirs)
+    SHELLS.with_borrow_mut(|all| {
+        all.retain(|(_, s)| s.upgrade().is_some());
+        all.push((window, shell));
+    });
+    gpui_kit::text::set_link_opener(|url, window: &mut Window, cx: &mut App| {
+        let here = window.window_handle().window_id();
+        let shell = SHELLS.with_borrow(|all| all.iter().find(|(w, _)| *w == here).map(|(_, s)| s.clone()));
+        shell.is_some_and(|shell| open_file(&shell, url, cx))
+    });
 }
+
+thread_local! {
+    /// Every window's shell, by its window.
+    static SHELLS: RefCell<Vec<(gpui::WindowId, gpui::WeakEntity<super::Shell>)>> = RefCell::default();
+}
+
 
 /// Paths and addresses in text, as links: (byte range, address).
 /// Kept per text and folder: Markdown's drawn every frame, and finding paths looks at the disk for each candidate.

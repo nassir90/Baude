@@ -181,21 +181,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitleBar::title_bar_options()),
-                    window_decorations: Some(WindowDecorations::Client),
-                    app_id: Some("baude".into()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window.set_window_title("Baude");
-                    let shell =
-                        cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
-                    cx.new(|cx| Root::new(shell, window, cx))
-                },
-            );
+            let opening = open_shell(launch, package, runtime, network, bounds, cx);
             // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
             // accent changed, so with none the app had no icon of its own)
             {
@@ -296,6 +282,31 @@ fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
     gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
+/// A Baude window: its shell over the network every window of the app shares.
+fn open_shell(
+    launch: Launch,
+    package: Theme,
+    runtime: Arc<tokio::runtime::Runtime>,
+    network: Network,
+    bounds: Bounds<gpui::Pixels>,
+    cx: &mut App,
+) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitleBar::title_bar_options()),
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("baude".into()),
+            ..Default::default()
+        },
+        |window, cx| {
+            window.set_window_title("Baude");
+            let shell = cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
+            cx.new(|cx| Root::new(shell, window, cx))
+        },
+    )
+}
+
 fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
     match path {
         Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
@@ -375,6 +386,10 @@ struct Shell {
     undoing: bool,
     /// Bullets being made: the box's changes then aren't typing (make_bullets tells the draft once, after).
     bullets_making: bool,
+    /// This shell's entity (its window's Signal state is kept by it: let go of as it's dropped).
+    me: Option<gpui::EntityId>,
+    /// The new-window scene: ⌘N pressed once the window's settled.
+    scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
     scene_still: bool,
@@ -583,6 +598,8 @@ impl Shell {
             bullets_seen: None,
             undoing: false,
             bullets_making: false,
+            me: Some(cx.entity_id()),
+            scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
@@ -663,7 +680,7 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
-        md_links::install(cx.entity().downgrade());
+        md_links::install(cx.entity().downgrade(), window.window_handle().window_id());
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -966,6 +983,7 @@ impl Shell {
         if !alive {
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
+                held_attach(&chat, -1);
             }
             return;
         }
@@ -979,7 +997,11 @@ impl Shell {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
+        // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
+        // one connection)
+        held_attach(&chat, 1);
         if let Some(previous) = self.attached.replace(chat.clone())
+            && held_attach(&previous, -1) == 0
             && let Some(old) = self.network.client(&previous.host)
         {
             self.runtime.spawn(async move {
@@ -996,7 +1018,9 @@ impl Shell {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
                     this.failure = Some(error.to_string());
-                    this.attached = None;
+                    if let Some(chat) = this.attached.take() {
+                        held_attach(&chat, -1);
+                    }
                     cx.notify();
                 });
             }
@@ -1671,3 +1695,61 @@ fn dialogs_running_font() -> String {
         .clone()
 }
 
+
+impl Shell {
+    /// ⌘N / Ctrl+N: another Baude window, as the app starts one (its chats and Settings' theme its own to pick),
+    /// offset from this one, brought to the front.
+    pub(super) fn on_new_window(&mut self, _: &main_menu::NewWindow, window: &mut Window, cx: &mut Context<Self>) {
+        let package = match load_theme(None) {
+            Ok(package) => package,
+            Err(error) => {
+                self.failure = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let here = window.bounds();
+        let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
+        let opening = open_shell(Launch::default(), package, self.runtime.clone(), self.network.clone(), bounds, cx);
+        cx.spawn(async move |_, cx| {
+            if let Ok(window) = opening.await {
+                eprintln!("baude: another window opened");
+                let _ = cx.update(|cx| {
+                    cx.activate(true);
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+thread_local! {
+    /// How many of the app's windows have each chat attached (one connection serves them all).
+    static ATTACHED: std::cell::RefCell<BTreeMap<HostItem, usize>> = std::cell::RefCell::default();
+}
+
+/// A window's hold on chat's attach changed by `by`; how many windows hold it now.
+fn held_attach(chat: &HostItem, by: isize) -> usize {
+    ATTACHED.with_borrow_mut(|all| {
+        let n = all.entry(chat.clone()).or_default();
+        *n = (*n as isize + by).max(0) as usize;
+        let now = *n;
+        if now == 0 {
+            all.remove(chat);
+        }
+        now
+    })
+}
+
+impl Drop for Shell {
+    /// A window closed: its hold on its chat's attach let go of, its Signal state too.
+    fn drop(&mut self) {
+        if let Some(chat) = self.attached.take() {
+            held_attach(&chat, -1);
+        }
+        if let Some(id) = self.me {
+            side_panel::signal::forget(id);
+        }
+    }
+}

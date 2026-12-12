@@ -1947,6 +1947,7 @@ pub(super) fn transcript_item(
         ChatBlock::Fold { title, .. } => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(title.clone()),
         // (not made here yet: GPUI draws each call; the line if one comes)
         ChatBlock::Tools(tools) => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(client_core::history::run_line(tools)),
+        ChatBlock::Interrupted => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_notes.interrupted", &[])),
         ChatBlock::Tool(tool) => {
             let pill = |key: &'static str| {
                 let shell = shell.clone();

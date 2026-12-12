@@ -195,6 +195,10 @@ fn draw_block(block: &ChatBlock) -> AnyView {
             let line = format!("{} · {} — {}", note.what, note.desc, note.ending);
             view! { <div class="message sysnote" class:error=note.failed>{line}</div> }.into_any()
         }
+        ChatBlock::Interrupted => view! {
+            <div class="message sysnote">{client_core::copy::say("chat_notes.interrupted", &[])}</div>
+        }
+        .into_any(),
         ChatBlock::Tools(tools) => {
             let line = client_core::history::run_line(tools);
             let cards: Vec<_> = tools.iter().map(|t| view! { <ToolCard tool=t.clone()/> }).collect();

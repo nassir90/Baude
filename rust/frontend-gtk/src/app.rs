@@ -2178,6 +2178,11 @@ impl Shell {
                     failed: false,
                     ended: true,
                 };
+                // (tool-output with "interrupted": the call stopped before it gave anything back)
+                let mut tool = tool;
+                if shell.scene.iter().any(|s| s == "interrupted") {
+                    tool.output = None;
+                }
                 shell.chat.transcript.open_output("scene-tool");
                 // (tool-output-run:TEXT: the same, second of a run of two, the run open)
                 let run = shell.scene.iter().any(|s| s == "in-run");

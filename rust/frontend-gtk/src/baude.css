@@ -78,6 +78,8 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .tool-card { border: 1px solid @baude_rule; border-radius: {radius.card}; padding: {gap.card-v} {gap.card-h}; }
 .api-error { margin-left: 11px; margin-right: 11px; }  /* (its text where a .tool-card's is: border and padding in) */
 .tool-card.error { border-color: @error_color; }
+.tool-card.interrupted { border-color: alpha(@error_color, 0.7); }
+.tool-card .interrupted-tag { color: @error_color; opacity: 0.85; }
 .tool-card.asking { border-color: @warning_color; }
 /* (a run of calls' line, toolcards.ToolGroup: quiet, its text where a card's is) */
 .tool-group .group-toggle { padding: 2px 6px 2px 4px; min-height: 0; font-weight: normal; }

@@ -368,6 +368,12 @@ struct Shell {
     /// The palette:Q scene (⌘K opened, Q typed) and the at:TEXT scene (TEXT typed into the box a key at a time).
     scene_palette: Option<String>,
     scene_at: Option<(Vec<char>, usize)>,
+    /// The box's text as its bullets were last made, and an undo or redo just asked for (what it puts back is left
+    /// as it is: markdown_input::bullets_follow).
+    bullets_seen: Option<String>,
+    undoing: bool,
+    /// Bullets being made: the box's changes then aren't typing (make_bullets tells the draft once, after).
+    bullets_making: bool,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -484,7 +490,7 @@ impl Shell {
             // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
             if matches!(event, InputEvent::Change) {
                 let value = input.read(cx).value().to_string();
-                if this.draft_putting.take().is_some_and(|put| put == value) {
+                if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
                 } else {
                     let sent = this.draft_sent.take();
                     this.draft_typed(sent.as_deref(), cx);
@@ -568,6 +574,9 @@ impl Shell {
             at_last: None,
             scene_palette: launch.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))).map(str::to_owned),
             scene_at: launch.scene.iter().find_map(|s| s.strip_prefix("at:")).map(|t| (t.chars().collect(), 0)),
+            bullets_seen: None,
+            undoing: false,
+            bullets_making: false,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
@@ -1343,7 +1352,9 @@ impl Shell {
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value();
+        // (what's written as Markdown: its bullets "-" again, as GTK sends it)
+        let typed = self.composer.read(cx).value();
+        let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question
@@ -1370,7 +1381,7 @@ impl Shell {
                 matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
             })
         {
-            self.draft_sent = Some(text.to_string());
+            self.draft_sent = Some(typed.to_string());
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.drafts.remove(&chat);
@@ -1453,8 +1464,9 @@ impl Shell {
                 match result {
                     Ok(Ok(())) => {
                         this.attachments_sent(&source, &sent_with);
-                        if this.composer.read(cx).value() == text {
-                            this.draft_sent = Some(text.to_string());
+                        let now = this.composer.read(cx).value();
+                        if client_core::markdown_box::to_markdown(&now) == text.as_str() {
+                            this.draft_sent = Some(now.to_string());
                             let composer = this.composer.clone();
                             let _ = window.update(cx, |_, window, cx| {
                                 composer.update(cx, |input, cx| input.set_value("", window, cx));

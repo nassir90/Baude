@@ -88,8 +88,8 @@ impl FitPicture {
         *me.imp().picture.borrow_mut() = Some(picture);
         me.imp().size.set((texture.width(), texture.height()));
         me.imp().max_height.set(max_height);
-        me.set_halign(gtk::Align::Fill);
-        me.set_hexpand(true);
+        // (its own width, or the room's if less: the room beside a narrow one not its to click)
+        me.set_halign(gtk::Align::Start);
         me
     }
 }

@@ -25,7 +25,10 @@ actions!(
         Maximise,
         DialogTab,
         DialogTabBack,
-        OpenFind
+        OpenFind,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
@@ -37,6 +40,12 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
         // (find in the chat: P271-1)
         KeyBinding::new(gpui_kit::secondary!("f"), OpenFind, None),
+        // (the chat's text zoomed, as Python's: + and = both, − and _, 0 back to the Global Scale)
+        KeyBinding::new(gpui_kit::secondary!("="), ZoomIn, None),
+        KeyBinding::new(gpui_kit::secondary!("+"), ZoomIn, None),
+        KeyBinding::new(gpui_kit::secondary!("-"), ZoomOut, None),
+        KeyBinding::new(gpui_kit::secondary!("_"), ZoomOut, None),
+        KeyBinding::new(gpui_kit::secondary!("0"), ZoomReset, None),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
         KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
         KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),
@@ -56,6 +65,40 @@ fn accel_said(accel: &str) -> String {
 }
 
 impl Shell {
+    /// Ctrl/⌘ + − 0: the chat's text zoomed a step or back to the Global Scale (client_core::prefs::zoom_step), kept,
+    /// and said in a toast for a moment.
+    pub(super) fn zoom_by(&mut self, step: Option<f64>, cx: &mut Context<Self>) {
+        use client_core::prefs::GeneralSettings;
+        let now = self.area.settings.zoom();
+        let global = self.area.settings.zoom_default();
+        let Some((zoom, kept)) = client_core::prefs::zoom_step(now, global, step) else { return };
+        // (not kept, nothing to say: as GTK's, which says nothing if settings.json can't be written)
+        if self.area.file.is_none() {
+            return;
+        }
+        self.save_setting(|s| s.zoom = kept);
+        // (said for a second, the last press's alone: settings_changed remeasures the list)
+        let said = say("chat_zoom.toast", &[("percent", ((zoom * 100.0).round() as i64).into())]);
+        let prefix = say("chat_zoom.toast", &[("percent", "".into())]);
+        let prefix = prefix.split('%').next().unwrap_or("").trim_end().to_owned();
+        self.area.toasts.retain(|t| prefix.is_empty() || !t.text.starts_with(&prefix));
+        self.toast_with(said, None, 1, cx);
+        self.settings_changed(cx);
+        cx.notify();
+    }
+
+    pub(super) fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(Some(client_core::prefs::ZOOM_STEP), cx);
+    }
+
+    pub(super) fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(Some(-client_core::prefs::ZOOM_STEP), cx);
+    }
+
+    pub(super) fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(None, cx);
+    }
+
     pub(super) fn on_open_settings(
         &mut self,
         _: &OpenSettings,

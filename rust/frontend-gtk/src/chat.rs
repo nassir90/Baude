@@ -659,13 +659,30 @@ pub fn set_asks(asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(Stri
     ASKS.with_borrow_mut(|a| *a = (asks, Some(answer)));
 }
 
-/// The ask a call still running waits on: the newest of its tool's (an ask names its tool, not its call).
+/// The ask a call still running waits on: one of its tool's whose input is its input (an ask names its tool, not its
+/// call; its long strings cut short, so a value matches if it starts as the call's does). A question the model asks
+/// the person (AskUserQuestion) isn't a permission: no Allow / Deny for it.
 fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, Rc<dyn Fn(String, bool)>)> {
-    if tool.output.is_some() || tool.ended {
+    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
         return None;
     }
+    // (the ask's input, the tool's own, free form: compared, not read)
+    let fits = |ask: &client_core::wire::types::Ask| {
+        let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
+        asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
+            (serde_json::Value::String(a), Some(serde_json::Value::String(t))) => {
+                let a = a.trim_end_matches('…');
+                t.starts_with(a) || a.starts_with(t.as_str())
+            }
+            (a, Some(t)) => a == t,
+            (_, None) => false,
+        })
+    };
     ASKS.with_borrow(|(asks, answer)| {
-        let ask = asks.iter().rev().find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()))?;
+        let ask = asks
+            .iter()
+            .rev()
+            .find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))?;
         Some((ask.clone(), answer.clone()?))
     })
 }
@@ -1242,15 +1259,20 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             .wrap(true)
             .build();
         row.append(&what);
+        // (answered once: both buttons let go of as either's pressed)
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         for (word, allow, class) in [(say("common.deny", &[]), false, "flat"), (say("common.allow", &[]), true, "suggested-action")] {
             let button = gtk::Button::builder().label(word).css_classes([class]).build();
-            let (answer, id) = (answer.clone(), ask.request_id.clone());
-            button.connect_clicked(move |b| {
-                b.set_sensitive(false);
+            let (answer, id, both) = (answer.clone(), ask.request_id.clone(), buttons.downgrade());
+            button.connect_clicked(move |_| {
+                if let Some(both) = both.upgrade() {
+                    both.set_sensitive(false);
+                }
                 answer(id.clone(), allow);
             });
-            row.append(&button);
+            buttons.append(&button);
         }
+        row.append(&buttons);
         grid.attach(&row, 0, 4, 1, 1);
     }
     // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)
@@ -1662,6 +1684,10 @@ fn tool_group(run: &client_core::history::ToolRun, disclosed: &Disclosed) -> gtk
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     group.attach(&line, 0, 0, 1, 1);
     let key = (run_key(run), false);
+    // (a call in it waiting on the person's say: open, so its ask's in sight)
+    if tools.iter().any(|t| ask_for(t).is_some()) {
+        disclosed.borrow_mut().insert(key.clone());
+    }
     // (opened by itself once, the first time it has a picture: closed after, it stays closed)
     if tools.iter().any(|t| !t.images.is_empty()) && disclosed.borrow_mut().insert((key.0.clone(), true)) {
         disclosed.borrow_mut().insert(key.clone());

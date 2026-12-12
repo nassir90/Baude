@@ -772,7 +772,6 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         chat::set_link_base(base);
-        self.refresh_asks();
         self.refresh_width();
         self.refresh_health();
         self.refresh_header();
@@ -780,6 +779,8 @@ impl Shell {
         self.inbox.refresh(self);
         crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
+        // (after the transcript: a chat switched to draws its own asks, not the last's rows the new ones)
+        self.refresh_asks();
         self.refresh_queue();
         self.refresh_status();
         self.panel.refresh(self);
@@ -906,12 +907,13 @@ impl Shell {
         if !self.changed("asks", (&item, &ids)) {
             return;
         }
-        let weak = Rc::downgrade(self);
+        let (weak, asked_in) = (Rc::downgrade(self), item.clone());
         chat::set_asks(
             asks,
             Rc::new(move |request: String, allow: bool| {
                 let Some(shell) = weak.upgrade() else { return };
-                let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+                // (the chat the ask came from, whichever's open now)
+                let Some(item) = asked_in.clone() else { return };
                 let Some(client) = shell.network.client(&item.host) else { return };
                 let task = tokio::spawn(async move { client.answer_permission(&item.id, &request, allow).await });
                 shell.finish(task, |shell, ()| shell.refresh());
@@ -2219,6 +2221,7 @@ impl Shell {
                 // (with "ask": a Bash call still running that waits on the person's say, asked in its card)
                 if shell.scene.iter().any(|s| s == "ask") {
                     tool.name = "Bash".into();
+                    tool.input = serde_json::json!({"command": "rm -rf build"});
                     tool.output = None;
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =

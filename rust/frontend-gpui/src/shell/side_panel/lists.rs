@@ -444,8 +444,10 @@ pub fn list_row(
 /// arrow just right of it that folds it, shown while the pointer's on it or while it's folded.
 pub fn finished_header(id: &'static str, open: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     let group: gpui::SharedString = format!("{id}-group").into();
+    // (the whole row its hitbox, as a run of tool calls' line is, not only its name and arrow)
     row()
         .id(id)
+        .w_full()
         .group(group.clone())
         .gap(px(2.))
         .px(px(2.))

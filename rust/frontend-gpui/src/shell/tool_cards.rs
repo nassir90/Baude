@@ -58,6 +58,9 @@ const PICTURE_MAX_H: f32 = 360.;
 /// A card's padding: top and bottom, and sides (gap.card-v, gap.card-h).
 const CARD_V: f32 = 6.;
 const CARD_H: f32 = 10.;
+/// How far below a card's line of buttons what's under it starts (what it was given, what it gave back, an ask, its
+/// pictures): a card's side's worth, one rule for every part.
+const UNDER_LINE: f32 = CARD_H;
 
 /// key's open state flipped in the window, its list item measured again.
 pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index: usize, cx: &mut App) {
@@ -211,9 +214,9 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .rounded(px(m.card))
         .map(|el| c.skin.dress(el, &c.skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])])))
         .child(line)
-        .when(input_open, |el| el.child(div().pt(px(6.)).child(input_view(tool, c, window, cx))))
+        .when(input_open, |el| el.child(div().pt(px(UNDER_LINE)).child(input_view(tool, c, window, cx))))
         .when_some(output.filter(|_| output_open), |el, text| {
-            el.child(div().pt(px(6.)).child(output_view(tool, text, c, window, cx)))
+            el.child(div().pt(px(UNDER_LINE)).child(output_view(tool, text, c, window, cx)))
         })
         .children(ask.map(|ask| ask_row(tool, ask, c, cx)))
         .children(tool.images.iter().enumerate().map(|(n, image)| picture(tool, image, n, c, cx)))
@@ -253,7 +256,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, cx: &m
     };
     row()
         .gap(px(6.))
-        .pt(px(6.))
+        .pt(px(UNDER_LINE))
         .child(
             div()
                 .flex_1()
@@ -570,7 +573,7 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
     let key = format!("picture:{}:{n}", tool.id);
     let el = div()
         .id(SharedString::from(key.clone()))
-        .mt(px(CARD_H))
+        .mt(px(UNDER_LINE))
         .mb(px(CARD_H - CARD_V))
         .rounded(px(4.))
         .overflow_hidden()

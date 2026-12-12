@@ -175,6 +175,13 @@ impl Render for Shell {
             && let Some(text) = self.scene_terminal.take()
         {
             self.open_terminal(None, window, cx);
+            // (terminal-tab, as often as it's given: a tab more each, as New tab would)
+            let more = self.scene_terminal_tabs;
+            if let Some(view) = self.terminal.clone() {
+                for _ in 0..more {
+                    view.update(cx, |v, cx| v.tab(None, cx));
+                }
+            }
             if let Some(term) = self.terminal.as_ref().and_then(|v| v.read(cx).pane.read(cx).current())
                 && !text.is_empty()
             {

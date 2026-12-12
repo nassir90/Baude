@@ -504,6 +504,8 @@ struct Shell {
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
     scene_terminal: Option<String>,
+    /// The terminal-tab scene's count: tabs more than the first.
+    scene_terminal_tabs: usize,
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
@@ -625,6 +627,7 @@ impl Shell {
             meta,
             terminal: None,
             scene_terminal: launch.scene.iter().find_map(|s| if s == "terminal" { Some(String::new()) } else { s.strip_prefix("terminal:").map(str::to_owned) }),
+            scene_terminal_tabs: launch.scene.iter().filter(|s| *s == "terminal-tab").count(),
             network,
             runtime,
             side: side_panel::Side {

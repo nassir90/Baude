@@ -240,13 +240,15 @@ impl Shell {
     pub(super) fn pictures(&self) -> Vec<Shown> {
         use client_core::history::{ChatBlock, ToolCall};
         let mut out = Vec::new();
-        let mut take = |tool: &ToolCall| {
+        let take = |out: &mut Vec<Shown>, tool: &ToolCall| {
             out.extend(tool.images.iter().map(|i| shown_of(tool, i)));
         };
         for block in self.shown.iter() {
             match block.as_ref() {
-                ChatBlock::Tool(tool) => take(tool),
-                ChatBlock::Tools(run) => run.calls().for_each(&mut take),
+                ChatBlock::Tool(tool) => take(&mut out, tool),
+                ChatBlock::Tools(run) => run.calls().for_each(|t| take(&mut out, t)),
+                // (those the person sent, where they are among the rest)
+                ChatBlock::Pictures(images) => out.extend(images.iter().map(shown_sent)),
                 _ => {}
             }
         }
@@ -600,6 +602,11 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// A picture the person sent, as it's shown (it came with no file's name).
+pub fn shown_sent(image: &client_core::history::ToolImage) -> Shown {
+    Shown { data: Arc::clone(&image.data), name: say("images.untitled", &[]), path: None }
 }
 
 /// A tool's picture as the large view shows it: named for the file it read, if it read one.

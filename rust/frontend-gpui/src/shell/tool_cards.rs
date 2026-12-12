@@ -585,20 +585,22 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
         .flex_wrap()
         .justify_end()
         .gap(px(8.))
-        .children(images.iter().filter_map(|image| {
+        .children(images.iter().enumerate().filter_map(|(n, image)| {
             let (made, (w, h)) = decoded(image)?;
             let (w, h) = (w.max(1) as f32, h.max(1) as f32);
             let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
-            Some(
-                div()
+            // (a click opens it large, among the chat's pictures in their order: lightbox.rs)
+            let key = format!("sent:{:p}:{n}", std::sync::Arc::as_ptr(&image.data));
+            let el = div()
+                    .id(SharedString::from(key.clone()))
                     .rounded(px(4.))
                     .overflow_hidden()
                     .border_1()
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
                     .h(px(h * scale))
-                    .child(img(made).size_full()),
-            )
+                    .child(img(made).size_full());
+            Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()
 }

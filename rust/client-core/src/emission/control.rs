@@ -28,7 +28,7 @@ use super::{
         EM_REF, FRAME_LISTED, FRAME_NOTE, FRAME_PAGE, FRAME_REF, FRAME_RUN, NO_OFFSET, Offset,
         PAGE_JS, REPL_RUN, RIGHT_CLICK_JS, another_site, frame_parts, repl_bodies, within,
     },
-    protocol::{ConsoleEntry, FieldValue, NetworkEntry,
+    protocol::{ConsoleEntry, FieldValue, NetworkEntry, PointerEvent,
         AddCookiesReply, AnswerPromptReply, CloseTabReply, ControlReply, ControlRequest, Cookie,
         DownloadInfo, ErrorReply, HoveredReply, PromptAnswer, PromptInfo, PromptsReply,
         ScrollWhere, ScrolledQuickReply, SitesReply, SizeReply, TabInfo, TabReply, TabsReply,
@@ -184,7 +184,13 @@ struct Kept {
     /// Input waiting its turn.
     queue: VecDeque<u64>,
     next: u64,
+    /// What the Bot last did with the mouse, numbered (emissionpointer.BotPointer's log: watchers play it).
+    pointer: VecDeque<PointerEvent>,
+    pointer_seq: u64,
 }
+
+/// The Bot's pointer's moves kept for watchers.
+const POINTER_KEPT: usize = 8;
 
 pub struct Control<B: Browser> {
     pub win: Rc<B>,
@@ -425,6 +431,35 @@ impl<B: Browser + 'static> Control<B> {
             acted: (self.kept.borrow().acted.as_deref() == Some(id)).then_some(true),
             prompts: (!prompts.is_empty()).then_some(prompts),
         }
+    }
+
+    /// What the Bot did with the mouse (never the Browser page's own), for its pointer: kind hover, click, drag or
+    /// scroll at x, y (the page's CSS pixels).
+    fn pointed(&self, msg: &ControlRequest, mut ev: PointerEvent) {
+        if msg.from_pane {
+            return;
+        }
+        let mut kept = self.kept.borrow_mut();
+        kept.pointer_seq += 1;
+        ev.seq = kept.pointer_seq;
+        let round = |v: f64| (v * 10.0).round() / 10.0;
+        ev.x = round(ev.x);
+        ev.y = round(ev.y);
+        if let Some(path) = ev.path.as_mut() {
+            path.truncate(40);
+            for p in path.iter_mut() {
+                *p = [round(p[0]), round(p[1])];
+            }
+        }
+        kept.pointer.push_back(ev);
+        while kept.pointer.len() > POINTER_KEPT {
+            kept.pointer.pop_front();
+        }
+    }
+
+    /// The Bot's pointer's last moves (the watch's state).
+    pub fn pointer_log(&self) -> Vec<PointerEvent> {
+        self.kept.borrow().pointer.iter().cloned().collect()
     }
 
     fn tab_reply(&self, id: &str, t: &B::Web) -> TabReply {
@@ -792,6 +827,11 @@ impl<B: Browser + 'static> Control<B> {
                     return Err("a drag needs a path of two points at least".into());
                 }
                 let started = Instant::now();
+                self.pointed(
+                    msg,
+                    PointerEvent::at("drag", path[0].0, path[0].1)
+                        .with_path(path.iter().map(|p| [p.0, p.1]).collect()),
+                );
                 t.drag(&path);
                 let n = path.len();
                 self.settle(&id, &t, msg, |r| r.dragged = Some(n), started)
@@ -800,6 +840,7 @@ impl<B: Browser + 'static> Control<B> {
             "hover" => {
                 let (id, t) = self.tab(msg)?;
                 let (x, y, _) = self.point(&id, &t, msg).await?;
+                self.pointed(msg, PointerEvent::at("hover", x, y));
                 t.move_to(x, y);
                 if msg.from_pane {
                     return Ok(ControlReply::Hovered(HoveredReply { hovered: true }));
@@ -1281,6 +1322,10 @@ impl<B: Browser + 'static> Control<B> {
         let (x, y, covered) = self.point(&id, &t, msg).await?;
         let started = Instant::now();
         let count = msg.count.unwrap_or(1).max(1);
+        let mut ev = PointerEvent::at("click", x, y);
+        let presses = if msg.press.is_some() { 1 } else { count.min(3) };
+        ev.count = (presses > 1).then_some(presses);
+        self.pointed(msg, ev);
         if msg.button.as_deref() == Some("right") {
             t.move_to(x, y);
             let body = format!(
@@ -1488,6 +1533,10 @@ impl<B: Browser + 'static> Control<B> {
             false,
         )
         .await?;
+        let mut ev = PointerEvent::at("scroll", x, y);
+        ev.dx = (dx != 0).then_some(dx);
+        ev.dy = (dy != 0).then_some(dy);
+        self.pointed(msg, ev);
         let (how, extra) = match t.wheel(x, y, dx, dy) {
             Ok(()) => ("wheel", String::new()),
             Err(_) => (

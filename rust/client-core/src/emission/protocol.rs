@@ -260,6 +260,27 @@ pub struct PointerEvent {
     pub dy: Option<i64>,
 }
 
+impl PointerEvent {
+    /// kind at x, y (numbered as it's kept).
+    pub fn at(kind: &str, x: f64, y: f64) -> Self {
+        Self {
+            seq: 0,
+            kind: kind.into(),
+            x,
+            y,
+            path: None,
+            count: None,
+            dx: None,
+            dy: None,
+        }
+    }
+
+    pub fn with_path(mut self, path: Vec<[f64; 2]>) -> Self {
+        self.path = Some(path);
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PageNow {
     pub title: String,

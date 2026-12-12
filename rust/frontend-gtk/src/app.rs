@@ -1853,15 +1853,20 @@ impl Shell {
         self.shared_looking.set(looking);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            // (every host asked at once, each for 5 s at most: one out of reach doesn't hold the page up)
+            let asked: Vec<_> = hosts
+                .iter()
+                .map(|(_, client)| {
+                    let client = client.clone();
+                    tokio::spawn(async move {
+                        let Some(c) = client else { return false };
+                        tokio::time::timeout(Duration::from_secs(5), client_core::docs::shared_has_pages(&c)).await.unwrap_or(false)
+                    })
+                })
+                .collect();
             let mut has = Vec::new();
-            for (_, client) in &hosts {
-                has.push(match client {
-                    Some(c) => {
-                        let c = c.clone();
-                        tokio::spawn(async move { client_core::docs::shared_has_pages(&c).await }).await.unwrap_or(false)
-                    }
-                    None => false,
-                });
+            for task in asked {
+                has.push(task.await.unwrap_or(false));
             }
             let keys: Vec<String> = hosts.iter().map(|(k, _)| k.clone()).collect();
             let Some(keeper) = client_core::docs::shared_keeper(&keys, &has).cloned() else { return };
@@ -1872,7 +1877,7 @@ impl Shell {
             let target = client_core::docs::DocsTarget { host: keeper, session: client_core::docs::SHARED.to_owned() };
             let same = shell.shared_target.borrow().as_ref() == Some(&target);
             if same {
-                shell.shared.refresh();
+                shell.shared.recheck(&shell.network);
             } else {
                 *shell.shared_target.borrow_mut() = Some(target.clone());
                 shell.shared.show(&shell.network, Some(target));

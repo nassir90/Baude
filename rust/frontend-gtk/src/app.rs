@@ -911,15 +911,20 @@ impl Shell {
         use client_core::prefs::GeneralSettings;
         let now = self.settings.current();
         let (low, high) = client_core::prefs::scale_range(client_core::prefs::Scale::Zoom);
-        let zoom = match step {
-            Some(step) => ((now.zoom() + step) * 100.0).round() / 100.0,
-            None => now.zoom_default(),
-        }
-        .clamp(low, high);
-        if (zoom - now.zoom()).abs() < 0.001 {
+        // (0: the kept zoom let go of, so the chat follows the Global Scale again as it changes)
+        let (zoom, kept) = match step {
+            Some(step) => {
+                let z = (((now.zoom() + step) * 100.0).round() / 100.0).clamp(low, high);
+                (z, Some(z))
+            }
+            None => (now.zoom_default(), None),
+        };
+        if (zoom - now.zoom()).abs() < 0.001 && kept.is_some() {
             return;
         }
-        let _ = self.settings.update(|s| s.zoom = Some(zoom));
+        if self.settings.update(|s| s.zoom = kept).is_err() {
+            return;
+        }
         self.apply_zoom(zoom);
         let toast = adw::Toast::builder()
             .title(say("chat_zoom.toast", &[("percent", ((zoom * 100.0).round() as i64).into())]))

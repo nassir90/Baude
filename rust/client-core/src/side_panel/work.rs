@@ -281,7 +281,7 @@ pub struct Work {
     pages: BTreeMap<u64, u64>,
     live: usize,
     /// The subagents' files' version and the tasks there were as they were last taken in (take_subagents).
-    subagents_taken: Option<(u64, usize)>,
+    subagents_taken: Option<(u64, u64)>,
 }
 
 fn backgrounded() -> &'static Regex {
@@ -1153,7 +1153,7 @@ impl Work {
     /// What the subagents' files say of who started whom, taken in (a finished chat's nested subagents).
     pub fn take_subagents(&mut self, files: &Subagents) {
         // (the same files, and no task since they were taken in: nothing to take in again)
-        let now = (files.version, self.tasks.len());
+        let now = (files.version, self.tasks_now());
         if self.subagents_taken == Some(now) {
             return;
         }
@@ -1173,9 +1173,10 @@ impl Work {
         // (a subagent's own subagents, whose starts were only in its agent's live stream: told of by its file, its
         // Agent call and that call's result, from_file)
         let frames = files.frames();
-        for (owner, frame) in frames.iter().map(|(o, f)| (o.clone(), f.clone())) {
+        // (by reference: only what's taken in is copied)
+        for (owner, frame) in frames.iter() {
             let is_assistant = frame.kind.as_deref() == Some("assistant");
-            let Some(MessageContent::Blocks(blocks)) = frame.message.and_then(|m| m.content) else {
+            let Some(MessageContent::Blocks(blocks)) = frame.message.as_ref().and_then(|m| m.content.as_ref()) else {
                 continue;
             };
             for block in blocks {
@@ -1184,11 +1185,11 @@ impl Work {
                 };
                 if is_assistant
                     && b.kind.as_deref() == Some("tool_use")
-                    && let Some(id) = b.id
+                    && let Some(id) = b.id.clone()
                 {
                     let call = Call {
-                        name: b.name.unwrap_or_default(),
-                        input: b.input,
+                        name: b.name.clone().unwrap_or_default(),
+                        input: b.input.clone(),
                     };
                     if matches!(call.base(), "Agent" | "Task") && self.agent(&id).is_none() {
                         let cf = call.fields();
@@ -1206,8 +1207,8 @@ impl Work {
                     self.calls.entry(id.clone()).or_insert(call);
                     self.parents.entry(id).or_insert(owner.clone());
                 } else if b.kind.as_deref() == Some("tool_result")
-                    && let Some(id) = b.tool_use_id
-                    && let Some(&i) = self.index.get(&id)
+                    && let Some(id) = b.tool_use_id.as_ref()
+                    && let Some(&i) = self.index.get(id)
                     && self.tasks[i].from_file
                     && self.tasks[i].status == "running"
                 {
@@ -1223,7 +1224,18 @@ impl Work {
                 }
             }
         }
-        self.subagents_taken = Some((files.version, self.tasks.len()));
+        self.subagents_taken = Some((files.version, self.tasks_now()));
+    }
+
+    /// What of the tasks take_subagents reads, in a number: their ids, how they're known and their state (a task told
+    /// its id, or set running again, since: taken in again).
+    fn tasks_now(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for t in &self.tasks {
+            (&t.task_id, &t.tool_use_id, &t.status, t.from_file, t.told_usage).hash(&mut h);
+        }
+        h.finish()
     }
 }
 

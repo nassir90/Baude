@@ -90,6 +90,7 @@ pub fn run(launch: Launch) -> ExitCode {
                 None => Bounds::centered(None, size(px(w), px(h)), cx),
             };
             let launch = launch.clone();
+            let snapshot = launch.snapshot.clone();
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
@@ -107,9 +108,16 @@ pub fn run(launch: Launch) -> ExitCode {
                         cx.new(|cx| Root::new(view, window, cx))
                     },
                 );
-                if let Err(error) = opened.await {
-                    eprintln!("record: the window: {error}");
-                    let _ = cx.update(|cx| cx.quit());
+                match opened.await {
+                    Ok(window) => {
+                        if let Some(path) = snapshot {
+                            frontend_gpui::snapshot::once_settled(window.into(), path, "record", cx);
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("record: the window: {error}");
+                        let _ = cx.update(|cx| cx.quit());
+                    }
                 }
             })
             .detach();
@@ -166,6 +174,8 @@ pub struct Record {
     zipping: bool,
     titled: String,
     _subscriptions: Vec<Subscription>,
+    /// ☰ → Terminal (frontend_gpui::term_view, Baude's): terminals run by this machine's host process.
+    terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
 }
 
 impl Record {
@@ -189,7 +199,17 @@ impl Record {
             zipping: false,
             titled: String::new(),
             _subscriptions: Vec::new(),
+            terminal: None,
         };
+        // (terminal[:TEXT]: ☰ → Terminal opened, TEXT typed with Enter)
+        if let Some(text) = launch.scene.iter().find_map(|s| if s == "terminal" { Some("") } else { s.strip_prefix("terminal:") }) {
+            me.open_terminal(window, cx);
+            if let Some(term) = me.terminal.as_ref().and_then(|v| v.read(cx).pane.read(cx).current())
+                && !text.is_empty()
+            {
+                let _ = term.update(cx, |t, _| t.type_bytes(format!("{text}\r").as_bytes()));
+            }
+        }
         if let Some(path) = me.dress.scene.clone() {
             let (backdrop, mut frames) = frontend_gpui::scene::Backdrop::start(path);
             me.backdrop = Some(backdrop);
@@ -1937,7 +1957,7 @@ impl Render for Record {
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .dropdown_menu(move |menu, _, _| {
-                let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 7] = [
+                let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 8] = [
                     ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),
                     ("Copy Link to This Page", |r, w, cx| {
                         let at = r.selected;
@@ -1951,6 +1971,8 @@ impl Render for Record {
                         r.save_now();
                         cx.notify();
                     }),
+                    // (Baude's views over the window: Terminal, on this machine's host, the one Record reaches)
+                    ("Terminal", |r, w, cx| r.open_terminal(w, cx)),
                     ("Export Notebook…", |r, w, cx| r.ask_export(false, w, cx)),
                     ("Export All Notebooks…", |r, w, cx| {
                         r.ask_export(true, w, cx)
@@ -1959,7 +1981,7 @@ impl Render for Record {
                 ];
                 let mut menu = menu;
                 for (i, (label, f)) in items.into_iter().enumerate() {
-                    if matches!(i, 3 | 4 | 6) {
+                    if matches!(i, 3 | 4 | 5 | 7) {
                         menu = menu.separator();
                     }
                     let me = menu_me.clone();
@@ -1967,6 +1989,8 @@ impl Render for Record {
                         say("window.copy_transcript", &[])
                     } else if label == "Full-width text" {
                         say("meta_settings.full_width", &[])
+                    } else if label == "Terminal" {
+                        say("multiplex.terminal_menu", &[])
                     } else if label == "Settings…" {
                         say("window.settings_title", &[])
                     } else {
@@ -2077,8 +2101,57 @@ impl Render for Record {
                             .child(div().flex_1().min_h_0().child(page)),
                     ),
             )
+            // (☰ → Terminal over the window, while it's shown there)
+            .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             .children(Root::render_dialog_layer(window, cx))
             .children(Root::render_notification_layer(window, cx))
+    }
+}
+
+impl Record {
+    /// ☰ → Terminal (Baude's view, Record's run by this machine's host process: the host Record reaches): its
+    /// terminals shown again, or a first one on it; Bots' terminal tools list them as Record's.
+    fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const HERE: &str = "here";
+        let view = match self.terminal.clone() {
+            Some(view) => view,
+            None => {
+                frontend_gpui::term_bots::bots(cx).update(cx, |b, _| b.set_app("record", None));
+                static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+                let runtime = RUNTIME
+                    .get_or_init(|| {
+                        tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(1)
+                            .enable_all()
+                            .build()
+                            .expect("a runtime for the terminals' connections")
+                    })
+                    .handle()
+                    .clone();
+                let runs: frontend_gpui::term_view::Runs = std::rc::Rc::new(move |key, _| {
+                    (key == HERE).then(|| {
+                        frontend_gpui::term::Run::Hosted(frontend_gpui::term::Hosted {
+                            key: HERE.to_owned(),
+                            name: client_core::terminal::this_name(),
+                            endpoint: client_core::connection::Endpoint::Local,
+                            identity: client_core::connection::Identity::default(),
+                            runtime: runtime.clone(),
+                            argv: None,
+                            cwd: None,
+                            attach: None,
+                        })
+                    })
+                });
+                let view = cx.new(|cx| frontend_gpui::term_view::TermView::new(runs, crate::APP_ID, cx));
+                cx.subscribe(&view, |_, _, _: &frontend_gpui::term_view::TermViewEvent, cx| cx.notify()).detach();
+                self.terminal = Some(view.clone());
+                view
+            }
+        };
+        let empty = view.read(cx).pane.read(cx).terms.is_empty();
+        let me = window.window_handle();
+        view.update(cx, |v, cx| v.open(empty.then(|| HERE.to_owned()), me, cx));
+        cx.notify();
     }
 }
 

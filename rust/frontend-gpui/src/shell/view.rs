@@ -19,7 +19,7 @@ use gpui::{
     svg,
 };
 use gpui_kit::{
-    ActiveTheme, IconName, Selectable, Sizable, TitleBar,
+    ActiveTheme, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
     text::{TextView, TextViewStyle},
@@ -387,6 +387,25 @@ impl Render for Shell {
                 }
             }))
     }
+}
+
+/// el, its width kept in into as it's laid out (the header's ends, for the title to keep clear of); the window drawn
+/// again when it changes.
+fn measured(el: impl IntoElement, into: std::rc::Rc<std::cell::Cell<f32>>) -> Div {
+    div().relative().h_full().flex().items_center().child(el).child(
+        gpui::canvas(
+            move |bounds, window, _| {
+                let w = f32::from(bounds.size.width);
+                if (into.get() - w).abs() > 0.5 {
+                    into.set(w);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
 }
 
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
@@ -783,6 +802,12 @@ impl Shell {
                 )
             };
         let title_font = skin.font("title");
+        let (l, r) = (self.header_left.get(), self.header_right.get());
+        let (title_left, title_right) = if self.header_width.get() - 2. * l.max(r) - 16. >= 160. {
+            (l.max(r) + 8., l.max(r) + 8.)
+        } else {
+            (l + 8., r + 8.)
+        };
         // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
         let left = row()
@@ -956,8 +981,8 @@ impl Shell {
                     icon_button("main-menu-button")
                         .tooltip(say("window.menu_tip", &[]))
                         .child(
-                            gpui_kit::Icon::new(IconName::Menu)
-                                .text_color(ink_of(&menu_look)),
+                            // (GTK's open-menu icon at its 16 px: Lucide's was drawn smaller)
+                            tinted("adwaita/open-menu-symbolic.svg", ink_of(&menu_look)),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
                 ),
@@ -977,14 +1002,39 @@ impl Shell {
                         .size_full()
                         .justify_between()
                         .child(
+                            gpui::canvas(
+                                {
+                                    let into = self.header_width.clone();
+                                    move |bounds, window, _| {
+                                        let w = f32::from(bounds.size.width);
+                                        if (into.get() - w).abs() > 0.5 {
+                                            into.set(w);
+                                            window.refresh();
+                                        }
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        // (centred as libadwaita centres a title: clear of the wider end on both sides while that leaves it
+                        // room, else in what's between the two ends; cut with "…" where it would reach either; the bar and
+                        // its ends measured as they were last drawn)
+                        .child(
                             div()
                                 .absolute()
-                                .inset_0()
+                                .top_0()
+                                .bottom_0()
+                                .left(px(title_left))
+                                .right(px(title_right))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_color(ink)
                                         .when_some(title_font, |el, font| {
                                             el.font_family(font).text_size(px(metrics.body * 1.5))
@@ -992,8 +1042,8 @@ impl Shell {
                                         .child(title),
                                 ),
                         )
-                        .child(left)
-                        .child(right),
+                        .child(measured(left, self.header_left.clone()))
+                        .child(measured(right, self.header_right.clone())),
                 ),
         )
     }

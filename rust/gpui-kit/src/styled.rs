@@ -469,8 +469,10 @@ impl<T: Styled> StyleSized<T> for T {
     #[inline]
     fn input_h(self, size: Size) -> Self {
         match size {
-            Size::Large => self.h_11(),
-            Size::Medium => self.h_8(),
+            // (Baude: in pixels, as Adwaita's entries (34): the rem's the theme's text size, 12 on a Mac, and 2 rem
+            // made a field 24 tall)
+            Size::Large => self.h(px(44.)),
+            Size::Medium => self.h(px(34.)),
             Size::Small => self.h_6(),
             Size::XSmall => self.h_5(),
             _ => self.h_6(),

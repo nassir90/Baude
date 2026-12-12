@@ -23,7 +23,7 @@ use gpui::{
     App, AppContext, Bounds, Context, Entity, Render, Subscription, Window,
     WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::*, px, size,
 };
-use gpui_kit::{ActiveTheme, IconName, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
+use gpui_kit::{ActiveTheme, Root, ThemeMode, TitleBar, button::{Button, ButtonVariants}};
 use term::{Emitted, Terminal};
 
 use crate::Launch;
@@ -570,7 +570,7 @@ impl Render for WindowView {
                                 .items_center()
                                 .justify_center()
                                 .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_kit::Icon::new(IconName::Close).size(px(14.)).text_color(ink))
+                                .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)).text_color(ink))
                                 .cursor_pointer().on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     close_app.update(cx, |this, cx| this.close_tab(&closing, cx));

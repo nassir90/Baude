@@ -471,7 +471,9 @@ impl RenderOnce for Button {
                         Size::Size(px) => this.size(px),
                         Size::XSmall => this.size_5(),
                         Size::Small => this.size_6(),
-                        Size::Large | Size::Medium => this.size_8(),
+                        // (Baude: in pixels, as Adwaita's: the rem's the theme's text size, 12 on a Mac, and an icon
+                        // button 2 rem was 24 where GTK's flat ones are 34)
+                        Size::Large | Size::Medium => this.size(gpui::px(34.)),
                     }
                 } else {
                     // Normal Button
@@ -479,7 +481,8 @@ impl RenderOnce for Button {
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1(),
                         Size::Small => this.h_6().px_3().when(self.compact, |this| this.px_1p5()),
-                        _ => this.h_8().px_4().when(self.compact, |this| this.px_2()),
+                        // (Baude: 34 tall, 12 either side of its words, as Adwaita's buttons; 2 rem was 24 here)
+                        _ => this.h(gpui::px(34.)).px(gpui::px(12.)).when(self.compact, |this| this.px(gpui::px(8.))),
                     }
                 }
             })

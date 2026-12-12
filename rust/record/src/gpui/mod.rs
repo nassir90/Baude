@@ -38,7 +38,7 @@ use gpui::{
     px, size,
 };
 use gpui_kit::{
-    ActiveTheme, IconName, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, Root, Selectable, Sizable, ThemeMode, TitleBar, WindowExt,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
@@ -1038,7 +1038,7 @@ impl Record {
                         .gap(px(6.))
                         .child(
                             Input::new(&search).prefix(
-                                gpui_kit::Icon::new(IconName::Search)
+                                gpui_kit::Icon::empty().path("adwaita/system-search-symbolic.svg")
                                     .text_color(ink.opacity(0.6)),
                             ),
                         )
@@ -1371,7 +1371,7 @@ impl Record {
                                 .flatten()
                                 .unwrap_or_else(|| "Working out size…".into()),
                         ),
-                        gpui_kit::Icon::new(IconName::ChevronRight)
+                        gpui_kit::Icon::empty().path("adwaita/pan-end-symbolic.svg")
                             .size(px(16.))
                             .into_any_element(),
                     ))
@@ -1619,9 +1619,9 @@ impl Record {
             .gap(px(2.))
             .p(px(3.));
         for (i, tab) in self.tabs.iter().enumerate() {
-            let (label, icon): (String, IconName) = match tab {
-                Tab::Note(n) => (short_page(&n.page).to_string(), IconName::BookOpen),
-                Tab::Chat(c) => (c.chat.title.clone(), IconName::Asterisk),
+            let (label, icon): (String, &'static str) = match tab {
+                Tab::Note(n) => (short_page(&n.page).to_string(), "adwaita/text-x-generic-symbolic.svg"),
+                Tab::Chat(c) => (c.chat.title.clone(), "baude/baude-claude-symbolic.svg"),
             };
             let picked = i == self.selected;
             let chat = matches!(tab, Tab::Chat(_));
@@ -1642,7 +1642,7 @@ impl Record {
                     .text_color(ink)
                     .when(picked, |el| el.bg(ink.opacity(0.08)))
                     .hover(|el| el.bg(ink.opacity(0.06)))
-                    .child(gpui_kit::Icon::new(icon).size(px(14.)))
+                    .child(gpui_kit::Icon::empty().path(icon).size(px(14.)))
                     .child(div().truncate().child(label))
                     .when(picked, |el| {
                         el.child(
@@ -1656,7 +1656,7 @@ impl Record {
                                 .items_center()
                                 .justify_center()
                                 .hover(|el| el.bg(ink.opacity(0.1)))
-                                .child(gpui_kit::Icon::new(IconName::Close).size(px(14.)))
+                                .child(gpui_kit::Icon::empty().path("adwaita/window-close-symbolic.svg").size(px(14.)))
                                 .cursor_pointer().on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     close.update(cx, |this, cx| this.close_tab(i, cx));
@@ -1915,7 +1915,7 @@ impl Render for Record {
         let toggle = Button::new("side")
             .ghost()
             .selected(self.side) // (pressed while the bar's shown, as the gtk-rs window's toggle)
-            .icon(IconName::PanelLeft)
+            .icon(gpui_kit::Icon::empty().path("adwaita/sidebar-show-symbolic.svg"))
             .on_click(move |_, _, cx| {
                 m.update(cx, |this, cx| {
                     this.side = !this.side;
@@ -1931,11 +1931,11 @@ impl Render for Record {
             .opacity(0.55)
             .text_sm()
             .child(say("senders.local", &[]))
-            .child(gpui_kit::Icon::new(IconName::ChevronDown).size(px(12.)));
+            .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg").size(px(12.)));
         let menu_me = me.clone();
         let menu = Button::new("menu")
             .ghost()
-            .icon(IconName::Menu)
+            .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .dropdown_menu(move |menu, _, _| {
                 let items: [(&str, fn(&mut Record, &mut Window, &mut Context<Record>)); 7] = [
                     ("Open a Chat…", |r, w, cx| r.choose_chat(w, cx)),

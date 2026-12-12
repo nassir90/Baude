@@ -424,6 +424,10 @@ struct Shell {
     account_moved: std::cell::RefCell<BTreeMap<HostItem, String>>,
     /// The subagents the open chat's side panel lists, by their call's id (read each refresh).
     known_agents: BTreeSet<String>,
+    /// The header's two ends' widths as last laid out (the title kept clear of the wider).
+    header_left: std::rc::Rc<std::cell::Cell<f32>>,
+    header_right: std::rc::Rc<std::cell::Cell<f32>>,
+    header_width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -661,6 +665,9 @@ impl Shell {
             host_accounts: std::cell::RefCell::default(),
             account_moved: std::cell::RefCell::default(),
             known_agents: BTreeSet::new(),
+            header_left: std::rc::Rc::default(),
+            header_right: std::rc::Rc::default(),
+            header_width: std::rc::Rc::default(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

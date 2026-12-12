@@ -1880,8 +1880,9 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>) {
-        // (its bullets "-" again: markdown_input)
-        let text = client_core::markdown_box::to_markdown(&self.draft());
+        // (its bullets "-" again: markdown_input; what's in the box kept as it is too, to know the box still holds it)
+        let typed = self.draft();
+        let text = client_core::markdown_box::to_markdown(&typed);
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question
@@ -1969,12 +1970,14 @@ impl Shell {
             task,
             move |shell, result: Option<(String, Session, ChatAsked)>| {
                 shell.pending.set(false);
-                if shell.drafts.borrow().get(&source) == Some(&text) {
+                // (the box and the draft cleared if they still hold what was sent: as typed, not as sent, its bullets
+                // "-" again: a message with a list compared unequal and stayed in the box)
+                if shell.drafts.borrow().get(&source) == Some(&typed) {
                     shell.drafts.borrow_mut().remove(&source);
                 }
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
-                let newer = (still_here && shell.draft() != text).then(|| shell.draft());
+                let newer = (still_here && shell.draft() != typed).then(|| shell.draft());
                 if still_here && newer.is_none() {
                     shell.chat.input.buffer().set_text("");
                 }

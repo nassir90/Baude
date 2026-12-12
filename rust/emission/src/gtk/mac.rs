@@ -127,7 +127,7 @@ pub fn keys_to_gtk(window: &impl IsA<gtk::Window>) {
 fn data_store(profile: &str) -> Option<Retained<WKWebsiteDataStore>> {
     // (a store per profile is macOS 14's: before, every profile shares WebKit's default one)
     let class = AnyClass::get(c"WKWebsiteDataStore")?;
-    if !class.responds_to(sel!(dataStoreForIdentifier:)) {
+    if !class.metaclass().responds_to(sel!(dataStoreForIdentifier:)) {
         return None;
     }
     let uuid = NSUUID::from_string(&ns(profile))?;
@@ -1293,6 +1293,61 @@ pub fn cookies(profile: &str) -> Fut<Result<Vec<Cookie>, String>> {
     });
     unsafe { store.httpCookieStore().getAllCookies(&done) };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("no answer".into())) })
+}
+
+/// cookies put in profile's store, one after another: how many.
+pub fn add_cookies(profile: &str, cookies: Vec<Cookie>) -> Fut<Result<usize, String>> {
+    let Some(store) = data_store(profile) else {
+        return Box::pin(async { Err("no store for this profile".to_string()) });
+    };
+    let jar = unsafe { store.httpCookieStore() };
+    Box::pin(async move {
+        let n = cookies.len();
+        for c in cookies {
+            let mut keys: Vec<Retained<NSString>> = Vec::new();
+            let mut values: Vec<Retained<AnyObject>> = Vec::new();
+            let mut put = |k: &str, v: Retained<AnyObject>| {
+                keys.push(ns(k));
+                values.push(v);
+            };
+            let text = |t: &str| -> Retained<AnyObject> { ns(t).into() };
+            put("Name", text(&c.name));
+            put("Value", text(&c.value));
+            put("Domain", text(&c.domain));
+            put("Path", text(if c.path.is_empty() { "/" } else { &c.path }));
+            if let Some(e) = c.expires {
+                let date: Retained<AnyObject> = unsafe {
+                    msg_send![AnyClass::get(c"NSDate").unwrap(), dateWithTimeIntervalSince1970: e as f64]
+                };
+                put("Expires", date);
+            }
+            if c.secure {
+                put("Secure", text("TRUE"));
+            }
+            if c.http_only {
+                put("HttpOnly", text("TRUE"));
+            }
+            if let Some(same) = c.same_site.as_deref().map(str::to_lowercase).filter(|s| s == "lax" || s == "strict") {
+                put("SameSite", text(&same));
+            }
+            let key_refs: Vec<&NSString> = keys.iter().map(|k| &**k).collect();
+            let value_refs: Vec<&AnyObject> = values.iter().map(|v| &**v).collect();
+            let props = NSDictionary::<NSString, AnyObject>::from_slices(&key_refs, &value_refs);
+            let made: Option<Retained<NSHTTPCookie>> =
+                unsafe { msg_send![AnyClass::get(c"NSHTTPCookie").unwrap(), cookieWithProperties: &*props] };
+            let Some(made) = made else { continue };
+            let (tx, rx) = oneshot::channel::<()>();
+            let tx = RefCell::new(Some(tx));
+            let done = RcBlock::new(move || {
+                if let Some(tx) = tx.borrow_mut().take() {
+                    let _ = tx.send(());
+                }
+            });
+            unsafe { jar.setCookie_completionHandler(&made, Some(&done)) };
+            let _ = rx.await;
+        }
+        Ok(n)
+    })
 }
 
 /// profile's store deleted (its cookies, logins and sites' data): done(None), or why not.

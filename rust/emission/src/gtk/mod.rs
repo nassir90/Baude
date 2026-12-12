@@ -35,8 +35,9 @@ use client_core::{
             profile_id, profile_socket, rename_profile, set_blocks_tracking, unlock_profile,
         },
         protocol::{
-            ControlRequest, Cookie, DownloadInfo, ErrorReply, InfoReply, OkReply, OpenRequest,
-            PageNow, PhoneNoteRequest, PromptAnswer, PromptInfo, RequestHead, WatchRequest, WatchState,
+            AddCookiesRequest, ControlRequest, Cookie, DownloadInfo, ErrorReply, InfoReply, OkReply,
+            OpenRequest, PageNow, PhoneNoteRequest, PromptAnswer, PromptInfo, RequestHead, WatchRequest,
+            WatchState,
         },
         watch::WatchHub,
     },
@@ -816,10 +817,17 @@ impl Window {
         }
         let mine = listed.iter().find(|p| p.id == pid);
         let mine_bot = mine.is_some_and(|p| p.bot.is_some());
+        let other_bots = listed.iter().any(|p| p.bot.is_some() && p.id != pid);
         let more = gio::Menu::new();
         type Ask = fn(&Rc<Window>);
-        let entries: [(&str, &str, Ask, bool); 3] = [
+        let entries: [(&str, &str, Ask, bool); 4] = [
             ("add", "New Profile…", |me| me.ask_profile(), true),
+            (
+                "copy",
+                "Copy Sign-ins to a Bot…",
+                |me| me.ask_copy(),
+                other_bots && !mine_bot,
+            ),
             (
                 "rename",
                 "Rename Profile…",
@@ -923,6 +931,164 @@ impl Window {
                 me.switch_profile(&name);
             },
         );
+    }
+
+    /// Sign-ins (the cookies of the sites chosen) copied from this profile into a Bot's own: it's signed in there
+    /// as this profile is.
+    fn ask_copy(self: &Rc<Self>) {
+        let pid = self.profile_id.borrow().clone();
+        let bots: Vec<Profile> = profiles::profiles()
+            .into_iter()
+            .filter(|p| p.bot.is_some() && p.id != pid)
+            .collect();
+        if bots.is_empty() {
+            return;
+        }
+        let read = web::cookies(&pid);
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let got = read.await;
+            let Some(me) = weak.upgrade() else { return };
+            let cookies = match got {
+                Ok(c) => c,
+                Err(why) => return me.say("Couldn't read the sign-ins", &why),
+            };
+            let sites = client_core::emission::control::sites_of(&cookies);
+            if sites.is_empty() {
+                return me.say("No sign-ins yet", "Sign in to some sites in this profile first.");
+            }
+            let fields = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            let names: Vec<&str> = bots.iter().map(|b| b.name.as_str()).collect();
+            let to = gtk::DropDown::from_strings(&names);
+            fields.append(&to);
+            let listing = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let checks: Vec<gtk::CheckButton> = sites
+                .iter()
+                .map(|site| {
+                    let c = gtk::CheckButton::with_label(site);
+                    listing.append(&c);
+                    c
+                })
+                .collect();
+            let scroller = gtk::ScrolledWindow::builder()
+                .min_content_height((30 * sites.len() as i32).min(240))
+                .propagate_natural_height(true)
+                .child(&listing)
+                .build();
+            fields.append(&scroller);
+            let profile = me.profile.borrow().clone();
+            let dlg = adw::AlertDialog::builder()
+                .heading("Copy Sign-ins to a Bot")
+                .body(format!("Copy your sign-ins for the chosen sites from “{profile}” to the Bot."))
+                .extra_child(&fields)
+                .default_response("copy")
+                .close_response("cancel")
+                .build();
+            dlg.add_response("cancel", &say("common.cancel", &[]));
+            dlg.add_response("copy", &say("common.copy", &[]));
+            dlg.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
+            let weak = Rc::downgrade(&me);
+            dlg.connect_response(None, move |_, r| {
+                let chosen: Vec<String> = checks
+                    .iter()
+                    .filter(|c| c.is_active())
+                    .filter_map(|c| c.label().map(|l| l.to_string()))
+                    .collect();
+                let (Some(me), Some(bot)) = (weak.upgrade(), bots.get(to.selected() as usize)) else {
+                    return;
+                };
+                if r != "copy" || chosen.is_empty() {
+                    return;
+                }
+                let picked: Vec<Cookie> = cookies
+                    .iter()
+                    .filter(|c| {
+                        client_core::emission::control::sites_of(std::slice::from_ref(c))
+                            .iter()
+                            .any(|s| chosen.contains(s))
+                    })
+                    .cloned()
+                    .collect();
+                me.copy_cookies(bot.clone(), picked, chosen);
+            });
+            dlg.present(Some(&me.window));
+        });
+    }
+
+    /// cookies given to bot's own Emission (started for it, out of sight, if it isn't running: its store's open in
+    /// one process only, its own).
+    fn copy_cookies(self: &Rc<Self>, bot: Profile, cookies: Vec<Cookie>, sites: Vec<String>) {
+        let weak = Rc::downgrade(self);
+        let done = move |got: Result<usize, String>| {
+            let Some(me) = weak.upgrade() else { return };
+            match got {
+                Ok(_) => me.say(
+                    "Sign-ins copied",
+                    &format!("“{}” is now signed in to {}.", bot.name, sites.join(", ")),
+                ),
+                Err(why) => me.say("Couldn't copy the sign-ins", &why),
+            }
+        };
+        if self.sockets.borrow().contains_key(&bot.id) {
+            let adding = self.engine_add_cookies(&bot.id, cookies);
+            glib::MainContext::default().spawn_local(async move { done(adding.await) });
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (pid, bot_id) = (bot.id.clone(), bot.bot.clone().unwrap_or_default());
+        std::thread::spawn(move || {
+            let ask = AddCookiesRequest {
+                op: "add_cookies".into(),
+                cookies,
+            };
+            let call = || {
+                profiles::call::<_, client_core::emission::protocol::AddCookiesReply>(
+                    &pid,
+                    &ask,
+                    Duration::from_secs(30),
+                )
+                .map(|r| r.added)
+            };
+            let mut got = call();
+            if got.is_err() {
+                // (not running: started out of sight, and asked once it's listening)
+                let started = std::env::current_exe().and_then(|me| {
+                    std::process::Command::new(me)
+                        .args(["--bot", &bot_id, "--agent"])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                });
+                if let Err(e) = started {
+                    let _ = tx.send(Err(format!("couldn't start the Bot's browser: {e}")));
+                    return;
+                }
+                let until = Instant::now() + Duration::from_secs(20);
+                while Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(300));
+                    got = call();
+                    if got.is_ok() {
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(got);
+        });
+        glib::MainContext::default().spawn_local(async move {
+            done(rx.await.unwrap_or_else(|_| Err("no answer".into())))
+        });
+    }
+
+    /// cookies put in pid's store, which this process has open.
+    fn engine_add_cookies(&self, pid: &str, cookies: Vec<Cookie>) -> Fut<Result<usize, String>> {
+        #[cfg(target_os = "macos")]
+        return web::add_cookies(pid, cookies);
+        #[cfg(target_os = "linux")]
+        {
+            let events = self.events.borrow().clone().expect("made with the window");
+            web::add_cookies(pid, cookies, &events)
+        }
     }
 
     fn ask_rename(self: &Rc<Self>) {
@@ -1711,6 +1877,10 @@ impl Browser for Window {
 
     fn cookies(&self) -> Fut<Result<Vec<Cookie>, String>> {
         web::cookies(&self.profile_id.borrow())
+    }
+
+    fn add_cookies(&self, cookies: Vec<Cookie>) -> Fut<Result<usize, String>> {
+        self.engine_add_cookies(&self.profile_id.borrow(), cookies)
     }
 
     fn sleep(&self, d: Duration) -> Fut<()> {

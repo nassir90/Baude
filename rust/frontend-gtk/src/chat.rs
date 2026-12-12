@@ -975,9 +975,30 @@ pub fn queued_turn(
     );
     fade.set_easing(adw::Easing::EaseOutQuad);
     let hover = gtk::EventControllerMotion::new();
+    // (level with the bubble's last line, its middle on the line's: the bubble's padding at its foot, half a line up,
+    // less half a button, as chatparts.QueuedTurn and UserTurn do; again each time they're shown, the text size may
+    // have changed)
+    let level = {
+        let (buttons, bubble) = (buttons.clone(), bubble.clone());
+        move || {
+            let metrics = bubble.pango_context().metrics(None, None);
+            let height = match metrics.height() {
+                0 => metrics.ascent() + metrics.descent(),
+                h => h,
+            };
+            let line = f64::from(height) / f64::from(gtk::pango::SCALE);
+            const BUTTON: f64 = 24.0; // (.revert-turn's min-height)
+            let pad = f64::from(px("gap.bubble-v"));
+            buttons.set_margin_bottom((pad + line / 2.0 - BUTTON / 2.0).round().max(0.0) as i32);
+        }
+    };
+    level();
     let show = {
         let (buttons, fade) = (buttons.clone(), fade.clone());
         move |on: bool| {
+            if on {
+                level();
+            }
             buttons.set_can_target(on);
             fade.set_value_from(buttons.opacity());
             fade.set_value_to(if on { 1.0 } else { 0.0 });

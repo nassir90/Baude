@@ -36,6 +36,7 @@ use client_core::copy::say;
 
 mod app_dialogs;
 mod area;
+mod attachments;
 mod capture;
 mod find;
 mod host_draft;
@@ -357,6 +358,10 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// What's attached to the message being written, each chat's own as its draft is (attachments.rs).
+    attachments: BTreeMap<Option<HostItem>, Vec<attachments::Held>>,
+    /// The attach:PATH scene: files attached as the box's + would, once the window's up.
+    scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
     scene_zoom: Option<f64>,
     /// The chat zoom last drawn at (settings_changed remeasures the list when it changes).
@@ -549,6 +554,8 @@ impl Shell {
                 Rc::new(blocks)
             })),
             attached: None,
+            attachments: BTreeMap::new(),
+            scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
@@ -1302,8 +1309,9 @@ impl Shell {
                         this.history_key = None;
                         this.reshape(None);
                         this.refresh(cx);
+                        // (what was attached before it started goes with its first message)
                         if let Some(prompt) = prompt {
-                            this.deliver(chat, prompt, cx);
+                            this.deliver(chat, None, prompt, cx);
                         }
                     }
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
@@ -1334,11 +1342,13 @@ impl Shell {
         if self.pending {
             return;
         }
-        if text.trim().is_empty() {
+        let attached = self.attachments.get(&self.view.selected_chat).is_some_and(|h| !h.is_empty());
+        if text.trim().is_empty() && !attached {
             return;
         }
-        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1)
-        if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty())
+        // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
+        // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
+        if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty() && !attached)
             && self.current().is_some_and(|c| {
                 matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
             })
@@ -1357,7 +1367,7 @@ impl Shell {
             .clone()
             .filter(|chat| !chat.host.is_empty())
         {
-            Some(chat) => self.deliver(chat, text, cx),
+            Some(chat) => self.deliver(chat.clone(), Some(chat), text, cx),
             None => self.start(self.cwd.clone(), Some(text), cx),
         }
     }
@@ -1393,7 +1403,9 @@ impl Shell {
         .detach();
     }
 
-    fn deliver(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
+    /// text sent to chat with what `source` (the chat it was written in: None, a new chat's box) has attached, which
+    /// is kept till it's sent: a send that fails leaves it attached, as it leaves what's written.
+    fn deliver(&mut self, chat: HostItem, source: Option<HostItem>, text: SharedString, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
@@ -1402,9 +1414,15 @@ impl Shell {
         let sent = text.clone();
         let id = chat.id.clone();
         let (network, host) = (self.network.clone(), chat.host.clone());
+        let attachments: Vec<_> = self
+            .attachments
+            .get(&source)
+            .map(|held| held.iter().map(attachments::Held::attachment).collect())
+            .unwrap_or_default();
+        let sent_with = attachments.len();
         let task = self.runtime.spawn(async move {
             let said = sent.trim().to_owned();
-            let uuid = client.send_chat(&id, &said).await?;
+            let uuid = client.send_chat_with(&id, &said, &attachments).await?;
             // (shown at once, as the host tells this chat's other windows, till its transcript has it)
             network.said(&host, &id, &uuid, &said);
             Ok::<(), client_core::connection::Error>(())
@@ -1416,6 +1434,7 @@ impl Shell {
                 this.pending = false;
                 match result {
                     Ok(Ok(())) => {
+                        this.attachments_sent(&source, sent_with);
                         if this.composer.read(cx).value() == text {
                             this.draft_sent = Some(text.to_string());
                             let composer = this.composer.clone();

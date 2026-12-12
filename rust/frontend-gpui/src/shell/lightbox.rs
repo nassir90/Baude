@@ -102,7 +102,7 @@ fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
 }
 
 /// Its size in pixels, read from its bytes' header.
-fn dims(data: &[u8]) -> (f32, f32) {
+pub(super) fn dims(data: &[u8]) -> (f32, f32) {
     image::ImageReader::new(std::io::Cursor::new(data))
         .with_guessed_format()
         .ok()
@@ -120,7 +120,7 @@ fn format_of(data: &[u8]) -> gpui::ImageFormat {
 }
 
 /// gpui's image of it, made once per picture (by its bytes).
-fn image_of(shown: &Shown) -> Arc<gpui::Image> {
+pub(super) fn image_of(shown: &Shown) -> Arc<gpui::Image> {
     thread_local!(static MADE: RefCell<Vec<(std::sync::Weak<[u8]>, Arc<gpui::Image>)>> = RefCell::default());
     MADE.with_borrow_mut(|made| {
         made.retain(|(b, _)| b.strong_count() > 0);
@@ -185,10 +185,21 @@ pub fn interactive(
     me: Shown,
     shell: gpui::WeakEntity<Shell>,
 ) -> AnyElement {
+    interactive_among(el, key, me, None, shell)
+}
+
+/// interactive, the large view stepping through `among` (what's attached) rather than the conversation's pictures.
+pub fn interactive_among(
+    el: gpui::Stateful<gpui::Div>,
+    key: String,
+    me: Shown,
+    among: Option<Vec<Shown>>,
+    shell: gpui::WeakEntity<Shell>,
+) -> AnyElement {
     use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
     let tip = say("images.click_tip", &[("name", me.path.clone().unwrap_or_else(|| me.name.clone()).as_str().into())]);
     let flying = FLYING.with_borrow(|f| f.as_deref() == Some(key.as_str()));
-    let (k, m, s) = (key.clone(), me.clone(), shell.clone());
+    let (k, m, s, a) = (key.clone(), me.clone(), shell.clone(), among.clone());
     let place = key.clone();
     el.relative()
         .cursor_pointer()
@@ -208,14 +219,14 @@ pub fn interactive(
         )
         .on_click(move |ev, window, cx| {
             if ev.click_count() <= 1 {
-                let _ = s.update(cx, |this, cx| this.open_picture(&m, Some(k.clone()), window, cx));
+                let _ = s.update(cx, |this, cx| this.open_picture_among(&m, a.clone(), Some(k.clone()), window, cx));
             }
         })
         .context_menu(move |menu, _, _| {
             let (m1, m2, m3, m4) = (me.clone(), me.clone(), me.clone(), me.clone());
-            let (s1, k1) = (shell.clone(), key.clone());
+            let (s1, k1, a1) = (shell.clone(), key.clone(), among.clone());
             menu.item(PopupMenuItem::new(say("common.view", &[])).on_click(move |_, window, cx| {
-                let _ = s1.update(cx, |this, cx| this.open_picture(&m1, Some(k1.clone()), window, cx));
+                let _ = s1.update(cx, |this, cx| this.open_picture_among(&m1, a1.clone(), Some(k1.clone()), window, cx));
             }))
             .item(PopupMenuItem::new(say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&m2, cx)))
             .item(PopupMenuItem::new(say("images.open_with_default_app", &[])).on_click(move |_, _, cx| launch(&m3, false, cx)))
@@ -244,10 +255,22 @@ impl Shell {
 
     /// me opened large, among the conversation's pictures (alone if it isn't one of them), flown out of its picture.
     pub(super) fn open_picture(&mut self, me: &Shown, key: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_picture_among(me, None, key, window, cx);
+    }
+
+    /// open_picture among `among` if it's given (what's attached), else among the conversation's pictures.
+    pub(super) fn open_picture_among(
+        &mut self,
+        me: &Shown,
+        among: Option<Vec<Shown>>,
+        key: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.lightbox.as_ref().is_some_and(|l| l.closing.is_none()) {
             return;
         }
-        let all = self.pictures();
+        let all = among.unwrap_or_else(|| self.pictures());
         let (items, at) = match all.iter().position(|s| Arc::ptr_eq(&s.data, &me.data)) {
             Some(at) => (all, at),
             None => (vec![me.clone()], 0),

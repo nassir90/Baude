@@ -563,9 +563,15 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             }
         }
     }
+    // (the subscription it's started on: "" its CLI's own sign-in, else an account here of its model's provider, as a
+    // New session draft under another chat picks its parent's)
     if let Some(account) = &s.account {
-        if !account.is_empty() {
+        if !account.is_empty() && !baude_accounts::account(account).is_some_and(|a| a.provider == program) {
             return Err(invalid(format!("no subscription account {account:?}")));
+        }
+        // (a named one only for whoever may pick subscriptions here, as moving a chat onto one asks)
+        if !account.is_empty() && !server.allowed(conn, "subscriptions_write", None) {
+            return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "subscriptions_write"))));
         }
         meta.profiles.insert(program.to_string(), account.clone());
     }

@@ -2015,6 +2015,7 @@ impl Shell {
         let mut scrolled = false;
         let mut attached_scene = false;
         let mut lightbox_opened = false;
+        let mut outputs_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
@@ -2108,6 +2109,13 @@ impl Shell {
                     let at = all.len() - 1;
                     crate::lightbox::open(&shell.window, all, at);
                 }
+                quiet_since = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            // (open-outputs: every drawn call's output opened, for a shot of their code blocks)
+            if shell.scene.iter().any(|s| s == "open-outputs") && !outputs_opened && start.elapsed() > Duration::from_secs(6) {
+                outputs_opened = true;
+                shell.chat.transcript.open_all_outputs();
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }

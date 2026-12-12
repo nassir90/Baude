@@ -391,6 +391,26 @@ impl TranscriptView {
         *row = new;
     }
 
+    /// Every drawn call's output, and every run, opened (the open-outputs scene).
+    pub fn open_all_outputs(&self) {
+        let start = self.window_start.get();
+        let count = self.rows.borrow().len();
+        for index in start..start + count {
+            let tools: Vec<ToolCall> = match self.all_blocks.borrow().get(index).map(|b| b.as_ref().clone()) {
+                Some(ChatBlock::Tool(t)) => vec![t],
+                Some(ChatBlock::Tools(run)) => {
+                    self.disclosed.borrow_mut().insert((run_key(&run), false));
+                    run
+                }
+                _ => continue,
+            };
+            for t in tools {
+                self.disclosed.borrow_mut().insert((t.id.clone(), true));
+            }
+            self.redraw_at(index);
+        }
+    }
+
     pub fn jump_to(&self, index: usize) -> bool {
         let all = self.all_blocks.borrow();
         if index >= all.len() {

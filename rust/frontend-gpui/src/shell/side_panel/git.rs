@@ -532,64 +532,62 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
     .into_any_element()
 }
 
-/// Someone's picture set into the page (shaded_picture): their initials on Adw.Avatar's colour, a shade over it
-/// darker to its rim, clipped round.
+/// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
+/// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
 pub(in crate::shell) fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
+    match picture {
+        Some(picture) => shaded(gpui::img(picture).size_full().rounded_full(), size_px),
+        None => initials(name, size_px),
+    }
+}
+
+/// Someone's or a Bot's initials on their colour, in the round, set into the page (shaded).
+pub(in crate::shell) fn initials(name: &str, size_px: f32) -> AnyElement {
     let (top, bottom, ink) = text::avatar_colors(name);
-    let shade = || {
+    shaded(
         div()
-            .absolute()
-            .inset_0()
+            .size_full()
             .rounded_full()
-            .border_1()
-            .border_color(gpui::black().opacity(0.11))
             .bg(gpui::linear_gradient(
                 180.,
-                gpui::linear_color_stop(gpui::black().opacity(0.2), 0.),
-                gpui::linear_color_stop(gpui::black().opacity(0.), 0.35),
+                gpui::linear_color_stop(hex(top), 0.),
+                gpui::linear_color_stop(hex(bottom), 1.),
             ))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(size_px * 0.42))
+            .font_weight(FontWeight::BOLD)
+            .text_color(hex(ink))
+            .child(text::initials(name)),
+        size_px,
+    )
+}
+
+/// A picture (or initials) in the round, set into the page as GTK's .picture-shade sets it (tokens picture-shade.*):
+/// three inset shadows over it, its rim darker inward and its middle as it is: a blur all round, one from the top
+/// edge, and a hairline ring just inside the edge. inside rounds itself: GPUI's clip is square.
+pub(in crate::shell) fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
+    let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| gpui::BoxShadow {
+        color: gpui::black().opacity(alpha),
+        offset: gpui::point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: true,
     };
-    if let Some(picture) = picture {
-        return div()
-            .relative()
-            .size(px(size_px))
-            .flex_none()
-            .rounded_full()
-            .overflow_hidden()
-            .child(gpui::img(picture).size_full().rounded_full())
-            .child(shade())
-            .into_any_element();
-    }
     div()
         .relative()
         .size(px(size_px))
         .flex_none()
         .rounded_full()
         .overflow_hidden()
-        .bg(gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(hex(top), 0.),
-            gpui::linear_color_stop(hex(bottom), 1.),
-        ))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(size_px * 0.42))
-        .font_weight(FontWeight::BOLD)
-        .text_color(hex(ink))
-        .child(text::initials(name))
+        .child(inside)
         .child(
             div()
                 .absolute()
                 .inset_0()
                 .rounded_full()
-                .border_1()
-                .border_color(gpui::black().opacity(0.11))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(gpui::black().opacity(0.2), 0.),
-                    gpui::linear_color_stop(gpui::black().opacity(0.), 0.35),
-                )),
+                .shadow(vec![shadow(0., 4., 0., 0.2), shadow(1., 2., 0., 0.28), shadow(0., 0., 1., 0.11)]),
         )
         .into_any_element()
 }

@@ -1937,7 +1937,7 @@ impl Shell {
     ) {
         let app = app.clone();
         let weak = Rc::downgrade(self);
-        let start = std::time::Instant::now();
+        let mut start = std::time::Instant::now();
         let mut quiet_since = None::<std::time::Instant>;
         let mut last = 0u64;
         let mut scrolled = false;
@@ -2034,6 +2034,22 @@ impl Shell {
             if let (Some(wait), Some(at)) = (wait, sent_at.or(Some(start)))
                 && at.elapsed() < Duration::from_millis(wait)
             {
+                return glib::ControlFlow::Continue;
+            }
+            // (tool:ID: the chat scrolled to that tool call, for a shot of its card)
+            // (scrolled up, so older pages load, until it's among them; 20 s at most)
+            if let Some(id) = shell.scene.iter().find_map(|s| s.strip_prefix("tool:")).filter(|_| !scrolled) {
+                if shell.jump_to_tool(id) {
+                    scrolled = true;
+                    start = std::time::Instant::now();
+                } else if start.elapsed() > Duration::from_secs(20) {
+                    scrolled = true;
+                    let parts = shell.parts.borrow();
+                    let images = parts.iter().filter(|p| matches!(p.as_ref(), ChatBlock::Tool(t) if !t.images.is_empty())).count();
+                    eprintln!("baude: scene tool:{id}: not among what's loaded ({} blocks, {images} with pictures)", parts.len());
+                } else {
+                    shell.chat.scroller.vadjustment().set_value(0.0);
+                }
                 return glib::ControlFlow::Continue;
             }
             if let Some(fraction) = scroll.filter(|_| !scrolled) {

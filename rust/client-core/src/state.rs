@@ -380,6 +380,22 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_page_all_inside_one_long_line_is_kept_so_paging_goes_on() {
+        let file = b"one\nlooooooooong\nend\n";
+        let mut transcript = Transcript::default();
+        transcript.seed_bytes(16, 21, file[16..].to_vec());
+        assert_eq!(transcript.held(), Some((17, 21)));
+        // (the page before, all inside "looooooooong": kept, what's held moved back)
+        transcript.seed_bytes(8, 21, file[8..17].to_vec());
+        assert_eq!(transcript.held(), Some((8, 21)));
+        // (the page before that makes the line whole: it's from "one"'s middle, cut there)
+        transcript.seed_bytes(2, 21, file[2..8].to_vec());
+        assert_eq!(transcript.held(), Some((4, 21)));
+        let held: Vec<u8> = transcript.chunks.values().flat_map(|c| c.bytes.iter().copied()).collect();
+        assert_eq!(&held[..], b"looooooooong\nend\n");
+    }
+
+    #[test]
     fn a_messages_deltas_are_let_go_once_it_comes_whole() {
         let mut transcript = Transcript::default();
         let frame = |kind: &str| serde_json::json!({"type": kind});
@@ -470,10 +486,15 @@ impl Transcript {
         self.size = chunk.size;
         // (a page from the middle of a line: one read from a chat's end, or the page before what's here; its cut
         // first line dropped, so every page starts where a line does)
-        if chunk.offset > 0 && !self.chunks.values().any(|old| old.next == chunk.offset) {
-            let Some(at) = chunk.bytes.iter().position(|b| *b == b'\n') else {
-                return;
-            };
+        // A page that's all one line's middle, up to its end (a line longer than a page: an image a tool read is one line of base64,
+        // often more than 512 KB) is kept whole: dropped, what's held never moved back, the page before it was asked
+        // for again and again, and a chat stopped at its newest few blocks for good. Its line, cut, isn't read (it
+        // isn't JSON) till the page before it comes and makes it whole.
+        if chunk.offset > 0
+            && !self.chunks.values().any(|old| old.next == chunk.offset)
+            // (the newline ending the page doesn't count: a page before what's held ends where a line starts)
+            && let Some(at) = chunk.bytes[..chunk.bytes.len().saturating_sub(1)].iter().position(|b| *b == b'\n')
+        {
             chunk.offset += at as u64 + 1;
             chunk.bytes = Arc::from(&chunk.bytes[at + 1..]);
         }

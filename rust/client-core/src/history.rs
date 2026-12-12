@@ -34,9 +34,18 @@ pub struct ToolCall {
     /// What its input toggle opens: a command as it is, else the input as JSON.
     pub body: String,
     pub output: Option<String>,
+    /// The pictures its result carried (an image the Read tool read), decoded, in order.
+    pub images: Vec<ToolImage>,
     pub failed: bool,
     /// Its turn ended with no output for it (a result came, or a message after it): it isn't running.
     pub ended: bool,
+}
+
+/// A picture in a tool's result: its bytes as the file held them (PNG, JPEG, GIF, WebP) and their media type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolImage {
+    pub media_type: String,
+    pub data: std::sync::Arc<[u8]>,
 }
 
 impl ToolCall {
@@ -55,6 +64,7 @@ impl ToolCall {
                 .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default()),
             input: input.clone(),
             output: None,
+            images: Vec::new(),
             failed: false,
             ended: false,
         }
@@ -133,10 +143,23 @@ enum ToolResultContent {
     Parts(Vec<TextPart>),
 }
 
+/// One part of a tool's result: text, or an image (`{"type":"image","source":{"type":"base64",…}}`).
 #[derive(Clone, Debug, Default, Deserialize)]
 struct TextPart {
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    source: Option<ImageSource>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+struct ImageSource {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    media_type: String,
+    #[serde(default)]
+    data: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -404,6 +427,7 @@ impl ChatHistory {
                     && let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(*index)
                 {
                     tool.output = Some(content_text(block.content.as_ref()));
+                    tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
                     self.touched.insert(*index);
                 }
@@ -423,6 +447,21 @@ fn content_text(content: Option<&ToolResultContent>) -> String {
             .join("\n"),
         None => String::new(),
     }
+}
+
+/// The pictures in a tool's result, decoded (any that aren't base64 data are left out).
+fn content_images(content: Option<&ToolResultContent>) -> Vec<ToolImage> {
+    use base64::Engine;
+    let Some(ToolResultContent::Parts(parts)) = content else { return Vec::new() };
+    parts
+        .iter()
+        .filter_map(|p| p.source.as_ref())
+        .filter(|s| s.kind == "base64" && s.media_type.starts_with("image/"))
+        .filter_map(|s| {
+            let data = base64::engine::general_purpose::STANDARD.decode(s.data.as_bytes()).ok()?;
+            Some(ToolImage { media_type: s.media_type.clone(), data: data.into() })
+        })
+        .collect()
 }
 
 /// A stream event taken into the message streaming in: its text and thinking as they come.
@@ -777,6 +816,26 @@ mod tests {
 #[cfg(test)]
 mod turn_tests {
     use super::*;
+
+    #[test]
+    fn an_image_a_tool_read_is_kept_with_its_call() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/tmp/x.png"}}]}}"#,
+            // ("iVBORw==" is the PNG signature's first bytes, base64)
+            r#"{"type":"user","uuid":"r1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}}]}]}}"#,
+        ] {
+            transcript.push_live(v(row));
+        }
+        let history = ChatHistory::read(&transcript);
+        let Some(ChatBlock::Tool(tool)) = history.blocks.iter().find(|b| matches!(b, ChatBlock::Tool(_))) else {
+            panic!("no tool call: {:?}", history.blocks)
+        };
+        assert_eq!(tool.images.len(), 1);
+        assert_eq!(tool.images[0].media_type, "image/png");
+        assert_eq!(&tool.images[0].data[..4], b"\x89PNG");
+    }
 
     #[test]
     fn a_turns_calls_are_told_changed_as_their_output_comes_and_their_turn_ends() {

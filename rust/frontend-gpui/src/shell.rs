@@ -617,14 +617,29 @@ impl Shell {
             arcs: Vec::new(),
             shown: Rc::default(),
             // (md:TEXT: a reply drawn as it is, \n a new line, for a shot of how Markdown's drawn; as GTK's scene)
-            scene_blocks: launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
+            // (sent:PATH, as GTK's scene: the files as pictures the person sent, over a line of what they wrote)
+            scene_blocks: {
+                let sent: Vec<client_core::history::ToolImage> = launch
+                    .scene
+                    .iter()
+                    .filter_map(|s| s.strip_prefix("sent:"))
+                    .filter_map(|p| std::fs::read(p).ok())
+                    .map(|data| client_core::history::ToolImage { media_type: "image/png".into(), data: data.into() })
+                    .collect();
+                (!sent.is_empty()).then(|| {
+                    Rc::new(vec![
+                        std::sync::Arc::new(client_core::history::ChatBlock::Pictures(sent)),
+                        std::sync::Arc::new(client_core::history::ChatBlock::User("These two, please".into())),
+                    ])
+                })
+            }.or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
             }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet").map(|which| {
                 let (blocks, open) =
                     if which == "quiet" { tool_cards::quiet_blocks() } else { tool_cards::scene_blocks() };
                 disclosed_scene.extend(open);
                 Rc::new(blocks)
-            })),
+            }))),
             attached: None,
             attachments: BTreeMap::new(),
             palette: None,

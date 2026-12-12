@@ -676,6 +676,14 @@ impl InputState {
         self.range_to_bounds(&(offset..offset))
     }
 
+    /// The cursor put at byte `offset` (a char boundary; past the end, the end), nothing selected.
+    pub fn set_cursor(&mut self, offset: usize, _: &mut Window, cx: &mut Context<Self>) {
+        // (a char's boundary: callers give one; past the end, the end)
+        let offset = offset.min(self.text.len());
+        self.selected_range = (offset..offset).into();
+        cx.notify();
+    }
+
     /// Replace text at the current cursor position.
     ///
     /// And the cursor will be moved to the end of replaced text.

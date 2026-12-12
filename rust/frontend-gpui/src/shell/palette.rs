@@ -388,7 +388,10 @@ impl Shell {
     /// ⌘Enter / Ctrl+Enter always sends, and Enter's a new line while what's typed after the @ is more than a word,
     /// till the arrows move to a pick (chatinput.ChatRefCompleter).
     pub(super) fn at_keys(&self, el: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        el.capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+        // (an undo or redo puts back what it puts back: bullets not made again over it)
+        el.capture_action(cx.listener(|this, _: &gpui_kit::input::Undo, _, _| this.undoing = true))
+        .capture_action(cx.listener(|this, _: &gpui_kit::input::Redo, _, _| this.undoing = true))
+        .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
             if this.at_list_up(cx) {
                 this.at_step(-1, cx);
                 cx.stop_propagation();

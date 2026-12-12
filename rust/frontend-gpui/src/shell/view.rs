@@ -150,6 +150,7 @@ impl Render for Shell {
                 self.scene_at = None;
             }
         }
+        self.bullets_follow(window, cx);
         self.at_list_follow(cx);
         // (the attach:PATH scene: once the chat's box is its host's, files attached as the box's + would)
         if !self.scene_attach.is_empty() && (self.view.selected_chat.is_none() || self.host_draft_open()) {

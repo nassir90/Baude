@@ -60,3 +60,47 @@ pub(super) fn styler() -> Styler {
         out
     })
 }
+
+impl super::Shell {
+    /// "- " made a real bullet in the chat's box as it's written (markdown_box::bullets_to_make, as GTK's box): a
+    /// character for a character, the caret kept where it was; sent as "-" again (Shell::send). Not over what an undo
+    /// or redo puts back.
+    pub(super) fn bullets_follow(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        let (value, caret) = {
+            let input = self.composer.read(cx);
+            (input.value().to_string(), input.cursor())
+        };
+        if self.bullets_seen.as_deref() == Some(value.as_str()) {
+            return;
+        }
+        self.bullets_seen = Some(value.clone());
+        if std::mem::take(&mut self.undoing) {
+            return;
+        }
+        let line = value[..caret.min(value.len())].matches('\n').count();
+        let edits = md::bullets_to_make(&value, Some(line));
+        if edits.is_empty() {
+            return;
+        }
+        let starts: Vec<usize> = std::iter::once(0).chain(value.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let mut changes: Vec<(usize, usize, String)> = edits
+            .into_iter()
+            .filter_map(|(line, byte, glyph)| {
+                let at = starts.get(line)? + byte;
+                let len = value.get(at..)?.chars().next()?.len_utf8();
+                Some((at, len, glyph.to_string()))
+            })
+            .collect();
+        // (from the end, so each edit's place is as it was found)
+        changes.sort_by_key(|c| std::cmp::Reverse(c.0));
+        let moved: isize = changes.iter().filter(|(at, ..)| *at < caret).map(|(_, len, g)| g.len() as isize - *len as isize).sum();
+        let composer = self.composer.clone();
+        composer.update(cx, |input, cx| {
+            for (at, len, glyph) in &changes {
+                input.replace_range(*at..at + len, glyph.clone(), window, cx);
+            }
+            input.set_cursor((caret as isize + moved).max(0) as usize, window, cx);
+        });
+        self.bullets_seen = Some(self.composer.read(cx).value().to_string());
+    }
+}

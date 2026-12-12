@@ -2104,15 +2104,18 @@ pub(super) fn transcript_item(
             let failed = matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished);
             let rule = || div().flex_1().h(px(1.)).bg(theme.border);
             let line = row()
-                .id(("compact", index))
                 .gap(px(10.))
                 .w_full()
                 .child(rule())
                 .child(
                     row()
                         .gap(px(4.))
+                        .flex_shrink(1.)
+                        .min_w_0()
                         .child(
                             div()
+                                .min_w_0()
+                                .text_center()
                                 .text_size(px(metrics.body * 0.85))
                                 .text_color(if failed { theme.danger } else { theme.foreground })
                                 .opacity(if failed { 1. } else { 0.6 })
@@ -2122,20 +2125,22 @@ pub(super) fn transcript_item(
                             el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
                         }),
                 )
-                .child(rule())
-                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx));
+                .child(rule());
             let summary = compaction.summary.clone().filter(|s| !s.is_empty());
             let key = format!("compaction:{:x}", fxhash(summary.as_deref().unwrap_or("")));
-            column()
+            column().child(column()
+                .id(("compact", index))
                 .w_full()
                 .gap(px(2.))
                 .py(px(6.))
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
                 .child(line)
                 .when_some(summary, |el, summary| {
                     let tools = compaction.tools.join(", ");
                     el.child(fold(
                         say("compaction.summary", &[]),
                         (!tools.is_empty()).then_some(tools),
+                        false,
                         key,
                         &summary,
                         disclosed,
@@ -2146,12 +2151,12 @@ pub(super) fn transcript_item(
                         window,
                         cx,
                     ))
-                })
+                }))
         }
         // (a background task's ending: one quiet line, chatparts.task_note_line; red if it failed)
         ChatBlock::TaskNote(note) => div()
             .text_size(px(metrics.body * 0.85))
-            .when(!note.failed, |el| el.opacity(0.6))
+            .opacity(0.6)
             .when(note.failed, |el| el.text_color(theme.danger))
             .child(
                 row()
@@ -2163,6 +2168,7 @@ pub(super) fn transcript_item(
         ChatBlock::Fold { title, text } => column().child(fold(
             title.clone(),
             None,
+            true,
             format!("fold:{:x}", fxhash(&format!("{title}\n{text}"))),
             text,
             disclosed,
@@ -2178,14 +2184,19 @@ pub(super) fn transcript_item(
         // (an Inbox answer as its asker's told it, inboxreply: a card at the right as your messages are)
         ChatBlock::InboxReply(reply) => {
             let dim = theme.muted_foreground;
-            row().justify_end().child(
+            // (in the bubble yours are in, dressed as the skin dresses it: .user-bubble.inbox-reply)
+            let bubble = skin.dress(
                 column()
                     .max_w(relative(0.86))
                     .gap(px(8.))
                     .rounded(px(metrics.bubble))
                     .bg(theme.primary.opacity(0.15))
                     .px(px(12.))
-                    .py(px(8.))
+                    .py(px(8.)),
+                &skin.css(&[FRAME, INSIDE, Node::new("box", &["user-bubble", "inbox-reply"])]),
+            );
+            row().justify_end().child(
+                bubble
                     .when_some(reply.task.clone(), |el, task| {
                         el.child(
                             div()
@@ -2229,6 +2240,7 @@ pub(super) fn transcript_item(
                         el.child(fold(
                             say("inbox_reply.the_ask", &[]),
                             None,
+                            false,
                             format!("the-ask:{:x}", fxhash(&ask)),
                             &ask,
                             disclosed,
@@ -2274,6 +2286,7 @@ pub(super) fn transcript_item(
 fn fold(
     heading: String,
     tip: Option<String>,
+    quiet: bool,
     key: String,
     text: &str,
     disclosed: &BTreeSet<(String, bool)>,
@@ -2288,20 +2301,20 @@ fn fold(
     let open = disclosed.contains(&(key.clone(), false));
     let (s, k) = (shell.clone(), (key.clone(), false));
     let head = row()
-        .id(SharedString::from(format!("fold-head:{key}")))
+        .id(SharedString::from(format!("fold-head:{index}:{key}")))
         .gap(px(6.))
         .cursor_pointer()
         .text_size(px(metrics.body * 0.85))
-        .opacity(0.6)
         .child(
             icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" })
                 .text_color(theme.foreground),
         )
-        .child(heading)
+        .child(div().opacity(0.6).child(heading))
         .when_some(tip, |el, tip| {
             el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         })
         .on_click(move |_, _, cx| super::tool_cards::toggle(&s, k.clone(), index, cx));
+    // (quiet: all of it a note's size and grey, as GTK's .sysnote expander is; else only its heading)
     column()
         .w_full()
         .child(head)
@@ -2310,7 +2323,8 @@ fn fold(
                 div()
                     .pl(px(18.))
                     .pb(px(6.))
-                    .child(markdown(SharedString::from(format!("fold-body:{key}")).into(), text, window, cx)),
+                    .when(quiet, |el| el.opacity(0.6).text_size(px(metrics.body * 0.85)))
+                    .child(markdown(SharedString::from(format!("fold-body:{index}:{key}")).into(), text, window, cx)),
             )
         })
         .into_any_element()

@@ -436,8 +436,15 @@ impl Terminal {
     }
 
     pub fn running_title(&self) -> String {
+        // (as GTK's: a host's login shell, its host's name till it says a title)
         self.title.clone().filter(|t| !t.is_empty()).or_else(|| self.named.clone()).unwrap_or_else(|| {
-            std::path::Path::new(&self.argv[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            match (&self.hosted, self.argv.first()) {
+                (Some(h), _) => h.name.clone(),
+                (None, Some(program)) => {
+                    std::path::Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                }
+                (None, None) => String::new(),
+            }
         })
     }
 

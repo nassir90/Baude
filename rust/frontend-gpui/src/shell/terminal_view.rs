@@ -27,8 +27,9 @@ pub(super) struct TerminalView {
     pub pane: Entity<Pane>,
     /// Over the window (else hidden, its terminals still running).
     pub shown: bool,
-    /// Out in a window of its own.
+    /// Out in a window of its own (moving: that window asked for, not open yet).
     out: Option<WindowHandle<Root>>,
+    moving: bool,
     /// The host a new tab goes on when one's asked for from a terminal (Cmd+T): the last one's.
     host: Option<String>,
     _sub: Subscription,
@@ -47,7 +48,7 @@ impl Shell {
                 PaneEvent::Empty => this.terminal_hide(cx),
                 PaneEvent::Changed => cx.notify(),
             });
-            self.terminal = Some(TerminalView { pane, shown: false, out: None, host: None, _sub: sub });
+            self.terminal = Some(TerminalView { pane, shown: false, out: None, moving: false, host: None, _sub: sub });
         }
         let Some(view) = self.terminal.as_mut() else { return };
         let empty = view.pane.read(cx).terms.is_empty();
@@ -60,6 +61,8 @@ impl Shell {
             Some(out) => {
                 let _ = out.update(cx, |_, window, _| window.activate_window());
             }
+            // (on its way out: there in a moment)
+            None if view.moving => {}
             None => {
                 view.shown = true;
                 view.pane.update(cx, |p, cx| p.set_window(Some(me), cx));
@@ -113,6 +116,8 @@ impl Shell {
     fn terminal_hide(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.terminal.as_mut() {
             view.shown = false;
+            // (not drawn anywhere: nothing of it holds the focus, the window's own box takes it again)
+            view.pane.update(cx, |p, cx| p.set_window(None, cx));
             if let Some(out) = view.out.take() {
                 let _ = out.update(cx, |_, window, _| window.remove_window());
             }
@@ -123,10 +128,11 @@ impl Shell {
     /// Move to Its Own Window: the tabs out in a window of their own; that closed, they're put back over this one.
     fn terminal_move_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.terminal.as_mut() else { return };
-        if view.out.is_some() {
+        if view.out.is_some() || view.moving {
             return;
         }
         view.shown = false;
+        view.moving = true;
         let pane = view.pane.clone();
         let shell = cx.entity().downgrade();
         let back = window.window_handle();
@@ -144,33 +150,45 @@ impl Shell {
                     },
                     move |window, cx| {
                         window.set_window_title(&say("multiplex.terminal_menu", &[]));
+                        let me = window.window_handle();
                         let view = cx.new(|cx| {
                             // (drawn again as its tabs change)
                             cx.observe(&view_pane, |_, _, cx| cx.notify()).detach();
+                            // (closed, however it was (its close, its bar's ×, the app's quit): its tabs put back over
+                            // Baude's window, shown; not when the view's own × took it away)
+                            let put_back = shell.clone();
+                            cx.on_release(move |_, cx| {
+                                let _ = put_back.update(cx, |this, cx| {
+                                    let Some(view) = this.terminal.as_mut() else { return };
+                                    if view.out.is_some_and(|o| gpui::AnyWindowHandle::from(o) == me) {
+                                        view.out = None;
+                                        view.shown = !view.pane.read(cx).terms.is_empty();
+                                        view.pane.update(cx, |p, cx| p.set_window(Some(back), cx));
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
                             OutWindow { pane: view_pane, shell }
                         });
                         cx.new(|cx| Root::new(view, window, cx))
                     },
                 )
-                .await
-                .ok()?;
-            // (closed: the tabs back over Baude's window, shown)
-            let weak = this.clone();
-            let _ = out.update(cx, |_, window, cx| {
-                window.on_window_should_close(cx, move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        if let Some(view) = this.terminal.as_mut() {
-                            view.out = None;
-                            view.shown = !view.pane.read(cx).terms.is_empty();
-                            view.pane.update(cx, |p, cx| p.set_window(Some(back), cx));
-                        }
-                        cx.notify();
-                    });
-                    true
+                .await;
+            // (it couldn't open: the tabs over Baude's window again)
+            let Ok(out) = out else {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(view) = this.terminal.as_mut() {
+                        view.moving = false;
+                        view.shown = true;
+                    }
+                    cx.notify();
                 });
-            });
+                return None;
+            };
             this.update(cx, |this, cx| {
                 if let Some(view) = this.terminal.as_mut() {
+                    view.moving = false;
                     view.out = Some(out);
                     view.pane.update(cx, |p, cx| p.set_window(Some(out.into()), cx));
                 }
@@ -224,6 +242,7 @@ impl Shell {
                 .text_color(theme.foreground)
                 .child(
                     frontend_gpui::header::Header::new()
+                        .bare()
                         .start(new_tab)
                         .title(heading(&pane, cx))
                         .end(move_out)

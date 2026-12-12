@@ -65,6 +65,8 @@ struct Shared {
     file: Option<PathBuf>,
     readonly: bool,
     identity: Identity,
+    /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
+    app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
 }
 
 /// A handle to the network. Dropping the last one stops every connection.
@@ -113,6 +115,7 @@ impl Network {
             file,
             readonly: options.readonly,
             identity: options.identity,
+            app_tools: tokio::sync::broadcast::channel(256).0,
         });
         {
             let mut inner = shared.lock();
@@ -217,6 +220,11 @@ impl Network {
     }
 
     /// The connection to a host, for requests.
+    /// What hosts relay of this app's own tools (app_tools: Meta's), each with its host's key, from now.
+    pub fn app_tools(&self) -> tokio::sync::broadcast::Receiver<(String, crate::state::AppToolEvent)> {
+        self.shared.app_tools.subscribe()
+    }
+
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.remotes.get(key)?.client.clone())
     }
@@ -351,6 +359,11 @@ impl Shared {
                 remote.stopping = None;
                 remote.state.link = crate::state::LinkState::Connected;
                 remote.client = Some(client);
+            }
+            DesktopEvent::Update(crate::state::DesktopUpdate::AppTool(event)) => {
+                remote.seen = now();
+                let _ = self.app_tools.send((remote.key.clone(), event));
+                return;
             }
             DesktopEvent::Update(update) => {
                 remote.seen = now();

@@ -48,6 +48,8 @@ mod page_editor;
 mod review_bar;
 #[cfg(feature = "gtk")]
 mod main_scene;
+#[cfg(feature = "gtk")]
+mod meta_page;
 pub mod scene;
 #[cfg(feature = "gtk")]
 mod settings;

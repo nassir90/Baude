@@ -598,7 +598,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         session.remote_bot_memory = Some(text);
     }
     // (its head's own tools, run by its claude as relays to it: apptools.rs)
-    crate::apptools::begin(server, conn, session.session_id(), s.app_tools.as_deref().unwrap_or_default());
+    session.meta.app_tools = s.app_tools.clone().unwrap_or_default();
+    crate::apptools::begin(server, conn, session.session_id(), &session.meta.app_tools);
     if s.attach == Some(true) {
         session.viewers.insert(conn, true);
         if s.answers != Some(false) {
@@ -750,6 +751,11 @@ fn session_request(
             }
             // (its head back: its app tools carried to it from now)
             if writes && attach.app_tools == Some(true) {
+                // (none here for it, the host having restarted since it started: made again from what it keeps)
+                if !crate::apptools::has(server, session.session_id()) {
+                    let names = session.meta.app_tools.clone();
+                    crate::apptools::begin(server, conn, session.session_id(), &names);
+                }
                 crate::apptools::bind(server, conn, session.session_id());
             }
             if writes && attach.answers != Some(false) {

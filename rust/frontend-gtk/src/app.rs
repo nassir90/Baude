@@ -385,6 +385,8 @@ pub struct Shell {
     pub panel: SidePanel,
     /// The Inbox page (inbox.rs).
     pub inbox: Rc<crate::inbox::InboxPage>,
+    /// Meta's page: its conversation, actions and box (meta_page.rs).
+    pub meta: Rc<crate::meta_page::MetaPage>,
     /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
     pub scene: Vec<String>,
     /// The header's Signal button (side_panel::signal::header), and the window's toasts.
@@ -534,19 +536,9 @@ impl Shell {
         // (not wrapped dark: its breadcrumb and list on the frame's colour, only the page on the dark inside, as the
         // Memory page has them)
         main_stack.add_named(&shared.root, Some("shared"));
-        for (name, title, icon) in [
-            (
-                "meta",
-                say("meta_settings.title", &[]),
-                "baude-meta-symbolic",
-            ),
-        ] {
-            let page = adw::StatusPage::builder()
-                .title(title)
-                .icon_name(icon)
-                .build();
-            main_stack.add_named(&inside(&page, true), Some(name));
-        }
+        // (Meta: its conversation, its actions and its box: meta_page.rs)
+        let meta = crate::meta_page::MetaPage::new();
+        main_stack.add_named(&inside(&meta.root, true), Some("meta"));
         let main_column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
@@ -629,6 +621,7 @@ impl Shell {
             sidebar,
             main_stack,
             shared,
+            meta,
             shared_looking: Cell::new(0),
             shared_target: RefCell::default(),
             chat,
@@ -658,6 +651,7 @@ impl Shell {
             glib::Propagation::Proceed
         });
         shell.actions();
+        shell.meta.connect(&shell);
         shell.chat.find.connect(&shell);
         // (a right-click → New session being written: its grey row in the sidebar titled as it's typed)
         let weak = Rc::downgrade(&shell);
@@ -931,6 +925,7 @@ impl Shell {
         self.refresh_header();
         self.sidebar.refresh(self);
         self.inbox.refresh(self);
+        self.meta.refresh(self);
         crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
         // (after the transcript: a chat switched to draws its own asks, not the last's rows the new ones)
@@ -1956,6 +1951,10 @@ impl Shell {
 
     pub fn show_main(self: &Rc<Self>, page: &str) {
         self.main_stack.set_visible_child_name(page);
+        // (Meta's page looked at: its last conversation taken up, drawn)
+        if page == "meta" {
+            self.meta.refresh(self);
+        }
         self.sidebar.main_shown(page);
         if page == "shared" {
             self.show_shared();
@@ -2530,6 +2529,7 @@ impl Shell {
         let mut pane_probed = false;
         let mut settings_scene = false;
         let mut palette_scene = false;
+        let mut meta_asked = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
         let mut churned = false;
         let mut churn_until = None::<std::time::Instant>;
@@ -2807,6 +2807,13 @@ impl Shell {
                     let shell = Rc::clone(&shell);
                     glib::idle_add_local_once(move || shell.new_child_chat(&parent, folder));
                 }
+                quiet_since = Some(std::time::Instant::now());
+            }
+            // (meta:TEXT: Meta's page opened and TEXT asked of it)
+            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("meta:")).filter(|_| !meta_asked && start.elapsed() > Duration::from_millis(3000)) {
+                meta_asked = true;
+                shell.show_main("meta");
+                shell.meta.ask(&text.replace("\\n", "\n"));
                 quiet_since = Some(std::time::Instant::now());
             }
             // (model-menu: the header's model palette opened)
@@ -3676,34 +3683,7 @@ fn chat_pane() -> ChatPane {
         .xalign(1.0)
         .tooltip_text(say("status_bar.cost_tip", &[]))
         .build();
-    let context_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let context_bar = gtk::LevelBar::builder()
-        .min_value(0.0)
-        .max_value(1.0)
-        .valign(gtk::Align::Center)
-        .width_request(110)
-        .css_classes(["context-meter"])
-        .build();
-    // (the context bar's levels, every one the accent: chatparts.meter_levels)
-    for name in ["low", "high", "full"] {
-        context_bar.remove_offset_value(Some(name));
-    }
-    for (name, at) in [("ctx-low", 0.6), ("ctx-mid", 0.85), ("ctx-high", 1.0)] {
-        context_bar.add_offset_value(name, at);
-    }
-    let context_count = gtk::Label::builder()
-        .label(say("context_usage.nothing", &[]))
-        .css_classes(["context-count"])
-        .build();
-    let attrs = gtk::pango::AttrList::new();
-    attrs.insert(gtk::pango::AttrFloat::new_scale(0.8));
-    context_count.set_attributes(Some(&attrs));
-    let meter = gtk::Overlay::builder()
-        .child(&context_bar)
-        .tooltip_text(say("context_usage.tooltip", &[]))
-        .build();
-    meter.add_overlay(&context_count);
-    context_box.append(&meter);
+    let (context_box, context_bar, context_count) = context_meter();
     for widget in [
         dots.upcast_ref::<gtk::Widget>(),
         host.upcast_ref(),
@@ -3815,6 +3795,40 @@ fn read_from(path: &std::path::Path, start: u64, end: Option<u64>) -> std::io::R
     let mut bytes = Vec::with_capacity((end - start.min(end)) as usize);
     file.take(end - start.min(end)).read_to_end(&mut bytes)?;
     Ok((bytes, size))
+}
+
+/// The context meter (chatparts.ContextMeter): a bar in the accent, how much of the window's used over it; a chat's
+/// status bar's and Meta's.
+pub(crate) fn context_meter() -> (gtk::Box, gtk::LevelBar, gtk::Label) {
+    let context_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let context_bar = gtk::LevelBar::builder()
+        .min_value(0.0)
+        .max_value(1.0)
+        .valign(gtk::Align::Center)
+        .width_request(110)
+        .css_classes(["context-meter"])
+        .build();
+    // (the context bar's levels, every one the accent: chatparts.meter_levels)
+    for name in ["low", "high", "full"] {
+        context_bar.remove_offset_value(Some(name));
+    }
+    for (name, at) in [("ctx-low", 0.6), ("ctx-mid", 0.85), ("ctx-high", 1.0)] {
+        context_bar.add_offset_value(name, at);
+    }
+    let context_count = gtk::Label::builder()
+        .label(say("context_usage.nothing", &[]))
+        .css_classes(["context-count"])
+        .build();
+    let attrs = gtk::pango::AttrList::new();
+    attrs.insert(gtk::pango::AttrFloat::new_scale(0.8));
+    context_count.set_attributes(Some(&attrs));
+    let meter = gtk::Overlay::builder()
+        .child(&context_bar)
+        .tooltip_text(say("context_usage.tooltip", &[]))
+        .build();
+    meter.add_overlay(&context_count);
+    context_box.append(&meter);
+    (context_box, context_bar, context_count)
 }
 
 /// Settings' Restart on binary change: the app's own program file looked at every 2 s, and once a new build has replaced

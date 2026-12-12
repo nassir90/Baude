@@ -286,6 +286,19 @@ impl Sidebar {
         crate::row_menu::open_selected(shell, &self.list, nth);
     }
 
+    /// Chats pointed out (Meta's highlight_chats): their rows in the accent till the next, changing nothing.
+    pub fn mark(&self, chats: &[HostItem]) {
+        for (_, row, _) in self.shown.borrow().iter() {
+            // SAFETY: "item" is only set by Sidebar::row, always a HostItem.
+            let item = unsafe { row.data::<HostItem>("item").map(|i| i.as_ref().clone()) };
+            if item.is_some_and(|i| chats.contains(&i)) {
+                row.add_css_class("accent");
+            } else {
+                row.remove_css_class("accent");
+            }
+        }
+    }
+
     /// The host New session makes its chat on, as picked (None: this machine's).
     /// The host a new chat goes to picked (the New session row's host picker).
     pub fn pick_new_host(&self, host: &str) {
@@ -454,10 +467,20 @@ impl Sidebar {
         let searching = !view.sidebar_query.trim().is_empty();
         drop(view);
         let pending = shell.pending_child();
+        let meta_chat = shell.meta.chat();
+        let meta_chats: std::collections::BTreeSet<String> = shell.settings.current().meta_chats.unwrap_or_default().into_iter().collect();
         let view = shell.view.borrow();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
             let mut groups = desktop::sidebar_groups(app, &view, here.as_ref(), &[]);
+            // (Meta's own conversations: its page's, not the left bar's)
+            if meta_chat.is_some() || !meta_chats.is_empty() {
+                for group in groups.iter_mut() {
+                    group.rows.retain(|r| {
+                        !meta_chat.as_ref().is_some_and(|m| r.host == m.host && r.chat.id == m.id) && !meta_chats.contains(&r.chat.id)
+                    });
+                }
+            }
             // (a right-click → New session being written: grey where it'll be, under its parent)
             if let Some((parent, typed)) = &pending {
                 desktop::place_pending(&mut groups, parent, typed);
@@ -547,6 +570,8 @@ impl Sidebar {
             self.list.select_row(current.as_ref());
         }
         self.lines.queue_draw();
+        // (what Meta pointed out still marked on the rows drawn again)
+        self.mark(&shell.meta.marked.borrow());
         let lines = self.lines.clone();
         glib::idle_add_local_once(move || lines.queue_draw());
         // (each row as a skin's cards need it, and the chats for a scene's presents: skin::dress_sidebar)

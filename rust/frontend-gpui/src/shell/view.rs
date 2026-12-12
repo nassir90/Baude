@@ -390,25 +390,71 @@ impl Render for Shell {
 }
 
 /// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
-fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div {
+fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
     div().relative().child(trigger).children(menu.map(|menu| {
-        let spot = div().absolute().top_full().mt(px(4.));
-        let spot = if right { spot.right_0() } else { spot.left_0() };
-        spot.child(
-            deferred(
-                anchored()
-                    .anchor(if right {
-                        Anchor::TopRight
-                    } else {
-                        Anchor::TopLeft
-                    })
-                    .snap_to_window_with_margin(px(8.))
-                    // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
-                    .child(div().id("hung-menu").occlude().child(menu)),
+        // (centred under it, its tail pointing up at it, as GTK's popovers are; kept on the window, the tail still at
+        // the button)
+        div()
+            .absolute()
+            .top_full()
+            .left_0()
+            .right_0()
+            .mt(px(TAIL_GAP))
+            .flex()
+            .flex_col()
+            .items_center()
+            // (the tail takes its clicks: one on it isn't a click out of the menu onto the chat under it)
+            .child(deferred(div().id("hung-tail").occlude().child(tail())).with_priority(2))
+            // (anchored from the button's middle: an anchored element lays itself out absolutely, so its parent's
+            // centring doesn't move it)
+            .child(
+                div().absolute().top_0().left(gpui::relative(0.5)).child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopCenter)
+                            .snap_to_window_with_margin(px(8.))
+                            // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().child(menu)),
+                    )
+                    .with_priority(1),
+                ),
             )
-            .with_priority(1),
-        )
     }))
+}
+
+/// A popover's tail: as wide, as tall, and how far below its button it starts.
+const TAIL_W: f32 = 16.;
+const TAIL_H: f32 = 8.;
+const TAIL_GAP: f32 = 2.;
+
+/// The tail over a hung menu (GtkPopover's arrow): the menu's fill, its border round the two slanted sides, over the
+/// menu's own top border where they meet.
+fn tail() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        |bounds, _, window, cx| {
+            let (fill, edge) = (cx.theme().popover, cx.theme().border);
+            let o = bounds.origin;
+            // (both ending on the list's top border, its line's lower edge: the border's slanted sides meet it there and
+            // go no further into the list; the fill covers the line between them, so tail and list are one shape)
+            let tri = |inset: f32| {
+                let mut b = gpui::PathBuilder::fill();
+                b.move_to(o + gpui::point(px(inset), px(TAIL_H)));
+                b.line_to(o + gpui::point(px(TAIL_W / 2.), px(inset * 1.4)));
+                b.line_to(o + gpui::point(px(TAIL_W - inset), px(TAIL_H)));
+                b.close();
+                b.build().ok()
+            };
+            if let Some(p) = tri(0.) {
+                window.paint_path(p, edge);
+            }
+            if let Some(p) = tri(1.) {
+                window.paint_path(p, fill);
+            }
+        },
+    )
+    .w(px(TAIL_W))
+    .h(px(TAIL_H))
 }
 
 impl Shell {
@@ -776,7 +822,6 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
                 ),
                 menu_for(Menu::Health),
-                false,
             ));
         let right = row()
             .gap(px(4.))
@@ -814,7 +859,6 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Account, cx))),
                     ),
                     menu_for(Menu::Account),
-                    true,
                 ))
             })
             .child(hang(
@@ -851,7 +895,6 @@ impl Shell {
                         })),
                 ),
                 menu_for(Menu::Model),
-                true,
             ))
             .child(hang(
                 wear(
@@ -875,7 +918,6 @@ impl Shell {
                     })),
                 ),
                 menu_for(Menu::Effort),
-                true,
             ))
             .child(hang(
                 wear(
@@ -887,7 +929,6 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
                 ),
                 menu_for(Menu::Mode),
-                true,
             ))
             .child(super::side_panel::signal::header_button(self, cx))
             .child(wear(
@@ -921,7 +962,6 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
                 ),
                 menu_for(Menu::Main),
-                true,
             ));
         // (the package's own CSS on the bar, IceWM's title gradient: under it, the bar's clear)
         let bar = skin.dress(div().w_full().h(px(metrics.bar)), &header_css);
@@ -1164,7 +1204,6 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Hosts, cx))),
                 menu_for(Menu::Hosts),
-                false,
             ))
             .child(hang(
                 flat("groups")
@@ -1183,7 +1222,6 @@ impl Shell {
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Groups, cx))),
                 menu_for(Menu::Groups),
-                false,
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
         let aside = self.aside;
@@ -1223,7 +1261,6 @@ impl Shell {
                                 cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Host, cx)),
                             ),
                         menu_for(Menu::Host),
-                        true,
                     )),
             )
             .child(
@@ -2257,9 +2294,12 @@ fn menu_button(
     label: impl Into<SharedString>,
     selected: bool,
 ) -> Button {
+    // (a row as tall as the sidebar's, room either side of its words, as GTK's dropdown lists have)
     flat(id)
         .label(label)
         .w_full()
+        .h(px(32.))
+        .px(px(10.))
         .justify_start()
         .when(selected, |button| button.selected(true))
 }

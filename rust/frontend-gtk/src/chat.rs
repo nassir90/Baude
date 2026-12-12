@@ -522,7 +522,7 @@ impl TranscriptView {
     /// The run of calls at index opened, as it's drawn next (jump_to_tool: the call jumped to in sight).
     pub fn open_run(&self, index: usize) {
         let run = self.all_blocks.borrow().get(index).and_then(|b| match b.as_ref() {
-            ChatBlock::Tools(tools) => Some(run_key(tools)),
+            ChatBlock::Tools(tools) => Some(client_core::tool_view::run_key(tools)),
             _ => None,
         });
         if let Some(key) = run {
@@ -583,7 +583,7 @@ impl TranscriptView {
             let tools: Vec<ToolCall> = match self.all_blocks.borrow().get(index).map(|b| b.as_ref().clone()) {
                 Some(ChatBlock::Tool(t)) => vec![t],
                 Some(ChatBlock::Tools(run)) => {
-                    self.disclosed.borrow_mut().insert((run_key(&run), false));
+                    self.disclosed.borrow_mut().insert((client_core::tool_view::run_key(&run), false));
                     run.to_vec()
                 }
                 _ => continue,
@@ -811,28 +811,8 @@ pub fn set_asks(asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(Stri
 /// call; its long strings cut short, so a value matches if it starts as the call's does). A question the model asks
 /// the person (AskUserQuestion) isn't a permission: no Allow / Deny for it.
 fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, Rc<dyn Fn(String, bool)>)> {
-    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
-        return None;
-    }
-    // (the ask's input, the tool's own, free form: compared, not read)
-    let fits = |ask: &client_core::wire::types::Ask| {
-        let Some(asked) = ask.input.as_ref().and_then(Option::as_ref) else { return true };
-        asked.iter().all(|(k, v)| match (v, tool.input.get(k)) {
-            (serde_json::Value::String(a), Some(serde_json::Value::String(t))) => {
-                let a = a.trim_end_matches('…');
-                t.starts_with(a) || a.starts_with(t.as_str())
-            }
-            (a, Some(t)) => a == t,
-            (_, None) => false,
-        })
-    };
-    ASKS.with_borrow(|(asks, answer)| {
-        let ask = asks
-            .iter()
-            .rev()
-            .find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))?;
-        Some((ask.clone(), answer.clone()?))
-    })
+    // (which ask: client_core::tool_view's, as every head matches them)
+    ASKS.with_borrow(|(asks, answer)| Some((client_core::tool_view::ask_for(tool, asks)?.clone(), answer.clone()?)))
 }
 
 thread_local! {
@@ -1360,7 +1340,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     grid.attach(&line, 0, 0, 1, 1);
     card.append(&grid);
     let shown = tool.clone();
-    if !input_redundant(tool) {
+    if !client_core::tool_view::input_redundant(tool) {
         disclosure(
             &toggles,
             &grid,
@@ -1577,191 +1557,109 @@ fn tool_picture(size: (i32, i32)) -> crate::fit_picture::FitPicture {
 /// on red then those it put in on green; several edits a hunk each under their count; a write its line count and what
 /// it wrote; a command as it is; anything else its input as JSON.
 fn input_view(tool: &ToolCall) -> gtk::Widget {
-    // (the tool's input, free form: only these keys read, as strings)
-    let get = |key: &str| tool.input.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-    // (Claude Code's own tools, by their exact names: an MCP server's "…__Task" is that server's, drawn as a table)
-    let base = tool.name.as_str();
-    let is_str = |k: &str| tool.input.get(k).is_some_and(serde_json::Value::is_string);
-    let has_path = is_str("file_path");
-    match base {
-        "Edit" if has_path => {
+    use client_core::tool_view::InputView;
+    let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+    let note = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["sysnote"]).build();
+    // (what's shown is client_core::tool_view's, as every head shows it; only the drawing's here)
+    match client_core::tool_view::input_view(tool) {
+        InputView::Diff { note: said, hunks } => {
             let view = column(6);
-            if tool.input.get("replace_all").and_then(serde_json::Value::as_bool) == Some(true) {
-                view.append(&gtk::Label::builder().label(say("tool_calls.all_occurrences", &[])).xalign(0.0).css_classes(["sysnote"]).build());
+            if let Some(said) = said {
+                view.append(&note(&said));
             }
-            view.append(&diff_block(&get("old_string"), &get("new_string")));
-            view.upcast()
-        }
-        "MultiEdit" if has_path => {
-            let view = column(6);
-            let edits = tool.input.get("edits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-            view.append(&gtk::Label::builder().label(say("tool_calls.edits", &[("n", (edits.len() as i64).into())])).xalign(0.0).css_classes(["sysnote"]).build());
-            for e in &edits {
-                let s = |k: &str| e.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-                view.append(&diff_block(&s("old_string"), &s("new_string")));
+            for hunk in &hunks {
+                view.append(&diff_block(hunk));
             }
             view.upcast()
         }
-        "Write" if has_path => {
+        InputView::Write { note: said, text, lang } => {
             let view = column(6);
-            let content = get("content");
-            let lines: Vec<&str> = content.lines().collect();
-            view.append(&gtk::Label::builder().label(say("tool_calls.line_count", &[("n", (lines.len() as i64).into())])).xalign(0.0).css_classes(["sysnote"]).build());
-            let mut shown = lines.iter().take(2000).copied().collect::<Vec<_>>().join("\n");
-            if lines.len() > 2000 {
-                shown.push('\n');
-                shown.push_str(&say("tool_calls.more_lines", &[("n", ((lines.len() - 2000) as i64).into())]));
-            }
-            let path = get("file_path");
-            let file = path.rsplit('/').next().unwrap_or(&path);
-            let lang = file.rsplit_once('.').map_or("", |(_, ext)| ext);
-            view.append(&code_block(lang, &shown));
+            view.append(&note(&said));
+            view.append(&code_block(&lang, &text));
             view.upcast()
         }
         // (its list as a checklist: ☑ done, struck through; ◐ under way; ☐ to do)
-        "TodoWrite" if tool.input.get("todos").and_then(serde_json::Value::as_array).is_some_and(|t| !t.is_empty()) => {
+        InputView::Todos(todos) => {
             let view = column(2);
-            let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
-            for t in tool.input["todos"].as_array().into_iter().flatten() {
-                let s = |k: &str| t.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-                let status = s("status");
-                let mark = match status.as_str() {
-                    "completed" => "☑",
-                    "in_progress" => "◐",
-                    _ => "☐",
-                };
-                let content = Some(s("content")).filter(|c| !c.is_empty()).unwrap_or_else(|| s("activeForm"));
-                let text = escape(&content);
-                let markup = if status == "completed" { format!("{mark}  <s>{text}</s>") } else { format!("{mark}  {text}") };
+            for t in &todos {
+                let text = escape(&t.text);
+                let done = t.state == client_core::tool_view::TodoState::Done;
+                let markup = if done { format!("{}  <s>{text}</s>", t.state.mark()) } else { format!("{}  {text}", t.state.mark()) };
                 view.append(&sel_label(&markup));
             }
             view.upcast()
         }
-        "Grep" | "Glob" if is_str("pattern") => {
-            // (the pattern as it's written, never read as markup or Markdown; the rest under it)
+        // (the pattern as it's written, never read as markup or Markdown; the rest under it)
+        InputView::Pattern { pattern, rest } => {
             let view = column(6);
-            view.append(&code_block("", &get("pattern")));
-            if let Some(rest) = kv_rows(&tool.input, &["pattern"]) {
+            view.append(&code_block("", &pattern));
+            if let Some(rest) = kv_grid(&rest) {
                 view.append(&rest);
             }
             view.upcast()
         }
-        "WebFetch" if is_str("url") => {
+        // (a link only to the web: anything else as plain text, never one of the app's own)
+        InputView::Fetch { url, web, prompt } => {
             let view = column(6);
-            let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
-            let url = get("url");
-            // (a link only to the web: anything else as plain text, never one of the app's own)
-            let web = url.starts_with("https://") || url.starts_with("http://");
             view.append(&sel_label(&if web { format!("<a href=\"{}\">{}</a>", escape(&url), escape(&url)) } else { escape(&url) }));
-            let prompt = get("prompt");
             if !prompt.is_empty() {
                 view.append(&untrusted_markdown(&prompt));
             }
             view.upcast()
         }
-        "Task" | "Agent" if is_str("prompt") => {
+        InputView::Prompt { prompt, rest } => {
             let view = column(6);
-            view.append(&untrusted_markdown(&get("prompt")));
-            if let Some(rest) = kv_rows(&tool.input, &["prompt", "description"]) {
+            view.append(&untrusted_markdown(&prompt));
+            if let Some(rest) = kv_grid(&rest) {
                 view.append(&rest);
             }
             view.upcast()
         }
-        "AskUserQuestion" if tool.input.get("questions").is_some_and(serde_json::Value::is_array) => {
+        InputView::Questions(questions) => {
             let view = column(2);
-            let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
-            let answers = tool.input.get("answers").and_then(serde_json::Value::as_object);
-            for q in tool.input["questions"].as_array().into_iter().flatten() {
-                let question = q.get("question").and_then(serde_json::Value::as_str).unwrap_or("");
-                view.append(&sel_label(&format!("<b>{}</b>", escape(question))));
-                for o in q.get("options").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                    let label = o.get("label").and_then(serde_json::Value::as_str).map_or_else(|| o.to_string(), str::to_owned);
-                    let desc = o.get("description").and_then(serde_json::Value::as_str).unwrap_or("");
+            for q in &questions {
+                view.append(&sel_label(&format!("<b>{}</b>", escape(&q.question))));
+                for (label, desc) in &q.options {
                     let extra = if desc.is_empty() { String::new() } else { format!("  <span alpha='60%'>{}</span>", escape(desc)) };
-                    view.append(&sel_label(&format!("  •  {}{extra}", escape(&label))));
+                    view.append(&sel_label(&format!("  •  {}{extra}", escape(label))));
                 }
-                if let Some(answer) = answers.and_then(|a| a.get(question)) {
-                    let answer = answer.as_str().map_or_else(|| answer.to_string(), str::to_owned);
-                    view.append(&sel_label(&format!("  →  {}", escape(&answer))));
+                if let Some(answer) = &q.answer {
+                    view.append(&sel_label(&format!("  →  {}", escape(answer))));
                 }
             }
             view.upcast()
         }
-        _ if tool.is_shell() => code_block("bash", &tool.body).upcast(),
+        InputView::Shell(command) => code_block("bash", &command).upcast(),
         // (anything else, an MCP tool's say: its arguments as a table, names in words, not JSON)
-        _ => kv_rows(&tool.input, &[]).map_or_else(|| code_block("json", &tool.body).upcast(), |g| g.upcast()),
+        InputView::Table(rows) => kv_grid(&rows).map_or_else(|| code_block("json", &tool.body).upcast(), |g| g.upcast()),
+        InputView::Json(json) => code_block("json", &json).upcast(),
     }
 }
 
-/// A call's arguments as a table (toolcards._kv_rows): each name in words, dim, on the left; its value on the right,
-/// text as it is, a list or an object as compact JSON; empty ones left out. None if there's nothing to show.
-fn kv_rows(input: &serde_json::Value, skip: &[&str]) -> Option<gtk::Grid> {
-    // (the tool's arguments, free form: shown, not read)
-    let object = input.as_object()?;
+/// A call's arguments as a table (toolcards._kv_rows, client_core::tool_view::kv_rows): each name in words, dim, on
+/// the left; its value on the right (a block of its own where it's long). None if there's nothing to show.
+fn kv_grid(rows: &[client_core::tool_view::KvRow]) -> Option<gtk::Grid> {
+    if rows.is_empty() {
+        return None;
+    }
     let grid = gtk::Grid::builder().column_spacing(12).row_spacing(4).build();
-    let mut row = 0;
-    for (k, v) in object {
-        let empty = v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty) || v.as_object().is_some_and(serde_json::Map::is_empty);
-        if skip.contains(&k.as_str()) || empty {
-            continue;
-        }
-        let key = gtk::Label::builder().label(humanize(k)).xalign(1.0).yalign(0.0).css_classes(["dim-label"]).build();
-        let mut text = match v {
-            serde_json::Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        // (a huge argument cut, as a write's content is: 2000 lines, 64 kB at most)
-        const MOST_LINES: usize = 2000;
-        const MOST_BYTES: usize = 64 * 1024;
-        let lines = text.lines().count();
-        if lines > MOST_LINES || text.len() > MOST_BYTES {
-            let mut cut: String = text.lines().take(MOST_LINES).collect::<Vec<_>>().join("\n");
-            if cut.len() > MOST_BYTES {
-                let mut at = MOST_BYTES;
-                while !cut.is_char_boundary(at) {
-                    at -= 1;
-                }
-                cut.truncate(at);
-            }
-            cut.push_str("\n…");
-            text = cut;
-        }
-        let value: gtk::Widget = if text.contains('\n') || text.chars().count() > 200 {
-            code_block("", &text).upcast()
+    for (n, row) in rows.iter().enumerate() {
+        let key = gtk::Label::builder().label(&row.key).xalign(1.0).yalign(0.0).css_classes(["dim-label"]).build();
+        let value: gtk::Widget = if row.block {
+            code_block("", &row.value).upcast()
         } else {
-            let l = paragraph(&text);
+            let l = paragraph(&row.value);
             l.set_xalign(0.0);
-            if !v.is_string() {
+            if row.mono {
                 l.add_css_class("mono");
             }
             l.upcast()
         };
         value.set_hexpand(true);
-        grid.attach(&key, 0, row, 1, 1);
-        grid.attach(&value, 1, row, 1, 1);
-        row += 1;
+        grid.attach(&key, 0, n as i32, 1, 1);
+        grid.attach(&value, 1, n as i32, 1, 1);
     }
-    (row > 0).then_some(grid)
-}
-
-/// snake_case, camelCase, kebab-case in words (toolnames.humanize): "file_path" → "file path".
-fn humanize(name: &str) -> String {
-    let mut out = String::new();
-    let mut prev_lower = false;
-    for c in name.chars() {
-        if c == '_' || c == '-' {
-            out.push(' ');
-            prev_lower = false;
-        } else if c.is_uppercase() && prev_lower {
-            out.push(' ');
-            out.extend(c.to_lowercase());
-            prev_lower = false;
-        } else {
-            out.push(c);
-            prev_lower = c.is_lowercase() || c.is_ascii_digit();
-        }
-    }
-    out
+    Some(grid)
 }
 
 /// A Read's output coloured as its file's code, its "   12→" line numbers a dim gutter (toolcards' Read output):
@@ -1821,37 +1719,24 @@ fn read_colours(block: &gtk::Overlay, text: &str, lang: &str) {
     label.set_attributes(Some(&attrs));
 }
 
-/// Whether a call's input says nothing its line doesn't (toolcards.set_input): a plain Read's only input is its path,
-/// a WebSearch's its query: no Input toggle for them.
-fn input_redundant(tool: &ToolCall) -> bool {
-    let has = |k: &str| tool.input.get(k).is_some_and(|v| !v.is_null() && v != &serde_json::Value::from(0));
-    match tool.name.as_str() {
-        "Read" => !(has("offset") || has("limit") || has("pages")),
-        "WebSearch" => tool.input.as_object().is_some_and(|o| !o.is_empty() && o.keys().all(|k| k == "query")),
-        _ => false,
-    }
-}
-
-/// What a call gave back, as its kind reads best: a Read's file coloured by its name's language; anything else as it is.
+/// What a call gave back, as its kind reads best (client_core::tool_view::output_view): a Read's file coloured by its
+/// name's language; a subagent's report and a web search's prose as Markdown; anything else as it is.
 fn output_view(tool: &ToolCall, text: &str) -> gtk::Widget {
-    if tool.name == "Read" && !tool.failed {
-        let path = tool.input.get("file_path").and_then(serde_json::Value::as_str).unwrap_or("");
-        let file = path.rsplit('/').next().unwrap_or(path);
-        let lang = file.rsplit_once('.').map_or("", |(_, ext)| ext);
-        let block = code_block("", text);
-        read_colours(&block, text, lang);
-        return block.upcast();
+    use client_core::tool_view::OutputView;
+    match client_core::tool_view::output_view(tool) {
+        OutputView::Read { lang } => {
+            let block = code_block("", text);
+            read_colours(&block, text, &lang);
+            block.upcast()
+        }
+        OutputView::Markdown => untrusted_markdown(text).upcast(),
+        OutputView::Plain => code_block("", text).upcast(),
     }
-    // (a subagent's report, and a web search's prose, as Markdown: toolcards.build_output)
-    if matches!(tool.name.as_str(), "Task" | "Agent" | "WebSearch") && !tool.failed {
-        return untrusted_markdown(text).upcast();
-    }
-    code_block("", text).upcast()
 }
 
 /// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
-fn diff_block(old: &str, new: &str) -> gtk::Overlay {
+fn diff_block(hunk: &client_core::tool_view::Hunk) -> gtk::Overlay {
     let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
     let mut markup = String::new();
     let mut line = |sign: char, text: &str, color: &str| {
@@ -1860,20 +1745,17 @@ fn diff_block(old: &str, new: &str) -> gtk::Overlay {
         }
         let _ = write!(markup, "<span background=\"{color}\" bgalpha=\"22%\">{sign} {}</span>", escape(text));
     };
-    // (2000 lines of each at most, as a write's: a huge hunk drawn whole held the window up)
-    const MOST: usize = 2000;
-    for l in old.lines().take(MOST) {
+    for l in &hunk.old {
         line('−', l, "#e5534b");
     }
-    for l in new.lines().take(MOST) {
+    for l in &hunk.new {
         line('+', l, "#57ab5a");
     }
-    let more = old.lines().count().saturating_sub(MOST) + new.lines().count().saturating_sub(MOST);
-    if more > 0 {
+    if hunk.more > 0 {
         markup.push('\n');
-        markup.push_str(&escape(&say("tool_calls.more_lines", &[("n", (more as i64).into())])));
+        markup.push_str(&escape(&say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())])));
     }
-    let block = code_block("", new);
+    let block = code_block("", &hunk.put_in());
     if let Some(label) = block
         .child()
         .and_downcast::<gtk::ScrolledWindow>()
@@ -1886,11 +1768,6 @@ fn diff_block(old: &str, new: &str) -> gtk::Overlay {
     block
 }
 
-/// A run's open state's key: its first call's.
-fn run_key(run: &client_core::history::ToolRun) -> String {
-    format!("run:{}", run.calls().next().map_or("", |t| t.id.as_str()))
-}
-
 /// A run of tool calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it
 /// while one runs; opened, the calls' cards under it. Open by itself where a call has a picture (the point of it).
 fn tool_group(run: &client_core::history::ToolRun, disclosed: &Disclosed) -> gtk::Grid {
@@ -1900,7 +1777,7 @@ fn tool_group(run: &client_core::history::ToolRun, disclosed: &Disclosed) -> gtk
     group.add_css_class("tool-group");
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     group.attach(&line, 0, 0, 1, 1);
-    let key = (run_key(run), false);
+    let key = (client_core::tool_view::run_key(run), false);
     // (a call in it waiting on the person's say: open, so its ask's in sight)
     if tools.iter().any(|t| ask_for(t).is_some()) {
         disclosed.borrow_mut().insert(key.clone());

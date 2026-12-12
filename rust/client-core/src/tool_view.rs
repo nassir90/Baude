@@ -64,18 +64,20 @@ pub struct Hunk {
     pub old: Vec<String>,
     pub new: Vec<String>,
     pub more: usize,
+    /// What it put in, whole, as it was (what Copy copies: not cut to the lines shown).
+    whole: String,
 }
 
 impl Hunk {
     fn of(old: &str, new: &str) -> Self {
         let take = |s: &str| s.lines().take(MOST_LINES).map(str::to_owned).collect::<Vec<_>>();
         let more = old.lines().count().saturating_sub(MOST_LINES) + new.lines().count().saturating_sub(MOST_LINES);
-        Self { old: take(old), new: take(new), more }
+        Self { old: take(old), new: take(new), more, whole: new.to_owned() }
     }
 
-    /// What its Copy copies: what it put in.
+    /// What its Copy copies: what it put in, whole.
     pub fn put_in(&self) -> String {
-        self.new.join("\n")
+        self.whole.clone()
     }
 }
 
@@ -397,7 +399,7 @@ mod tests {
         let edit = call("Edit", serde_json::json!({"file_path": "/x.rs", "old_string": "a\nb", "new_string": "c"}));
         assert_eq!(
             input_view(&edit),
-            InputView::Diff { note: None, hunks: vec![Hunk { old: vec!["a".into(), "b".into()], new: vec!["c".into()], more: 0 }] }
+            InputView::Diff { note: None, hunks: vec![Hunk { old: vec!["a".into(), "b".into()], new: vec!["c".into()], more: 0, whole: "c".into() }] }
         );
         let todo = call("TodoWrite", serde_json::json!({"todos": [{"content": "x", "status": "completed"}, {"activeForm": "y"}]}));
         assert_eq!(

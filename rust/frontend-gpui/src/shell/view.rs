@@ -403,7 +403,8 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
             .flex()
             .flex_col()
             .items_center()
-            .child(deferred(tail()).with_priority(2))
+            // (the tail takes its clicks: one on it isn't a click out of the menu onto the chat under it)
+            .child(deferred(div().id("hung-tail").occlude().child(tail())).with_priority(2))
             // (anchored from the button's middle: an anchored element lays itself out absolutely, so its parent's
             // centring doesn't move it)
             .child(
@@ -413,7 +414,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
                             // (over the scene: what's under it isn't the scene's to pick: themescene._empty_at)
-                            .child(div().id("hung-menu").mt(px(TAIL_H - 1.)).occlude().child(menu)),
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -434,11 +435,13 @@ fn tail() -> impl IntoElement {
         |bounds, _, window, cx| {
             let (fill, edge) = (cx.theme().popover, cx.theme().border);
             let o = bounds.origin;
+            // (both ending on the list's top border, its line's lower edge: the border's slanted sides meet it there and
+            // go no further into the list; the fill covers the line between them, so tail and list are one shape)
             let tri = |inset: f32| {
                 let mut b = gpui::PathBuilder::fill();
-                b.move_to(o + gpui::point(px(inset), px(TAIL_H + 1.)));
-                b.line_to(o + gpui::point(px(TAIL_W / 2.), px(inset * 1.2)));
-                b.line_to(o + gpui::point(px(TAIL_W - inset), px(TAIL_H + 1.)));
+                b.move_to(o + gpui::point(px(inset), px(TAIL_H)));
+                b.line_to(o + gpui::point(px(TAIL_W / 2.), px(inset * 1.4)));
+                b.line_to(o + gpui::point(px(TAIL_W - inset), px(TAIL_H)));
                 b.close();
                 b.build().ok()
             };
@@ -451,7 +454,7 @@ fn tail() -> impl IntoElement {
         },
     )
     .w(px(TAIL_W))
-    .h(px(TAIL_H + 1.))
+    .h(px(TAIL_H))
 }
 
 impl Shell {
@@ -2291,9 +2294,12 @@ fn menu_button(
     label: impl Into<SharedString>,
     selected: bool,
 ) -> Button {
+    // (a row as tall as the sidebar's, room either side of its words, as GTK's dropdown lists have)
     flat(id)
         .label(label)
         .w_full()
+        .h(px(32.))
+        .px(px(10.))
         .justify_start()
         .when(selected, |button| button.selected(true))
 }

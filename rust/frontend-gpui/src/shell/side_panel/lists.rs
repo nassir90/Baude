@@ -537,6 +537,7 @@ pub fn transcript(
                     &shell.skin,
                     block,
                     base + i,
+                    base + i,
                     &shell.disclosed,
                     &Default::default(),
                     &entity,

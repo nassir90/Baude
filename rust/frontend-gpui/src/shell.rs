@@ -937,9 +937,15 @@ impl Shell {
                 // (read again from the start, an earlier page come: every block may differ, but the newest are as they
                 // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
                 // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
+                // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
+                // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
+                // 50-70 ms on each older page)
+                // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
+                // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
+                // joined across the page's edge)
                 let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
                 let following = self.list.is_following_tail();
-                self.reshape(None);
+                self.reshape_rebuilt();
                 if !following && old > 0 {
                     let from_end = old.saturating_sub(top.item_ix);
                     self.list.scroll_to(gpui::ListOffset {
@@ -1163,6 +1169,38 @@ impl Shell {
 
     /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
     /// it unchanged but for those the update touched; None, all of them anew (the list reset).
+    /// The history read again from its start (an older page come): each block that's as it was kept as the same block
+    /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
+    fn reshape_rebuilt(&mut self) {
+        use client_core::history;
+        use std::sync::Arc;
+        let blocks = &self.history.blocks;
+        let (n_new, n_old) = (blocks.len(), self.arcs.len());
+        let mut arcs: Vec<Arc<history::ChatBlock>> = Vec::with_capacity(n_new);
+        for (i, block) in blocks.iter().enumerate() {
+            // (its place counted from the end, in the blocks held before)
+            let from_end = n_new - i;
+            let kept = n_old.checked_sub(from_end).map(|j| &self.arcs[j]).filter(|a| a.as_ref() == block);
+            arcs.push(kept.cloned().unwrap_or_else(|| Arc::new(block.clone())));
+        }
+        self.arcs = arcs;
+        let old = Rc::clone(&self.shown);
+        let new = history::grouped(&self.arcs, &old);
+        // (what's the same at the start, then at the end, by identity: the rest spliced)
+        let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+        if head == 0 && tail == 0 {
+            self.list.reset(new.len());
+        } else {
+            self.list.splice(head..old.len() - tail, new.len() - tail - head);
+        }
+        self.shown = Rc::new(new);
+        if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
+            self.list.reset(blocks.len());
+            self.shown = blocks;
+        }
+    }
+
     fn reshape(&mut self, keep: Option<usize>) {
         use client_core::history::{self, ChatBlock};
         use std::sync::Arc;

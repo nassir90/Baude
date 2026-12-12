@@ -388,10 +388,11 @@ mod tests {
         let mcp = call("mcp__mesh__start_session", serde_json::json!({"waitForReply": false, "cwd": "", "prompt": "a\nb"}));
         let InputView::Table(rows) = input_view(&mcp) else { panic!() };
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].key, "prompt");
-        assert!(rows[0].block);
-        assert_eq!(rows[1].key, "wait for reply");
-        assert!(rows[1].mono);
+        // (in the order they were given)
+        assert_eq!(rows[0].key, "wait for reply");
+        assert!(rows[0].mono);
+        assert_eq!(rows[1].key, "prompt");
+        assert!(rows[1].block);
         let bash = call("Bash", serde_json::json!({"command": "ls"}));
         assert_eq!(input_view(&bash), InputView::Shell("ls".into()));
     }

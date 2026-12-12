@@ -303,7 +303,7 @@ fn read_box(text: &str, lang: &str, m: Metrics, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
     let lines = tool_view::read_lines(text.trim_end());
     let (mut shown, mut code, mut highlights, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
-    let dim = cx.theme().foreground.opacity(0.45);
+    let dim = cx.theme().muted_foreground.opacity(0.7);
     for (n, (gutter, line)) in lines.iter().enumerate() {
         if n > 0 {
             shown.push('\n');
@@ -466,4 +466,81 @@ fn fxhash(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The `tools` scene: a call of each kind its card draws differently, their parts opened, for a shot of them all
+/// (GTK's tool-output scenes: edit, todo, mcp, read, interrupted, in-run). The blocks, and the keys to open.
+pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)>) {
+    use history::ChatBlock;
+    let call = |id: &str, name: &str, input: serde_json::Value, output: Option<&str>| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        description: client_core::history::summarize_tool(&input),
+        body: input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(|| serde_json::to_string_pretty(&input).unwrap_or_default(), str::to_owned),
+        input,
+        output: output.map(str::to_owned),
+        images: Vec::new(),
+        failed: false,
+        ended: true,
+        interrupted: false,
+    };
+    let edit = call(
+        "scene-edit",
+        "Edit",
+        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"}),
+        Some("The file /tmp/x.rs has been updated successfully."),
+    );
+    let todo = call(
+        "scene-todo",
+        "TodoWrite",
+        serde_json::json!({"todos": [
+            {"content": "Read the code", "status": "completed"},
+            {"content": "Write the fix", "status": "in_progress"},
+            {"content": "Ship it", "status": "pending"}]}),
+        None,
+    );
+    let mcp = call(
+        "scene-mcp",
+        "mcp__mesh__start_session",
+        serde_json::json!({"host": "a-host", "model": "opus", "waitForReply": false, "prompt": "Do the thing.\nThen the other.", "cwd": ""}),
+        Some("Started."),
+    );
+    let read = call(
+        "scene-read",
+        "Read",
+        serde_json::json!({"file_path": "/tmp/x.py"}),
+        Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n"),
+    );
+    let mut stopped = call("scene-stopped", "Bash", serde_json::json!({"command": "cargo build --release", "description": "Build it"}), None);
+    stopped.interrupted = true;
+    let mut failed = call("scene-failed", "Bash", serde_json::json!({"command": "false", "description": "Fail"}), Some("exit status 1"));
+    failed.failed = true;
+    let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));
+    let second = call("scene-run-1", "Glob", serde_json::json!({"pattern": "**/*.rs"}), Some("src/main.rs\nsrc/lib.rs"));
+    let run = history::ToolRun(vec![Arc::new(ChatBlock::Tool(first)), Arc::new(ChatBlock::Tool(second))]);
+    let open = vec![
+        ("scene-edit".into(), false),
+        ("scene-todo".into(), false),
+        ("scene-mcp".into(), false),
+        ("scene-read".into(), true),
+        ("scene-failed".into(), true),
+        (tool_view::run_key(&run), false),
+        ("scene-run-0".into(), false),
+    ];
+    let blocks = [
+        ChatBlock::Tool(todo),
+        ChatBlock::Tool(mcp),
+        ChatBlock::Tool(read),
+        ChatBlock::Tool(stopped),
+        ChatBlock::Tool(failed),
+        ChatBlock::Tools(run),
+        ChatBlock::Tool(edit),
+    ]
+    .into_iter()
+    .map(Arc::new)
+    .collect();
+    (blocks, open)
 }

@@ -315,6 +315,8 @@ struct Shell {
     /// The history's blocks shared (each made once), and as they're drawn: runs of calls folded (history::grouped).
     arcs: Vec<std::sync::Arc<client_core::history::ChatBlock>>,
     shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>,
+    /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
+    scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
     failure: Option<String>,
     pending: bool,
@@ -445,6 +447,7 @@ impl Shell {
             &package,
             &side_panel::icons(&client_core::side_panel::pages(None)),
         ));
+        let mut disclosed_scene = BTreeSet::new();
         let mut shell = Self {
             network,
             runtime,
@@ -474,6 +477,11 @@ impl Shell {
             aside: None,
             arcs: Vec::new(),
             shown: Rc::default(),
+            scene_blocks: launch.scene.iter().any(|s| s == "tools").then(|| {
+                let (blocks, open) = tool_cards::scene_blocks();
+                disclosed_scene.extend(open);
+                Rc::new(blocks)
+            }),
             attached: None,
             failure: None,
             pending: false,
@@ -513,6 +521,7 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
+        shell.disclosed.extend(disclosed_scene);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -1013,6 +1022,10 @@ impl Shell {
             self.list.splice(same..old.len(), new.len() - same);
         }
         self.shown = Rc::new(new);
+        if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
+            self.list.reset(blocks.len());
+            self.shown = blocks;
+        }
     }
 
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't

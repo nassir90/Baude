@@ -56,6 +56,31 @@ fn index() -> Vec<(String, Option<String>)> {
     out
 }
 
+/// Desktop's chats as its own list says them: {cli session id: its title} (the listing of chats the host hasn't taken up
+/// marks these as Desktop's, by Desktop's title).
+pub(crate) fn titles() -> std::collections::HashMap<String, Option<String>> {
+    let base = desktop_dir().join("claude-code-sessions");
+    let mut out = std::collections::HashMap::new();
+    for acct in fs::read_dir(base).into_iter().flatten().flatten() {
+        for org in fs::read_dir(acct.path()).into_iter().flatten().flatten() {
+            for file in fs::read_dir(org.path()).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if !(name.starts_with("local_") && name.ends_with(".json")) {
+                    continue;
+                }
+                // (Desktop's own entry: free form JSON, these fields read)
+                let Some(entry) = fs::read(file.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+                    continue;
+                };
+                if let Some(cli) = entry["cliSessionId"].as_str().filter(|c| !c.is_empty()) {
+                    out.insert(cli.to_owned(), entry["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The folders of Desktop's chats the host lists only (a transcript here, not taken up: none of sessions).
 pub(crate) fn folders(taken: impl Fn(&str) -> bool) -> Vec<String> {
     static KEPT: Mutex<Option<(Instant, Vec<(String, Option<String>)>)>> = Mutex::new(None);

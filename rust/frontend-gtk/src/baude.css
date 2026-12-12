@@ -332,6 +332,11 @@ button.access-more { border-radius: 99px; min-height: 22px; padding: 1px 10px; b
 .git-pr { font-size: 0.78em; font-weight: normal; padding: 0 5px 0 4px; border-radius: 4px;
           background: alpha(currentColor, 0.16); }
 .git-pr.closed { background: alpha(currentColor, 0.09); }
+.git-pr.open { color: {git.pr-open}; }
+.git-pr.draft { color: {git.pr-draft}; }
+.git-pr.changes { color: {git.pr-changes}; }
+.git-pr.merged { color: {git.pr-merged}; }
+.git-pr.closed { color: {git.pr-closed}; }
 .git-pr.closed label { text-decoration-line: line-through; }
 .git-log.git-pulls row { padding-top: 2px; padding-bottom: 2px; }
 /* the branch picker: its button's names as a choice's are (not a button's bold); its list's rows 26px apart, as
@@ -461,3 +466,16 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .composer-actions button.composer-send.voice-listening { background: alpha(@accent_bg_color, 0.14); }
 .composer-actions button.composer-send.voice-stop { background: alpha(@destructive_bg_color, 0.14); }
 .composer-actions button.composer-send.voice-stop image { color: @destructive_color; }
+
+/* an ask's coloured buttons (inboxview.css, the accent palette's colours: accent.*), white on them, dark on yellow */
+button.ask-tint.ask-blue { background-color: {accent.blue}; color: white; }
+button.ask-tint.ask-teal { background-color: {accent.teal}; color: white; }
+button.ask-tint.ask-green { background-color: {accent.green}; color: white; }
+button.ask-tint.ask-yellow { background-color: {accent.yellow}; color: rgba(0, 0, 0, 0.8); }
+button.ask-tint.ask-orange { background-color: {accent.orange}; color: white; }
+button.ask-tint.ask-red { background-color: {accent.red}; color: white; }
+button.ask-tint.ask-pink { background-color: {accent.pink}; color: white; }
+button.ask-tint.ask-purple { background-color: {accent.purple}; color: white; }
+button.ask-tint.ask-slate { background-color: {accent.slate}; color: white; }
+button.ask-tint:hover { background-image: image(alpha(currentColor, 0.1)); }
+button.ask-tint:active { background-image: image(alpha(black, 0.12)); }

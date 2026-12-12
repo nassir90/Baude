@@ -5,6 +5,25 @@ use gtk4 as gtk;
 use gtk::glib;
 
 /// A dimension token's pixels (baudelib.tokens.px): schema/tokens, as the Python and Android apps read them.
+/// The accent as @accent_bg_color has it where widget is drawn: a theme's own, else the one picked in Settings, else
+/// the system's (widgets.accent_rgba). Not adw's accent_color_rgba, which is only ever the system's.
+pub fn accent_rgba(widget: &impl IsA<gtk::Widget>) -> gtk::gdk::RGBA {
+    #[allow(deprecated)]
+    widget
+        .as_ref()
+        .style_context()
+        .lookup_color("accent_bg_color")
+        .unwrap_or_else(|| libadwaita::StyleManager::default().accent_color_rgba())
+}
+
+/// A colour token as the theme drawn now has it, light or dark as the window is ([r, g, b, a]).
+pub fn token_color(path: &str) -> Option<[u8; 4]> {
+    let shell = crate::app::active_shell()?;
+    let mode = if libadwaita::StyleManager::default().is_dark() { baude_theme::Mode::Dark } else { baude_theme::Mode::Light };
+    let color = shell.style.theme().color(mode, path)?;
+    Some(color.0)
+}
+
 pub fn px(path: &str) -> i32 {
     baude_theme::css_template(&format!("{{{path}}}"))
         .ok()

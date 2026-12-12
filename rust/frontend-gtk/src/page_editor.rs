@@ -628,7 +628,7 @@ impl PageEditor {
             buffer.apply_tag_by_name("proposal-lock", &g0, &g1);
             if self.current.get() == Some(i) {
                 let tag = buffer.tag_table().lookup("proposal-current").unwrap();
-                let mut accent = adw::StyleManager::default().accent_color_rgba();
+                let mut accent = crate::widgets::accent_rgba(&self.view);
                 accent.set_alpha(0.1);
                 tag.set_paragraph_background_rgba(Some(&accent));
                 let from = if s.adds { g0.clone() } else { a.clone() };

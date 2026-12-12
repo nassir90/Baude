@@ -251,7 +251,7 @@ impl Dressed {
     /// The tags' colours, from the view's text colour now and the accent.
     fn ink(&self, view: &gtk::TextView) {
         let fg = view.color();
-        let accent = adw::StyleManager::default().accent_color_rgba();
+        let accent = crate::widgets::accent_rgba(view);
         if self.inked.borrow().as_ref() == Some(&(fg, accent)) {
             return;
         }

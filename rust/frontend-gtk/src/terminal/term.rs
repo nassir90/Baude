@@ -517,7 +517,7 @@ impl Term {
             return;
         }
         let scale = area.scale_factor().max(1);
-        let accent = adw::StyleManager::default().accent_color_rgba();
+        let accent = crate::widgets::accent_rgba(area);
         let rgb = (accent.red() as f64, accent.green() as f64, accent.blue() as f64);
         let key = (w * scale, h * scale, u32::from_be_bytes([0, (rgb.0 * 255.0) as u8, (rgb.1 * 255.0) as u8, (rgb.2 * 255.0) as u8]));
         let mut frame = self.frame.borrow_mut();

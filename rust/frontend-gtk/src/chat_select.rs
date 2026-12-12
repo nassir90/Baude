@@ -338,7 +338,7 @@ fn floor(text: &str, mut at: usize) -> usize {
 
 /// The shading: each selected run of each line of each label, on the accent, light.
 fn draw(s: &State, cr: &gtk::cairo::Context) {
-    let accent = libadwaita::StyleManager::default().accent_color_rgba();
+    let accent = crate::widgets::accent_rgba(&s.marks);
     cr.set_source_rgba(f64::from(accent.red()), f64::from(accent.green()), f64::from(accent.blue()), 0.3);
     let scale = f64::from(pango::SCALE);
     for (label, start, end) in parts(s) {

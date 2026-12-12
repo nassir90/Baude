@@ -1,0 +1,91 @@
+//! The scrollprobe scene (rust/parity/scroll): as soon as the chat's first rows are drawn (a cold start), it's scrolled
+//! up at a steady speed for so long and back down as long, a step each frame by the frame clock (the ideal wheel). Each
+//! frame the input so far, where the list is, and every row in sight are written to BAUDE_SCROLL_PROBE (a CSV,
+//! /tmp/scrollprobe.csv if unset) in the lines GTK's probe writes, for rust/parity/scroll/analyze.py to judge.
+
+use std::{
+    io::{BufWriter, Write},
+    sync::Arc,
+    time::Instant,
+};
+
+use gpui::{Context, Window, px};
+
+use super::Shell;
+
+pub struct Probe {
+    speed: f32,
+    secs: f32,
+    out: BufWriter<std::fs::File>,
+    started: Option<Instant>,
+    last_t: f32,
+    input: f32,
+    done: bool,
+}
+
+impl Probe {
+    /// The scene's scrollprobe:PX_PER_S:SECONDS, if it was asked for.
+    pub fn from_scene(scene: &[String]) -> Option<Self> {
+        let (speed, secs) = scene.iter().find_map(|s| {
+            let mut it = s.strip_prefix("scrollprobe:")?.split(':');
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+        })?;
+        let path = std::env::var("BAUDE_SCROLL_PROBE").unwrap_or_else(|_| "/tmp/scrollprobe.csv".into());
+        let mut out = BufWriter::new(std::fs::File::create(&path).ok()?);
+        let _ = writeln!(out, "# scrollprobe speed={speed} secs={secs} head=gpui\nkind,t_ms,a,b,c,d,e,f");
+        Some(Self { speed, secs, out, started: None, last_t: 0., input: 0., done: false })
+    }
+}
+
+impl Shell {
+    /// One frame of the probe, as the chat's drawn: what's in sight written, then the next step taken.
+    pub(super) fn probe_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(probe) = self.probe.as_mut() else { return };
+        if probe.done {
+            return;
+        }
+        // (a cold start: as soon as the chat's first rows are drawn)
+        let viewport = self.list.viewport_bounds();
+        if self.shown.is_empty() || self.history_key.is_none() || viewport.size.height <= px(1.) {
+            window.request_animation_frame();
+            return;
+        }
+        let now = Instant::now();
+        let started = *probe.started.get_or_insert_with(|| {
+            self.list.pause_following_tail();
+            now
+        });
+        let t = now.duration_since(started).as_secs_f32() * 1000.;
+        let dt = t - probe.last_t;
+        let total = self.shown.len();
+        let value = -f32::from(self.list.scroll_px_offset_for_scrollbar().y);
+        let page = f32::from(viewport.size.height);
+        let upper = f32::from(self.list.max_offset_for_scrollbar().y) + page;
+        let out = &mut probe.out;
+        let _ = writeln!(out, "F,{t:.2},{dt:.2},{:.2},{value:.2},{upper:.2},{page:.2},0/{total}", probe.input);
+        // (each row in sight: its block (the same till it's drawn again), its top in the list)
+        let first = self.list.logical_scroll_top().item_ix;
+        for ix in first..total {
+            let Some(b) = self.list.bounds_for_item(ix) else { break };
+            if b.top() > viewport.bottom() {
+                break;
+            }
+            let key = Arc::as_ptr(&self.shown[ix]) as usize;
+            let _ = writeln!(out, "R,{t:.2},{key},{:.2},{:.2},,,", f32::from(b.top() - viewport.top()), f32::from(b.size.height));
+        }
+        let end = 2. * probe.secs * 1000.;
+        if t >= end + 300. {
+            let _ = out.flush();
+            probe.done = true;
+            eprintln!("scrollprobe done");
+            cx.quit();
+            return;
+        }
+        // (up for secs, then down for secs)
+        let step = if t >= end { 0. } else { probe.speed * dt / 1000. * if t < probe.secs * 1000. { -1. } else { 1. } };
+        self.list.scroll_by(px(step));
+        probe.input += step;
+        probe.last_t = t;
+        window.request_animation_frame();
+    }
+}

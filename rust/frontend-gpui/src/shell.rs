@@ -48,6 +48,7 @@ mod main_menu;
 mod markdown_input;
 mod prefs_kit;
 mod scene;
+mod scroll_probe;
 mod settings_view;
 mod side_panel;
 mod sidebar_tree;
@@ -319,6 +320,8 @@ struct Shell {
     /// The `tools` scene's calls, drawn in the chat's place once it's read (tool_cards::scene_blocks).
     scene_blocks: Option<Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>>,
     attached: Option<HostItem>,
+    /// The scrollprobe scene, while it runs (scroll_probe.rs).
+    probe: Option<scroll_probe::Probe>,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
@@ -490,6 +493,7 @@ impl Shell {
                 Rc::new(blocks)
             }),
             attached: None,
+            probe: scroll_probe::Probe::from_scene(&launch.scene),
             lightbox: None,
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),

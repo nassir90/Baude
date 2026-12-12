@@ -2,21 +2,11 @@
 //! more than one), its pages on WebKitGTK 6.0, its profile (its lock, its socket, its tabs as it left them), a page's
 //! prompts, downloads and Save as PDF…, and the requests its profile's socket brings (Control's, a Bot's tools').
 
-mod chrome;
-mod engine;
-#[cfg(target_os = "macos")]
-#[path = "mac.rs"]
-mod web;
-#[cfg(target_os = "linux")]
-mod web;
-#[cfg(target_os = "linux")]
-mod xtest;
 
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
-    process::ExitCode,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -25,7 +15,7 @@ use adw::prelude::*;
 use client_core::{
     copy::say,
     emission::{
-        AGENT_IDLE_S, APP_ID, POLL_MS,
+        AGENT_IDLE_S, POLL_MS,
         address::{HOME_PAGE, address, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
@@ -43,15 +33,14 @@ use client_core::{
     },
     lines::{self, Asked},
 };
-use frontend_gtk::style::Style;
 use gtk::{gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use web::Page;
+use crate::web::{self, Page};
 
-use crate::Launch;
-use chrome::Chrome;
-use engine::{DialogAnswer, DialogKind, Files, PageEvents, SignIn};
+use crate::Open as Launch;
+use crate::chrome::Chrome;
+use crate::engine::{DialogAnswer, DialogKind, Files, PageEvents, SignIn};
 
 /// A tab: its page, and where it's drawn.
 struct Tab {
@@ -74,7 +63,7 @@ struct Waiting {
 }
 
 pub struct Window {
-    window: adw::ApplicationWindow,
+    pub window: adw::ApplicationWindow,
     chrome: Rc<Chrome>,
     view: adw::TabView,
     body: gtk::Box,
@@ -108,68 +97,17 @@ pub struct Window {
     watching: Cell<bool>,
 }
 
-pub fn run(launch: Launch) -> ExitCode {
-    client_core::fonts::setup_fontconfig("JetBrains Mono");
-    #[cfg(target_os = "macos")]
-    if launch.agent {
-        web::stay_offscreen(); // (before GTK starts: a Bot's browser is on no one's screen)
-    }
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-    let style: Rc<RefCell<Option<Style>>> = Rc::default();
-    let window: Rc<RefCell<Option<Rc<Window>>>> = Rc::default();
-    {
-        let style = Rc::clone(&style);
-        let agent = launch.agent;
-        let launch = launch.clone();
-        app.connect_startup(move |_| {
-            glib::set_application_name("Emission");
-            if agent {
-                return; // (never seen: no logo, no look)
-            }
-            match Style::new(launch.theme.as_deref(), launch.dark) {
-                Ok(s) => *style.borrow_mut() = Some(s),
-                Err(why) => eprintln!("emission: the look: {why}"),
-            }
-            if let Some(display) = gtk::gdk::Display::default() {
-                frontend_gtk::widgets::app_icon(
-                    &display,
-                    APP_ID,
-                    &[
-                        (
-                            "scalable",
-                            include_str!("../../../../schema/icons/apps/emission.svg"),
-                        ),
-                        (
-                            "16x16",
-                            include_str!("../../../../schema/icons/apps/emission-16.svg"),
-                        ),
-                    ],
-                );
-            }
-        });
-    }
-    {
-        let window = Rc::clone(&window);
-        app.connect_activate(move |app| {
-            let w = Window::new(app, &launch);
-            w.window.present();
-            *window.borrow_mut() = Some(w);
-        });
-    }
-    let status = app.run_with_args::<&str>(&[]);
-    drop(style);
-    if status == glib::ExitCode::SUCCESS {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+/// How the Emission app dresses its window (Baude's frame and its theme's scene): none for a Bot's, which is never seen.
+pub struct Decor {
+    /// The page's area dressed as the app's inside (widgets::inside).
+    pub inside: fn(&gtk::Box),
+    /// The window's content as the theme's scene goes behind it (scene::window).
+    pub scene: fn(&adw::ApplicationWindow, &adw::ToolbarView, &gtk::Box) -> gtk::Widget,
 }
 
 impl Window {
-    fn new(app: &adw::Application, launch: &Launch) -> Rc<Self> {
+    /// A window opened for launch, dressed by decor if it's seen (the Emission app's); presented by its opener.
+    pub fn new(app: &adw::Application, launch: &Launch, decor: Option<&Decor>) -> Rc<Self> {
         let profile = launch.profile.clone();
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         let window = adw::ApplicationWindow::builder()
@@ -188,7 +126,9 @@ impl Window {
         body.append(&banner);
         let frame = adw::ToolbarView::builder().content(&body).build();
         if !launch.agent {
-            frontend_gtk::widgets::inside(&body);
+            if let Some(decor) = decor {
+                (decor.inside)(&body);
+            }
             frame.add_css_class("baude-frame");
         }
         frame.add_top_bar(&chrome.head);
@@ -201,7 +141,10 @@ impl Window {
             window.set_content(Some(&frame));
         } else {
             let toasts = adw::ToastOverlay::new();
-            toasts.set_child(Some(&frontend_gtk::scene::window(&window, &frame, &body)));
+            match decor {
+                Some(decor) => toasts.set_child(Some(&(decor.scene)(&window, &frame, &body))),
+                None => toasts.set_child(Some(&frame)),
+            }
             window.set_content(Some(&toasts));
         }
         let (note, reopened) = if launch.agent {

@@ -295,8 +295,9 @@ fn toggles_on_its_button(popover: &gtk::Popover) {
     }
     // (GTK makes a popover's window with its autohide: changed while it's up, the window's taken away under it and
     // GTK goes on presenting nothing every frame, "gdk_popup_present: assertion 'GDK_IS_POPUP (popup)' failed", the
-    // app stuck. One first seen up keeps autohide this once and changes once it's closed.)
-    if popover.is_mapped() {
+    // app stuck. One already made, as the map hook sees one about to show, keeps autohide this once and changes once
+    // it's closed.)
+    if popover.is_realized() {
         let once = std::cell::Cell::new(true);
         popover.connect_unmap(move |popover| {
             if once.replace(false) {

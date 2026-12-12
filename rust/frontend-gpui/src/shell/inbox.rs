@@ -30,6 +30,10 @@ use super::Shell;
 const FACE: f32 = 20.;
 const DOT: f32 = 12.;
 const ACTIONS: f32 = 128.;
+/// A row's padding at its sides; what a chat's tree line hangs from is this far in, and deeper by INDENT a level.
+const ROW_PAD: f32 = 8.;
+/// The page's column at most, unless Full-width text is on (the chat's gap.chat-max).
+const INBOX_MAX: f32 = 860.;
 
 /// What's typed into the Inbox's asks: each text field and each box to write under one, by ask; switches and choices.
 #[derive(Default)]
@@ -55,7 +59,9 @@ impl Shell {
             self.network.read(|app| inbox::inbox(app, &filters, now))
         };
         let theme = cx.theme().clone();
-        let mut col = div().flex().flex_col().gap(px(12.)).w_full().max_w(px(820.)).px(px(24.)).py(px(16.));
+        // (as wide as the chat's column, or the window's with Settings → Full-width text on, as the chat is)
+        let full = self.area.settings.full_width();
+        let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         for ask in &inbox.asks {
             col = col.child(self.ask_card(ask, window, cx));
         }
@@ -92,9 +98,14 @@ impl Shell {
                 continue;
             }
             col = col.child(heading(title, &theme));
+            // (a chat under the one that started it hangs from it by a line, as the sidebar's tree: no gap between
+            // the rows, so the lines meet)
+            let depths: Vec<usize> = rows.iter().map(|r| r.depth).collect();
+            let mut block = div().flex().flex_col();
             for (i, row) in rows.iter().enumerate() {
-                col = col.child(self.chat_row(row, pending, i, cx));
+                block = block.child(self.chat_row(row, pending, i, &depths, cx));
             }
+            col = col.child(block);
         }
         if let Some(empty) = &inbox.empty {
             col = col.child(div().w_full().pt(px(48.)).text_center().text_color(theme.muted_foreground).child(empty.clone()));
@@ -118,7 +129,18 @@ impl Shell {
                 .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
                 .on_click(cx.listener(move |this, _, window, cx| this.open_chat(chat.clone(), window, cx))));
         let Some(version) = ask.latest().cloned() else { return card.into_any_element() };
-        card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}")), inboxask::body(ask, &version, false), window, cx));
+        // (its pictures drawn where they stand, fetched from its host by name and kept, as inboxview drew them;
+        // their alt text till they're here)
+        let number = ask.ask.versions.len().max(1);
+        let host = ask.host.clone();
+        let (body, missing) = inboxask::with_kept_pictures(&inboxask::body(ask, &version, false), &version, |name| {
+            let path = inboxask::kept_picture(&host, &id, number, name);
+            path.is_file().then_some(path)
+        });
+        for name in missing {
+            self.fetch_ask_picture(&host, &id, number, name, cx);
+        }
+        card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{}", body.len())), body, window, cx));
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             return card.into_any_element();
         }
@@ -218,7 +240,7 @@ impl Shell {
     }
 
     /// A chat in Pending or Running: one row to hover and click, its runs' lines inside it; its actions beside it.
-    fn chat_row(&mut self, row: &ChatRef, pending: bool, i: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn chat_row(&mut self, row: &ChatRef, pending: bool, i: usize, depths: &[usize], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let item = HostItem { host: row.host.clone(), id: row.chat.id.clone() };
         let dot = |d: Dot| {
@@ -248,8 +270,9 @@ impl Shell {
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(name.clone()))
                 .child(dot(if *asking { Dot::Waiting } else { Dot::Working })));
         }
+        // (its indent kept: a px after it had taken it back)
         let open = div().id(("inbox-row", i + if pending { 0 } else { 10_000 })).flex().flex_1().min_w_0()
-            .pl(px(row.depth as f32 * 18.)).px(px(8.)).py(px(4.)).rounded(px(6.)).cursor_pointer()
+            .pl(px(ROW_PAD + row.depth as f32 * super::sidebar_tree::INDENT)).pr(px(ROW_PAD)).py(px(4.)).rounded(px(6.)).cursor_pointer()
             .hover(|s| s.bg(gpui::black().opacity(0.08)))
             .child(lines)
             .on_click(cx.listener(move |this, _, window, cx| this.open_chat(item.clone(), window, cx)));
@@ -273,7 +296,43 @@ impl Shell {
                     this.inbox_act(&host, move |c| async move { c.send_chat(&session, &say("cut_short.message", &[])).await.map(|_| ()) }, cx);
                 })));
         }
-        div().flex().items_center().gap(px(4.)).child(open).child(actions).into_any_element()
+        let line_ink = theme.foreground.opacity(0.35);
+        let lines = super::sidebar_tree::Geometry::of_depths(
+            depths,
+            i,
+            |j| ROW_PAD + depths[j] as f32 * super::sidebar_tree::INDENT,
+            |_| FACE / 2.,
+        )
+        .segments_filling(4. + FACE / 2., line_ink);
+        div().relative().flex().items_center().gap(px(4.)).children(lines).child(open).child(actions).into_any_element()
+    }
+
+    /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
+    /// each asked once.
+    fn fetch_ask_picture(&mut self, host: &str, ask: &str, number: usize, name: String, cx: &mut Context<Self>) {
+        let key = (host.to_owned(), ask.to_owned(), number, name.clone());
+        if !self.inbox_fetching.insert(key) {
+            return;
+        }
+        let Some(client) = self.network.client(host) else { return };
+        let path = inboxask::kept_picture(host, ask, number, &name);
+        let ask = ask.to_owned();
+        let task = self.runtime.spawn(async move {
+            let bytes = client.inbox_picture(&ask, number, &name).await.map_err(|e| e.to_string())?;
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            // (written whole, then put in place: a half-written file isn't drawn)
+            let part = path.with_extension("part");
+            std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+            std::fs::rename(&part, &path).map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(())) = task.await {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
     }
 
     /// What's asked of a host done on the runtime, its refusal toasted.

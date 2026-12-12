@@ -401,6 +401,8 @@ struct Shell {
     scene_queued: Vec<client_core::wire::types::QueuedMessage>,
     /// The chat a new one's to be started as a child of (a row's right-click → New session).
     new_child: Option<client_core::chat::ChildOf>,
+    /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
+    inbox_fetching: BTreeSet<(String, String, usize, String)>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -626,6 +628,7 @@ impl Shell {
                 })
                 .collect(),
             new_child: None,
+            inbox_fetching: BTreeSet::new(),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

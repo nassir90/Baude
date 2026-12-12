@@ -1655,11 +1655,13 @@ impl Shell {
             w if w > 0. => w,
             _ => 8.,
         };
-        metrics.chat_max = clamp_width(
-            f32::from(window.viewport_size().width) - left - right - 2.,
-            metrics.chat_max,
-            metrics.chat_tighten,
-        );
+        let room = f32::from(window.viewport_size().width) - left - right - 2.;
+        // (Settings → Full-width text: the chat's column as wide as the window, not at most gap.chat-max)
+        metrics.chat_max = if self.area.settings.full_width() {
+            room
+        } else {
+            clamp_width(room, metrics.chat_max, metrics.chat_tighten)
+        };
         super::lightbox::new_frame();
         let shown = Rc::clone(&self.shown);
         // (the chat's messages, cards and code at the chat's zoom: client_core::prefs, Ctrl/⌘ + − 0)

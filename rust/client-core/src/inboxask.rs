@@ -99,6 +99,56 @@ pub fn numbered(version: &InboxVersion) -> Vec<(String, usize)> {
         .collect()
 }
 
+/// Where an ask's picture is kept once fetched from its host (its version n, 1 the first): the cache's
+/// baude/inbox/<host>/<ask>/<n>/<name>, a name made safe (a folder of it, or "..", is no way out).
+pub fn kept_picture(host: &str, ask: &str, version: usize, name: &str) -> std::path::PathBuf {
+    let safe = |s: &str| -> String {
+        let s: String = s.chars().map(|c| if c == '/' || c == '\\' || c == ':' { '_' } else { c }).collect();
+        if s.is_empty() || s.chars().all(|c| c == '.') { "_".into() } else { s }
+    };
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"))
+        .join("baude/inbox")
+        .join(safe(host))
+        .join(safe(ask))
+        .join(version.to_string())
+        .join(safe(name))
+}
+
+/// The Markdown with each listed picture pointing at where it's kept, once it is (file://, drawn where it stands,
+/// as inboxview drew it); and the names not kept yet, to fetch (inbox_picture). One not listed is left as written.
+pub fn with_kept_pictures(text: &str, version: &InboxVersion, kept: impl Fn(&str) -> Option<std::path::PathBuf>) -> (String, Vec<String>) {
+    pointed(text, |name| picture(version, name).is_some(), kept)
+}
+
+fn pointed(
+    text: &str,
+    listed: impl Fn(&str) -> bool,
+    kept: impl Fn(&str) -> Option<std::path::PathBuf>,
+) -> (String, Vec<String>) {
+    let mut missing = Vec::new();
+    let out = IMAGE
+        .replace_all(text, |c: &regex_lite::Captures| {
+            let name = &c[2];
+            if !listed(name) {
+                return c[0].to_owned();
+            }
+            match kept(name) {
+                Some(path) => format!("![{}](file://{})", &c[1], path.to_string_lossy().replace(' ', "%20")),
+                None => {
+                    if !missing.iter().any(|m| m == name) {
+                        missing.push(name.to_owned());
+                    }
+                    c[0].to_owned()
+                }
+            }
+        })
+        .into_owned();
+    (out, missing)
+}
+
 /// The Markdown with its listed pictures taken out (a table's cell of one left empty).
 pub fn without_pictures(text: &str, version: &InboxVersion) -> String {
     IMAGE
@@ -431,4 +481,23 @@ pub fn live_ask(app: &AppState, host: &str, id: &str) -> Option<AskRef> {
         .asks
         .into_iter()
         .find(|a| a.host == host && a.ask.id == id)
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    #[test]
+    fn an_asks_pictures_point_at_where_theyre_kept() {
+        let listed = |n: &str| n == "a.png";
+        let text = "see ![the dialog](a.png) and ![x](https://e.com/b.png)";
+        let (out, missing) = pointed(text, listed, |_| None);
+        assert_eq!(out, text);
+        assert_eq!(missing, vec!["a.png".to_owned()]);
+        let (out, missing) = pointed(text, listed, |n| Some(std::path::PathBuf::from(format!("/k/my {n}"))));
+        assert_eq!(out, "see ![the dialog](file:///k/my%20a.png) and ![x](https://e.com/b.png)");
+        assert!(missing.is_empty());
+        let p = kept_picture("h", "../x", 2, "../../etc");
+        assert!(p.ends_with("baude/inbox/h/.._x/2/.._.._etc"));
+    }
 }

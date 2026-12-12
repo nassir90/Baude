@@ -31,4 +31,7 @@ pub struct Open {
     pub profile: String,
     pub agent: bool,
     pub size: Option<(i32, i32)>,
+    /// In another app's process (Baude's): not that app's window (it'd keep it running, be among its windows), no
+    /// keys of its own, never quitting it (Window::host).
+    pub hosted: bool,
 }

@@ -826,6 +826,12 @@ impl Inner {
             Body::Page => self.body.set_visible_child_name("page"),
             Body::Out => self.body.set_visible_child_name("out"),
         }
+        // (not showing it now: a hosted Bot's pages given up, for another page to show)
+        if !hosted {
+            while let Some(child) = self.here.first_child() {
+                self.here.remove(&child);
+            }
+        }
         // (hosted here: its streamed frames not drawn nor asked for again, its pages shown themselves)
         if self.body.visible_child_name().as_deref() == Some("here") {
             return;

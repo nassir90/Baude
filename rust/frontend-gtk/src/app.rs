@@ -327,6 +327,8 @@ pub struct Shell {
     account_moved: RefCell<std::collections::HashMap<HostItem, String>>,
     account_rev: Cell<u32>,
     pub window: adw::ApplicationWindow,
+    /// This window's number, never another's (a closed window's state, kept by it, isn't taken for a new one's).
+    pub serial: usize,
     /// The theme given at launch (--theme), over Settings', if one was: a new window opened from this one has it too.
     pub theme_given: Option<PathBuf>,
     /// The window's content in an overlay: a theme's scene goes under it (scene.rs).
@@ -630,6 +632,11 @@ impl Shell {
             inbox,
             scene: launch.scene.clone(),
             theme_given: launch.theme.clone(),
+            serial: {
+                thread_local!(static SERIALS: Cell<usize> = const { Cell::new(0) });
+                SERIALS.set(SERIALS.get() + 1);
+                SERIALS.get()
+            },
             signal_btn: signal_btn.clone(),
             toasts: toasts.clone(),
         });

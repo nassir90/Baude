@@ -39,6 +39,9 @@ const EMPTY: &[&str] = &[
 const SHOTS: [&str; 3] = ["home", "chat", "inbox"];
 
 struct Attached {
+    /// Which of the window's scenes this is (a theme changed starts another): an old one's thread ending leaves the
+    /// new one be.
+    generation: u64,
     backdrop: Backdrop,
     picture: gtk::Picture,
     path: PathBuf,
@@ -50,13 +53,16 @@ struct Attached {
 }
 
 thread_local! {
+    /// The windows closed (their serials, never reused): no scene attached to one again, as a theme change that was
+    /// on its way as it closed is dressed.
+    static CLOSED: RefCell<std::collections::HashSet<usize>> = RefCell::default();
     /// Each window's scene, by its shell (a window of its own each, Baude's ⌘N: each its own scene, drawn for what
     /// that window shows).
     static ATTACHED: RefCell<std::collections::HashMap<usize, Attached>> = RefCell::default();
 }
 
 fn key(shell: &Shell) -> usize {
-    std::ptr::from_ref(shell) as usize
+    shell.serial
 }
 
 /// shell's window's scene, if it has one, to f (taken out meanwhile, put back after).
@@ -77,11 +83,15 @@ pub fn waiting() -> bool {
 
 /// A window closed: its scene's thread ended.
 pub fn forget(shell: &Shell) {
+    CLOSED.with_borrow_mut(|c| c.insert(key(shell)));
     detach(shell);
 }
 
 /// The theme drawn (its package at path) behind the window, if it has a scene; else none (themescene.apply).
 pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
+    if CLOSED.with_borrow(|c| c.contains(&key(shell))) {
+        return;
+    }
     let scened = shell
         .style
         .theme()
@@ -113,6 +123,9 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
         picture.insert_before(host, Some(&child)); // (first of the overlay's children: drawn under the rest)
     }
     shell.window.add_css_class("scene-on");
+    thread_local!(static GENERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    let generation = GENERATIONS.get() + 1;
+    GENERATIONS.set(generation);
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let load_path = path.clone();
     let backdrop = Backdrop::start(
@@ -137,7 +150,8 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
                     let (w, h) = frame.dimensions();
                     let rgba = frame.into_raw();
                     with_slot(&shell, |a| {
-                        if let Some(a) = a {
+                        // (an old scene's frames still on their way: not over the new one's)
+                        if let Some(a) = a.as_mut().filter(|a| a.generation == generation) {
                             crate::scene::show_frame(&a.picture, w, h, rgba);
                             a.framed = true;
                         }
@@ -155,7 +169,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
         }
         // (its thread ended: no scene after all; the window drawn as it is without one)
         if let Some(shell) = weak.upgrade()
-            && with_slot(&shell, |a| a.as_ref().is_some_and(|a| !a.framed))
+            && with_slot(&shell, |a| a.as_ref().is_some_and(|a| a.generation == generation && !a.framed))
         {
             detach(&shell);
         }
@@ -178,6 +192,7 @@ pub fn apply(shell: &Rc<Shell>, path: Option<PathBuf>) {
             controllers,
             shot: Shot::Home,
             framed: false,
+            generation,
             pane,
         })
     });

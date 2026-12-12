@@ -411,6 +411,8 @@ struct Shell {
     scene_select_all: Option<Option<std::time::Instant>>,
     /// The drag:X1,Y1,X2,Y2 scene: a selection dragged between two window points once the chat's drawn.
     scene_drag: Option<(gpui::Point<gpui::Pixels>, gpui::Point<gpui::Pixels>, Option<std::time::Instant>)>,
+    /// The groups made in settings as the Groups filter last took them (settings_changed refreshes when they change).
+    applied_made_groups: Option<(Vec<String>, Vec<String>)>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -644,6 +646,7 @@ impl Shell {
                 (n.len() == 4).then(|| (gpui::point(gpui::px(n[0]), gpui::px(n[1])), gpui::point(gpui::px(n[2]), gpui::px(n[3])), None))
             }),
             scene_select_all: launch.scene.iter().any(|s| s == "select-all").then_some(None),
+            applied_made_groups: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             applied_code_max: std::cell::Cell::new(None),

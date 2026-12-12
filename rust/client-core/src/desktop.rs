@@ -226,8 +226,6 @@ pub fn health_item_label(item: &HealthItem) -> String {
     }
 }
 
-/// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
-/// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
 /// The sidebar's Groups filter's groups: those the hosts have (hosts.groups: their chats', each connected host's own),
 /// and those made in settings, empty or not, and those chats were put in (Move to Group's), in order.
 pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<String> {
@@ -237,6 +235,8 @@ pub fn filter_groups(app: &AppState, settings: &crate::state::Settings) -> Vec<S
     all.into_iter().collect()
 }
 
+/// The sidebar's groups for every host listed. here: the window's folder (its host, the folder as its id), first
+/// among folders and its heading in the accent. disk: this machine's chats on disk (disk::list), listed under the
 /// local host where it doesn't list them itself.
 pub fn sidebar_groups(
     app: &AppState,

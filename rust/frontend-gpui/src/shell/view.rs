@@ -161,6 +161,10 @@ impl Render for Shell {
         }
         self.bullets_follow(window, cx);
         self.at_list_follow(cx);
+        // (the subscription list open with no picker now (another model, another chat): closed)
+        if self.menu == Some(Menu::Account) && self.account_picker(cx).is_none() {
+            self.menu = None;
+        }
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()
@@ -672,6 +676,9 @@ impl Shell {
             self.menu == Some(Menu::Model),
         );
         let effort_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Effort));
+        let account_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Account));
+        // (the chat's subscription, where its host has more than one for its model: account_menu.rs)
+        let account = self.account_picker(cx);
         let mode_look = choice("dropdown", &["choice"], self.menu == Some(Menu::Mode));
         let panel_look = looks(&[
             FRAME,
@@ -795,6 +802,22 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.setting(ChatSetting::Fast(!fast), cx)
                         })),
+                ))
+            })
+            .when_some(account, |el, picker| {
+                let label = picker.choices.get(picker.picked).map(|c| c.label.clone()).unwrap_or_default();
+                el.child(hang(
+                    wear(
+                        "account",
+                        &account_look,
+                        false,
+                        dropdown("account-button", &account_look, label, true)
+                            .tooltip(say("subscriptions.account_tip", &[]))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Account, cx))),
+                    ),
+                    menu_for(Menu::Account),
+                    true,
                 ))
             })
             .child(hang(
@@ -1595,6 +1618,30 @@ impl Shell {
                     }
                 }
             }
+            Menu::Account => {
+                if let Some(picker) = self.account_picker(cx) {
+                    for (i, choice) in picker.choices.into_iter().enumerate() {
+                        let (dimmed, gone) = (choice.dimmed, choice.gone);
+                        entries = entries.child(
+                            div()
+                                .when(dimmed || gone, |d| d.opacity(0.5))
+                                .child(
+                                    menu_button(SharedString::from(format!("account-{i}")), choice.label.clone(), i == picker.picked)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            // (the one it's on: nothing to move)
+                                            if i == picker.picked {
+                                                this.menu = None;
+                                                cx.notify();
+                                            } else {
+                                                this.use_account(choice.clone(), cx);
+                                            }
+                                        })),
+                                ),
+                        );
+                    }
+                }
+            }
             Menu::Model | Menu::Mode | Menu::Effort => {
                 let picked_model = self.model_value();
                 let mut options = Vec::new();
@@ -1667,6 +1714,7 @@ impl Shell {
             Menu::Health => 320.,
             Menu::Main => Shell::main_menu_width(),
             Menu::Model => 290.,
+            Menu::Account => 240.,
             Menu::Effort => 200.,
             Menu::Mode => 215.,
             Menu::Host => 194.,

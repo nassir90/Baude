@@ -2766,6 +2766,11 @@ impl Shell {
                 self.menu = Some(super::Menu::Main);
                 cx.notify();
             }
+            // (the header's subscription picker opened, when there's one: account_menu.rs)
+            "account-menu" => {
+                self.menu = Some(super::Menu::Account);
+                cx.notify();
+            }
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note; the side question's and the reply's made as their page is drawn, so filled after)
             "compose" => {

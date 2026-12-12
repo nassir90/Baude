@@ -45,6 +45,9 @@ pub mod host_filter;
 pub mod hosts;
 pub mod inbox;
 pub mod inboxask;
+/// What in a reply's text is a link: web addresses, and paths of files that exist.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod links;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;

@@ -34,6 +34,8 @@ pub struct Launch {
     pub dark: bool,
     pub size: Option<(i32, i32)>,
     pub frontend: Option<String>,
+    /// --snapshot PATH: the window's frame saved there once it's settled, then the app quits (the snapshot feature).
+    pub snapshot: Option<PathBuf>,
 }
 
 impl Launch {
@@ -59,6 +61,7 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
+                "--snapshot" => launch.snapshot = Some(value()?.into()),
                 "--size" => {
                     launch.size = value()?
                         .split_once('x')

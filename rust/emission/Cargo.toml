@@ -16,6 +16,9 @@ path = "src/main.rs"
 gtk = ["dep:gtk4", "dep:libadwaita", "dep:webkit6", "dep:frontend-gtk", "frontend-gtk/gtk", "dep:x11-dl", "dep:gdk4-x11", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:objc2-app-kit", "dep:block2"]
 gpui = ["dep:gpui", "dep:gpui-kit", "gpui-kit/webview", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:objc2", "dep:objc2-foundation", "dep:objc2-web-kit", "dep:objc2-app-kit", "dep:block2", "dep:gtk3", "dep:x11-dl", "dep:raw-window-handle"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
+# --snapshot PATH: the GPUI window's own frame read back into a PNG once it's settled (its bar and tab strip; the pages
+# are the system's web views, not in it), as frontend-gpui's
+snapshot = ["gpui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 client-core.workspace = true

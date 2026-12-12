@@ -21,6 +21,8 @@ pub fn start_inset(fullscreen: bool) -> f32 {
 pub struct Header {
     start: Vec<AnyElement>,
     title: Option<AnyElement>,
+    /// The title as wide as the bar leaves it (fill_title).
+    fill: bool,
     end: Vec<AnyElement>,
 }
 
@@ -39,6 +41,14 @@ impl Header {
         self
     }
 
+    /// A title as wide as the bar leaves it, centred, as libadwaita centres its title widget: the bar's width less
+    /// the wider end's on both sides (its ends measured as they're drawn), a gap either side; at least FILL_MIN.
+    pub fn fill_title(mut self, el: impl IntoElement) -> Self {
+        self.title = Some(el.into_any_element());
+        self.fill = true;
+        self
+    }
+
     pub fn end(mut self, el: impl IntoElement) -> Self {
         self.end.push(el.into_any_element());
         self
@@ -46,6 +56,30 @@ impl Header {
 }
 
 struct Moving(bool);
+
+/// A filled title's narrowest (and what it takes where the ends leave less).
+pub const FILL_MIN: f32 = 160.;
+/// The gap either side of a filled title.
+const FILL_GAP: f32 = 8.;
+
+/// The bar's width and its ends' as last drawn (fill_title's).
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Ends {
+    bar: f32,
+    start: f32,
+    end: f32,
+}
+
+impl gpui::Render for Ends {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A filled title's width, from the bar's and its ends'.
+fn fill_width(ends: Ends) -> f32 {
+    (ends.bar - 2. * ends.start.max(ends.end) - 2. * FILL_GAP).max(FILL_MIN)
+}
 
 impl gpui::Render for Moving {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -80,7 +114,29 @@ impl RenderOnce for Header {
         let moving = window.use_state(cx, |_, _| Moving(false));
         let controls = !cfg!(target_os = "macos");
         let maximized = window.is_maximized();
+        let ends = window.use_state(cx, |_, _| Ends::default());
+        let fill = self.fill;
+        let width = fill_width(*ends.read(cx));
+        let has_title = self.title.is_some();
+        let measure = ends.clone();
         div()
+            // (the ends measured as they're drawn: the filled title's width drawn again where they've changed)
+            .when(fill, |el| {
+                el.on_children_prepainted(move |bounds, window, cx| {
+                    let skip = usize::from(has_title);
+                    let (Some(start), Some(end)) = (bounds.get(skip), bounds.get(skip + 2)) else { return };
+                    let bar = f32::from(end.right() - start.left());
+                    let now = Ends { bar, start: f32::from(start.size.width), end: f32::from(end.size.width) };
+                    if *measure.read(cx) != now {
+                        // (drawn again with it: refresh does nothing mid-draw, so the next frame's asked for)
+                        measure.update(cx, |e, cx| {
+                            *e = now;
+                            cx.notify();
+                        });
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                })
+            })
             .id("header")
             .flex_shrink_0()
             .relative()
@@ -108,7 +164,16 @@ impl RenderOnce for Header {
                     window.start_window_move();
                 }
             }))
-            .children(self.title.map(|t| div().absolute().inset_0().flex().flex_col().items_center().justify_center().child(t)))
+            .children(self.title.map(|t| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .child(if fill { div().w(px(width)).child(t).into_any_element() } else { t })
+            }))
             .child(div().pl(px(start_inset(window.is_fullscreen()))).flex().items_center().gap_1().children(self.start))
             .child(div().flex_1())
             .child(

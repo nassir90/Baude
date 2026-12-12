@@ -2181,6 +2181,22 @@ impl Shell {
                 };
                 // (tool-output with "interrupted": the call stopped before it gave anything back)
                 let mut tool = tool;
+                // (with "read": a Read of a Python file, its numbered output opened)
+                if shell.scene.iter().any(|s| s == "read") {
+                    tool.name = "Read".into();
+                    tool.input = serde_json::json!({"file_path": "/tmp/x.py"});
+                    tool.output = Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n".into());
+                }
+                // (with "todo": a TodoWrite, its input opened: its checklist)
+                if shell.scene.iter().any(|s| s == "todo") {
+                    tool.name = "TodoWrite".into();
+                    tool.input = serde_json::json!({"todos": [
+                        {"content": "Read the code", "status": "completed"},
+                        {"content": "Write the fix", "status": "in_progress"},
+                        {"content": "Ship it", "status": "pending"}]});
+                    tool.output = None;
+                    shell.chat.transcript.open_input("scene-tool");
+                }
                 // (with "edit": an Edit of a file, its input opened: its hunk)
                 if shell.scene.iter().any(|s| s == "edit") {
                     tool.name = "Edit".into();

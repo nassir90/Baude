@@ -1069,15 +1069,17 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     grid.attach(&line, 0, 0, 1, 1);
     card.append(&grid);
     let shown = tool.clone();
-    disclosure(
-        &toggles,
-        &grid,
-        1,
-        &input_word(name),
-        (tool.id.clone(), false),
-        disclosed,
-        move || input_view(&shown),
-    );
+    if !input_redundant(tool) {
+        disclosure(
+            &toggles,
+            &grid,
+            1,
+            &input_word(name),
+            (tool.id.clone(), false),
+            disclosed,
+            move || input_view(&shown),
+        );
+    }
     // (a result that only says the edit or write went through: no Output to open, the card says it: said_nothing)
     let output = tool.output.clone().filter(|text| !client_core::history::said_nothing(name, text, failed));
     if let Some(text) = output {
@@ -1089,7 +1091,10 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             &word,
             (tool.id.clone(), true),
             disclosed,
-            move || code_block("", &text).upcast(),
+            {
+                let tool = tool.clone();
+                move || output_view(&tool, &text)
+            },
         );
     } else if interrupted {
         line.append(&gtk::Label::builder().label(format!("· {}", say("meta.interrupted", &[]))).css_classes(["interrupted-tag"]).build());
@@ -1226,8 +1231,108 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
             view.append(&code_block(lang, &shown));
             view.upcast()
         }
+        // (its list as a checklist: ☑ done, struck through; ◐ under way; ☐ to do)
+        "TodoWrite" if tool.input.get("todos").and_then(serde_json::Value::as_array).is_some_and(|t| !t.is_empty()) => {
+            let view = column(2);
+            let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+            for t in tool.input["todos"].as_array().into_iter().flatten() {
+                let s = |k: &str| t.get(k).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+                let status = s("status");
+                let mark = match status.as_str() {
+                    "completed" => "☑",
+                    "in_progress" => "◐",
+                    _ => "☐",
+                };
+                let content = Some(s("content")).filter(|c| !c.is_empty()).unwrap_or_else(|| s("activeForm"));
+                let text = escape(&content);
+                let markup = if status == "completed" { format!("{mark}  <s>{text}</s>") } else { format!("{mark}  {text}") };
+                view.append(&sel_label(&markup));
+            }
+            view.upcast()
+        }
         _ => code_block(if tool.is_shell() { "bash" } else { "json" }, &tool.body).upcast(),
     }
+}
+
+/// A Read's output coloured as its file's code, its "   12→" line numbers a dim gutter (toolcards' Read output):
+/// coloured without them, so a heading, a #! or an indent still starts its line.
+fn read_colours(block: &gtk::Overlay, text: &str, lang: &str) {
+    let Some(label) = block
+        .child()
+        .and_downcast::<gtk::ScrolledWindow>()
+        .and_then(|s| s.child())
+        .and_then(|c| c.clone().downcast::<gtk::Label>().ok().or_else(|| c.first_child().and_downcast::<gtk::Label>()))
+    else {
+        return;
+    };
+    let text = label.text().to_string();
+    let _ = &text;
+    // (each line's number's end in the text, and its code joined without numbers, with where each line's code began)
+    let mut gutters = Vec::new();
+    let mut code = String::new();
+    let mut starts = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let cut = line.find('→').map(|i| i + '→'.len_utf8()).filter(|&i| line[..i - '→'.len_utf8()].trim().chars().all(|c| c.is_ascii_digit()));
+        let cut = cut.unwrap_or(0);
+        gutters.push((at, at + cut));
+        starts.push((code.len(), at + cut));
+        code.push_str(&line[cut..]);
+        at += line.len();
+    }
+    if text.len() > 100_000 || lang.is_empty() && gutters.iter().all(|(a, b)| a == b) {
+        return;
+    }
+    let attrs = pango::AttrList::new();
+    let dim = label.color();
+    for (a, b) in &gutters {
+        if b > a {
+            let mut grey = pango::AttrInt::new_foreground_alpha((0.45 * 65535.0) as u16);
+            grey.set_start_index(*a as u32);
+            grey.set_end_index(*b as u32);
+            attrs.insert(grey);
+        }
+    }
+    let _ = dim;
+    if !lang.is_empty() {
+        let dark = adw::StyleManager::default().is_dark();
+        // (a span of the joined code back to the text: by the line it's in)
+        let to_text = |i: usize| {
+            let k = starts.partition_point(|(c, _)| *c <= i).saturating_sub(1);
+            starts[k].1 + (i - starts[k].0)
+        };
+        for (start, end, [r, g, bl]) in client_core::side_panel::code::spans(&code, lang, dark) {
+            let mut attr = pango::AttrColor::new_foreground(u16::from(r) * 257, u16::from(g) * 257, u16::from(bl) * 257);
+            attr.set_start_index(to_text(start) as u32);
+            attr.set_end_index(to_text(end.max(start + 1) - 1) as u32 + 1);
+            attrs.insert(attr);
+        }
+    }
+    label.set_attributes(Some(&attrs));
+}
+
+/// Whether a call's input says nothing its line doesn't (toolcards.set_input): a plain Read's only input is its path,
+/// a WebSearch's its query: no Input toggle for them.
+fn input_redundant(tool: &ToolCall) -> bool {
+    let has = |k: &str| tool.input.get(k).is_some_and(|v| !v.is_null() && v != &serde_json::Value::from(0));
+    match tool.name.as_str() {
+        "Read" => !(has("offset") || has("limit") || has("pages")),
+        "WebSearch" => tool.input.as_object().is_some_and(|o| !o.is_empty() && o.keys().all(|k| k == "query")),
+        _ => false,
+    }
+}
+
+/// What a call gave back, as its kind reads best: a Read's file coloured by its name's language; anything else as it is.
+fn output_view(tool: &ToolCall, text: &str) -> gtk::Widget {
+    if tool.name == "Read" && !tool.failed {
+        let path = tool.input.get("file_path").and_then(serde_json::Value::as_str).unwrap_or("");
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let lang = file.rsplit_once('.').map_or("", |(_, ext)| ext);
+        let block = code_block("", text);
+        read_colours(&block, text, lang);
+        return block.upcast();
+    }
+    code_block("", text).upcast()
 }
 
 /// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies

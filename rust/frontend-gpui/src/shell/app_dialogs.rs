@@ -2742,6 +2742,8 @@ impl Shell {
                 }
             }
             "inbox" => self.show_inbox(cx),
+            "shared" => self.show_aside(super::Aside::Shared, cx),
+            "meta" => self.show_aside(super::Aside::Meta, cx),
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),

@@ -186,6 +186,16 @@ impl DocsPane {
         self.after(cx);
     }
 
+    /// Read again, its host's reach looked at again (the page opened once more).
+    pub fn recheck(&mut self, cx: &mut Context<Self>) {
+        if let Some(host) = self.core.target().map(|t| t.host.clone()) {
+            let alive = self.network.read(|app| client_core::side_panel::memory::alive(app, &host));
+            self.core.set_alive(alive);
+        }
+        self.refresh(cx);
+        cx.notify();
+    }
+
     /// Read again (its agent's turn ended: it may have written in it).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let asks = self.core.refresh();

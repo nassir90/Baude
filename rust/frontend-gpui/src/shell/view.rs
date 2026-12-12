@@ -888,6 +888,23 @@ impl Shell {
     /// Meta's or the Shared docs' page, as GTK's: its icon and its title, in the chat's place.
     fn aside_page(&self, aside: super::Aside, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
+        // (the Shared notebook, as a Bot's Memory page shows a Bot's, in the chat's frame: shareddocs.SharedPage)
+        if aside == super::Aside::Shared
+            && let Some(pane) = self.shared.clone()
+        {
+            return div().flex().flex_1().min_h_0().child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.list)
+                    .overflow_hidden()
+                    .child(pane),
+            );
+        }
         let (icon_path, title) = match aside {
             super::Aside::Meta => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
             super::Aside::Shared => ("adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[])),

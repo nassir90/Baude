@@ -195,7 +195,13 @@ fn draw_block(block: &ChatBlock) -> AnyView {
             let line = format!("{} · {} — {}", note.what, note.desc, note.ending);
             view! { <div class="message sysnote" class:error=note.failed>{line}</div> }.into_any()
         }
-        ChatBlock::ApiError(text) => view! { <div class="message error api-error">{text.clone()}</div> }.into_any(),
+        ChatBlock::ApiError(text) => {
+            let rest = text.strip_prefix("API Error").map(str::to_owned);
+            match rest {
+                Some(rest) => view! { <div class="message error api-error"><b>"API Error"</b>{rest}</div> }.into_any(),
+                None => view! { <div class="message error api-error">{text.clone()}</div> }.into_any(),
+            }
+        }
         ChatBlock::Interrupted => view! {
             <div class="message sysnote">{client_core::copy::say("chat_notes.interrupted", &[])}</div>
         }

@@ -828,7 +828,10 @@ impl ChatHistory {
                 Some(RowContent::Blocks(blocks)) => blocks.iter().filter_map(|b| b.text.clone()).collect::<Vec<_>>().join("\n"),
                 None => String::new(),
             };
-            if !text.trim().is_empty() {
+            // (a turn ended only by its stop, "API Error: Request was aborted.", is a stop, not an error: P97-2)
+            if text.contains("Request was aborted") {
+                self.blocks.push(ChatBlock::Interrupted);
+            } else if !text.trim().is_empty() {
                 self.blocks.push(ChatBlock::ApiError(text));
             }
             return;
@@ -1319,6 +1322,9 @@ mod turn_tests {
         transcript.push_live(serde_json::from_str(r#"{"type":"assistant","uuid":"e1","isApiErrorMessage":true,"message":{"id":"m","content":[{"type":"text","text":"API Error: 529 overloaded"}]}}"#).unwrap());
         let history = ChatHistory::read(&transcript);
         assert_eq!(history.blocks, vec![ChatBlock::ApiError("API Error: 529 overloaded".into())]);
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::from_str(r#"{"type":"assistant","uuid":"e2","isApiErrorMessage":true,"message":{"id":"m2","content":[{"type":"text","text":"API Error: Request was aborted."}]}}"#).unwrap());
+        assert_eq!(ChatHistory::read(&transcript).blocks, vec![ChatBlock::Interrupted], "a stop, not an error");
     }
 
     #[test]

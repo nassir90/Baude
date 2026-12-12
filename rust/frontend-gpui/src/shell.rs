@@ -48,6 +48,7 @@ mod main_menu;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;
+mod palette;
 mod row_menu;
 mod scene;
 mod scroll_probe;
@@ -360,6 +361,13 @@ struct Shell {
     attached: Option<HostItem>,
     /// What's attached to the message being written, each chat's own as its draft is (attachments.rs).
     attachments: BTreeMap<Option<HostItem>, Vec<attachments::Held>>,
+    /// ⌘K while it's open, the @ list while an @word's typed, and the box as last followed (palette.rs).
+    palette: Option<palette::Palette>,
+    at_list: Option<palette::AtList>,
+    at_last: Option<(String, usize)>,
+    /// The palette:Q scene (⌘K opened, Q typed) and the at:TEXT scene (TEXT typed into the box a key at a time).
+    scene_palette: Option<String>,
+    scene_at: Option<(Vec<char>, usize)>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
     scene_attach: Vec<std::path::PathBuf>,
     /// The zoom:Z scene: the chat drawn at zoom Z, the settings left as they are.
@@ -555,6 +563,11 @@ impl Shell {
             })),
             attached: None,
             attachments: BTreeMap::new(),
+            palette: None,
+            at_list: None,
+            at_last: None,
+            scene_palette: launch.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))).map(str::to_owned),
+            scene_at: launch.scene.iter().find_map(|s| s.strip_prefix("at:")).map(|t| (t.chars().collect(), 0)),
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             applied_zoom: None,
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),

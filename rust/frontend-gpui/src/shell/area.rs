@@ -97,6 +97,8 @@ impl Choice {
 /// What's open over the window.
 pub enum Overlay {
     Settings,
+    /// ⌘K (palette.rs: its state is the shell's palette).
+    Palette,
     Changelog {
         commit: Option<String>,
         all: bool,

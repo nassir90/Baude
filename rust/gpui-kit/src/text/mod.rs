@@ -9,7 +9,7 @@ mod utils;
 use gpui::App;
 pub use style::*;
 pub use text_view::*;
-pub use hooks::{set_code_colours, set_link_finder, set_link_opener};
+pub use hooks::{set_code_colours, set_link_finder, set_link_opener, set_shared_selection, shared_pieces};
 pub use node::set_web_image_filter;
 
 pub(crate) fn init(cx: &mut App) {

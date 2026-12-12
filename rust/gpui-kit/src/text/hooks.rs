@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, ops::Range};
 
-use gpui::{App, Hsla, Window};
+use gpui::{App, Hsla, Pixels, Point, Window};
 
 type Colours = fn(&str, &str, bool) -> Vec<(Range<usize>, Hsla)>;
 type Finder = Box<dyn Fn(&str) -> Vec<(Range<usize>, String)>>;
@@ -49,4 +49,31 @@ pub(super) fn open_link(url: &str, window: &mut Window, cx: &mut App) -> bool {
         }
     });
     done
+}
+
+thread_local! {
+    /// A selection over many text views (Baude's chat: chatfind.ChatSelection): where it starts and ends, in window
+    /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
+    /// top, its text) in the order painted.
+    static SHARED: RefCell<Option<(Point<Pixels>, Point<Pixels>)>> = const { RefCell::new(None) };
+    static PIECES: RefCell<Vec<(Pixels, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The shared selection now (None: none), set before the views under it are drawn; what they selected last is let go.
+pub fn set_shared_selection(selection: Option<(Point<Pixels>, Point<Pixels>)>) {
+    SHARED.with_borrow_mut(|s| *s = selection);
+    PIECES.with_borrow_mut(Vec::clear);
+}
+
+/// What the views under the shared selection selected as they were last drawn: (each one's top, its text), in order.
+pub fn shared_pieces() -> Vec<(Pixels, String)> {
+    PIECES.with_borrow(Clone::clone)
+}
+
+pub(super) fn shared_selection() -> Option<(Point<Pixels>, Point<Pixels>)> {
+    SHARED.with_borrow(|s| *s)
+}
+
+pub(super) fn add_piece(top: Pixels, text: String) {
+    PIECES.with_borrow_mut(|p| p.push((top, text)));
 }

@@ -1232,7 +1232,7 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
             view.upcast()
         }
         // (its list as a checklist: ☑ done, struck through; ◐ under way; ☐ to do)
-        "TodoWrite" if tool.input.get("todos").is_some_and(serde_json::Value::is_array) => {
+        "TodoWrite" if tool.input.get("todos").and_then(serde_json::Value::as_array).is_some_and(|t| !t.is_empty()) => {
             let view = column(2);
             let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
             for t in tool.input["todos"].as_array().into_iter().flatten() {
@@ -1254,6 +1254,63 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
     }
 }
 
+/// A Read's output coloured as its file's code, its "   12→" line numbers a dim gutter (toolcards' Read output):
+/// coloured without them, so a heading, a #! or an indent still starts its line.
+fn read_colours(block: &gtk::Overlay, text: &str, lang: &str) {
+    let Some(label) = block
+        .child()
+        .and_downcast::<gtk::ScrolledWindow>()
+        .and_then(|s| s.child())
+        .and_then(|c| c.clone().downcast::<gtk::Label>().ok().or_else(|| c.first_child().and_downcast::<gtk::Label>()))
+    else {
+        return;
+    };
+    let text = label.text().to_string();
+    let _ = &text;
+    // (each line's number's end in the text, and its code joined without numbers, with where each line's code began)
+    let mut gutters = Vec::new();
+    let mut code = String::new();
+    let mut starts = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let cut = line.find('→').map(|i| i + '→'.len_utf8()).filter(|&i| line[..i - '→'.len_utf8()].trim().chars().all(|c| c.is_ascii_digit()));
+        let cut = cut.unwrap_or(0);
+        gutters.push((at, at + cut));
+        starts.push((code.len(), at + cut));
+        code.push_str(&line[cut..]);
+        at += line.len();
+    }
+    if text.len() > 100_000 || lang.is_empty() && gutters.iter().all(|(a, b)| a == b) {
+        return;
+    }
+    let attrs = pango::AttrList::new();
+    let dim = label.color();
+    for (a, b) in &gutters {
+        if b > a {
+            let mut grey = pango::AttrInt::new_foreground_alpha((0.45 * 65535.0) as u16);
+            grey.set_start_index(*a as u32);
+            grey.set_end_index(*b as u32);
+            attrs.insert(grey);
+        }
+    }
+    let _ = dim;
+    if !lang.is_empty() {
+        let dark = adw::StyleManager::default().is_dark();
+        // (a span of the joined code back to the text: by the line it's in)
+        let to_text = |i: usize| {
+            let k = starts.partition_point(|(c, _)| *c <= i).saturating_sub(1);
+            starts[k].1 + (i - starts[k].0)
+        };
+        for (start, end, [r, g, bl]) in client_core::side_panel::code::spans(&code, lang, dark) {
+            let mut attr = pango::AttrColor::new_foreground(u16::from(r) * 257, u16::from(g) * 257, u16::from(bl) * 257);
+            attr.set_start_index(to_text(start) as u32);
+            attr.set_end_index(to_text(end.max(start + 1) - 1) as u32 + 1);
+            attrs.insert(attr);
+        }
+    }
+    label.set_attributes(Some(&attrs));
+}
+
 /// Whether a call's input says nothing its line doesn't (toolcards.set_input): a plain Read's only input is its path,
 /// a WebSearch's its query: no Input toggle for them.
 fn input_redundant(tool: &ToolCall) -> bool {
@@ -1271,7 +1328,9 @@ fn output_view(tool: &ToolCall, text: &str) -> gtk::Widget {
         let path = tool.input.get("file_path").and_then(serde_json::Value::as_str).unwrap_or("");
         let file = path.rsplit('/').next().unwrap_or(path);
         let lang = file.rsplit_once('.').map_or("", |(_, ext)| ext);
-        return code_block(lang, text).upcast();
+        let block = code_block("", text);
+        read_colours(&block, text, lang);
+        return block.upcast();
     }
     code_block("", text).upcast()
 }

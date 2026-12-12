@@ -2181,6 +2181,12 @@ impl Shell {
                 };
                 // (tool-output with "interrupted": the call stopped before it gave anything back)
                 let mut tool = tool;
+                // (with "read": a Read of a Python file, its numbered output opened)
+                if shell.scene.iter().any(|s| s == "read") {
+                    tool.name = "Read".into();
+                    tool.input = serde_json::json!({"file_path": "/tmp/x.py"});
+                    tool.output = Some("     1→#!/usr/bin/env python3\n     2→# a comment\n     3→def f(x):\n     4→    return x + 1  # one more\n".into());
+                }
                 // (with "todo": a TodoWrite, its input opened: its checklist)
                 if shell.scene.iter().any(|s| s == "todo") {
                     tool.name = "TodoWrite".into();

@@ -1206,7 +1206,8 @@ fn input_view(tool: &ToolCall) -> gtk::Widget {
                 shown.push_str(&say("tool_calls.more_lines", &[("n", ((lines.len() - 2000) as i64).into())]));
             }
             let path = get("file_path");
-            let lang = path.rsplit('.').next().filter(|e| *e != path).unwrap_or("");
+            let file = path.rsplit('/').next().unwrap_or(&path);
+            let lang = file.rsplit_once('.').map_or("", |(_, ext)| ext);
             view.append(&code_block(lang, &shown));
             view.upcast()
         }
@@ -1225,11 +1226,18 @@ fn diff_block(old: &str, new: &str) -> gtk::Overlay {
         }
         let _ = write!(markup, "<span background=\"{color}\" bgalpha=\"22%\">{sign} {}</span>", escape(text));
     };
-    for l in old.lines() {
+    // (2000 lines of each at most, as a write's: a huge hunk drawn whole held the window up)
+    const MOST: usize = 2000;
+    for l in old.lines().take(MOST) {
         line('−', l, "#e5534b");
     }
-    for l in new.lines() {
+    for l in new.lines().take(MOST) {
         line('+', l, "#57ab5a");
+    }
+    let more = old.lines().count().saturating_sub(MOST) + new.lines().count().saturating_sub(MOST);
+    if more > 0 {
+        markup.push('\n');
+        markup.push_str(&escape(&say("tool_calls.more_lines", &[("n", (more as i64).into())])));
     }
     let block = code_block("", new);
     if let Some(label) = block

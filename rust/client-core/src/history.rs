@@ -945,10 +945,11 @@ pub fn input_key(name: &str) -> &'static str {
 /// Whether a call's whole result is only that it went through (an edit or write made, a skill started): no Output
 /// to open, the card says it already (toolcards.said_nothing).
 pub fn said_nothing(name: &str, output: &str, failed: bool) -> bool {
-    static FILE_WRITTEN: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
-        regex_lite::Regex::new(concat!(
-            r"^(?:The file [^\n]+ has been updated successfully\.",
-            r"|File created successfully at: [^\n]+",
+    // (Python's, its lookaheads and all: a path with " (" after it is something more than the sentence)
+    static FILE_WRITTEN: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
+        fancy_regex::Regex::new(concat!(
+            r"^(?:The file (?:(?! \()[^\n])+ has been updated successfully\.",
+            r"|File created successfully at: (?:(?! \()[^\n])+",
             r"|The file was (?:edited|created|written|updated)\.?)",
             r"(?:\s+\(file state is current in your context[^()\n]*\))?$"
         ))
@@ -956,7 +957,7 @@ pub fn said_nothing(name: &str, output: &str, failed: bool) -> bool {
     });
     let text = output.trim();
     !failed
-        && (matches!(base(name), "Edit" | "MultiEdit" | "Write") && FILE_WRITTEN.is_match(text)
+        && (matches!(base(name), "Edit" | "MultiEdit" | "Write") && FILE_WRITTEN.is_match(text).unwrap_or(false)
             || base(name) == "Skill" && text.starts_with("Launching skill: ") && !text.contains('\n'))
 }
 
@@ -1283,6 +1284,7 @@ mod turn_tests {
         assert!(!said_nothing("Edit", "The file /a/b.rs has been updated successfully.", true));
         assert!(!said_nothing("Bash", "The file was edited.", false));
         assert!(said_nothing("Skill", "Launching skill: walkthrough", false));
+        assert!(!said_nothing("Write", "File created successfully at: /a/b.rs (warning: it was empty)", false));
     }
 
     #[test]

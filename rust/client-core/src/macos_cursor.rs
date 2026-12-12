@@ -20,11 +20,13 @@ pub fn show(name: &str) {
         "crosshair" => NSCursor::crosshairCursor(),
         "ew-resize" | "col-resize" => NSCursor::resizeLeftRightCursor(),
         "ns-resize" | "row-resize" => NSCursor::resizeUpDownCursor(),
-        "zoom-in" => match zoom_in() {
-            Some(c) => c,
-            None => return,
-        },
-        _ => return,
+        "not-allowed" | "no-drop" => NSCursor::operationNotAllowedCursor(),
+        "context-menu" => NSCursor::contextualMenuCursor(),
+        "alias" => NSCursor::dragLinkCursor(),
+        "copy" => NSCursor::dragCopyCursor(),
+        "zoom-in" => zoom_in().unwrap_or_else(NSCursor::arrowCursor),
+        // (one macOS has none of: the arrow, not the last one left showing)
+        _ => NSCursor::arrowCursor(),
     };
     if cursor != NSCursor::currentCursor() {
         cursor.set();
@@ -42,7 +44,8 @@ fn zoom_in() -> Option<objc2::rc::Retained<objc2_app_kit::NSCursor>> {
     use objc2_app_kit::{NSCursor, NSImage};
     use objc2_foundation::{NSPoint, NSString};
     thread_local!(static MADE: Option<Retained<NSCursor>> = {
-        if NSCursor::class().responds_to(sel!(zoomInCursor)) {
+        // (a class method: asked of the metaclass)
+        if NSCursor::class().metaclass().responds_to(sel!(zoomInCursor)) {
             Some(NSCursor::zoomInCursor())
         } else {
             const FOLDER: &str = "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/Resources/cursors/zoomin";

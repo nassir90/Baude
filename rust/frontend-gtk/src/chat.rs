@@ -1488,7 +1488,9 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     if interrupted {
         card.add_css_class("interrupted");
     }
-    let grid = gtk::Grid::new();
+    // (everything under its line, below its buttons (what it was given, what it gave back, its pictures, an ask) as
+    // far below as a card's side is from its edge: one rule, not each part's own margin)
+    let grid = gtk::Grid::builder().row_spacing(card_gap()).build();
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = gtk::Label::builder().xalign(0.0).build();
     let shown = tool_label(name);
@@ -1575,7 +1577,6 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     if let Some((ask, answer)) = ask_for(tool) {
         card.add_css_class("asking");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.set_margin_top(6);
         let what = gtk::Label::builder()
             .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))
             .xalign(0.0)
@@ -1749,12 +1750,16 @@ const PICTURE_MAX_H: i32 = 360;
 fn tool_picture(size: (i32, i32)) -> crate::fit_picture::FitPicture {
     let picture = crate::fit_picture::FitPicture::sized(size, PICTURE_MAX_H);
     picture.add_css_class("tool-picture");
-    // (as far from the card's bottom as from its side, the card's padding less tall than wide; and a side's worth
-    // below its line, clear of the line's toggles)
+    // (as far from the card's bottom as from its side, the card's padding less tall than wide; below its line by the
+    // card's own row spacing, card_gap)
     let (side, bottom) = (crate::widgets::px("gap.card-h"), crate::widgets::px("gap.card-v"));
-    picture.set_margin_top(side);
     picture.set_margin_bottom(side - bottom);
     picture
+}
+
+/// How far below a card's line of buttons what's under it starts: a card's side's worth.
+fn card_gap() -> i32 {
+    crate::widgets::px("gap.card-h")
 }
 
 /// What a call was given, as its kind reads best (toolcards.tool_input_view): an edit as its hunk, the lines it took out

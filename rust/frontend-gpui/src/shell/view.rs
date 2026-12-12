@@ -1175,12 +1175,11 @@ impl Shell {
                 let line_colour = ink.opacity(0.35);
                 let avatar = |size: f32| -> AnyElement {
                     match picture.clone() {
-                        Some(picture) => img(picture)
-                            .size(px(size))
-                            .rounded_full()
-                            .object_fit(gpui::ObjectFit::Cover)
-                            .flex_shrink_0()
-                            .into_any_element(),
+                        // (set into the page, as GTK's picture-frame and its shade)
+                        Some(picture) => super::side_panel::git::shaded(
+                            img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
+                            size,
+                        ),
                         None => super::prefs_kit::avatar(&title, size),
                     }
                 };

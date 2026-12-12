@@ -126,7 +126,10 @@ impl Page {
             let client = shell.network.client(&host.remote);
             let weak = Rc::downgrade(self);
             glib::spawn_future_local(async move {
-                let reply = tokio_call::<_, DepsReply>(client, deps_page::deps_msg()).await;
+                let mut reply = tokio_call::<_, DepsReply>(client, deps_page::deps_msg()).await;
+                if host.local() && let Ok(reply) = &mut reply {
+                    baude_voice::dependencies::append(reply);
+                }
                 if let Some(page) = weak.upgrade() {
                     page.took(&host, reply.as_ref().map_err(String::as_str));
                 }

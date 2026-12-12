@@ -604,7 +604,12 @@ impl Shell {
                 cx,
                 move |this, reply, _| {
                     if let Some(d) = this.area.deps.iter_mut().find(|d| d.host.key == key) {
-                        d.reply = Some(reply);
+                        d.reply = Some(reply.map(|mut reply| {
+                            if d.host.local() {
+                                baude_voice::dependencies::append(&mut reply);
+                            }
+                            reply
+                        }));
                     }
                 },
             );

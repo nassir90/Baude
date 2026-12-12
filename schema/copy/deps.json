@@ -12,6 +12,7 @@
     "copied": "Copied: run it in a terminal",
     "copied_restart": "Copied: run it in a terminal, then Restart",
     "providers": "Providers",
+    "voice": "Voice",
     "git_github": "Git and GitHub",
     "multiplex": "Multiplex",
     "unchecked": "Couldn't check",

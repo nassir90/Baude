@@ -228,6 +228,7 @@ thread_local! {
 /// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 
 pub struct ChatPane {
+    voice: voice::Voice,
     pub root: gtk::Box,
     pub transcript: chat::TranscriptView,
     /// The messages queued while the agent works, under the conversation (chat::queued_turn), and what they were
@@ -327,6 +328,8 @@ pub fn new_window(app: &adw::Application) {
         Err(e) => eprintln!("baude: no new window: {e}"),
     }
 }
+
+mod voice;
 
 pub struct Shell {
     /// The chat a new one's to be started as a child of (a row's right-click → New session), till it's sent.
@@ -715,9 +718,14 @@ impl Shell {
         clicked(&shell.chat.tasks, &shell, |shell| {
             shell.panel.show_panel(shell, true, None);
         });
+        shell.wire_voice();
         clicked(&shell.chat.send, &shell, |shell| {
-            if shell.is_busy() {
+            if shell.chat.voice.active() && shell.chat.voice.stopping() {
+                shell.cancel_voice_reply();
+            } else if !shell.chat.voice.active() && shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
+            } else if shell.voice_button() {
+                shell.toggle_voice();
             } else {
                 shell.send();
             }
@@ -946,7 +954,7 @@ impl Shell {
         self.refresh_queue();
         self.refresh_status();
         self.panel.refresh(self);
-        self.chat.greeting.follow(self.chat_len() == 0);
+        self.chat.greeting.follow(self.chat_len() == 0 && !self.chat.voice.bubble.get_visible());
     }
 
     /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
@@ -973,7 +981,7 @@ impl Shell {
     /// A theme's skin drawn (or taken away): the parts it dresses dressed again, its scene behind the window or not.
     fn dress(self: &Rc<Self>) {
         self.sidebar.dress();
-        self.chat.greeting.follow(self.chat_len() == 0);
+        self.chat.greeting.follow(self.chat_len() == 0 && !self.chat.voice.bubble.get_visible());
         crate::main_scene::apply(self, self.style.path());
     }
 
@@ -1311,6 +1319,9 @@ impl Shell {
         };
         let choices = ModelChoices::new(&listed);
         let shown = choices.shown(options.model.as_deref());
+        let model = shown.as_ref().map(|m| m.value.as_str())
+            .or_else(|| listing.as_ref()?.model.as_ref()?.as_deref());
+        self.chat.voice.codex.set(model.is_some_and(|m| client_core::models::program(m) == "codex"));
         let mut models = choices.models.clone();
         if let Some(shown) = shown
             .as_ref()
@@ -1886,10 +1897,10 @@ impl Shell {
             .status
             .set_text(&desktop::pretty_path(&path, home.as_deref()));
         self.refresh_dots();
-        set_send_button(&self.chat.send, busy);
+        self.refresh_voice_button(busy);
         self.chat
             .send
-            .set_sensitive(busy || (!self.pending.get() && host.is_some()));
+            .set_sensitive(self.chat.voice.active() || busy || (!self.pending.get() && host.is_some()));
         let (count, fill, tip) = context;
         self.chat.context_count.set_text(&count);
         self.chat.context_bar.set_value(fill);
@@ -2306,20 +2317,28 @@ impl Shell {
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
         if let Some(item) = source.clone().filter(|_| self.is_busy() && !attached) {
-            let Some(client) = self.network.client(&item.host) else {
-                return;
-            };
-            crate::host_draft::sent(self);
-            self.drafts.borrow_mut().remove(&source);
-            let network = self.network.clone();
-            let task = tokio::spawn(async move {
-                let queue = client.queue_add(&item.id, &text).await?;
-                network.queue_now(&item.host, &item.id, queue);
-                Ok(())
-            });
-            self.finish(task, |shell, ()| shell.refresh());
+            if self.enqueue_message(item, text) {
+                crate::host_draft::sent(self);
+                self.drafts.borrow_mut().remove(&source);
+            }
             return;
         }
+        self.send_message(typed, text, source, None);
+    }
+
+    fn enqueue_message(self: &Rc<Self>, item: HostItem, text: String) -> bool {
+        let Some(client) = self.network.client(&item.host) else {return false;};
+        let network = self.network.clone();
+        let task = tokio::spawn(async move {
+            let queue = client.queue_add(&item.id, &text).await?;
+            network.queue_now(&item.host, &item.id, queue);
+            Ok(())
+        });
+        self.finish(task, |shell, ()| shell.refresh());
+        true
+    }
+
+    fn send_message(self: &Rc<Self>, typed: String, text: String, source: Option<HostItem>, call_id: Option<u64>) {
         crate::dialogs::telemetry_turn_sent(self);
         // (what's sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom)
         self.chat.follow.to_end();
@@ -2339,7 +2358,7 @@ impl Shell {
         };
         let options = self.options.borrow().clone();
         // (kept till it's sent: a send that fails leaves them attached, as it leaves what's written)
-        let attachments = crate::attachments::held(self);
+        let attachments = if call_id.is_some() { Vec::new() } else { crate::attachments::held(self) };
         let sent_with = attachments.len();
         let origin = source.clone();
         let message = text.clone();
@@ -2379,7 +2398,7 @@ impl Shell {
                 shell.pending.set(false);
                 // (the box and the draft cleared if they still hold what was sent: as typed, not as sent, its bullets
                 // "-" again: a message with a list compared unequal and stayed in the box)
-                if shell.drafts.borrow().get(&source) == Some(&typed) {
+                if call_id.is_none() && shell.drafts.borrow().get(&source) == Some(&typed) {
                     shell.drafts.borrow_mut().remove(&source);
                 }
                 crate::attachments::sent(&shell, &source, sent_with);
@@ -2388,7 +2407,7 @@ impl Shell {
                 if !still_here && let Some(item) = source.as_ref() {
                     crate::host_draft::sent_away(&shell, item);
                 }
-                if still_here && newer.is_none() {
+                if still_here && newer.is_none() && call_id.is_none() {
                     crate::host_draft::sent(&shell);
                 }
                 if let Some((host, session, asked)) = result {
@@ -2398,6 +2417,7 @@ impl Shell {
                     };
                     shell.asked.borrow_mut().insert(item.clone(), asked);
                     if still_here {
+                        shell.chat.voice.bind_new(call_id, &item);
                         shell.select(item);
                         if let Some(newer) = newer {
                             shell.chat.input.buffer().set_text(&newer);
@@ -2583,6 +2603,13 @@ impl Shell {
                 shell.chat.queued.append(&queued);
                 sent = true;
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
+                return glib::ControlFlow::Continue;
+            }
+            // Voice snapshots exercise the composer without opening an audio device.
+            if let Some(state) = shell.scene.iter().find_map(|s| s.strip_prefix("voice:")).filter(|_| !sent) {
+                if state=="picker" {shell.open_voice_picker()} else {shell.voice_scene(state)}
+                sent = true;
+                quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
             // (a scene's New session pressed, as a click does: new-session; once, then the shot of what it opened)
@@ -3541,6 +3568,8 @@ fn chat_pane() -> ChatPane {
     let conversation = column(0);
     conversation.append(&transcript.list);
     conversation.append(&queued);
+    let voice = voice::Voice::new();
+    conversation.append(&voice.bubble);
     // (a selection across the chat's paragraphs shaded over it: chat_select)
     let marks = gtk::DrawingArea::builder().can_target(false).build();
     let over = gtk::Overlay::builder().child(&conversation).build();
@@ -3704,6 +3733,7 @@ fn chat_pane() -> ChatPane {
     }
     root.append(&statusbar);
     ChatPane {
+        voice,
         root,
         queued,
         queued_for: RefCell::default(),

@@ -723,7 +723,8 @@ mod tests {
 }
 
 /// The `quiet` scene: one of each of the chat's quiet blocks (a compaction, its summary opened; task notes, one failed;
-/// a fold; an Inbox answer, its ask opened; an API error; an interruption), for a shot of them all.
+/// a fold; an Inbox answer, its ask opened; Claude Code's notes, a commit's with Show in Git; an API error; an
+/// interruption), for a shot of them all.
 pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)>) {
     use history::{ChatBlock, CompactMeta, Compaction, InboxReply, TaskNote};
     let summary = "The person asked for the **sidebar** to match GTK's.\n\n- Rows indented\n- Tree lines drawn";
@@ -755,6 +756,12 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
             dismissed: false,
             the_ask: Some(ask.into()),
         }),
+        // (Claude Code's own events: a commit with Show in Git, a warning: C-84)
+        ChatBlock::Note(history::Note {
+            text: "Committed on gpui/note-scene".into(),
+            git: Some(history::GitAt { branch: "gpui/note-scene".into(), folder: None }),
+        }),
+        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None }),
         ChatBlock::ApiError("API Error: 529 Overloaded. The service is busy; try again.".into()),
         ChatBlock::Interrupted,
     ]

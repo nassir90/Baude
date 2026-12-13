@@ -594,7 +594,14 @@ pub(crate) fn spawn_adapter(
                         &crate::agenttools::ASKED,
                     )
                 }),
-                instructions: crate::bot::told(server, session).0,
+                instructions: {
+                    let bot = crate::bot::told(server, session).0;
+                    match (bot, session.meta.options.system.as_ref()) {
+                        (Some(bot), Some(system)) => Some(format!("{bot}\n\n{system}")),
+                        (None, Some(system)) => Some(system.clone()),
+                        (bot, None) => bot,
+                    }
+                },
                 // (a Bot's memory's folder its to edit, as the chat's own is, without asking)
                 writable: if session.meta.bot.is_some() {
                     vec![

@@ -526,6 +526,7 @@ impl InboxPage {
         // (words written under it: its asker's answered in them, not the chat)
         let write = crate::markdown_input::message_box(&say("inbox.reply_tip", &[]));
         write.root.add_css_class("ask-write");
+        crate::draft_voice::attach(shell, &write.input, &write.actions, &write.send);
         if full {
             // (the opened ask's box: where the keys go as it's opened)
             *self.reply_box.borrow_mut() = Some(write.input.downgrade());

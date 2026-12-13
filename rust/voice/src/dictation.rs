@@ -37,6 +37,8 @@ fn tier(elapsed: Duration) -> Tier {
 /// the next UI tick is delayed.
 pub struct Dictation {
     input: picker::Input,
+    input_only: bool,
+    edited_chars: usize,
     received: Arc<std::sync::atomic::AtomicBool>,
     release: Option<channel::Sender<()>>,
     released: Option<Tier>,
@@ -55,6 +57,8 @@ impl Dictation {
     pub fn press(input: picker::Input) -> Self {
         Self {
             input,
+            input_only: false,
+            edited_chars: 0,
             received: Default::default(),
             release: None,
             released: None,
@@ -92,7 +96,7 @@ impl Dictation {
         self.events.is_some()
             || self
                 .released
-                .unwrap_or_else(|| tier(self.started.elapsed()))
+                .unwrap_or_else(|| self.level(self.started.elapsed()))
                 != Tier::Tap
     }
     pub fn receiving(&self) -> bool {
@@ -124,7 +128,7 @@ impl Dictation {
         if let Some(stop) = self.release.take() {
             let _ = stop.send(());
         } else if self.released.is_none() {
-            self.released = Some(tier(self.started.elapsed()));
+            self.released = Some(self.level(self.started.elapsed()));
             self.closing = Some((Instant::now(), self.expansion));
         }
     }
@@ -152,6 +156,24 @@ impl Dictation {
         gesture
     }
 
+    /// Inbox and Feedback have no spoken output. Pauses commit words to
+    /// the editor, leaving submission to the user.
+    pub fn input_only(text: &str, click: bool) -> Self {
+        let mut d = Self::gesture(text);
+        d.input_only = true;
+        if click {
+            d.released = Some(Tier::Dictate);
+        }
+        d
+    }
+
+    fn level(&self, elapsed: Duration) -> Tier {
+        match tier(elapsed) {
+            Tier::Call if self.input_only => Tier::Configure,
+            level => level,
+        }
+    }
+
     pub fn needs_input(&self) -> bool {
         self.released == Some(Tier::Dictate) && !self.recording()
     }
@@ -165,6 +187,15 @@ impl Dictation {
     }
 
     fn compose(&self, words: &str) -> String {
+        // An edit to the live suffix makes the visible characters the user's.
+        // Consume their part of subsequent cumulative ASR updates exactly once.
+        if self.edited_chars > 0 {
+            let tail = words
+                .char_indices()
+                .nth(self.edited_chars)
+                .map_or("", |(at, _)| &words[at..]);
+            return format!("{}{tail}", self.prefix);
+        }
         let gap = if self.prefix.is_empty()
             || self.prefix.ends_with(char::is_whitespace)
             || words.is_empty()
@@ -209,10 +240,8 @@ impl Dictation {
                 self.rendered = current.to_owned();
             }
         } else if current != self.rendered {
-            self.prefix = current
-                .strip_suffix(self.preview.text())
-                .unwrap_or(current)
-                .to_owned();
+            self.edited_chars = self.edited_chars.max(self.preview.text().chars().count());
+            self.prefix = current.to_owned();
             self.rendered = current.to_owned();
         }
         if let Some((at, initial)) = self.closing {
@@ -241,7 +270,7 @@ impl Dictation {
     pub fn poll(&mut self) -> Option<Result<SpaceAction, String>> {
         if self.events.is_none() {
             let elapsed = self.started.elapsed();
-            let level = self.released.unwrap_or_else(|| tier(elapsed));
+            let level = self.released.unwrap_or_else(|| self.level(elapsed));
             self.fill = match (self.released, level) {
                 (None, Tier::Dictate) => {
                     (elapsed.as_millis() - DICTATE) as f32 / (CALL - DICTATE) as f32
@@ -274,18 +303,19 @@ impl Dictation {
                 Ok(Event::Partial(s)) => self.preview.partial(s),
                 Ok(Event::Said(s)) => {
                     self.preview.clear();
-                    if s.trim().is_empty() {
+                    let text = self.compose(s.trim());
+                    let edited = std::mem::take(&mut self.edited_chars) > 0;
+                    if s.trim().is_empty() || (edited && text == self.prefix) {
                         if self.release.is_none() {
                             return Some(Ok(SpaceAction::Draft(String::new())));
                         }
                         continue;
                     }
-                    let text = self.compose(s.trim());
                     if self.release.is_none() {
                         return Some(Ok(SpaceAction::Draft(text)));
                     }
                     // Slash commands stay editable and are never auto-run.
-                    if text.trim_start().starts_with('/') {
+                    if self.input_only || text.trim_start().starts_with('/') {
                         self.prefix = text;
                         continue;
                     }
@@ -682,4 +712,93 @@ fn hold_expands_then_contracts() {
     d.closing.as_mut().unwrap().0 -= Duration::from_millis(70);
     assert_eq!(d.poll_editor("draft"), Some(Ok(SpaceAction::Call)));
     assert_eq!(d.expansion, 0.);
+}
+
+#[test]
+fn input_only_stays_editable_and_skips_call() {
+    let mut held = Some(Dictation::input_only("", false));
+    let d = held.as_mut().unwrap();
+    d.started -= Duration::from_millis(400);
+    assert!(d.poll_editor(" ").is_none());
+    assert_eq!((d.label, d.rendered()), ("Dictate", ""));
+    assert!(Dictation::key_up(&mut held));
+    assert!(held.unwrap().needs_input());
+
+    let mut config = Dictation::input_only("", false);
+    config.started -= Duration::from_millis(1000);
+    config.poll_editor(" ");
+    assert_eq!(config.label, "Configure");
+    config.release();
+    assert_eq!(config.poll(), Some(Ok(SpaceAction::Configure)));
+
+    let mut d = Dictation::input_only("Typed", true);
+    assert!(d.needs_input());
+    let (tx, events) = mpsc::unbounded_channel();
+    d.events = Some(events);
+    d.release = Some(channel::channel().0);
+    tx.send(Event::Said("first".into())).unwrap();
+    assert!(d.poll_editor("Typed").is_none());
+    assert_eq!(d.rendered(), "Typed first");
+    tx.send(Event::Said("second".into())).unwrap();
+    assert!(d.poll_editor("Typed first").is_none());
+    assert_eq!(d.rendered(), "Typed first second");
+    d.release();
+    tx.send(Event::Said("last".into())).unwrap();
+    assert_eq!(
+        d.poll_editor("Typed first second"),
+        Some(Ok(SpaceAction::Draft("Typed first second last".into())))
+    );
+}
+
+#[test]
+fn backspace_does_not_duplicate_cumulative_captions() {
+    for input_only in [true, false] {
+        let mut d = Dictation::gesture("Draft");
+        d.input_only = input_only;
+        let (tx, events) = mpsc::unbounded_channel();
+        d.events = Some(events);
+        d.release = Some(channel::channel().0);
+        tx.send(Event::Partial("café".into())).unwrap();
+        for _ in 0..5 {
+            d.poll_editor(&d.rendered.clone());
+        }
+        assert_eq!(d.rendered(), "Draft café");
+        d.poll_editor("Draft caf");
+        d.poll_editor("Draft ca");
+        tx.send(Event::Partial("café menu".into())).unwrap();
+        for _ in 0..10 {
+            d.poll_editor(&d.rendered.clone());
+        }
+        assert_eq!(d.rendered(), "Draft ca menu");
+        d.release();
+        tx.send(Event::Said("café menu".into())).unwrap();
+        assert_eq!(
+            d.poll_editor("Draft ca menu"),
+            Some(Ok(SpaceAction::Draft("Draft ca menu".into())))
+        );
+    }
+}
+
+#[test]
+fn cleared_caption_stays_deleted_across_silence_and_the_next_utterance() {
+    for mut d in [Dictation::gesture(""), Dictation::input_only("", true)] {
+        let (tx, events) = mpsc::unbounded_channel();
+        d.events = Some(events);
+        d.release = Some(channel::channel().0);
+        tx.send(Event::Partial("old".into())).unwrap();
+        for _ in 0..4 {
+            d.poll_editor(&d.rendered.clone());
+        }
+        assert_eq!(d.rendered(), "old");
+        tx.send(Event::Said("old".into())).unwrap();
+        assert_eq!(d.poll_editor(""), None);
+        assert_eq!(d.rendered(), "");
+        tx.send(Event::Said("new".into())).unwrap();
+        if d.input_only {
+            assert_eq!(d.poll_editor(""), None);
+            assert_eq!(d.rendered(), "new");
+        } else {
+            assert_eq!(d.poll_editor(""), Some(Ok(SpaceAction::Send("new".into()))));
+        }
+    }
 }

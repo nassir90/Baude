@@ -1433,7 +1433,16 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         .margin_bottom(6)
         .tooltip_text(say("feedback.add_capture", &[]))
         .build();
-    card.add_overlay(&add);
+    let actions = gtk::Box::builder().halign(gtk::Align::End).valign(gtk::Align::End)
+        .css_classes(["composer-actions"]).build();
+    let enter = gtk::Button::builder().icon_name("baude-return-symbolic")
+        .tooltip_text(say("common.save", &[])).css_classes(["composer-send"])
+        .valign(gtk::Align::End).margin_end(6).margin_bottom(6).build();
+    actions.append(&add);
+    actions.append(&enter);
+    note.set_right_margin(78);
+    crate::draft_voice::attach(shell, &note, &actions, &enter);
+    card.add_overlay(&actions);
     let strip = gtk::Box::builder().spacing(8).build();
     let strip_scroll = gtk::ScrolledWindow::builder()
         .child(&strip)
@@ -1619,6 +1628,7 @@ pub fn open_feedback(shell: &Rc<Shell>) {
     {
         let s = Rc::clone(&do_save);
         save.connect_clicked(move |_| s());
+        enter.connect_clicked(move |_| do_save());
     }
     // (⌘↩ presses Save, as in every dialog: widgets::pointer_cursors' hook)
     dialog.present(Some(&shell.window));

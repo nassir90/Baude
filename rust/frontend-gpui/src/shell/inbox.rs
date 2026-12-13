@@ -39,7 +39,7 @@ const INBOX_MAX: f32 = 860.;
 #[derive(Default)]
 pub(super) struct InboxInputs {
     texts: BTreeMap<(String, usize), Entity<InputState>>,
-    pub(super) writes: BTreeMap<String, Entity<InputState>>,
+    pub(super) writes: BTreeMap<HostItem, Entity<InputState>>,
     picks: BTreeMap<(String, usize), FormValue>,
     /// The ask opened on a page of its own (inboxview.AskPage), its place in the list then, and it as last drawn (so
     /// it's still shown, said to be no longer waiting, once it's gone from the list).
@@ -191,7 +191,7 @@ impl Shell {
                 write.update(cx, |s, cx| s.focus(window, cx));
             }
             div().flex().justify_center().w_full().border_t_1().border_color(theme.border.opacity(0.5))
-                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(reply_box(&write, cx)))
+                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(self.reply_box(&write, ask.item(), cx)))
         });
         col = col.child(self.ask_card(&ask, true, window, cx));
         // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
@@ -414,13 +414,13 @@ impl Shell {
             return card.into_any_element();
         }
         let write = self.ask_write(ask, window, cx);
-        card.child(reply_box(&write, cx)).into_any_element()
+        card.child(self.reply_box(&write, ask.item(), cx)).into_any_element()
     }
 
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.
     fn ask_write(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let (id, item) = (ask.ask.id.clone(), ask.item());
-        match self.inbox_inputs.writes.get(&id) {
+        let item = ask.item();
+        match self.inbox_inputs.writes.get(&item) {
             Some(w) => w.clone(),
             None => {
                 let w = cx.new(|cx| {
@@ -428,18 +428,15 @@ impl Shell {
                         .placeholder(say("inbox.reply_tip", &[]))
                         .styled(super::markdown_input::styler())
                 });
-                let (host, id4, item) = (ask.host.clone(), id.clone(), item.clone());
+                let target = item.clone();
                 cx.subscribe_in(&w, window, move |this, input, event, window, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        let text = input.read(cx).value().trim().to_owned();
-                        if text.is_empty() { return; }
-                        input.update(cx, |s, cx| s.set_value("", window, cx));
-                        let id = id4.clone();
-                        // (words answer it as a button does: on its page, the next one opened)
-                        this.inbox_act_then(&host, move |c| async move { c.inbox_say(&id, &text, &[]).await }, Some(item.clone()), cx);
+                    match event {
+                        InputEvent::PressEnter { .. } => this.send_reply(&input, target.clone(), window, cx),
+                        InputEvent::Change => cx.notify(),
+                        _ => {}
                     }
                 }).detach();
-                self.inbox_inputs.writes.insert(id.clone(), w.clone());
+                self.inbox_inputs.writes.insert(item, w.clone());
                 w
             }
         }
@@ -646,15 +643,26 @@ impl gpui::Render for AskInChat {
 
 /// An ask's reply box, framed as GTK's (markdown_input's card composer-box): the message box's radius, the card's fill,
 /// the rule's edge.
-fn reply_box(write: &Entity<InputState>, cx: &mut Context<Shell>) -> gpui::Div {
-    let theme = cx.theme().clone();
-    div()
-        .w_full()
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
-        .border_1()
-        .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
-        .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
-        .child(Input::new(write).appearance(false))
+impl Shell {
+    fn send_reply(&mut self, input: &Entity<InputState>, item: HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        let text = input.read(cx).value().trim().to_owned();
+        if text.is_empty() { return; }
+        self.stop_draft(input);
+        input.update(cx, |s, cx| s.set_value("", window, cx));
+        let id = item.id.clone();
+        let host = item.host.clone();
+        self.inbox_act_then(&host, move |c| async move { c.inbox_say(&id, &text, &[]).await }, Some(item), cx);
+    }
+
+    fn reply_box(&self, write: &Entity<InputState>, item: HostItem, cx: &mut Context<Shell>) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let input = write.clone();
+        super::view::row().w_full().px(px(8.)).py(px(4.))
+            .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
+            .border_1()
+            .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
+            .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
+            .child(div().flex_1().min_w_0().child(Input::new(write).appearance(false)))
+            .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx))
+    }
 }

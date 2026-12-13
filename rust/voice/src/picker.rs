@@ -138,6 +138,39 @@ impl Settings {
         }
         *self = self.effective(codex);
     }
+    pub fn input_rows(self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        let mut add = |group, icon, label: &str, checked, choice| {
+            rows.push(Row {
+                group,
+                icon,
+                label: label.to_owned(),
+                checked,
+                choice,
+            })
+        };
+        for (input, label, icon) in [
+            (
+                Input::Streaming,
+                "CPU / NeMo Streaming",
+                "baude-model-nvidia-symbolic",
+            ),
+            (Input::Whisper, "CPU / Whisper Base", OPENAI),
+            (Input::WhisperMlx, "MLX / Whisper Base", APPLE),
+        ] {
+            if input != Input::WhisperMlx || Engine::Mlx.available(false) {
+                add(
+                    "Input Model",
+                    icon,
+                    label,
+                    self.input == input,
+                    Some(Choice::Input(input)),
+                );
+            }
+        }
+        rows
+    }
+
     pub fn rows(self, codex: bool, account: &Account) -> Vec<Row> {
         let active = self.effective(codex);
         let remote = active.output == Engine::Codex;
@@ -194,24 +227,8 @@ impl Settings {
                 }
             }
         } else {
-            for (input, label, icon) in [
-                (
-                    Input::Streaming,
-                    "CPU / NeMo Streaming",
-                    "baude-model-nvidia-symbolic",
-                ),
-                (Input::Whisper, "CPU / Whisper Base", OPENAI),
-                (Input::WhisperMlx, "MLX / Whisper Base", APPLE),
-            ] {
-                if input != Input::WhisperMlx || Engine::Mlx.available(codex) {
-                    add(
-                        "Input Model",
-                        icon,
-                        label,
-                        active.input == input,
-                        Some(Choice::Input(input)),
-                    );
-                }
+            for row in active.input_rows() {
+                add(row.group, row.icon, &row.label, row.checked, row.choice);
             }
             for &voice in VOICES {
                 if active.output == Engine::Mlx && voice == "anna" {

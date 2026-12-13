@@ -2221,6 +2221,9 @@ impl Shell {
         note.update(cx, |s, cx| s.focus(window, cx));
         self.menu = None;
         self.area.drop = None;
+        cx.subscribe(&note, |_, _, event, cx| {
+            if matches!(event, super::InputEvent::Change) { cx.notify(); }
+        }).detach();
         self.area.feedback_note = Some(note);
         self.area
             .overlays
@@ -2307,9 +2310,6 @@ impl Shell {
         }
         let add = div()
             .id("feedback-add")
-            .absolute()
-            .bottom(px(6.))
-            .right(px(6.))
             .size(px(28.))
             .rounded_full()
             .flex()
@@ -2340,8 +2340,10 @@ impl Shell {
             .border_1()
             .border_color(look.border)
             .p(px(8.))
+            .pb(px(38.))
             .child(Input::new(&note).appearance(false))
-            .child(add);
+            .child(kit::row().absolute().bottom(px(6.)).right(px(6.)).child(add)
+                .child(self.draft_action(&note, |this, _, cx| this.save_feedback(cx), cx)));
         let attach_on = draft.send_transcript;
         let attach = kit::row()
             .id("feedback-attach")
@@ -2397,7 +2399,12 @@ impl Shell {
     }
 
     fn save_feedback(&mut self, cx: &mut Context<Self>) {
-        let draft = DRAFT.with(|d| d.borrow().clone());
+        let mut draft = DRAFT.with(|d| d.borrow().clone());
+        if let Some(note) = self.area.feedback_note.clone() {
+            draft.text = note.read(cx).value().to_string();
+            self.stop_draft(&note);
+        }
+        if !draft.can_save() { return; }
         let mut context = vec![];
         if let Some(item) = self.view.selected_chat.clone() {
             let title = self

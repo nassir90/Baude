@@ -71,11 +71,24 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
     let hosts = crate::host_filter::host_list(app, crate::host_filter::Listed::Reached)
         .into_iter()
         .filter(|h| h.alive)
-        .filter_map(|h| Some((app.hosts.remotes.get(&h.remote)?, h.name)));
-    for (host, name) in hosts {
+        .filter_map(|h| Some((app.hosts.remotes.get(&h.remote)?, h.local(), h.name)));
+    for (host, local, name) in hosts {
         let Some(info) = host.info.as_ref() else {
             continue;
         };
+        // Meta starts on this host. Include its Codex catalog alongside Claude.
+        if local {
+            for m in crate::models::models_from_info(info) {
+                if crate::models::program(&m.value) == "codex" && !out.iter().any(|e| e.value == m.value) {
+                    out.push(MetaModel {
+                        label: m.display_name.unwrap_or_else(|| m.value.clone()),
+                        value: m.value,
+                        efforts: m.supported_effort_levels.unwrap_or_default(),
+                        provider: None,
+                    });
+                }
+            }
+        }
         for provider in info.providers.iter().flatten() {
             let pid = provider.id.as_str();
             let pname = provider.name.as_deref().unwrap_or(pid);
@@ -130,12 +143,21 @@ pub fn listed(settings: &Settings, offered: &[MetaModel]) -> Vec<MetaModel> {
 
 /// Meta's model (settings.json's meta_model), else Haiku.
 pub fn model(settings: &Settings) -> String {
-    settings
-        .meta_model
-        .as_deref()
-        .filter(|v| !v.is_empty())
-        .unwrap_or(DEFAULT_MODEL)
-        .to_owned()
+    let value = settings.meta_model.as_deref().filter(|v| !v.is_empty()).unwrap_or(DEFAULT_MODEL);
+    match value {
+        "codex" => "codex/default".to_owned(),
+        id if id.starts_with("gpt-") => format!("codex/{id}"),
+        _ => value.to_owned(),
+    }
+}
+
+pub fn uses_codex(settings: &Settings) -> bool {
+    crate::models::program(&model(settings)) == "codex"
+}
+
+/// Existing chats keep their provider. A changed provider needs a new Meta chat.
+pub fn compatible(settings: &Settings, current: Option<&str>) -> bool {
+    current.is_none_or(|value| crate::models::runs_on(value) == crate::models::runs_on(&model(settings)))
 }
 
 /// The entry for a model value: its own, else the claude model an alias names (haiku → claude-haiku-4-5).

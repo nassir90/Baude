@@ -430,8 +430,11 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         allowed_tools: words("allowed_tools", &s.allowed_tools)?,
         disallowed_tools: words("disallowed_tools", &s.disallowed_tools)?,
     };
+    // Codex exposes the same app MCP relay and receives Meta's prompt as
+    // developer instructions. Keep Claude-only launch flags restricted.
+    let codex_meta = program == "codex" && s.app_tools.as_deref().is_some_and(|tools| tools == ["app"]);
     let mut fields: Vec<&str> = [
-        ("system", options.system.is_some()),
+        ("system", options.system.is_some() && !codex_meta),
         ("add_dirs", !options.add_dirs.is_empty()),
         ("allowed_tools", !options.allowed_tools.is_empty()),
         ("disallowed_tools", !options.disallowed_tools.is_empty()),
@@ -447,8 +450,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         if tools.len() > 4 || tools.iter().any(|t| !crate::state::is_id(t)) {
             return Err(invalid("app_tools is a list of up to 4 names"));
         }
-        if !tools.is_empty() && program != "claude" {
-            return Err(invalid("app_tools are a head's, for a claude here"));
+        if !tools.is_empty() && program != "claude" && !codex_meta {
+            return Err(invalid("app_tools require Claude or the Codex Meta relay"));
         }
         // (an ephemeral chat has no tool servers; and the host's own servers' names are theirs)
         if !tools.is_empty() && s.ephemeral == Some(true) {

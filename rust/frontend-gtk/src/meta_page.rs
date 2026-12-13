@@ -293,7 +293,11 @@ impl MetaPage {
         self.note.set_visible(false);
         self.journal.next_turn();
         self.shown_clear();
-        let chat = self.link.chat.borrow().clone();
+        let chat = self.link.chat.borrow().clone().filter(|item| {
+            shell.network.read(|app| client_core::meta_settings::compatible(
+                &shell.settings.current(), app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
+            ))
+        });
         let (me, network) = (Rc::clone(self), shell.network.clone());
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| shell.here()) else {
             return self.noted(say("meta_prompt.host_away", &[("host", "this machine".into())]));
@@ -342,7 +346,11 @@ impl MetaPage {
             if let Err(e) = done {
                 me.pending.borrow_mut().failed(sequence);
                 me.sync_hint();
-                me.noted(e.to_string());
+                if me.input.buffer().char_count() == 0 {
+                    me.input.buffer().set_text(&text);
+                    me.input.buffer().place_cursor(&me.input.buffer().end_iter());
+                }
+                me.noted(meta::start_error(e.to_string()));
             }
             if let Some(shell) = shell_of(&me) {
                 me.refresh(&shell);

@@ -169,6 +169,12 @@ impl Call {
     pub fn connection(&self) -> Option<Connection> {
         (self.engine == Engine::Codex).then(|| *self.output.connection.lock().unwrap())
     }
+    /// Compact editors have one line for both startup and live speech.
+    pub fn caption<'a>(&self, preview: &'a str) -> &'a str {
+        self.connection()
+            .filter(|state| !state.online() || *state == Connection::NoAudio)
+            .map_or(preview, |s| s.label())
+    }
     /// The input device has delivered real samples, even if nobody is speaking yet.
     pub fn receiving(&self) -> bool {
         self.output.received.load(Ordering::Relaxed)

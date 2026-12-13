@@ -63,6 +63,8 @@ mod page_editor;
 #[cfg(feature = "gtk")]
 mod review_bar;
 #[cfg(feature = "gtk")]
+mod draft_voice;
+#[cfg(feature = "gtk")]
 mod main_scene;
 #[cfg(feature = "gtk")]
 mod meta_page;

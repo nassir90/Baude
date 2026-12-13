@@ -89,14 +89,22 @@ impl Voice {
     pub fn stopping(&self) -> bool {
         self.controls.borrow().stopping
     }
-    fn selected(&self) -> Settings {
-        self.settings
-            .get()
-            .effective(!self.meta.get() && self.codex.get())
+    fn codex_available(&self, shell: &Shell) -> bool {
+        if self.meta.get() {
+            client_core::meta_settings::uses_codex(&shell.settings.current())
+        } else {
+            self.codex.get()
+        }
+    }
+    fn selected(&self, shell: &Shell) -> Settings {
+        self.settings.get().effective(self.codex_available(shell))
     }
 }
 
 impl Shell {
+    pub(crate) fn voice_busy(&self) -> bool {
+        self.chat.voice.active() || self.chat.voice.dictation.borrow().is_some()
+    }
     fn voice_preference(&self, write: bool) -> std::io::Result<PathBuf> {
         let owner = self.view.borrow().selected_chat.clone();
         let bot = owner.as_ref().filter(|item| {
@@ -678,7 +686,7 @@ impl Shell {
         let mut call = match Call::handoff(
             previous,
             &tokio::runtime::Handle::current(),
-            voice.selected(),
+            voice.selected(self),
         ) {
             Ok(call) => call,
             Err(e) => {
@@ -711,7 +719,7 @@ impl Shell {
             });
         }
         let start_now = !voice.meta.get() && owner.is_none() && call.engine == Engine::Codex;
-        self.show_connection(call.connection());
+        self.show_connection(call.connection().filter(|_| !voice.meta.get()));
         voice.session.replace(Some(SessionVoice {
             background: None,
             active: client_core::voice_route::Active::claim(bot),
@@ -998,7 +1006,7 @@ impl VoicePicker {
             return;
         };
         let v = &shell.chat.voice;
-        let selected = v.selected();
+        let selected = v.selected(&shell);
         if selected.output == Engine::Codex
             && matches!(*self.account.borrow(), Account::Loading)
             && !self.loading.get()
@@ -1010,7 +1018,7 @@ impl VoicePicker {
         let mut rows = self.options.borrow_mut();
         rows.clear();
         list.remove_all();
-        for row in selected.rows(!v.meta.get() && v.codex.get(), &self.account.borrow()) {
+        for row in selected.rows(v.codex_available(&shell), &self.account.borrow()) {
             let haystack = format!("{} {}", row.group, row.label).to_lowercase();
             if !query.split_whitespace().all(|w| haystack.contains(w)) {
                 continue;
@@ -1039,9 +1047,9 @@ impl VoicePicker {
             return;
         };
         let v = &shell.chat.voice;
-        let codex = v.codex.get() && !v.meta.get();
+        let codex = v.codex_available(&shell);
         if let Choice::Account(id) = choice {
-            if codex && v.selected().output == Engine::Codex && !self.loading.get() {
+            if codex && v.selected(&shell).output == Engine::Codex && !self.loading.get() {
                 self.fetch(Some(id));
                 self.render();
             }
@@ -1387,7 +1395,7 @@ impl Shell {
             1.
         };
         v.receiving.set(s.call.receiving());
-        let preview = controls.preview.text();
+        let preview = s.call.caption(controls.preview.text());
         if self.meta.caption.text().as_str() != preview {
             self.meta.caption.set_text(preview);
         }

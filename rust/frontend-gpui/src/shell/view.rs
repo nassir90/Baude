@@ -2039,7 +2039,12 @@ impl Shell {
 
     pub(super) fn hold_hint(&self, meta: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let d = self.voice.dictation.as_ref()?;
-        if self.voice.dictating_meta != meta || d.label.is_empty() { return None; }
+        if self.voice.draft_target.is_some() || self.voice.dictating_meta != meta { return None; }
+        Self::draft_hint(d, cx)
+    }
+
+    pub(super) fn draft_hint(d: &baude_voice::Dictation, cx: &Context<Self>) -> Option<AnyElement> {
+        if d.label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let radius = px(8.);
         Some(row().relative().justify_center().gap(px(5. * d.expansion))
@@ -2185,7 +2190,7 @@ impl Shell {
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
         let stopping = working || if self.voice_here() {self.voice.controls.stopping} else {self.scene_busy};
         let voice = !stopping && (!self.pending || self.voice_here()) && (self.composer.read(cx).value().trim().is_empty()
-                || (!self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible())))
+                || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible())))
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
         let exhausted = self.context_exhausted();
@@ -2254,7 +2259,7 @@ impl Shell {
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx)))
                 } else if voice {
-                    let active = self.voice_here() || (!self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible()));
+                    let active = self.voice_here() || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible()));
                     let color = if self.receiving(false) { theme.primary } else { theme.muted_foreground };
                     let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse() } else { 1. };
                     el.bg(color.opacity(0.14 * strength))
@@ -2334,7 +2339,7 @@ impl Shell {
                         .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
                 ),
             )
-            .child(row().gap(px(4.)).child(attach).children(hold).when(!holding && working && (self.voice_here() || (!self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d|d.visible())) || (self.voice.menu && !self.voice.pick_meta)),|el|{
+            .child(row().gap(px(4.)).child(attach).children(hold).when(!holding && working && (self.voice_here() || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d|d.visible())) || (self.voice.menu && !self.voice.pick_meta)),|el|{
                 let active=self.voice_here() || self.voice.dictation.is_some();
                 let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
                 el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
@@ -3158,7 +3163,7 @@ fn queued_turns(
                 let _ = e3.update(cx, |this, cx| {
                     // (put back in the box, after what's typed there)
                     let typed = this.composer.read(cx).value().to_string();
-                    let active = this.voice.dictation.as_mut().filter(|_| !this.voice.dictating_meta);
+                    let active = this.voice.dictation.as_mut().filter(|_| this.voice.draft_target.is_none() && !this.voice.dictating_meta);
                     let put = baude_voice::Dictation::restore(active, &typed, &text);
                     let composer = this.composer.clone();
                     composer.update(cx, |input, cx| {

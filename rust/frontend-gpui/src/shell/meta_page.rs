@@ -307,6 +307,10 @@ impl Shell {
         self.meta.note = None;
         self.meta.blocks = Rc::default();
         self.meta.list.reset(0);
+        // (its prompt being sent, its changes bar and the forms it left open: the last conversation's)
+        self.meta.pending = Default::default();
+        self.meta.journal = Rc::default();
+        self.meta_forms_drop_open();
         cx.notify();
     }
 

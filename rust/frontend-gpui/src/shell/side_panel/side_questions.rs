@@ -651,13 +651,10 @@ pub fn render(
         |this, window, cx| ask_typed(this, window, cx),
         cx,
     )
-    .min_h(px(66.))
-    .mr(px(6.));
-    let mut page = column().gap(px(10.)).p(px(10.)).child(ask_el);
+    .min_h(px(66.));
+    let mut page = super::widgets::inset(column().gap(px(10.)), cx).child(ask_el);
     if !questions.is_empty() {
-        let mut card = super::widgets::boxed_list(skin, metrics, &theme)
-            .mr(px(6.))
-            .overflow_hidden();
+        let mut card = super::widgets::boxed_list(skin, metrics, &theme).overflow_hidden();
         for n in 0..questions.len() {
             let q = &questions[n];
             let key = q.key;

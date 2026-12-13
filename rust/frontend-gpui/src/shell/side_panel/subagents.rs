@@ -135,8 +135,8 @@ pub fn render(
         (folded, chat.agents_finished, detail)
     });
     let Some((folded, open, detail)) = drawn else {
-        return widgets::boxed_list(skin, metrics, &theme)
-            .child(lists::empty(say("side_panel.no_subagents", &[]), &theme))
+        return widgets::inset(column(), cx)
+            .child(widgets::boxed_list(skin, metrics, &theme).child(lists::empty(say("side_panel.no_subagents", &[]), &theme)))
             .into_any_element();
     };
     lists::refold_at(shell, folded.due, cx);
@@ -146,11 +146,11 @@ pub fn render(
     }
     // the list: live rows, then Finished (its header, its rows while it's open)
     let list = |cx: &mut Context<Shell>, live: bool| {
-        let mut card = widgets::boxed_list(skin, metrics, &theme).mr(px(6.));
+        let mut card = widgets::boxed_list(skin, metrics, &theme);
         if folded.live.is_empty() && folded.done.is_empty() {
             card = card.child(lists::empty(say("side_panel.no_subagents", &[]), &theme));
         }
-        let mut page = column().gap(px(8.)).p(px(10.));
+        let mut page = widgets::inset(column().gap(px(8.)), cx);
         if !folded.live.is_empty() || folded.done.is_empty() {
             page = page.child(card.children(rows_of(&folded.live, live, metrics, cx)));
         }
@@ -168,7 +168,6 @@ pub fn render(
             if open {
                 page = page.child(
                     widgets::boxed_list(skin, metrics, &theme)
-                        .mr(px(6.))
                         .children(rows_of(&folded.done, live, metrics, cx)),
                 );
             }

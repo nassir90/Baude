@@ -1667,7 +1667,7 @@ pub fn render(
             .id("signal-page")
             .size_full()
             .overflow_y_scroll()
-            .p(px(10.))
+            .map(|el| widgets::inset(el, cx))
             .child(top)
             .into_any_element();
     };
@@ -1822,7 +1822,7 @@ pub fn render(
         .id("signal-page")
         .size_full()
         .overflow_y_scroll()
-        .p(px(10.))
+        .map(|el| widgets::inset(el, cx))
         .child(top.child(groups))
         .into_any_element()
 }

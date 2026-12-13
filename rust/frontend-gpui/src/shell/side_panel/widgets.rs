@@ -12,6 +12,12 @@ use super::super::{
     view::{Metrics, column, flat, icon, row},
 };
 
+/// Every page's column of cards, inset alike from the panel's sides (GTK's widgets::inset): 10px in at the start,
+/// 10px + gap.inside at the end (clear of the scrollbar), 10px at the top and bottom. One width for every page's cards.
+pub fn inset<E: Styled>(el: E, cx: &App) -> E {
+    el.pl(px(10.)).pr(px(10. + frontend_gpui::theme::number_or("gap.inside", 6., cx))).py(px(10.))
+}
+
 /// A boxed list's card: rounded, outlined, the list colour (frosted over a theme's scene).
 pub fn boxed_list(skin: &Skin, metrics: Metrics, theme: &Theme) -> Div {
     let pane = skin

@@ -677,10 +677,12 @@ fn list_page(
     let repo = view.is_repo();
     let fetching = view.fetching;
     let every = view.every;
+    // (in from the panel's sides as every page's cards are: widgets::inset)
+    let end = 10. + frontend_gpui::theme::number_or("gap.inside", 6., cx);
     let head = row()
         .gap(px(6.))
         .pl(px(10.))
-        .pr(px(8.))
+        .pr(px(end))
         .pt(px(8.))
         .child(
             div()
@@ -844,7 +846,8 @@ fn picker(
     let (name, more, tip) = state.view.picker();
     let button = div()
         .id("git-picker")
-        .mx(px(10.))
+        .ml(px(10.))
+        .mr(px(10. + frontend_gpui::theme::number_or("gap.inside", 6., cx)))
         .px(px(10.))
         .h(px(34.))
         .rounded(px(6.))

@@ -1519,6 +1519,11 @@ impl Shell {
             if folded && !group.bots {
                 continue;
             }
+            // (a skin's cards: each top-level chat and the sub-chats under it one card (themeskin's card-top … card-bottom),
+            // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
+            let mut card: Option<(String, String, Hsla, Vec<AnyElement>)> = None;
+            // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
+            let mut plain_card = false;
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
@@ -1666,14 +1671,63 @@ impl Shell {
                     }))
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
-                rows = rows.child(if dressed {
-                    let kind = look.card_for(&chat.id, 0, is_bot);
-                    // (no tree lines across cards yet: GTK draws them in the card's ink, measured from the cards; the
-                    // indent says the nesting here)
-                    let _ = &geometry;
-                    rowed(skin.card(&kind, &chat.id, active, div().h(px(height)).flex().child(line)).mx(px(12.)).id(id))
-                        .into_any_element()
-                } else {
+                if dressed && (depth == 0 || (card.is_none() && !plain_card)) {
+                    // (a top-level chat starts a card: as GTK's dress_sidebar, its paper by how many hang under it, a
+                    // Bot's its own look's; while searching, what it was before (the rows under it may be hidden))
+                    if let Some((kind, key, _, els)) = card.take() {
+                        rows = rows.child(skin.card(&kind, &key, false, column().children(els)).mx(px(12.)));
+                    }
+                    let kids = group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0).count();
+                    let bot = is_bot && !chat_row.dead;
+                    let picked = look
+                        .bot_look(&chat.id)
+                        .filter(|_| bot)
+                        .map_or_else(|| look.card_for(&chat.id, kids, bot), |l| l.0.to_owned());
+                    let kind = if searching {
+                        self.cards_kept.borrow().get(&chat.id).cloned().unwrap_or(picked)
+                    } else {
+                        let mut kept = self.cards_kept.borrow_mut();
+                        for r in std::iter::once(chat_row).chain(group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0)) {
+                            kept.insert(r.chat.id.clone(), picked.clone());
+                        }
+                        picked
+                    };
+                    plain_card = !baude_theme::skin::KINDS.contains(&kind.as_str()) || kind == "blob" && look.blob.is_none();
+                    if !plain_card {
+                        let ink = look.paper_of(&kind).map_or(theme.foreground, |p| hsla(p.ink));
+                        card = Some((kind, chat.id.clone(), ink, Vec::new()));
+                    }
+                }
+                if dressed && let Some((_, _, ink, els)) = card.as_mut() {
+                    let first = els.is_empty();
+                    // (in the card's own room, whatever its kind leaves; its tree's lines, measured from a plain row's
+                    // margins, moved back by them; the open one framed in gold, as GTK's .skin-card:selected)
+                    let gold = skin.gold();
+                    els.push(
+                        div()
+                            .relative()
+                            .when(!first, |el| el.pt(px(tree::SPACE)))
+                            .child(
+                                rowed(
+                                    div()
+                                        .id(id)
+                                        .h(px(height))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(4.))
+                                        .when(active, |el| el.bg(ink.opacity(0.12)).border_2().border_color(gold))
+                                        .hover(|s| s.bg(ink.opacity(0.06))),
+                                )
+                                .child(line),
+                            )
+                            .children(geometry.segments(height, ink.opacity(0.35)).into_iter().map(|seg| {
+                                seg.ml(px(-(tree::MARGIN + tree::PAD_H))).when(first, |s| s.mt(px(-tree::SPACE)))
+                            }))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+                rows = rows.child({
                     // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
                     // paints one: IceWM's navy selection; else the tokens' shade)
                     const SELECTED: &[&str] = &["selected"];
@@ -1708,6 +1762,10 @@ impl Shell {
                         .children(geometry.segments(height, line_colour))
                         .into_any_element()
                 });
+            }
+            // (the group's last card)
+            if let Some((kind, key, _, els)) = card.take() {
+                rows = rows.child(skin.card(&kind, &key, false, column().children(els)).mx(px(12.)));
             }
         }
         column()

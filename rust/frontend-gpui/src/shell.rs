@@ -440,6 +440,8 @@ struct Shell {
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
+    /// Each sidebar chat's skin card as last picked while not searching (GTK's STATE.kept): a search keeps them.
+    cards_kept: std::cell::RefCell<std::collections::HashMap<String, String>>,
     scene_still: bool,
     /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
     scene_no_draft: bool,
@@ -800,6 +802,7 @@ impl Shell {
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
+            cards_kept: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
             scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,

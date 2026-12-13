@@ -191,7 +191,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("baude: the theme {}: {error}", package.name);
             }
             let (width, height) = launch.size.unwrap_or((1250., 760.));
-            let bounds = match launch.size {
+            // (at the screen's corner only for a snapshot; a size given otherwise (a restart's) centred, as a window opens)
+            let bounds = match launch.size.filter(|_| launch.snapshot.is_some()) {
                 Some(_) => Bounds {
                     origin: point(px(0.), px(0.)),
                     size: size(px(width), px(height)),
@@ -206,9 +207,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
-            // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel)
             let others = if snapshot.is_none() { app_dialogs::take_restored() } else { Vec::new() };
             let theme_path = launch.theme.clone();
+            let (more_runtime, more_network) = (runtime.clone(), network.clone());
+            let opening = open_shell(launch, package, runtime, network, bounds, cx);
+            // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel;
+            // opened after the first, so it's still the one that answers Meta's tools)
             for (n, other) in others.into_iter().enumerate() {
                 let Ok(package) = load_theme(theme_path.as_deref()) else { continue };
                 let (w, h) = other.size.map_or((width, height), |(w, h)| (w as f32, h as f32));
@@ -221,9 +225,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     panel: other.panel,
                     ..Launch::default()
                 };
-                open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
+                open_shell(launch, package, more_runtime.clone(), more_network.clone(), bounds, cx).detach();
             }
-            let opening = open_shell(launch, package, runtime, network, bounds, cx);
             // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
             // accent changed, so with none the app had no icon of its own)
             {

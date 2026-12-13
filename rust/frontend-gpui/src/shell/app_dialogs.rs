@@ -794,6 +794,8 @@ impl Shell {
         let mut windows = vec![first];
         let me = cx.entity_id();
         for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
+            // (its box kept by its host now too, as this one's)
+            other.update(cx, |s, cx| s.leave_draft(cx));
             let handle = other.read(cx).window;
             let size = handle.update(cx, |_, w, _| size_of(w.bounds())).ok().flatten();
             let (state, theirs) = other.read(cx).restart_part(size, cx);

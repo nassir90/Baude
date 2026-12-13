@@ -1388,6 +1388,7 @@ impl Shell {
         }
         self.chat.transcript.set_full_width(full);
         self.inbox.set_full_width(full);
+        self.meta.set_full_width(full);
     }
 
     /// Chats taken off the list while their host was away brought back (sidebarmenu.unhide_remote): their host there
@@ -3042,7 +3043,7 @@ impl Shell {
                 let uuid = client.send_chat_with(&item.id, &message, &attachments).await?;
                 // (shown at once, as the host tells this chat's other windows, till its transcript has it)
                 if !held {
-                    network.said(&item.host, &item.id, &uuid, &message);
+                    network.said_with(&item.host, &item.id, &uuid, &message, &attachments);
                 }
                 Ok(None)
             } else {

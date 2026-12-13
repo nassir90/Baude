@@ -78,11 +78,21 @@ impl MetaPage {
         let root = column(0);
         root.add_css_class("meta-page");
         let transcript = TranscriptView::new();
+        // (a selection across its paragraphs and messages shaded over it, as the chat's is: chat_select)
+        let conversation = column(0);
+        conversation.append(&transcript.list);
+        let marks = gtk::DrawingArea::builder().can_target(false).build();
+        let over = gtk::Overlay::builder().child(&conversation).build();
+        over.add_overlay(&marks);
+        over.set_measure_overlay(&marks, false);
+        let viewport = gtk::Viewport::builder().child(&over).scroll_to_focus(false).build();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&transcript.list)
+            .child(&viewport)
             .build();
+        transcript.attach_scroller(&scroller);
+        crate::chat_select::attach(&scroller, conversation.upcast_ref(), &marks);
         root.append(&scroller);
         let below = column(0);
         margins(&below, 12, 0);
@@ -673,6 +683,11 @@ impl GtkEnv {
 }
 
 impl MetaPage {
+    /// Its column as Full-width text says, as the chat's is.
+    pub(crate) fn set_full_width(&self, full: bool) {
+        self.transcript.set_full_width(full);
+    }
+
     /// Where its forms go (a scene's, open_form's).
     pub(crate) fn forms_box(&self) -> gtk::Box {
         self.forms.clone()

@@ -1277,7 +1277,9 @@ impl ChatHistory {
             self.said.push(uuid);
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
-            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them)
+            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
+            // not joined to the last message's)
+            self.pictures_open = false;
             for picture in &pictures {
                 self.block(picture, true);
             }
@@ -1757,6 +1759,19 @@ mod tests {
         history.update(&transcript);
         assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so done"));
         assert_eq!(history.blocks.len(), 3);
+    }
+
+    #[test]
+    fn a_picture_sent_shows_with_its_message_at_once() {
+        // (a 1×1 PNG, as an attachment's block)
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(&format!(
+            r#"{{"type":"_said","uuid":"u1","message":{{"role":"user","content":[{{"type":"text","text":"see this"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{png}"}},"title":"shot.png"}}]}}}}"#
+        )));
+        let history = ChatHistory::read(&transcript);
+        assert!(history.blocks.iter().any(|b| matches!(b, ChatBlock::Pictures(p) if p.len() == 1)), "{:?}", history.blocks);
+        assert!(history.blocks.iter().any(|b| matches!(b, ChatBlock::User(t) if t == "see this")));
     }
 
     #[test]

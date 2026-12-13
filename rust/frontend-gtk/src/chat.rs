@@ -936,6 +936,8 @@ fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, AnswerAsk)
 }
 
 thread_local! {
+    /// Calls whose input was opened because they were asked about (folded again once answered).
+    static OPENED_TO_ASK: RefCell<HashSet<(String, bool)>> = RefCell::default();
     /// Drawing what a tool or the web wrote: only web links, no file or app links (untrusted_markdown).
     static UNTRUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1700,6 +1702,19 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     grid.attach(&line, 0, 0, 1, 1);
     card.append(&grid);
     let shown = tool.clone();
+    // (asked about it: what it would run opened, to judge it; folded again once it's answered, unless you opened it:
+    // toolcards' opened_to_ask)
+    let key = (tool.id.clone(), false);
+    let asking = name != "AskUserQuestion" && ask_for(tool).is_some();
+    OPENED_TO_ASK.with(|opened| {
+        let mut opened = opened.borrow_mut();
+        if asking && !disclosed.borrow().contains(&key) {
+            disclosed.borrow_mut().insert(key.clone());
+            opened.insert(key.clone());
+        } else if !asking && opened.remove(&key) {
+            disclosed.borrow_mut().remove(&key);
+        }
+    });
     if !client_core::tool_view::input_redundant(tool) {
         disclosure(
             &toggles,
@@ -1768,22 +1783,19 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             // (claude's questions: answered in a form, sent back as the call's answers: toolcards.QuestionForm)
             row.append(&question_form(&ask, &tool.input, answer));
         } else {
-            let what = gtk::Label::builder()
-                .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))
-                .xalign(0.0)
-                .hexpand(true)
-                .wrap(true)
-                .build();
-            row.append(&what);
-            // (answered once: every button let go of as one's pressed; Always: allowed now and whenever it asks again)
+            // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right;
+            // the card's header names the tool, so no line asks it again: windowremote.permission_card)
             let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let always = say("asks.always_allow", &[("tool", tool_label(name).as_str().into())]);
             for (word, how, class) in [
-                (say("common.deny", &[]), 0, "flat"),
-                (always, 1, "flat"),
-                (say("common.allow", &[]), 2, "suggested-action"),
+                (say("common.allow", &[]), 2, Some("suggested-action")),
+                (always, 1, None),
+                (say("common.deny", &[]), 0, Some("destructive-action")),
             ] {
-                let button = gtk::Button::builder().label(word).css_classes([class]).build();
+                let button = gtk::Button::builder().label(word).build();
+                if let Some(class) = class {
+                    button.add_css_class(class);
+                }
                 if let Some(label) = button.child().and_downcast::<gtk::Label>() {
                     // (a long tool's name cut, the button no wider)
                     label.set_ellipsize(gtk::pango::EllipsizeMode::End);

@@ -2502,8 +2502,7 @@ impl Shell {
             if response != "open" {
                 return;
             }
-            let path = fb::untilde(&entry2.text(), &home2);
-            let path = if path.len() > 1 { path.trim_end_matches('/').to_owned() } else { path };
+            let path = fb::opened(&entry2.text(), &home2);
             // (the chat it was asked for, still: another opened meanwhile isn't moved)
             if shell.view.borrow().selected_chat != item {
                 return;

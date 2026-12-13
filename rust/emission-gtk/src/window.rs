@@ -101,6 +101,8 @@ pub struct Window {
     released: RefCell<Option<Box<dyn Fn()>>>,
     /// Made to be hosted (Open's): its keys, quitting and idling are its host's.
     hosted: bool,
+    /// Since when it's been watched, hosted, with its host not showing it (let go of after a moment: watch_tick).
+    unseen_since: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 /// How the Emission app dresses its window (Baude's frame and its theme's scene): none for a Bot's, which is never seen.
@@ -202,6 +204,7 @@ impl Window {
             watching: Cell::new(false),
             released: RefCell::new(None),
             hosted: launch.hosted,
+            unseen_since: std::cell::Cell::new(None),
         });
         *me.control.borrow_mut() = Some(Control::new(Rc::clone(&me)));
         *me.events.borrow_mut() = Some(Rc::new(Events(Rc::downgrade(&me))));
@@ -512,6 +515,7 @@ impl Window {
                     tabs: self.tabs.borrow().len(),
                     idle_s: idle,
                     commit: option_env!("BAUDE_COMMIT").map(str::to_owned),
+                    watchers: self.hub.borrow().len(),
                 });
             }
             "phone_note" => {
@@ -672,6 +676,25 @@ impl Window {
         let laid_out = self
             .current()
             .filter(|t| t.web.alive() && t.place.width() >= 50 && t.place.height() >= 50);
+        // (hosted in another app that isn't showing it, watched from elsewhere: its pages never drawn here, so never
+        // a frame for its watchers. Let go of after a moment (the app may be about to show it): the Bot's again in an
+        // Emission of its own, which draws them where no one sees, and its watchers find it there as they reconnect)
+        if self.hosted && laid_out.is_none() {
+            let since = self.unseen_since.get().unwrap_or_else(|| {
+                let now = std::time::Instant::now();
+                self.unseen_since.set(Some(now));
+                now
+            });
+            if since.elapsed() > Duration::from_secs(2) {
+                self.unseen_since.set(None);
+                // (its watchers' sockets closed now, so they look for it again: in the Bot's own Emission next)
+                self.hub.borrow_mut().clear();
+                self.let_go();
+                return;
+            }
+        } else {
+            self.unseen_since.set(None);
+        }
         if let Some(t) = laid_out
             && self.hub.borrow_mut().want_capture().is_some()
         {

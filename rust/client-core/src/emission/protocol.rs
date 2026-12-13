@@ -552,6 +552,9 @@ pub struct InfoReply {
     pub idle_s: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// How many watch it now (a Browser pane elsewhere, the phone): a browser being watched isn't taken over.
+    #[serde(default)]
+    pub watchers: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

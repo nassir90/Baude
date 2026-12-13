@@ -845,6 +845,17 @@ impl Shell {
     /// below), the panes there kept; a column or row moved over to make room at the window's edge when the other's
     /// free.
     pub(super) fn split_pane(&mut self, pane: &str, view: &str, side: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        // (a split that started the panes and then couldn't go: the window whole again, not a grid of the chat alone)
+        let started = self.quad.is_none();
+        let done = self.split_pane_in(pane, view, side, window, cx);
+        if done.is_err() && started {
+            self.quad = None;
+            cx.notify();
+        }
+        done
+    }
+
+    fn split_pane_in(&mut self, pane: &str, view: &str, side: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let base = Self::pane_index(pane)?;
         if self.quad.is_none() {
             self.toggle_quad(None, window, cx)?;
@@ -903,6 +914,7 @@ impl Shell {
         cell[new] = Some(target);
         q.cell = cell;
         q.active = new;
+        q.hovered = None;
         cx.notify();
         Ok(())
     }
@@ -915,6 +927,7 @@ impl Shell {
         }
         let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
         q.cell[i] = None;
+        q.hovered = None;
         // (the current one closed: the chat current, which always stays)
         if q.active == i {
             q.active = 0;

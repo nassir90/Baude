@@ -40,6 +40,7 @@ mod area;
 mod attachments;
 mod capture;
 mod chat_select;
+mod desktop_tell;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -375,6 +376,10 @@ struct Shell {
     window: gpui::AnyWindowHandle,
     list: ListState,
     aside: Option<Aside>,
+    /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop_tell).
+    turn_watch: client_core::notify::Watch,
+    /// The window in front, as it last said (observe_window_activation).
+    window_active: bool,
     /// What's open in the chat's cards, by key: (a call's id, false) its input, (its id, true) its output; (a run's
     /// key, false) the run, (its key, true) that it was opened by itself once for a picture.
     disclosed: BTreeSet<(String, bool)>,
@@ -610,6 +615,7 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, _| this.window_active = window.is_window_active()).detach();
         cx.subscribe_in(&search, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.view.sidebar_query = input.read(cx).value().to_string();
@@ -673,6 +679,8 @@ impl Shell {
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
             aside: None,
+            turn_watch: Default::default(),
+            window_active: window.is_window_active(),
             arcs: Vec::new(),
             shown: Rc::default(),
             // (md:TEXT: a reply drawn as it is, \n a new line, for a shot of how Markdown's drawn; as GTK's scene)
@@ -1153,6 +1161,7 @@ impl Shell {
         self.open_asked_runs();
         self.keep_attached(cx);
         self.keep_draft(cx);
+        self.tell_desktop(cx);
         self.fetch_bot_pictures(cx);
         if self.start_draft
             && let Some(local) = self.frame.local.clone()

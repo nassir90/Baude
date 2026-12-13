@@ -43,8 +43,9 @@ impl Watch {
         if item.host.is_empty() || self.seen.contains_key(item) {
             return;
         }
-        let dot = app.session(item).map_or(Dot::Inactive, |chat| Dot::of(chat, false));
-        self.seen.insert(item.clone(), dot);
+        // (not known yet, its host's list still coming: watched once it is, not taken for idle and then said to wait)
+        let Some(chat) = app.session(item) else { return };
+        self.seen.insert(item.clone(), Dot::of(chat, false));
     }
 
     /// What's happened to the watched chats since they were last looked at.

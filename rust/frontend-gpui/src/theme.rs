@@ -225,7 +225,11 @@ pub fn number_or(path: &str, fallback: f32, cx: &App) -> f32 {
 /// The accent as words are drawn in it (libadwaita's accent_color, Python's accent_text_rgba): the picked accent
 /// (theme.primary), darker on light, lighter on dark, so it reads on either.
 pub fn accent_text(cx: &App) -> Hsla {
-    let theme = gpui_kit::ActiveTheme::theme(cx);
+    accent_text_of(gpui_kit::ActiveTheme::theme(cx))
+}
+
+/// accent_text, of a theme in hand.
+pub fn accent_text_of(theme: &gpui_kit::Theme) -> Hsla {
     let mut c = theme.primary;
     c.l = if theme.mode.is_dark() { c.l.max(0.7) } else { c.l.min(0.48) };
     c

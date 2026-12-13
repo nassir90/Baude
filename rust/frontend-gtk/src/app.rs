@@ -864,10 +864,11 @@ impl Shell {
         let continuing = {
             let mut going = self.chat.continuing.borrow_mut();
             // (its host lists it as carried on: Continue's done)
-            if going.is_some() && (going.as_ref() != item.as_ref() || !lines.contains(&client_core::chat::EndLine::Cut)) {
+            // (kept while another chat's open: back on it before its host's said, still Continuing…, not a second Continue)
+            if going.is_some() && going.as_ref() == item.as_ref() && !lines.contains(&client_core::chat::EndLine::Cut) {
                 *going = None;
             }
-            going.is_some()
+            going.is_some() && going.as_ref() == item.as_ref()
         };
         let state = item.clone().map(|i| (i, lines.clone(), continuing));
         if *self.chat.end_drawn.borrow() == state {

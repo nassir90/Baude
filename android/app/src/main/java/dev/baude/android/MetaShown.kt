@@ -464,7 +464,6 @@ private fun reportHead(): List<Pair<String, String>> {
         Wording.Report.nextMessage to if (pickedValue != value) Wording.Report.pickedSince(name = nameOf(pickedValue), value = pickedValue) else "",
         Wording.Report.runsOn to if (has) (if (program == "claude" || program == "codex") program else "$program-claude") else "",
         Wording.MetaSettings.effort to if (level.isNotEmpty()) (EFFORT_LABELS[level] ?: level) else Wording.Report.default,
-        Wording.MetaSettings.codeMode to Wording.Report.off,
         Wording.Report.runsCommands to if (commands) Wording.Report.on else Wording.Report.off,
         Wording.Report.mode to if (has) Meta.startedMode else "",
         Wording.Report.context to context,

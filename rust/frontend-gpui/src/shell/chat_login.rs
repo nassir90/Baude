@@ -36,6 +36,8 @@ pub(super) struct Running {
 pub(super) struct Login {
     running: Option<Running>,
     code: Option<Entity<InputState>>,
+    /// A sign-in begun since the code's box was last emptied: emptied as the window's next drawn.
+    clear_code: bool,
     pub scene: Option<String>,
 }
 
@@ -58,6 +60,7 @@ impl Shell {
             .read(|app| chat_login::login_of(app, &item))
             .is_some_and(|l| l.state == client_core::wire::types::ChatLoginState::Needed);
         self.login.running = Some(Running { item: item.clone(), sign_in: None, card: SignInCard::code("sign_in.signing_in"), opened: false, retry });
+        self.login.clear_code = true;
         cx.notify();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let started = self.runtime.spawn(chat_login::ChatSignIn::start(address, Some(item.id.clone()), args, tx));
@@ -151,6 +154,9 @@ impl Shell {
 
     /// Send again, once signed in: what the failed turn sent, sent again.
     fn login_send_again(&mut self, cx: &mut Context<Self>) {
+        if self.pending || self.chat_busy() {
+            return;
+        }
         self.login.running = None;
         let Some(item) = self.view.selected_chat.clone() else { return };
         let text = self.history.blocks.iter().rev().find_map(|b| match b {
@@ -158,6 +164,7 @@ impl Shell {
             _ => None,
         });
         if let Some(text) = text {
+            // (as GTK's: from the chat's own box)
             self.deliver(item.clone(), Some(item), text.into(), cx);
         }
         cx.notify();
@@ -193,14 +200,17 @@ impl Shell {
         }
         let wants_code = self.login.scene.as_deref() == Some("page") || self.login.running.as_ref().is_some_and(|r| r.card.code_box);
         if wants_code && self.login.code.is_none() {
-            self.login.code = Some(cx.new(|cx| {
-                let state = InputState::new(window, cx).placeholder(say("sign_in.code_hint", &[]));
-                state
-            }));
+            self.login.code = Some(cx.new(|cx| InputState::new(window, cx).placeholder(say("sign_in.code_hint", &[]))));
             // (Continue lit as soon as there's a code)
             if let Some(code) = &self.login.code {
                 cx.subscribe(code, |_, _, _: &gpui_kit::input::InputEvent, cx| cx.notify()).detach();
             }
+        }
+        // (a new sign-in's box empty: no code typed for one cancelled or failed)
+        if std::mem::take(&mut self.login.clear_code)
+            && let Some(code) = self.login.code.clone()
+        {
+            code.update(cx, |s, cx| s.set_value("", window, cx));
         }
     }
 

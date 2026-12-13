@@ -326,9 +326,6 @@ impl Folding {
         let live = list(Some(placeholder));
         let header = FinishedHeader::new();
         let done = list(None);
-        for list in [&live, &done] {
-            list.set_margin_end(px("gap.inside"));
-        }
         root.append(&live);
         root.append(&header.root);
         root.append(&done);

@@ -22,8 +22,6 @@ impl View {
     pub fn new() -> Self {
         let list = lists::list(Some(&say("side_panel.no_artifacts", &[])));
         let scroll = lists::scrolled(&list);
-        list.set_margin_start(0);
-        list.set_margin_end(crate::widgets::px("gap.inside"));
         // (Copy link's "Link copied" toasted over the page)
         let root = adw::ToastOverlay::new();
         root.set_child(Some(&scroll));

@@ -654,7 +654,7 @@ impl View {
         let head = gtk::Box::builder()
             .spacing(6)
             .margin_start(10)
-            .margin_end(8)
+            .margin_end(super::widgets::inset_end())
             .margin_top(8)
             .build();
         let where_ = gtk::Label::builder()
@@ -717,7 +717,7 @@ impl View {
         // one or takes it out), shown once it's closed. The button's name cut in the middle: never widening the panel
         let picker = gtk::MenuButton::builder()
             .margin_start(10)
-            .margin_end(10)
+            .margin_end(super::widgets::inset_end())
             .always_show_arrow(true)
             .css_classes(["git-branches"])
             .tooltip_text(say("git.branches_tip", &[]))
@@ -773,7 +773,7 @@ impl View {
             .xalign(0.)
             .wrap(true)
             .margin_start(12)
-            .margin_end(10)
+            .margin_end(super::widgets::inset_end())
             .wrap_mode(pango::WrapMode::WordChar)
             .visible(false)
             .build();
@@ -782,7 +782,7 @@ impl View {
         let autofix = gtk::Box::builder()
             .spacing(6)
             .margin_start(12)
-            .margin_end(10)
+            .margin_end(super::widgets::inset_end())
             .visible(false)
             .build();
         autofix.append(

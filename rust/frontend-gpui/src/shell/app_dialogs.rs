@@ -2774,6 +2774,11 @@ impl Shell {
             }
             "menu" => {
                 self.menu = Some(super::Menu::Main);
+                // (menu:ACTION: that view's row's host caret opened too, its host list, e.g. menu:terminal)
+                if let Some(name) = arg.as_deref() {
+                    self.host_list_opened(window, cx);
+                    self.area.drop = Some(format!("family-{name}"));
+                }
                 cx.notify();
             }
             // (the header's subscription picker opened, when there's one: account_menu.rs)
@@ -2841,6 +2846,7 @@ impl Shell {
                 cx.notify();
             }
             "menu-hosts" | "menu-new-host" => {
+                self.host_list_opened(window, cx);
                 self.menu = Some(if what == "menu-new-host" { super::Menu::Host } else { super::Menu::Hosts });
                 cx.notify();
             }

@@ -318,7 +318,8 @@ impl Shell {
             .cursor_pointer()
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .child(kit::icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.host_list_opened(window, cx);
                 this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
                     None
                 } else {
@@ -327,31 +328,19 @@ impl Shell {
                 cx.notify();
             }));
         let list = open.then(|| {
-            let rows: Vec<AnyElement> = self
+            // (the one host list, as New session's and the Hosts filter's)
+            let items = self
                 .hosts_here()
                 .into_iter()
-                .map(|h| {
-                    let key = h.remote.clone();
-                    kit::option_row(
-                        SharedString::from(format!("{id}-{}", h.key)),
-                        h.name.clone(),
-                        Some(
-                            kit::icon(kit::icon_path(h.icon()), 16.)
-                                .text_color(look.fg)
-                                .into_any_element(),
-                        ),
-                        false,
-                        look,
-                    )
-                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                        this.menu = None;
-                        this.area.drop = None;
-                        this.open_view(action, Some(key.clone()), window, cx);
-                    }))
-                    .into_any_element()
-                })
+                .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: kit::icon_path(h.icon()) })
                 .collect();
-            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 200.)))
+            let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, _, window: &mut Window, cx: &mut Context<Shell>| {
+                this.menu = None;
+                this.area.drop = None;
+                this.open_view(action, Some(key), window, cx);
+            });
+            let rows = vec![self.host_list(&id, items, &[], false, on_pick, cx).into_any_element()];
+            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 224.)))
                 .with_priority(3)
         });
         kit::row()

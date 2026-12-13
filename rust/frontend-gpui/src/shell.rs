@@ -44,6 +44,7 @@ mod desktop_tell;
 mod fade_text;
 mod find;
 mod host_draft;
+mod host_list;
 mod inbox;
 mod lightbox;
 pub(crate) mod docs_pane;
@@ -517,6 +518,8 @@ struct Shell {
     composer: Entity<InputState>,
     search: Entity<InputState>,
     model_search: Entity<InputState>,
+    /// The one host list's search (host_list): one list's open at a time.
+    host_search: Entity<InputState>,
     package: Theme,
     skin: Rc<skin::Skin>,
     /// Meta's page (meta_page): its conversation, its tools' link and actions, its box.
@@ -590,6 +593,13 @@ impl Shell {
         });
         let model_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
+        let host_search = cx.new(|cx| InputState::new(window, cx).placeholder(say("subscriptions.search_hosts", &[])));
+        cx.subscribe_in(&host_search, window, |_, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
         cx.subscribe_in(&composer, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { secondary: true }) {
@@ -841,6 +851,7 @@ impl Shell {
             composer,
             search,
             model_search,
+            host_search,
             package,
             skin,
             backdrop: None,

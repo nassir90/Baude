@@ -1229,8 +1229,7 @@ impl Shell {
             .frame
             .groups
             .iter()
-            .filter(|g| g.bots)
-            // (a Bot's, and a sub-Bot's under it: its picture small before its name)
+            // (a Bot's, wherever it's listed, and a sub-Bot's under it: its picture small before its name)
             .flat_map(|g| g.rows.iter())
             .filter_map(|r| {
                 let stamp = r

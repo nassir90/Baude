@@ -48,6 +48,12 @@ pub struct SidebarRow {
 }
 
 impl SidebarRow {
+    /// A Bot at the top level: drawn as a Bot's row, its picture beside it (in whichever group it's listed: by date,
+    /// Bots are among the chats).
+    pub fn bot_row(&self) -> bool {
+        self.depth == 0 && self.chat.bot.as_ref().is_some_and(Option::is_some)
+    }
+
     pub fn item(&self) -> HostItem {
         HostItem {
             host: self.host.clone(),

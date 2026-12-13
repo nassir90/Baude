@@ -540,8 +540,9 @@ impl Shell {
             };
             match event {
                 Event::Failed(error) => {
-                    self.failure = Some(error);
+                    let codex = call.engine == Engine::Codex;
                     self.voice.stop();
+                    if codex { self.toast(error, cx); } else { self.failure = Some(error); }
                 }
                 Event::Status(msg) if msg.starts_with("No microphone") => self.toast(msg,cx),
                 Event::SpeechStarted | Event::Status(_) | Event::Caption(_) => {}

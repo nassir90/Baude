@@ -750,10 +750,11 @@ impl Shell {
                 return glib::ControlFlow::Break;
             }
             if let Err(e) = shell.voice_tick(id) {
+                let codex = shell.chat.voice.session.borrow().as_ref().is_some_and(|s| s.call.engine == Engine::Codex);
                 shell.stop_voice();
                 if !e.is_empty() {
                     crate::dialogs::toast(&shell.window, &e);
-                    shell.noted(e)
+                    if !codex { shell.noted(e); }
                 }
                 return glib::ControlFlow::Break;
             }

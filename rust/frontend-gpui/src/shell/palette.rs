@@ -453,6 +453,24 @@ impl Shell {
                 return cx.stop_propagation();
             }
             if !this.at_list_up(cx) {
+                // (Enter on a list item: the next item, its number the next; on an empty one, its marker taken away:
+                // client_core::composer::continue_list, as GTK's box; ⌘Enter / Ctrl+Enter sends as ever)
+                if !enter.secondary {
+                    let composer = this.composer.clone();
+                    let (value, cursor) = {
+                        let c = composer.read(cx);
+                        (c.value().to_string(), c.cursor())
+                    };
+                    let caret = value[..cursor.min(value.len())].chars().count();
+                    if let Some((text, at)) = client_core::composer::continue_list(&value, caret) {
+                        let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
+                        composer.update(cx, |c, cx| {
+                            c.set_value(text, window, cx);
+                            c.set_cursor(byte, window, cx);
+                        });
+                        cx.stop_propagation();
+                    }
+                }
                 return;
             }
             let words = this.at_list.as_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));

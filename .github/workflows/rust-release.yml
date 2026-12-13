@@ -152,9 +152,11 @@ jobs:
         continue-on-error: ${{ matrix.gap != '' }}
         working-directory: rust
         run: |
-          # (sherpa-onnx-sys fetches its static library in its build script: a cache that has its build marked done
-          # without that library left the GTK builds unable to link it ("could not find native static library
-          # sherpa-onnx-c-api"); built afresh each time)
+          # (sherpa-onnx-sys fetches its static library in its build script, unpacked under target/sherpa-onnx-prebuilt
+          # and reused whenever its lib folder is there: the build cache gives that folder back without the library,
+          # so every GPUI and Linux GTK build failed with "could not find native static library sherpa-onnx-c-api".
+          # The unpacked copy is dropped and the build script run again, so it fetches the library afresh)
+          rm -rf target/sherpa-onnx-prebuilt
           cargo clean --release -p sherpa-onnx-sys || true
           case "${{ matrix.app }}" in
             daemon) cargo build --release -p baude-daemon --features integrations ;;

@@ -680,6 +680,18 @@ impl crate::connection::Client {
         request_id: &str,
         allow: bool,
     ) -> Result<(), crate::connection::Error> {
+        let answer = if allow { PermissionAnswer::Allow } else { PermissionAnswer::Deny };
+        self.answer_permission_as(session, request_id, answer).await
+    }
+
+    /// A tool's ask answered as the person did (windowremote's decide): allowed, denied, AskUserQuestion's questions
+    /// skipped, or answered (the call's input with its answers, sent back as what it runs with).
+    pub async fn answer_permission_as(
+        &self,
+        session: &str,
+        request_id: &str,
+        answer: PermissionAnswer,
+    ) -> Result<(), crate::connection::Error> {
         #[derive(serde::Serialize)]
         struct ControlResponse<'a> {
             #[serde(rename = "type")]
@@ -697,16 +709,22 @@ impl crate::connection::Client {
             behavior: &'static str,
             #[serde(skip_serializing_if = "Option::is_none")]
             message: Option<&'static str>,
+            // (the call's own input, its answers added: the agent's tool's data, passed through)
+            #[serde(rename = "updatedInput", skip_serializing_if = "Option::is_none")]
+            updated_input: Option<serde_json::Value>,
         }
-        let response = if allow {
-            PermissionOutcome {
-                behavior: "allow",
-                message: None,
+        let response = match answer {
+            PermissionAnswer::Allow => PermissionOutcome { behavior: "allow", message: None, updated_input: None },
+            PermissionAnswer::Deny => {
+                PermissionOutcome { behavior: "deny", message: Some("The user denied this tool use."), updated_input: None }
             }
-        } else {
-            PermissionOutcome {
+            PermissionAnswer::Skip => PermissionOutcome {
                 behavior: "deny",
-                message: Some("The user denied this tool use."),
+                message: Some("The user chose not to answer. Carry on without their answers, or ask in your reply."),
+                updated_input: None,
+            },
+            PermissionAnswer::Answered(input) => {
+                PermissionOutcome { behavior: "allow", message: None, updated_input: Some(input) }
             }
         };
         self.send_agent_msg(
@@ -722,4 +740,30 @@ impl crate::connection::Client {
         )
         .await
     }
+
+    /// tool allowed whenever the session's agent asks for it from now on, as its host keeps it (asks.always_allow).
+    pub async fn always_allow(&self, session: &str, tool: &str) -> Result<(), crate::connection::Error> {
+        let message = crate::wire::types::AlwaysAllow {
+            op: Default::default(),
+            req: None,
+            trace: None,
+            session: session.to_owned(),
+            tools: None,
+            add: Some(vec![tool.to_owned()]),
+        };
+        match self.call_or_error::<_, crate::wire::types::Allowed>(&message).await? {
+            Ok(_) => Ok(()),
+            Err(why) => Err(crate::connection::Error::Protocol(why.error.to_string())),
+        }
+    }
+}
+
+/// How a tool's ask was answered (answer_permission_as).
+pub enum PermissionAnswer {
+    Allow,
+    Deny,
+    /// AskUserQuestion's questions not answered.
+    Skip,
+    /// AskUserQuestion's questions answered: the call's input with its answers ({question: label(s)}) added.
+    Answered(serde_json::Value),
 }

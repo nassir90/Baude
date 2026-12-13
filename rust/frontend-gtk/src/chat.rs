@@ -228,7 +228,7 @@ impl TranscriptView {
     }
 
     /// Its chat's permission asks, and what answers one.
-    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: Rc<dyn Fn(String, bool)>) {
+    pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk) {
         let mut scope = self.scope.borrow_mut();
         scope.asks = asks;
         scope.answer = Some(answer);
@@ -833,10 +833,25 @@ fn compact_mark(compaction: &client_core::history::Compaction) -> gtk::Box {
 pub struct RenderScope {
     link_base: Option<std::path::PathBuf>,
     asks: Vec<client_core::wire::types::Ask>,
-    answer: Option<Rc<dyn Fn(String, bool)>>,
+    answer: Option<AnswerAsk>,
 }
 
 pub type Scope = Rc<RefCell<RenderScope>>;
+
+/// How a card's ask was answered (windowremote's decide): its request, its tool, and the answer.
+pub enum AskAnswer {
+    Allow,
+    /// Allowed, and the tool allowed whenever this chat's agent asks for it from now on.
+    Always,
+    Deny,
+    /// AskUserQuestion's questions not answered.
+    Skip,
+    /// AskUserQuestion's questions answered: the call's input with its answers added.
+    Answered(serde_json::Value),
+}
+
+/// What answers an ask: (request id, tool, answer).
+pub type AnswerAsk = Rc<dyn Fn(String, String, AskAnswer)>;
 
 thread_local! {
     /// The view whose rows are being drawn now (Drawing::of), if any.
@@ -872,9 +887,12 @@ fn with_scope<R>(f: impl FnOnce(&RenderScope) -> R) -> R {
 /// The ask a call still running waits on: one of its tool's whose input is its input (an ask names its tool, not its
 /// call; its long strings cut short, so a value matches if it starts as the call's does). A question the model asks
 /// the person (AskUserQuestion) isn't a permission: no Allow / Deny for it.
-fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, Rc<dyn Fn(String, bool)>)> {
+fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, AnswerAsk)> {
     // (which ask: client_core::tool_view's, as every head matches them)
-    with_scope(|s| Some((client_core::tool_view::ask_for(tool, &s.asks)?.clone(), s.answer.clone()?)))
+    with_scope(|s| {
+        let ask = client_core::tool_view::ask_for(tool, &s.asks).or_else(|| client_core::tool_view::question_ask_for(tool, &s.asks))?;
+        Some((ask.clone(), s.answer.clone()?))
+    })
 }
 
 thread_local! {
@@ -961,6 +979,132 @@ fn inbox_reply_card(reply: &client_core::history::InboxReply) -> gtk::Box {
 }
 
 /// A paragraph's label (markdownview.sel_label): wrapped, selectable, its web links opened.
+/// claude's AskUserQuestion (toolcards.QuestionForm): each question, its header dim before it, its options (one picked,
+/// or several if it says so) each with its description under it, and Other to type an answer of one's own. Answer
+/// sends {question: the label(s) picked, comma-joined} back in the call's input, once every question has one; Skip
+/// declines them all.
+fn question_form(ask: &client_core::wire::types::Ask, answer: AnswerAsk) -> gtk::Box {
+    type Picks = Vec<(String, Vec<(String, gtk::CheckButton)>, gtk::CheckButton, gtk::Entry)>;
+    let form = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).hexpand(true).build();
+    let input: serde_json::Value = serde_json::to_value(&ask.input).unwrap_or_default();
+    let picks: Rc<RefCell<Picks>> = Rc::default();
+    let send = gtk::Button::builder().label(say("asks.answer", &[])).css_classes(["suggested-action"]).build();
+    let answers = {
+        let picks = Rc::clone(&picks);
+        move || -> serde_json::Map<String, serde_json::Value> {
+            picks
+                .borrow()
+                .iter()
+                .map(|(question, options, other, entry)| {
+                    let mut chosen: Vec<String> = options.iter().filter(|(_, b)| b.is_active()).map(|(l, _)| l.clone()).collect();
+                    let own = entry.text().trim().to_owned();
+                    if other.is_active() && !own.is_empty() {
+                        chosen.push(own);
+                    }
+                    (question.clone(), serde_json::Value::String(chosen.join(", ")))
+                })
+                .collect()
+        }
+    };
+    let answers = Rc::new(answers);
+    // (Answer only once every question has one)
+    let sync: Rc<dyn Fn()> = {
+        let (answers, send) = (Rc::clone(&answers), send.downgrade());
+        Rc::new(move || {
+            if let Some(send) = send.upgrade() {
+                send.set_sensitive(answers().values().all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
+            }
+        })
+    };
+    for q in input["questions"].as_array().into_iter().flatten() {
+        let Some(question) = q["question"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let qbox = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+        let escape = |t: &str| gtk::glib::markup_escape_text(t).to_string();
+        let head = q["header"].as_str().filter(|h| !h.is_empty()).map(|h| format!("<span alpha='60%'>{}</span>  ", escape(h))).unwrap_or_default();
+        qbox.append(&sel_label(&format!("{head}<b>{}</b>", escape(question))));
+        let multi = q["multiSelect"].as_bool().unwrap_or(false);
+        let mut group: Option<gtk::CheckButton> = None;
+        let mut options = Vec::new();
+        for o in q["options"].as_array().into_iter().flatten() {
+            let label = o["label"].as_str().map(str::to_owned).unwrap_or_else(|| o.as_str().unwrap_or_default().to_owned());
+            let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+            text.append(&gtk::Label::builder().label(label.as_str()).xalign(0.0).wrap(true).build());
+            if let Some(d) = o["description"].as_str().filter(|d| !d.is_empty()) {
+                text.append(&gtk::Label::builder().label(d).xalign(0.0).wrap(true).css_classes(["dim-label"]).build());
+            }
+            let b = gtk::CheckButton::builder().child(&text).build();
+            if !multi {
+                b.set_group(group.as_ref());
+                group.get_or_insert_with(|| b.clone());
+            }
+            let sync = Rc::clone(&sync);
+            b.connect_toggled(move |_| sync());
+            qbox.append(&b);
+            options.push((label, b));
+        }
+        let other = gtk::CheckButton::builder().label(say("common.other", &[])).build();
+        if !multi {
+            other.set_group(group.as_ref());
+        }
+        let entry = gtk::Entry::builder().placeholder_text(say("asks.own_answer", &[])).hexpand(true).visible(false).build();
+        {
+            let (entry, sync) = (entry.downgrade(), Rc::clone(&sync));
+            other.connect_toggled(move |b| {
+                if let Some(entry) = entry.upgrade() {
+                    entry.set_visible(b.is_active());
+                    if b.is_active() {
+                        entry.grab_focus();
+                    }
+                }
+                sync();
+            });
+        }
+        {
+            let sync = Rc::clone(&sync);
+            entry.connect_changed(move |_| sync());
+            let send = send.downgrade();
+            entry.connect_activate(move |_| {
+                if let Some(send) = send.upgrade().filter(|s| s.is_sensitive()) {
+                    send.emit_clicked();
+                }
+            });
+        }
+        qbox.append(&other);
+        qbox.append(&entry);
+        picks.borrow_mut().push((question.to_owned(), options, other, entry));
+        form.append(&qbox);
+    }
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let skip = gtk::Button::builder().label(say("asks.skip", &[])).build();
+    {
+        let (answer, id, tool, form_w, input) = (answer.clone(), ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| "AskUserQuestion".into()), form.downgrade(), input.clone());
+        send.connect_clicked(move |_| {
+            if let Some(form) = form_w.upgrade() {
+                form.set_sensitive(false);
+            }
+            let mut updated = input.clone();
+            if let Some(map) = updated.as_object_mut() {
+                map.insert("answers".into(), serde_json::Value::Object(answers()));
+            }
+            answer(id.clone(), tool.clone(), AskAnswer::Answered(updated));
+        });
+    }
+    {
+        let (id, tool, form_w) = (ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| "AskUserQuestion".into()), form.downgrade());
+        skip.connect_clicked(move |_| {
+            if let Some(form) = form_w.upgrade() {
+                form.set_sensitive(false);
+            }
+            answer(id.clone(), tool.clone(), AskAnswer::Skip);
+        });
+    }
+    row.append(&send);
+    row.append(&skip);
+    form.append(&row);
+    sync();
+    form
+}
+
 fn sel_label(markup: &str) -> gtk::Label {
     let text = paragraph("");
     text.set_markup(markup);
@@ -1578,27 +1722,47 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         card.add_css_class("asking");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.set_margin_top(card_gap());
-        let what = gtk::Label::builder()
-            .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))
-            .xalign(0.0)
-            .hexpand(true)
-            .wrap(true)
-            .build();
-        row.append(&what);
-        // (answered once: both buttons let go of as either's pressed)
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for (word, allow, class) in [(say("common.deny", &[]), false, "flat"), (say("common.allow", &[]), true, "suggested-action")] {
-            let button = gtk::Button::builder().label(word).css_classes([class]).build();
-            let (answer, id, both) = (answer.clone(), ask.request_id.clone(), buttons.downgrade());
-            button.connect_clicked(move |_| {
-                if let Some(both) = both.upgrade() {
-                    both.set_sensitive(false);
+        if name.rsplit("__").next() == Some("AskUserQuestion") {
+            // (claude's questions: answered in a form, sent back as the call's answers: toolcards.QuestionForm)
+            row.append(&question_form(&ask, answer));
+        } else {
+            let what = gtk::Label::builder()
+                .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))
+                .xalign(0.0)
+                .hexpand(true)
+                .wrap(true)
+                .build();
+            row.append(&what);
+            // (answered once: every button let go of as one's pressed; Always: allowed now and whenever it asks again)
+            let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let always = say("asks.always_allow", &[("tool", tool_label(name).as_str().into())]);
+            for (word, how, class) in [
+                (say("common.deny", &[]), 0, "flat"),
+                (always, 1, "flat"),
+                (say("common.allow", &[]), 2, "suggested-action"),
+            ] {
+                let button = gtk::Button::builder().label(word).css_classes([class]).build();
+                if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                    // (a long tool's name cut, the button no wider)
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    label.set_max_width_chars(48);
                 }
-                answer(id.clone(), allow);
-            });
-            buttons.append(&button);
+                let (answer, id, tool, all) = (answer.clone(), ask.request_id.clone(), ask.tool.clone().flatten().unwrap_or_else(|| name.to_owned()), buttons.downgrade());
+                button.connect_clicked(move |_| {
+                    if let Some(all) = all.upgrade() {
+                        all.set_sensitive(false);
+                    }
+                    let how = match how {
+                        0 => AskAnswer::Deny,
+                        1 => AskAnswer::Always,
+                        _ => AskAnswer::Allow,
+                    };
+                    answer(id.clone(), tool.clone(), how);
+                });
+                buttons.append(&button);
+            }
+            row.append(&buttons);
         }
-        row.append(&buttons);
         grid.attach(&row, 0, 4, 1, 1);
     }
     // (the pictures its result carried, an image the Read tool read: shown under its line, no toggle to open)

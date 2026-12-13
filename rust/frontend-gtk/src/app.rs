@@ -1129,12 +1129,31 @@ impl Shell {
         let (weak, asked_in) = (Rc::downgrade(self), item.clone());
         self.chat.transcript.set_asks(
             asks,
-            Rc::new(move |request: String, allow: bool| {
+            Rc::new(move |request: String, tool: String, how: crate::chat::AskAnswer| {
+                use client_core::inbox::PermissionAnswer;
                 let Some(shell) = weak.upgrade() else { return };
                 // (the chat the ask came from, whichever's open now)
                 let Some(item) = asked_in.clone() else { return };
                 let Some(client) = shell.network.client(&item.host) else { return };
-                let task = tokio::spawn(async move { client.answer_permission(&item.id, &request, allow).await });
+                let (answer, always) = match how {
+                    crate::chat::AskAnswer::Allow => (PermissionAnswer::Allow, false),
+                    crate::chat::AskAnswer::Always => (PermissionAnswer::Allow, true),
+                    crate::chat::AskAnswer::Deny => (PermissionAnswer::Deny, false),
+                    crate::chat::AskAnswer::Skip => (PermissionAnswer::Skip, false),
+                    crate::chat::AskAnswer::Answered(input) => (PermissionAnswer::Answered(input), false),
+                };
+                // (Always: its host allows it whenever the agent asks again, a head attached or not; refused, said, and
+                // this call allowed all the same)
+                if always {
+                    let (client, id, asked) = (client.clone(), item.id.clone(), tool.clone());
+                    let task = tokio::spawn(async move { Ok(client.always_allow(&id, &asked).await.map_err(|e| e.to_string())) });
+                    shell.finish(task, move |shell, kept: Result<(), String>| {
+                        if let Err(why) = kept {
+                            shell.noted(say("asks.not_always_allowed", &[("tool", tool.as_str().into()), ("why", why.into())]));
+                        }
+                    });
+                }
+                let task = tokio::spawn(async move { client.answer_permission_as(&item.id, &request, answer).await });
                 shell.finish(task, |shell, ()| shell.refresh());
             }),
         );
@@ -2975,7 +2994,23 @@ impl Shell {
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =
                         serde_json::from_value(serde_json::json!({"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}})).unwrap();
-                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _| {}));
+                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
+                }
+                // (with "ask-question": claude's AskUserQuestion waiting, its form in its card)
+                if shell.scene.iter().any(|s| s == "ask-question") {
+                    let input = serde_json::json!({"questions": [
+                        {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": [
+                            {"label": "On the host", "description": "The same on every device"},
+                            {"label": "On this Mac", "description": "Only this window sees it"}]},
+                        {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": [
+                            {"label": "macOS"}, {"label": "Linux"}, {"label": "Windows"}]}]});
+                    tool.name = "AskUserQuestion".into();
+                    tool.input = input.clone();
+                    tool.output = None;
+                    tool.ended = false;
+                    let ask: client_core::wire::types::Ask =
+                        serde_json::from_value(serde_json::json!({"request_id": "scene-q", "tool": "AskUserQuestion", "input": input})).unwrap();
+                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
                 }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {

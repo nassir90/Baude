@@ -1721,15 +1721,19 @@ impl Shell {
             client.control(&chat, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
         });
         cx.spawn(async move |weak, cx| {
+            let mut answered = true;
             let outcome = match asked.await.unwrap_or_else(|e| Err(e.to_string())) {
                 Err(why) => Err(Some(why)),
                 Ok(request_id) => {
+                    // (no answer in 15 s: its button back, quietly, as it may have moved all the same)
+                    answered = false;
                     let mut got = Ok(());
                     for _ in 0..60 {
                         cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                         let Ok(answer) = weak.update(cx, |this, _| this.network.read(|app| client_core::chat::background_outcome(app, &item, &request_id))) else { return };
                         if let Some(answer) = answer {
                             got = answer;
+                            answered = true;
                             break;
                         }
                     }
@@ -1737,6 +1741,9 @@ impl Shell {
                 }
             };
             let _ = weak.update(cx, |this, cx| {
+                if !answered {
+                    this.backgrounding.remove(&tool_use_id);
+                }
                 // (moved: its card goes on as its call does; not moved: its button back, and why)
                 if let Err(why) = outcome {
                     this.backgrounding.remove(&tool_use_id);
@@ -2317,7 +2324,12 @@ impl Shell {
         // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
         // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background):
         // windowdrafts.move_foreground)
-        let moving = if matches!(change, QueueChange::SendNow(_)) && self.offers_background() && self.view.selected_chat.as_ref() == Some(&chat) {
+        // (the history this chat's, not the last one's still, a moment after a switch)
+        let moving = if matches!(change, QueueChange::SendNow(_))
+            && self.offers_background()
+            && self.view.selected_chat.as_ref() == Some(&chat)
+            && self.history_key.as_ref() == Some(&chat)
+        {
             self.history.backgroundable(&self.chat_asks().list)
         } else {
             Vec::new()

@@ -266,6 +266,7 @@ paned.main-split.inside-after > separator { margin-left: 6px; margin-right: -6px
 paned.main-split.inside-before > separator { margin-left: -6px; margin-right: 6px; }
 .composer-box { border-radius: {radius.composer}; box-shadow: 0 0 0 1px @baude_rule; }
 .composer-head { background-color: @view_bg_color; }  /* (as the text under it is: Composer.head) */
+.meta-composer { background-color: {baude.meta-composer}; }
 .composer-box:disabled { opacity: 0.55; }
 .ref-pop contents { padding: 4px; }  /* (a list to pick from as you type: PickList) */
 .ref-pop listview { background: none; }
@@ -498,8 +499,8 @@ button.chat-folder:not(:hover) { color: inherit; }
 .voice-badge { padding: 3px; }
 .voice-widget { background: transparent; }
 /* The gutter between outlined wells doubles as the resize target. */
-.frame-grid, paned.frame-split { background: @baude_frame; }
-paned.frame-split > separator { min-width: {gap.inside}; min-height: {gap.inside}; padding: 0; margin: 0; background: @baude_frame; border: none; box-shadow: none; }
+.frame-grid, paned.frame-split { background: transparent; }
+paned.frame-split > separator { min-width: {gap.inside}; min-height: {gap.inside}; padding: 0; margin: 0; background: transparent; border: none; box-shadow: none; }
 /* Keep the whole gutter interactive. Draw just the center rule. */
 .frame-grip:hover, .frame-grip.linked, paned.frame-split > separator:hover {
   background-image: linear-gradient(alpha(@accent_color, 0.75), alpha(@accent_color, 0.75));

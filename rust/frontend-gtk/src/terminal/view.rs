@@ -270,7 +270,8 @@ impl TerminalView {
         self.body.set_margin_start(0);
         self.body.set_margin_end(0);
         self.body.set_margin_bottom(0);
-        self.body.add_css_class("frame-surface");
+        self.body.remove_css_class("baude-inside");
+        self.body.remove_css_class("baude-under-bar");
         self.handle.clone()
     }
 

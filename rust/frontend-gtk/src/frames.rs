@@ -163,7 +163,11 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
     headers.add_named(&idle, Some("idle"));
     bar.append(&headers);
     toolbar.add_top_bar(&bar);
-    toolbar.set_content(Some(&body));
+    let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.set_vexpand(true);
+    workspace.append(&body);
+    toolbar.add_css_class("baude-frame");
+    toolbar.set_content(Some(&workspace));
     window.set_content(Some(&toolbar));
     #[cfg(not(windows))]
     let host = host.or_else(|| crate::terminal::view::picked_host(shell));
@@ -209,7 +213,14 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
     menu.set_valign(gtk::Align::Center);
     menu.set_margin_end(8);
     bar.append(&menu);
+    let weak_owner = Rc::downgrade(shell);
+    let dock = workspace.clone();
     frame.window.connect_close_request(move |_| {
+        if let Some(owner) = weak_owner.upgrade()
+            && owner.meta_in(&dock)
+        {
+            owner.dock_meta(&dock, false);
+        }
         let frame =
             FRAMES.with_borrow_mut(|fs| fs.iter().position(|f| f.id == id).map(|i| fs.remove(i)));
         if let Some(f) = frame {
@@ -220,18 +231,31 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         glib::Propagation::Proceed
     });
     let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let previous = RefCell::new(None::<glib::WeakRef<gtk::Widget>>);
     let weak = Rc::downgrade(shell);
-    keys.connect_key_pressed(move |_, key, _, state| {
-        if let Some(owner) = weak.upgrade()
-            && state.intersects(
-                gtk::gdk::ModifierType::META_MASK | gtk::gdk::ModifierType::CONTROL_MASK,
-            )
-        {
-            if key == gtk::gdk::Key::slash {
-                owner.window.present();
-                owner.meta_shell(true);
-                return glib::Propagation::Stop;
+    keys.connect_key_pressed(move |keys, key, _, state| {
+        let Some(owner) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let shortcut = state
+            .intersects(gtk::gdk::ModifierType::META_MASK | gtk::gdk::ModifierType::CONTROL_MASK);
+        let open = owner.meta_in(&workspace);
+        if (shortcut && key == gtk::gdk::Key::slash) || (open && key == gtk::gdk::Key::Escape) {
+            if !open {
+                *previous.borrow_mut() = keys
+                    .widget()
+                    .and_downcast::<gtk::Window>()
+                    .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w))
+                    .map(|w| w.downgrade());
             }
+            owner.dock_meta(&workspace, !open);
+            if open && let Some(w) = previous.take().and_then(|weak| weak.upgrade()) {
+                w.grab_focus();
+            }
+            return glib::Propagation::Stop;
+        }
+        if shortcut {
             if matches!(key, gtk::gdk::Key::n | gtk::gdk::Key::N)
                 && let Some(app) = owner
                     .window

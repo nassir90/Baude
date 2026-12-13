@@ -18,7 +18,7 @@ use client_core::{
 use gpui::{
     AnyElement, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list,
-    prelude::FluentBuilder, px, relative,
+    prelude::FluentBuilder, px,
 };
 use gpui_kit::{
     ActiveTheme,
@@ -70,6 +70,8 @@ pub(super) struct MetaPage {
     first_said: Option<String>,
     /// The box emptied as it's next drawn (a message sent from it after a resume, where there's no window to hand).
     input_clear: bool,
+    pub(super) pending: meta::PendingPrompt,
+    shown_hint: String,
 }
 
 thread_local! {
@@ -96,6 +98,8 @@ impl MetaPage {
         cx.subscribe_in(&input, window, |this: &mut Shell, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.meta_send(window, cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
         })
         .detach();
@@ -116,6 +120,8 @@ impl MetaPage {
             dots: RefCell::default(),
             scene_ask: None,
             input_clear: false,
+            pending: Default::default(),
+            shown_hint: String::new(),
             first_said: None,
         }
     }
@@ -288,6 +294,8 @@ impl Shell {
             Some(Ok(start)) => Some(start),
             None => None,
         };
+        let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
+        let sequence = self.meta.pending.begin(&text, replies);
         self.meta.starting = start.is_some();
         if start.is_some() {
             self.meta.first_said = Some(text.clone());
@@ -316,6 +324,9 @@ impl Shell {
             let done = task.await;
             let _ = weak.update(cx, |this, cx| {
                 this.meta.starting = false;
+                if !matches!(&done, Ok(Ok(_))) {
+                    this.meta.pending.failed(sequence);
+                }
                 match done {
                     Ok(Ok(Some(id))) => {
                         // (the last 20 kept: older ones are listed in the left bar again)
@@ -381,6 +392,15 @@ impl Shell {
     /// Meta's page as the window's refreshed: the last conversation taken up, the scene's ask sent, the
     /// conversation read again if its transcript's grown.
     pub(super) fn meta_refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_meta_history(cx);
+        if !self.meta.pending.text().is_empty() && let Some(chat) = self.meta.chat() {
+            let state = self.network.read(|app| app.session(&chat).and_then(|s| s.state));
+            let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
+            self.meta.pending.update(state, replies);
+        }
+    }
+
+    fn refresh_meta_history(&mut self, cx: &mut Context<Self>) {
         self.meta_resume(cx);
         // (the scene's: once the launch's own new chat's started (it'd take the page away) and there's a host)
         if self.meta.scene_ask.is_some()
@@ -470,9 +490,8 @@ impl Shell {
 
     /// Meta's page: its conversation, what a tool showed, its actions, a note, its box and status bar.
     pub(super) fn meta_view(&mut self, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if std::mem::take(&mut self.meta.input_clear) {
-            let input = self.meta.input.clone();
-            input.update(cx, |i, cx| i.set_value("", window, cx));
+        if self.voice.drawer_frame.is_none() {
+            self.meta_hint(false, window, cx);
         }
         let theme = cx.theme().clone();
         let skin = Rc::clone(&self.skin);
@@ -580,34 +599,21 @@ impl Shell {
                     .child(client_core::chat::cost_text(self.meta.spent, Some(&model))),
             )
             .child(super::view::context_meter(context.as_ref(), Some(&model), "meta-context-meter", metrics, cx));
-        let column_w = px(metrics.chat_max);
-        div()
-            .flex()
+        column()
             .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .justify_center()
-            .child(
-                column()
-                    .flex_1()
-                    .min_h_0()
-                    .max_w(column_w)
-                    .w(relative(1.))
-                    .px(px(metrics.chat_h))
-                    .child(conversation)
-                    .child(
-                        column()
-                            .gap(px(6.))
-                            .py(px(8.))
-                            .children(shown)
-                            .child(actions)
-                            .when_some(self.meta.note.clone(), |el, note| {
-                                el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
-                            })
-                            .child(self.meta_composer(cx))
-                            .child(status),
-                    ),
-            )
+            .when(self.quad.is_none(), |el| el.rounded(px(4.)).border_1().border_color(theme.border))
+            .bg(theme.list)
+            .overflow_hidden()
+            .child(div().flex().flex_1().min_h_0().px(px(metrics.chat_h)).child(conversation))
+            .child(column()
+                .flex_shrink_0().w_full().px(px(10.)).pt(px(4.))
+                .children(shown)
+                .child(actions)
+                .when_some(self.meta.note.clone(), |el, note| {
+                    el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
+                })
+                .when(self.voice.drawer_frame.is_none(), |el| el.child(self.meta_composer(cx)))
+                .child(status))
             .into_any_element()
     }
 }
@@ -624,13 +630,52 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 }
 
 impl Shell{
+    fn meta_hint(&mut self, drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = if drawer { self.meta.pending.text() } else { "" };
+        let clear = std::mem::take(&mut self.meta.input_clear);
+        if clear || prompt != self.meta.shown_hint {
+            self.meta.shown_hint = prompt.to_owned();
+            let hint = if prompt.is_empty() {
+                say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
+                    .lines().next().unwrap_or_default().to_owned()
+            } else { prompt.to_owned() };
+            self.meta.input.update(cx, |input,cx| {
+                if clear { input.set_value("", window, cx); }
+                input.set_placeholder(hint, window, cx);
+            });
+        }
+    }
+
+    pub(super) fn meta_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.meta_hint(true, window, cx);
+        let reply = self.meta.blocks.iter().rev().find_map(|block| match block.as_ref() {
+            ChatBlock::Reply(text) => Some(text.clone()),
+            _ => None,
+        });
+        column()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(12.))
+            .pt(px(12.))
+            .pb(px(12.))
+            .gap(px(4.))
+            .when_some(reply, |el, text| el.child(div().truncate().child(text)))
+            .child(self.meta_composer(cx))
+            .into_any_element()
+    }
+
     pub(super) fn meta_composer(&self,cx:&mut Context<Self>)->AnyElement{
         let active=self.voice.meta && self.voice.call.is_some();
         let stop=active && self.voice.controls.stopping;
         let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
-        let icon=if stop{"adwaita/media-playback-stop-symbolic.svg"}else{"adwaita/audio-input-microphone-symbolic.svg"};
-        let plus=div().id("meta-files").cursor_pointer().p(px(5.))
-            .child(super::prefs_kit::icon("adwaita/list-add-symbolic.svg",16.))
+        let theme = cx.theme().clone();
+        let ink = if stop { theme.danger } else if active { theme.primary } else { theme.muted_foreground };
+        let icon = if stop { "adwaita/media-playback-stop-symbolic.svg" } else { "adwaita/audio-input-microphone-symbolic.svg" };
+        let button = |id: &'static str| div().id(id).size(px(28.)).flex_shrink_0()
+            .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
+        let plus = button("meta-files")
+            .hover(|s| s.bg(theme.foreground.opacity(0.1)))
+            .child(super::view::tinted("adwaita/list-add-symbolic.svg", theme.foreground))
             .on_click(cx.listener(|_,_,window,cx|{
                 let paths=cx.prompt_for_paths(gpui::PathPromptOptions{files:true,directories:false,multiple:true,prompt:None});
                 cx.spawn_in(window,async move |weak,cx|{
@@ -645,12 +690,18 @@ impl Shell{
                     }
                 }).detach();
             }));
-        let actions=row().items_center().child(plus)
-            .child(div().id("meta-mic").cursor_pointer().p(px(5.)).rounded(px(8.))
-                .bg(if stop{cx.theme().danger.opacity(0.22)}else if active{cx.theme().primary.opacity(0.14)}else{cx.theme().muted_foreground.opacity(0.14)})
-                .text_color(if stop{cx.theme().danger}else if active{cx.theme().primary}else{cx.theme().muted_foreground})
-                .opacity(if hearing{self.voice.controls.pulse()}else{1.})
-                .child(super::prefs_kit::icon(icon,18.))
+        let action = if !self.meta.input.read(cx).value().trim().is_empty() {
+            button("meta-send")
+                .bg(theme.foreground.opacity(0.1))
+                .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+                .child(super::view::tinted("baude/baude-return-symbolic.svg", theme.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.meta_send(window, cx)))
+        } else {
+            button("meta-mic")
+                .bg(ink.opacity(if stop { 0.22 } else { 0.14 }))
+                .hover(move |s| s.bg(ink.opacity(0.22)))
+                .opacity(if hearing { self.voice.controls.pulse() } else { 1. })
+                .child(super::view::tinted(icon, ink))
                 .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(true,w,cx)))
                 .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
@@ -660,9 +711,16 @@ impl Shell{
                 .on_click(cx.listener(move|this,_,_,cx|{
                     if this.voice.held{this.voice.held=false;return}
                     if stop{this.voice_cancel(cx)}else if active{this.voice_click(cx)}else{this.start_voice(true,cx)}
-                 })));
-        Input::new(&self.meta.input)
-            .prefix(super::prefs_kit::icon("baude/baude-meta-symbolic.svg",16.))
-            .suffix(actions).into_any_element()
+                }))
+        };
+        let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
+        row().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
+            .rounded(px(Metrics::of(&self.package).composer))
+            .border_1().border_color(theme.input).bg(fill)
+            .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(Styled::h(
+                Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(0.)), px(28.))))
+            .child(row().gap(px(4.)).child(plus).child(action))
+            .into_any_element()
     }
 }

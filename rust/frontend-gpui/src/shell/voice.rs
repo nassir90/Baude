@@ -34,6 +34,7 @@ pub(super) struct Voice {
     active: Option<client_core::voice_route::Active>,
     pub(super) meta: bool,
     pub(super) drawer: bool,
+    pub(super) drawer_frame: Option<gpui::AnyWindowHandle>,
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
     responding: bool,
@@ -239,7 +240,10 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
-                let active = handle
+                let visible_window = weak.update(cx, |this, _| {
+                    if this.voice.meta { this.voice.drawer_frame.unwrap_or(handle) } else { handle }
+                }).unwrap_or(handle);
+                let active = visible_window
                     .update(cx, |_, w, _| w.is_window_active())
                     .unwrap_or(false);
                 if !weak
@@ -264,7 +268,7 @@ impl Shell {
                             this.voice_here() && !this.view.inbox_open && this.aside.is_none()
                         };
                         let float = !(active
-                            && this.quad.as_ref().is_none_or(|q|q.active==0)
+                            && (this.voice.meta || this.quad.as_ref().is_none_or(|q|q.active==0))
                             && here
                             && !this
                                 .terminal
@@ -727,6 +731,7 @@ impl Shell {
                 let previous = self.voice.call.take();
                 self.voice.stop();
                 self.voice.drawer = false;
+                self.voice.drawer_frame = None;
                 let handle = self.window;
                 let weak = cx.entity().downgrade();
                 cx.defer(move |cx| {

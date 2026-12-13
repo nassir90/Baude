@@ -396,6 +396,7 @@ pub struct Shell {
     controls: Controls,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
+    pub(crate) workspace: gtk::Box,
     pub frame_headers: gtk::Stack,
     /// The Shared page: the Shared notebook, from the host that keeps it.
     shared: Rc<crate::docs_pane::DocsPane>,
@@ -602,7 +603,10 @@ impl Shell {
         frame_headers.add_named(&header, Some("chat"));
         crate::frames::track(&main_column, &frame_headers, &header);
         toolbar.add_top_bar(&frame_headers);
-        toasts.set_child(Some(&outer));
+        let workspace = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        outer.set_vexpand(true);
+        workspace.append(&outer);
+        toasts.set_child(Some(&workspace));
         toolbar.set_content(Some(&toasts));
         // (an overlay over the whole window: a theme's scene goes under it, main_scene)
         let host = gtk::Overlay::builder().child(&toolbar).build();
@@ -650,6 +654,7 @@ impl Shell {
             controls,
             sidebar,
             main_stack,
+            workspace,
             frame_headers,
             shared,
             meta,
@@ -745,12 +750,12 @@ impl Shell {
         let weak=Rc::downgrade(&shell);
         escape.connect_key_pressed(move|_,key,_,state|{
             if let Some(shell)=weak.upgrade() {
-                if key==gdk::Key::Escape && shell.chat.voice.drawer.get(){
+                if key==gdk::Key::Escape && shell.meta_in(&shell.workspace){
                     shell.meta_shell(false);
                     return glib::Propagation::Stop
                 }
                 if key==gdk::Key::slash && state.intersects(gdk::ModifierType::CONTROL_MASK|gdk::ModifierType::META_MASK){
-                    shell.meta_shell(!shell.chat.voice.drawer.get());
+                    shell.meta_shell(!shell.meta_in(&shell.workspace));
                     return glib::Propagation::Stop
                 }
             }
@@ -2840,14 +2845,21 @@ impl Shell {
                 match state {
                     "picker" => shell.open_voice_picker(),
                     "meta-shell" => shell.meta_shell(true),
+                    "meta-page" => shell.show_main("meta"),
+                    "meta-working" => {
+                        shell.sidebar.root.set_visible(false);
+                        shell.meta_shell(true);
+                        shell.meta.preview_working();
+                    }
                     "widget"|"widget-speaking"|"widget-working"=>shell.widget_scene(state),
-                    "quad" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {
+                    "quad" | "quad-meta" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {
                         // Never include an unsent draft in preview exports.
                         shell.chat.input.set_opacity(0.);
                         if let Err(e) = crate::frames::quad(&shell, Some("https://openai.com/")) {
                             eprintln!("Quad failed: {e}");
                         } else {
                             crate::frames::snapshot_select(&shell, state);
+                            if state == "quad-meta" { shell.meta_shell(true); }
                         }
                         quad_at = Some(std::time::Instant::now());
                     }

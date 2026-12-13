@@ -10,6 +10,8 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PaneCall {
+    ExitNodes,
+    ExitNode { node: String },
     Hover {
         tab: Option<String>,
         x: f64,
@@ -89,6 +91,8 @@ pub enum PaneCall {
 impl PaneCall {
     pub fn op(&self) -> &'static str {
         match self {
+            PaneCall::ExitNodes => "exit_nodes",
+            PaneCall::ExitNode { .. } => "exit_node",
             PaneCall::Hover { .. } => "hover",
             PaneCall::Click { .. } => "click",
             PaneCall::Drag { .. } => "drag",

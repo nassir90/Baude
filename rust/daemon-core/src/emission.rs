@@ -67,7 +67,9 @@ const HOST_OPS: [&str; 29] = [
     "paste",
     "tabs",
 ];
-const PANE_OPS: [&str; 15] = [
+const PANE_OPS: [&str; 17] = [
+    "exit_nodes",
+    "exit_node",
     "tabs",
     "navigate",
     "new_tab",
@@ -760,6 +762,13 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                 return Some(failed(req, "emission needs a Bot (its id) and a call").into());
             };
             let call_op = call_said.get("op").unwrap_or(&Value::Null);
+            // A profile owner's existing SSH destinations can only be used by a
+            // peer already trusted for both browser_write (server::needs) and shell.
+            if matches!(call_op.as_str(), Some("exit_node" | "exit_nodes"))
+                && (!own || !server.allowed(conn, "shell", None))
+            {
+                return Some(failed(req, "Exit Node requires shell and browser write access").into());
+            }
             let ops: &[&str] = if own { &PANE_OPS } else { &HOST_OPS };
             if !call_op.as_str().is_some_and(|o| ops.contains(&o)) {
                 return Some(

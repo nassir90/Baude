@@ -1432,6 +1432,13 @@ define_class!(
             action: &WKNavigationAction,
             decide: &Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            if let Some(page) = page_of(_view)
+                && let Some(url) = unsafe { action.request().URL().and_then(|u| u.absoluteString()) }
+                && !page.events.allow_navigation(&url.to_string())
+            {
+                decide.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
             let download = unsafe { action.shouldPerformDownload() };
             decide.call((if download {
                 WKNavigationActionPolicy::Download
@@ -2062,3 +2069,5 @@ pub fn float_above(root:&gtk::Root) {
         unsafe { let _:()=msg_send![&*win,setLevel:3isize]; }
     }
 }
+
+pub use client_core::emission::route::set_proxy;

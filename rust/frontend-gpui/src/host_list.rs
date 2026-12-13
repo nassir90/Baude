@@ -1,0 +1,122 @@
+//! The shared searchable host list and its single-selection popover.
+use std::rc::Rc;
+
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, Focusable, InteractiveElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
+};
+use gpui_kit::{
+    ActiveTheme, Sizable,
+    button::Button,
+    input::{Input, InputState},
+    popover::{Popover, PopoverState},
+};
+
+/// Its text, wherever it's opened (GTK's .host-list: 0.82rem).
+const TEXT: f32 = 13.;
+
+/// One host (or a filter's item): its key, its name, its icon's path.
+#[derive(Clone)]
+pub struct Item {
+    pub key: String,
+    pub name: String,
+    pub icon: Option<SharedString>,
+}
+
+pub type Pick<T> = Rc<dyn Fn(&mut T, String, bool, &mut Window, &mut Context<T>)>;
+
+pub fn list<T: 'static>(
+    search: &Entity<InputState>,
+    id: &str,
+    items: Vec<Item>,
+    picked: &[String],
+    several: bool,
+    on_pick: Pick<T>,
+    cx: &mut Context<T>,
+) -> Div {
+    let theme = cx.theme().clone();
+    let query = search.read(cx).value().to_lowercase();
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(px(TEXT))
+        .child(div().pb(px(4.)).child(Input::new(&search).small()));
+    for item in items
+        .into_iter()
+        .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query))
+    {
+        let on = picked.contains(&item.key);
+        let (pick, key) = (on_pick.clone(), item.key.clone());
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("{id}-{}", item.key)))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme.primary.opacity(0.18)))
+                .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.08))))
+                .children(item.icon.map(|icon| {
+                    svg()
+                        .path(icon)
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .text_color(theme.foreground)
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(item.name))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    let m = ev.modifiers();
+                    let additive = several && (m.shift || m.control || m.platform);
+                    pick(this, key.clone(), additive, window, cx);
+                })),
+        );
+    }
+    list
+}
+
+pub fn search<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
+    use gpui::AppContext;
+    let input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(client_core::copy::say("subscriptions.search_hosts", &[]))
+    });
+    cx.observe(&input, |_, _, cx| cx.notify()).detach();
+    input
+}
+
+pub fn picker(
+    id: &'static str,
+    trigger: Button,
+    search: &Entity<InputState>,
+    choices: impl Fn() -> (Vec<Item>, String) + 'static,
+    pick: impl Fn(String, &mut Window, &mut App) + 'static,
+    toggle: impl Fn(bool, &mut App) + 'static,
+    cx: &App,
+) -> Popover {
+    let field = search.clone();
+    let reset = search.clone();
+    let pick = Rc::new(pick);
+    Popover::new(id)
+        .anchor(gpui::Anchor::TopRight)
+        .trigger(trigger)
+        .track_focus(&field.read(cx).focus_handle(cx))
+        .on_open_change(move |open, window, cx| {
+            if *open {
+                reset.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            toggle(*open, cx);
+        })
+        .content(move |_, _, cx| {
+            let (items, selected) = choices();
+            let pick = pick.clone();
+            let action: Pick<PopoverState> = Rc::new(move |popup, key, _, window, cx| {
+                popup.dismiss(window, cx);
+                pick(key, window, cx);
+            });
+            list(&field, id, items, &[selected], false, action, cx).w(px(236.))
+        })
+}

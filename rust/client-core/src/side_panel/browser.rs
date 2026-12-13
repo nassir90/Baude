@@ -47,7 +47,7 @@ pub const RETRY_S: u64 = 3;
 pub const MOVE_OUT: &str = "Move to Its Own Window";
 pub const PUT_BACK: &str = "Put Back in the Side Panel";
 pub const DISEMBODIED: &str = "Currently disembodied";
-pub const HOST: &str = "Host";
+pub const HOST: &str = "Profile";
 
 /// The settings key read-only is kept under, for each browser's id.
 
@@ -282,6 +282,12 @@ pub enum Timer {
     Scene,
 }
 
+/// Which live profile to open on the selected owner.
+pub enum ProfileTarget {
+    Chat(HostItem),
+    Default(String),
+}
+
 /// One Browser page (the side panel's, or a window's).
 pub struct Pane {
     runtime: Handle,
@@ -298,6 +304,9 @@ pub struct Pane {
     pub remote: Option<String>,
     /// The hosts there are (key, name), the chat's first.
     pub hosts: Vec<(String, String)>,
+    pub exit_nodes: Vec<(String,String)>,
+    pub exit_node: String,
+    queried: Option<u64>,
     pub body: Body,
     pub state: WatchState,
     pub frame: Option<Frame>,
@@ -378,6 +387,9 @@ impl Pane {
             whose: None,
             remote: None,
             hosts: Vec::new(),
+            exit_nodes: Vec::new(),
+            exit_node: String::new(),
+            queried: None,
             body: Body::Status {
                 title: say("bot_browser.no_pages", &[]),
                 text: String::new(),
@@ -459,9 +471,27 @@ impl Pane {
         self.presence_check();
     }
 
+    /// The selected machine owns this profile. Its live Emission keeps all site state.
+    pub fn show_profile(&mut self, target: ProfileTarget) {
+        let host = match target {
+            ProfileTarget::Chat(chat) => return self.show_chat(Some(chat)),
+            ProfileTarget::Default(host) => host,
+        };
+        self.stop(false);
+        self.generation += 1;
+        self.chat = None;
+        self.whose = Some(Whose { id: String::new(), name: "Default".into(), default: true });
+        self.remote = Some(host);
+        self.woken = true;
+        self.phoned = false;
+        self.list_hosts();
+        self.set_state(empty_state());
+        self.watch_if_shown();
+    }
+
     /// The hosts that are there (the chat's first): the Bot has a browser of its own on each it's used.
     fn list_hosts(&mut self) {
-        let Some(home) = self.chat.as_ref().map(|c| c.host.clone()) else {
+        let Some(home) = self.chat.as_ref().map(|c| c.host.clone()).or_else(||self.remote.clone()) else {
             self.hosts.clear();
             return;
         };
@@ -475,6 +505,11 @@ impl Pane {
                 .chain(listed.into_iter().filter(|h| h.remote != home).map(|h| (h.remote, h.name)))
                 .collect()
         });
+    }
+
+    pub fn owner(&self) -> &str {
+        self.hosts.iter().find(|(k,_)| Some(k) == self.remote.as_ref())
+            .map(|(_,n)| n.as_str()).or(self.remote.as_deref()).unwrap_or_default()
     }
 
     /// The host picker's tooltip.
@@ -500,7 +535,14 @@ impl Pane {
         }
         self.stop(false);
         self.generation += 1;
+        self.exit_nodes.clear();
+        self.exit_node.clear();
         self.remote = Some(key);
+        self.phoned = false;
+        self.said = None;
+        self.woken = self.whose.as_ref().is_some_and(|w| w.default);
+        self.pointer = pointer::BotPointer::default();
+        self.pointer_seen = None;
         self.set_state(empty_state());
         self.watch_if_shown();
     }
@@ -779,7 +821,13 @@ impl Pane {
                 }
                 match said {
                     Said::Frame(frame) => self.got_frame(frame),
-                    Said::State(state) if !self.scene_state => self.set_state(*state),
+                    Said::State(state) if !self.scene_state => {
+                        self.set_state(*state);
+                        if !self.read_only && self.queried != Some(generation) && self.whose.as_ref().is_some_and(|w| w.default) {
+                            self.queried = Some(generation);
+                            self.ask(PaneCall::ExitNodes);
+                        }
+                    }
                     Said::State(_) => {}
                     Said::Ended(why) => self.ended(why),
                 }
@@ -1076,7 +1124,33 @@ impl Pane {
         });
     }
 
+    pub fn choose_exit(&mut self, node: String) {
+        if self.whose.as_ref().is_some_and(|w| w.default) && self.exit_nodes.iter().any(|(id,_)| id==&node) {
+            self.ask(PaneCall::ExitNode { node });
+        }
+    }
+
+    pub fn exit_label(&self) -> String {
+        match self.exit_nodes.iter().find(|(id,_)| id == &self.exit_node) {
+            Some((_,name)) => format!("Exit Node · {name}"),
+            None => "Exit Node".into(),
+        }
+    }
+
     fn answered(&mut self, op: &str, then: Then, got: Result<CallResult, String>) {
+        if matches!(op, "exit_nodes" | "exit_node") {
+            if let Ok(reply) = &got {
+                self.exit_nodes = reply.exit_nodes.clone().unwrap_or_default();
+                if let Some((_,name)) = self.exit_nodes.first_mut() {
+                    *name = "Profile host".into();
+                }
+                self.exit_node = reply.exit_node.clone().unwrap_or_default();
+            } else if op == "exit_nodes" {
+                // Older hosts or peers without shell access have no remote route control.
+                self.exit_nodes.clear();
+                return;
+            }
+        }
         match &got {
             Err(why) if op != "resize" => {
                 self.said = Some(SaidLine {

@@ -22,6 +22,7 @@ pub struct Chrome {
     pub entry: gtk::Entry,
     pub new: gtk::Button,
     pub who: gtk::MenuButton,
+    pub exit_node: gtk::MenuButton,
     #[allow(dead_code)] // (kept with the bar it's in: its popover lives as long as it)
     pub menu: gtk::MenuButton,
     pub bar: adw::HeaderBar,
@@ -62,6 +63,10 @@ impl Chrome {
             .icon_name("tab-new-symbolic")
             .tooltip_text(say("browser.new_tab_shortcut", &[]))
             .build();
+        let exit_node = gtk::MenuButton::builder()
+            .label("Exit Node")
+            .tooltip_text("Exit Node")
+            .build();
         let who = gtk::MenuButton::builder()
             .label(profile)
             .tooltip_text("Profile")
@@ -79,6 +84,7 @@ impl Chrome {
         }
         bar.set_title_widget(Some(&entry));
         bar.pack_end(&menu);
+        bar.pack_end(&exit_node);
         bar.pack_end(&who);
         bar.pack_end(&new);
         let tab_bar = adw::TabBar::builder().autohide(true).build(); // (one tab: no strip, as Multiplex's window)
@@ -113,6 +119,7 @@ impl Chrome {
             entry,
             new,
             who,
+            exit_node,
             menu,
             bar,
             tab_bar,

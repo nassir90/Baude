@@ -82,3 +82,25 @@ pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: boo
     content.append(&list);
     content
 }
+
+/// Resolve the choices on open, so a newly linked node is available immediately.
+pub fn picker(
+    button: &gtk::MenuButton,
+    choices: impl Fn() -> (Vec<Item>, String) + 'static,
+    pick: impl Fn(String) + 'static,
+) {
+    let pick = Rc::new(pick);
+    button.set_create_popup_func(move |button| {
+        let (items, selected) = choices();
+        let popup = popover();
+        let weak = popup.downgrade();
+        let pick = pick.clone();
+        let content = list(items, &[selected], &client_core::copy::say("subscriptions.search_hosts", &[]), false,
+            Rc::new(move |key, _| {
+                if let Some(popup) = weak.upgrade() { popup.popdown(); }
+                pick(key);
+            }));
+        popup.set_child(Some(&content));
+        button.set_popover(Some(&popup));
+    });
+}

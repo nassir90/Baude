@@ -15,7 +15,6 @@ use client_core::{
         input::{Button as MouseKind, Mods},
         pointer,
     },
-    state::HostItem,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Corners, Entity, FocusHandle,
@@ -118,7 +117,8 @@ pub struct BrowserPane {
     prompt_ids: Option<Vec<String>>,
     picture: Rc<Cell<Bounds<Pixels>>>,
     glow: Option<((u32, u32, u32, u8), Arc<RenderImage>)>,
-    host_menu: bool,
+    profile_search: Entity<InputState>,
+    exit_search: Entity<InputState>,
     offers: Vec<Offer>,
     offer_at: Option<usize>,
     skin: Option<Rc<Skin>>,
@@ -238,7 +238,8 @@ impl BrowserPane {
             prompt_ids: None,
             picture: Rc::new(Cell::new(Bounds::default())),
             glow: None,
-            host_menu: false,
+            profile_search: frontend_gpui::host_list::search(window, cx),
+            exit_search: frontend_gpui::host_list::search(window,cx),
             offers: Vec::new(),
             offer_at: None,
             skin: None,
@@ -321,7 +322,7 @@ impl BrowserPane {
         let back = me.clone();
         cx.defer(move |cx| {
             // (a window opens as a task now: the pane takes its handle once it's open)
-            let opening = open_window(chat, network, handle, skin, metrics, me, at, cx);
+            let opening = open_window(core::ProfileTarget::Chat(chat), network, handle, skin, metrics, Some(me), at, cx);
             cx.spawn(async move |cx| {
                 let handle = opening.await.ok().map(gpui::AnyWindowHandle::from);
                 if let Some(pane) = back.upgrade() {
@@ -581,48 +582,47 @@ impl Render for BrowserPane {
         .selected(read_only)
         .disabled(self.pane.phoned)
         .on_click(cx.listener(move |this, _, _, cx| this.act(|p| p.set_read_only(!read_only), cx)));
-        let hosts = self.pane.hosts.clone();
-        let host_pick = (!out && hosts.len() > 1).then(|| {
-            let open = self.host_menu;
-            let mut menu = column()
-                .absolute()
-                .top(px(30.))
-                .right_0()
-                .min_w(px(160.))
-                .p(px(4.))
-                .rounded(px(8.))
-                .bg(theme.popover)
-                .shadow_md();
-            for (i, (_, name)) in hosts.iter().enumerate() {
-                menu = menu.child(
-                    div()
-                        .id(("b-host", i))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .rounded(px(4.))
-                        .hover(|s| s.bg(theme.accent))
-                        .child(name.clone())
-                        .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            this.host_menu = false;
-                            this.act(|p| p.pick_host(i), cx);
-                        })),
-                );
-            }
-            div()
-                .relative()
-                .child(
-                    flat_icon(
-                        "b-host",
-                        "adwaita/network-server-symbolic.svg",
-                        self.pane.host_tip(),
-                    )
-                    .disabled(!drives)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.host_menu = !this.host_menu;
-                        cx.notify();
-                    })),
-                )
-                .when(open, |el| el.child(gpui::deferred(menu)))
+        let host_pick = (!out && self.pane.hosts.len() > 1).then(|| {
+            let hosts = self.pane.hosts.clone();
+            let selected = self.pane.remote.clone().unwrap_or_default();
+            let owner = cx.entity().downgrade();
+            frontend_gpui::host_list::picker(
+                "profile-owner",
+                flat_icon("b-host", "adwaita/network-server-symbolic.svg", self.pane.host_tip()),
+                &self.profile_search,
+                move || {
+                    let items = hosts.iter().map(|(key,name)| frontend_gpui::host_list::Item {
+                        key: key.clone(), name: name.clone(), icon: Some("adwaita/network-server-symbolic.svg".into()),
+                    }).collect();
+                    (items,selected.clone())
+                },
+                move |key,_,cx| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.update(cx, |this,cx| {
+                            if let Some(i) = this.pane.hosts.iter().position(|(id,_)| id == &key) {
+                                this.image = None;
+                                this.act(|p| p.pick_host(i),cx);
+                            }
+                        });
+                    }
+                }, |_,_| {}, cx,
+            )
+        });
+        let exit_pick = (self.window_mode && !self.pane.exit_nodes.is_empty()).then(|| {
+            let items:Vec<_> = self.pane.exit_nodes.iter().map(|(key,name)| frontend_gpui::host_list::Item {
+                key:key.clone(), name:name.clone(), icon:Some("adwaita/network-server-symbolic.svg".into()),
+            }).collect();
+            let selected = self.pane.exit_node.clone();
+            let owner = cx.entity().downgrade();
+            frontend_gpui::host_list::picker(
+                "remote-exit",
+                Button::new("remote-exit-button").ghost().label(self.pane.exit_label()).disabled(read_only),
+                &self.exit_search,
+                move || (items.clone(),selected.clone()),
+                move |key,_,cx| if let Some(owner)=owner.upgrade(){
+                    owner.update(cx,|this,cx|this.act(|p|p.choose_exit(key),cx))
+                }, |_,_| {},cx,
+            )
         });
         let out_toggle = (!self.window_mode && has).then(|| {
             flat_icon(
@@ -650,8 +650,10 @@ impl Render for BrowserPane {
                     div()
                         .px(px(6.))
                         .text_color(theme.muted_foreground)
-                        .child(self.pane.profile()),
+                        .child(format!("{} · {}", self.pane.profile(), self.pane.owner())),
                 )
+                .children(host_pick)
+                .children(exit_pick)
                 .child(lock)
         } else {
             row()
@@ -1192,16 +1194,21 @@ fn paint_pointer(
     }
 }
 
+pub fn remote_profile(shell: &Shell, host: String, cx: &mut App) {
+    open_window(core::ProfileTarget::Default(host), shell.network.clone(), shell.runtime.handle().clone(),
+        Some(shell.skin.clone()), Metrics::of(&shell.package), None, None, cx).detach();
+}
+
 /// The browser out in a window of its own (BrowserWindow): Emission's bar over the same page, 1180 by 820, titled
 /// "<page> — <Bot>"; closed, its browser back in the panel.
 #[allow(clippy::too_many_arguments)]
 fn open_window(
-    chat: HostItem,
+    target: core::ProfileTarget,
     network: Network,
     handle: tokio::runtime::Handle,
     skin: Option<Rc<Skin>>,
     metrics: Metrics,
-    panel: gpui::WeakEntity<BrowserPane>,
+    panel: Option<gpui::WeakEntity<BrowserPane>>,
     at: Option<Bounds<Pixels>>,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<gpui::WindowHandle<Root>>> {
@@ -1216,15 +1223,15 @@ fn open_window(
             let pane = cx.new(|cx| {
                 let mut pane = BrowserPane::new(network, handle, true, metrics, window, cx);
                 pane.skin = skin;
-                pane.panel = Some(panel.clone());
-                pane.pane.show_chat(Some(chat));
+                pane.panel = panel.clone();
+                pane.pane.show_profile(target);
                 pane.pane.set_shown(true);
                 pane.tick(cx);
                 pane
             });
             let back = panel.clone();
             window.on_window_should_close(cx, move |_, cx| {
-                if let Some(panel) = back.upgrade() {
+                if let Some(panel) = back.as_ref().and_then(|w| w.upgrade()) {
                     panel.update(cx, |p, cx| {
                         p.out_window = None;
                         p.pane.set_out(false);

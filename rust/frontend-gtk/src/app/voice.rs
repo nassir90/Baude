@@ -3,6 +3,7 @@ use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
 
 struct SessionVoice {
+    started_meta: bool,
     background: Option<client_core::voice_route::BackgroundHistory>,
     active: client_core::voice_route::Active,
     call: Call,
@@ -673,7 +674,8 @@ impl Shell {
         let voice = &self.chat.voice;
         if voice.dictation.borrow().is_some() {return;}
         let owner = if voice.meta.get() {
-            self.meta.chat()
+            client_core::voice_route::meta_target(&self.network, &self.settings.current(), self.meta.chat(),
+                self.meta.pending().then(|| self.here()).flatten())
         } else {
             self.view.borrow().selected_chat.clone()
         };
@@ -686,7 +688,14 @@ impl Shell {
         let mut call = match Call::handoff(
             previous,
             &tokio::runtime::Handle::current(),
-            voice.selected(self),
+            voice.settings.get().effective(if voice.meta.get() {
+                voice.codex_available(self)
+            } else {
+                owner.as_ref().and_then(|item| self.network.read(|app| {
+                    app.session(item)?.model.as_ref()?.as_deref().map(|m| client_core::models::program(m) == "codex")
+                })).unwrap_or_else(|| voice.codex_available(self))
+            }),
+            client_core::voice_route::call_history(self.network.clone(), owner.clone()),
         ) {
             Ok(call) => call,
             Err(e) => {
@@ -705,22 +714,11 @@ impl Shell {
         {
             call.join_reply(prefix);
         }
-        let bot = owner.clone().filter(|_| {
-            !voice.meta.get()
-                && self
-                    .current_chat()
-                    .is_some_and(|c| c.bot.flatten().is_some())
-        });
-        if let Some(item) = bot.clone()
-            && let Some(client) = self.network.client(&item.host)
-        {
-            tokio::spawn(async move {
-                let _ = client.attach_frame_tools(&item.id).await;
-            });
-        }
+        let bot = owner.clone().filter(|_| !voice.meta.get());
         let start_now = !voice.meta.get() && owner.is_none() && call.engine == Engine::Codex;
         self.show_connection(call.connection().filter(|_| !voice.meta.get()));
         voice.session.replace(Some(SessionVoice {
+            started_meta: false,
             background: None,
             active: client_core::voice_route::Active::claim(bot),
             call,
@@ -780,6 +778,24 @@ impl Shell {
             return Err(String::new());
         }
         let meta = if voice.meta.get() { self.meta.chat() } else { None };
+        if voice.meta.get() && s.call.engine == Engine::Codex {
+            if self.meta.pending() { return Ok(()); }
+            if client_core::voice_route::meta_target(&self.network, &self.settings.current(), meta.clone(), None).is_none() {
+                if s.started_meta { return Err("Could not start Meta voice chat".into()); }
+                s.started_meta = true;
+                drop(session);
+                self.meta.send_text(String::new());
+                return Ok(());
+            }
+        }
+        if !voice.meta.get() && s.call.engine == Engine::Codex && s.owner.is_none() && self.pending.get() {
+            return Ok(());
+        }
+        let target = if voice.meta.get() { meta.as_ref() } else { s.owner.as_ref() };
+        if let Some(tx) = s.active.bind(&self.network, &tokio::runtime::Handle::current(), target, voice.meta.get()) {
+            s.call.record_to(tx);
+        }
+        if let Some(error) = s.active.error() { self.noted(error); }
         if let Some(route) = s.active.take_route(meta) {
             drop(session);
             self.route_voice(route);

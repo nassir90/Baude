@@ -82,7 +82,9 @@ pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -
         cwd: Some(cwd.to_owned()),
         model: Some(Some(model)),
         effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
-        prompt: Some(first_message(settings, app_state, said)),
+        // A Realtime call needs a destination before the first utterance.
+        // Sending an index alone would launch an unrelated agent turn.
+        prompt: (!said.is_empty()).then(|| first_message(settings, app_state, said)),
         app_tools: Some(vec![SERVER.to_owned()]),
         system: Some(system_prompt("Baude", commands)),
         mode: Some(Some(if commands { "auto" } else { "default" }.to_owned())),
@@ -158,16 +160,21 @@ impl Link {
                         && self.chat.borrow().as_ref().is_some_and(|c| c.host == host && Some(&c.id) == session.as_ref())
                 });
                 let frames=self.open.borrow().get(&(host.to_owned(), event.conn)).and_then(|(session,name)|{
-                    if name.as_deref()==Some("frames"){session.clone()}else{None}
+                    if matches!(name.as_deref(), Some("frames" | "voice")) {session.clone()}else{None}
                 });
                 if !ours && frames.is_none(){return Vec::new()}
                 let all=self.tools.get_or_init(tools);
-                let tools=if frames.is_some(){
+                let voice_only = self.open.borrow().get(&(host.to_owned(), event.conn))
+                    .is_some_and(|(_, name)| name.as_deref() == Some("voice"));
+                let tools=if voice_only {
+                    let Some(tool) = all.iter().find(|t| t.name == "voice") else { return Vec::new() };
+                    std::slice::from_ref(tool)
+                } else if frames.is_some(){
                     self.bot_tools.get_or_init(|| all.iter()
                         .filter(|t| matches!(t.name.as_str(), "frame" | "voice"))
                         .cloned().collect()).as_slice()
                 }else{all.as_slice()};
-                let server = baude_mcp::server::Server { name: if ours{SERVER}else{"frames"}, title: "Baude", tools };
+                let server = baude_mcp::server::Server { name: if ours{SERVER}else if voice_only{"voice"}else{"frames"}, title: "Baude", tools };
                 match server.step(event.line.as_deref().unwrap_or_default().as_bytes()) {
                     baude_mcp::server::Step::Reply(line) => vec![LinkOut::Send { host: host.to_owned(), conn: event.conn, line }],
                     baude_mcp::server::Step::Call { id, tool, args } => {
@@ -185,7 +192,7 @@ impl Link {
                             };
                             return vec![LinkOut::Send { host: host.into(), conn: event.conn, line: result_line(&id, &result) }];
                         }
-                        if let Some(session) = frames && (tool != "frame" || !crate::voice_route::controls_frames(host, &session)) {
+                        if let Some(session) = frames && (voice_only || tool != "frame" || !crate::voice_route::controls_frames(host, &session)) {
                             return vec![LinkOut::Send{host:host.to_owned(),conn:event.conn,line:result_line(&id,&error("Only the active voice bot can control frames"))}]
                         }
                         vec![LinkOut::Call { host: host.to_owned(), conn: event.conn, id, tool, args }]
@@ -1048,6 +1055,29 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_voice_chat_can_open_meta_but_cannot_control_frames() {
+        use crate::state::{AppToolEvent, AppToolKind};
+        let app = AppState::default();
+        let link = Link::default();
+        let mut event = AppToolEvent {
+            kind: AppToolKind::Open, conn: 21, name: Some("voice".into()),
+            session: Some("chat".into()), line: None,
+        };
+        let active = crate::voice_route::Active::claim(Some(HostItem {host:"h".into(),id:"chat".into()}));
+        link.take(&app, "h", &event);
+        event.kind = AppToolKind::Line;
+        event.line = Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into());
+        let reply = link.take(&app, "h", &event);
+        let [LinkOut::Send {line,..}] = &reply[..] else { panic!() };
+        let json: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(json["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(json["result"]["tools"][0]["name"], "voice");
+        event.line = Some(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"voice","arguments":{"action":"meta"}}}"#.into());
+        link.take(&app, "h", &event);
+        assert_eq!(active.take_route(None), Some(crate::voice_route::Route::Meta));
+    }
+
+    #[test]
     fn only_the_voice_owner_can_transfer_or_end_a_call() {
         use crate::hosts::{FoundBy, Remote};
         use crate::state::{AppToolEvent, AppToolKind};
@@ -1109,6 +1139,9 @@ mod tests {
             let settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
             assert!(crate::meta_settings::uses_codex(&settings));
             assert!(!crate::meta_settings::compatible(&settings,Some("opus")));
+            let empty = start(&settings,&AppState::default(),"/","").unwrap();
+            assert!(empty.prompt.is_none());
+            assert_eq!(empty.app_tools, Some(vec![SERVER.to_owned()]));
             let start = start(&settings,&AppState::default(),"/","hello").unwrap();
             assert_eq!(start.model.flatten().as_deref(),Some(value));
             assert_eq!(start.app_tools, Some(vec![SERVER.to_owned()]));

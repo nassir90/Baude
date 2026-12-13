@@ -2414,6 +2414,7 @@ pub(crate) struct Start {
 }
 
 enum Pending {
+    Inject,
     Initialize,
     Open { resume: bool },
     TurnStart,
@@ -2437,6 +2438,7 @@ pub(crate) struct CodexWire {
     pending: HashMap<u64, Pending>,
     asks: HashMap<String, (RpcId, Approval)>, // (its request's id, as text → (that id, what it asked))
     inputs: VecDeque<UserIn>,
+    voice_history: Vec<Value>,
     context_usage: Option<ContextUsage>,
     last_text: String,
     streams: HashMap<String, u64>,
@@ -2496,6 +2498,15 @@ fn wire(start: Start) -> CodexWire {
         mcp_servers: start.servers.clone().filter(|s| !s.0.is_empty()),
         sandbox_workspace_write: writable_config(&mode, &start.writable, read_only),
     };
+    let mut instructions = start.instructions.clone().unwrap_or_default();
+    if let Some(servers) = &config.mcp_servers
+        && let Some(server) = ["voice", "frames", "app"].into_iter().find(|name| servers.0.contains_key(*name))
+    {
+        if !instructions.is_empty() { instructions.push_str("\n\n"); }
+        instructions.push_str(&format!(
+            "When the user asks to transfer or end a Baude voice call, use the voice tool on the {server} MCP server. Use action meta to open Meta Shell, list to find bots, switch to transfer to one, or end to hang up. Only report success after the tool confirms it."
+        ));
+    }
     let params = ThreadParams {
         cwd: start.cwd.clone(),
         permissions: permission_params(&mode, false, read_only, &[]),
@@ -2506,7 +2517,7 @@ fn wire(start: Start) -> CodexWire {
         ephemeral: (start.resume.is_none() && start.ephemeral).then_some(true),
         config: (config.mcp_servers.is_some() || config.sandbox_workspace_write.is_some())
             .then_some(config),
-        developer_instructions: start.instructions.clone().filter(|t| !t.is_empty()),
+        developer_instructions: (!instructions.is_empty()).then_some(instructions),
     };
     CodexWire {
         profile: start.profile,
@@ -2522,6 +2533,7 @@ fn wire(start: Start) -> CodexWire {
         pending: HashMap::new(),
         asks: HashMap::new(),
         inputs: VecDeque::new(),
+        voice_history: Vec::new(),
         context_usage: None,
         last_text: String::new(),
         streams: HashMap::new(),
@@ -2881,13 +2893,17 @@ impl CodexWire {
 
     fn advance(&mut self, io: &mut Io) {
         loop {
-            if self.thread.is_none()
-                || self.turn.is_some()
-                || self.starting
-                || self.inputs.is_empty()
+            if self.thread.is_none() || self.turn.is_some() || self.starting
+                || self.pending.values().any(|p| matches!(p, Pending::Inject))
             {
                 return;
             }
+            if !self.voice_history.is_empty() {
+                let items = std::mem::take(&mut self.voice_history);
+                self.rpc(io, "thread/inject_items", json!({"threadId":self.thread, "items":items}), Pending::Inject);
+                return;
+            }
+            if self.inputs.is_empty() { return; }
             let msg = self.inputs.pop_front().unwrap();
             let input = match msg.input() {
                 Ok(input) => input,
@@ -3413,6 +3429,10 @@ impl CodexWire {
         };
         if let Some((_, message)) = msg.error() {
             match then {
+                Pending::Inject => {
+                    crate::agentmsg::out::emit(io, Out::Stderr { text: format!("Could not add voice context to Codex: {message}") });
+                    self.advance(io);
+                }
                 Pending::Initialize => self.fail(io, &message),
                 Pending::TurnStart => self.finish(io, Some(&message), 0.into(), false),
                 Pending::Open { resume } => {
@@ -3444,6 +3464,7 @@ impl CodexWire {
                 );
                 self.open(io);
             }
+            Pending::Inject => self.advance(io),
             Pending::Open { .. } => self.opened(io, msg.result())?,
             _ => {}
         }
@@ -3531,6 +3552,13 @@ impl Wire for CodexWire {
 
     /// (Claude Code's stream-json as the host sends it: any JSON, the agent's own protocol)
     fn input(&mut self, msg: Value, io: &mut Io) {
+        if msg["type"] == "realtime_message" {
+            let kind = if msg["role"] == "assistant" { "output_text" } else { "input_text" };
+            self.voice_history.push(json!({"type":"message","role":msg["role"],
+                "content":[{"type":kind,"text":msg["text"]}]}));
+            self.advance(io);
+            return;
+        }
         // (a head's message: what's not one of these is passed over)
         match serde_json::from_value::<HeadIn>(msg).unwrap_or(HeadIn::Other) {
             HeadIn::User(msg) => {
@@ -3771,6 +3799,24 @@ mod tests {
             instructions: Some("be brief".into()),
             writable: vec!["/mem".into()],
         }
+    }
+
+    #[test]
+    fn realtime_history_precedes_typed_input_without_starting_a_turn() {
+        let steps = conversation(start("codex/default", None), &[
+            ("out", json!({"id":1, "result":{"userAgent":"codex"}})),
+            ("in", json!({"type":"realtime_message","role":"user","text":"Hello"})),
+            ("in", json!({"type":"realtime_message","role":"assistant","text":"Hi"})),
+            ("out", json!({"id":2,"result":{"thread":{"id":"th1"},"model":"gpt-5.5"}})),
+            ("in", json!({"type":"user","message":{"role":"user","content":"Continue"}})),
+            ("out", json!({"id":3,"result":{}})),
+        ]);
+        assert_eq!(steps[4]["write"][0]["method"], "thread/inject_items");
+        let items = &steps[4]["write"][0]["params"]["items"];
+        assert_eq!(items[0]["content"][0]["type"], "input_text");
+        assert_eq!(items[1]["content"][0]["type"], "output_text");
+        assert_eq!(steps[5]["write"], json!([]));
+        assert_eq!(steps[6]["write"][0]["method"], "turn/start");
     }
 
     fn golden() -> Value {

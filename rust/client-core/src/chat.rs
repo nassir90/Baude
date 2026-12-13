@@ -331,10 +331,12 @@ impl Client {
         attached.and(read)
     }
 
-    /// A chat started with this app's own tools (Meta's) attached again: its tools carried to this connection from now,
-    /// and its transcript read.
-    pub async fn attach_frame_tools(&self,session:&str)->Result<(),Error>{
-        let _:Attached=self.call(&Attach{session:session.into(),app_tools:Some(true),answers:Some(false),live:Some(true),..Default::default()}).await?;
+    /// Bind voice tools without rereading history or changing who answers permissions.
+    pub(crate) async fn attach_voice_tools(&self, session: &str) -> Result<(), Error> {
+        let _: Attached = self.call(&Attach {
+            session: session.into(), app_tools: Some(true), answers: Some(false),
+            live: Some(true), ..Default::default()
+        }).await?;
         Ok(())
     }
 

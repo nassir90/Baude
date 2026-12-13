@@ -76,6 +76,19 @@ pub(crate) fn begin(server: &mut Server, conn: u64, session: &str, names: &[Stri
     );
 }
 
+/// Keep the same desktop connection across promotion or demotion. Revoke
+/// the old relay immediately so a demoted bot cannot keep controlling frames.
+pub(crate) fn change_voice_scope(server: &mut Server, session: &str, bot: bool) {
+    let apps = &server.setup.apps;
+    let Some(tools) = apps.by_session.get(session).and_then(|id| apps.tools.get(id)) else { return };
+    if let Some(conn) = tools.conn {
+        let name = if bot { "frames" } else { "voice" };
+        begin(server, conn, session, &[name.into()]);
+    } else {
+        end(server, session);
+    }
+}
+
 /// Whether the chat has app tools here now.
 pub(crate) fn has(server: &Server, session: &str) -> bool {
     server.setup.apps.by_session.contains_key(session)

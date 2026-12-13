@@ -281,8 +281,13 @@ impl MetaPage {
     /// What's typed sent to Meta: its chat started with it (and the app's index) the first time, else said to it.
     fn send(self: &Rc<Self>) {
         let text = crate::markdown_input::text(&self.input).trim().to_owned();
+        if text.is_empty() { return; }
+        self.send_text(text);
+    }
+
+    pub(crate) fn send_text(self: &Rc<Self>, text: String) {
         let Some(shell) = shell_of(self) else { return };
-        if text.is_empty() || self.starting.get() {
+        if self.starting.get() {
             return;
         }
         // (its last conversation still being taken up: sent to it once it is, the box keeping it meanwhile)
@@ -298,6 +303,7 @@ impl MetaPage {
                 &shell.settings.current(), app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
             ))
         });
+        if text.is_empty() && chat.is_some() { return; }
         let (me, network) = (Rc::clone(self), shell.network.clone());
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| shell.here()) else {
             return self.noted(say("meta_prompt.host_away", &[("host", "this machine".into())]));
@@ -315,7 +321,7 @@ impl MetaPage {
             None => None,
         };
         let sequence = self.pending.borrow_mut().begin(&text, self.answers.borrow().len());
-        self.input.buffer().set_text("");
+        if !text.is_empty() { self.input.buffer().set_text(""); }
         self.sync_hint();
         me.starting.set(start.is_some());
         if start.is_some() {

@@ -17,13 +17,16 @@ before sending. The grace period is 260 ms after the recognizer finishes,
 or 850 ms for likely unfinished phrases.
 The microphone stays steady for two seconds before pulsing again.
 Click the microphone to turn voice off. Manually switching chats ends an ordinary chat call.
-In a new chat the first utterance starts a session on the selected host.
+Realtime starts a session immediately. Local voice waits for the first utterance.
 
 * **Codex Voice** is available only with a Codex model selected. If it is
   the saved default, other models use Pocket CPU without changing that
   preference. Sign in to Codex CLI with ChatGPT.
-  This uses the experimental v3 realtime protocol. Audio and spoken replies
-  go to OpenAI. Playback opens when Baude asks Codex to read a reply.
+  This uses the experimental v3 realtime protocol. OpenAI receives audio and
+  recent visible dialogue from the destination chat. Realtime answers directly.
+  Baude saves completed transcripts and replies in the thread and adds them
+  to Codex context without requesting another answer. A transfer starts with
+  the destination’s history and voice settings.
 * **CPU / Pocket TTS** uses Silero, streaming English NeMo Fast Conformer
   by default and Pocket TTS with nine voices through sherpa-onnx. Run `voice/models.sh` from
   `rust/` to install or upgrade. Captions update during speech. Only a
@@ -49,10 +52,9 @@ existing controls for multiple requests or a question.
 
 Open Meta Shell with Ctrl+/ or ⌘/. Esc hides the shell. Its composer,
 conversation, model and tools are shared with the Meta page. Click its mic
-to talk to Meta, or hold to pick its local speech settings. Meta still
-requires a Claude model for the app tool server.
+to talk to Meta, or hold to pick its local speech settings. Meta supports Claude and Codex.
 
-During a call, ask the active bot or Meta to connect you to another bot,
+During a call, ask the active chat or Meta to connect you to another bot,
 switch to Meta, or end the call. The agent uses the `voice` tool to list
 available bots and request a change. Only the current call owner can
 use it. An ambiguous destination leaves the call in place so the agent

@@ -20,6 +20,7 @@ pub mod composer;
 pub mod markdown_box;
 pub mod connection;
 pub mod copy;
+pub mod db_view;
 pub mod deps_page;
 pub mod desktop;
 #[cfg(not(target_arch = "wasm32"))]

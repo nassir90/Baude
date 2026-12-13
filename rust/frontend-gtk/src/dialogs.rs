@@ -54,6 +54,8 @@ pub fn install(shell: &Rc<Shell>) {
     crate::resources::docker::register(shell);
     #[cfg(not(windows))]
     crate::resources::kube::register(shell);
+    #[cfg(not(windows))]
+    crate::resources::databases::register(shell);
     restored(shell);
     feedback::keep_filing();
 }
@@ -2299,6 +2301,9 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             // shell, delete or owner on its first row)
             #[cfg(not(windows))]
             "kube" => crate::resources::kube::scene(arg.as_deref()),
+            // (☰ → Databases on this machine's host; arg: select, rows, or find:TEXT once its diagram's in)
+            #[cfg(not(windows))]
+            "databases" => crate::resources::databases::scene(arg.as_deref()),
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note)
             "compose" => {

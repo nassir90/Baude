@@ -537,6 +537,8 @@ impl Pane {
         self.generation += 1;
         self.exit_nodes.clear();
         self.exit_node.clear();
+        self.address.clear();
+        self.view_size = None;
         self.remote = Some(key);
         self.phoned = false;
         self.said = None;
@@ -1622,6 +1624,35 @@ mod tests {
 
     fn prompt_map(s: &str) -> BTreeMap<String, Value> {
         serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn profile_change_discards_the_last_owners_exit_nodes_and_late_replies() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = rt.enter();
+        let home = tempfile::tempdir().unwrap();
+        let net = Network::start(crate::network::NetworkOptions {
+            home: Some(home.path().into()), ..Default::default()
+        }).unwrap();
+        let (mut pane, _rx) = Pane::new(rt.handle().clone(), net, true);
+        pane.show_profile(ProfileTarget::Default("one".into()));
+        let target = pane.whose.as_ref().unwrap();
+        assert_eq!(target.wire_target().1, Some(true));
+        assert!(target.wire_target().0.is_none());
+        let reply: CallResult = serde_json::from_str(
+            r#"{"exit_node":"studio","exit_nodes":[["This device","This device"],["studio","Studio"]]}"#
+        ).unwrap();
+        let generation = pane.generation;
+        pane.answered("exit_nodes", Then::Nothing, Ok(reply.clone()));
+        assert_eq!(pane.exit_label(), "Exit Node · Studio");
+        pane.hosts = vec![("one".into(), "One".into()), ("two".into(), "Two".into())];
+        pane.pick_host(1);
+        assert_eq!(pane.owner(), "Two");
+        assert!(pane.exit_nodes.is_empty());
+        assert!(!pane.handle(Event::Answered {
+            generation, op: "exit_node", then: Then::Nothing, got: Ok(reply)
+        }));
+        assert!(pane.exit_nodes.is_empty());
     }
 
     #[test]

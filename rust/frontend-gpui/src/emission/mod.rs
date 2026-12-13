@@ -1046,6 +1046,13 @@ impl Render for EmissionView {
         let owner = Rc::downgrade(&self.model);
         let pick = cx.entity().downgrade();
         let visible = owner.clone();
+        let show_menu = move |open: bool| {
+            if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
+                let _ = view.set_visible(!open && !m.hidden.get());
+            }
+        };
+        let show_nodes = show_menu.clone();
+        let standalone = !self.model.hosted && !self.model.agent;
         let importing = pick.clone();
         let filling = pick.clone();
         let exit = crate::host_list::picker(
@@ -1062,11 +1069,7 @@ impl Render for EmissionView {
                 (items,selected)
             },
             move |key,_,cx| if let Some(me)=pick.upgrade(){me.update(cx,|this,cx|this.change_route(key,cx))},
-            move |open,_| {
-                if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t|t.web.view()){
-                    let _ = view.set_visible(!open && !m.hidden.get());
-                }
-            },
+            move |open, _| show_nodes(open),
             cx,
         );
         let who = Button::new("who")
@@ -1087,8 +1090,22 @@ impl Render for EmissionView {
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
                 for p in profiles::profiles() {
-                    let mark = if p.name == profile { "  ✓" } else { "" };
-                    menu = menu.item(PopupMenuItem::new(format!("{}{mark}", p.name)));
+                    if p.name == profile {
+                        menu = menu.item(PopupMenuItem::new(format!("{}  ✓", p.name)));
+                    } else if standalone && p.bot.is_none() {
+                        // Each profile owns its socket, process lock and WebKit store.
+                        menu = menu.item(PopupMenuItem::new(p.name.clone()).on_click(move |_, _, _| {
+                            let launched = std::env::current_exe().and_then(|exe| {
+                                std::process::Command::new(exe)
+                                    .args(["--frontend", "gpui", "--profile", &p.name])
+                                    .spawn()
+                            });
+                            match launched {
+                                Ok(mut child) => { std::thread::spawn(move || { let _ = child.wait(); }); }
+                                Err(error) => eprintln!("emission: opening profile: {error}"),
+                            }
+                        }));
+                    }
                 }
                 let importing = importing.clone();
                 let filling = filling.clone();
@@ -1105,7 +1122,7 @@ impl Render for EmissionView {
                             }
                         }),
                     )
-            });
+            }).on_visibility_change(show_menu.clone());
         let me = cx.entity().downgrade();
         let menu = Button::new("menu")
             .ghost()
@@ -1120,7 +1137,7 @@ impl Render for EmissionView {
                         }
                     },
                 ))
-            });
+            }).on_visibility_change(show_menu);
         let bar = crate::header::Header::new()
             .start(back)
             .start(fwd)

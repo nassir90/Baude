@@ -1052,6 +1052,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exit_nodes_are_not_browser_tool_operations() {
+        for op in ["exit_node", "exit_nodes"] {
+            assert!(PANE_OPS.contains(&op));
+            assert!(!HOST_OPS.contains(&op));
+        }
+    }
+
+    #[test]
     fn a_watch_line_is_read_as_emission_says_it() {
         let state = br#"{"state":{"profile":"Default","agent":true,"view":[800,600],"selected":"t1","tabs":[{"tab":"t1","title":"A","url":"https://a.example/","loading":false,"selected":true}],"prompts":[],"downloads":[{"name":"f.pdf","path":null}],"now":{"title":"A","url":"https://a.example/","loading":false,"back":false,"forward":true,"progress":1.0},"pointer":[{"seq":3,"kind":"click","x":1.5,"y":2.0}]}}"#;
         let said = crate::given::parse::<FrameSaid>(state).expect("a state line");

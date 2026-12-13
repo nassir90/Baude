@@ -2671,7 +2671,8 @@ pub(super) fn transcript_item(
             // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:
             // windowdrafts' untrusted_note)
             let trust = note.trust.clone();
-            let trusted = trust.as_ref().and_then(|t| cards.asks.trusted.get(&t.folder).copied());
+            let host = cards.asks.chat.as_ref().map(|c| c.host.clone()).unwrap_or_default();
+            let trusted = trust.as_ref().and_then(|t| cards.asks.trusted.get(&super::tool_cards::trust_key(&host, &t.folder)).copied());
             let said = if trusted == Some(true) { say("chat_notes.trusted_next", &[]) } else { note.text.clone() };
             div().text_size(px(metrics.body * 0.85)).child(
                 row()

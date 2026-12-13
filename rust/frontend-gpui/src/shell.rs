@@ -1694,8 +1694,9 @@ impl Shell {
     pub(super) fn trust_folder(&mut self, ask: client_core::history::TrustAsk, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
         let Some(client) = self.network.client(&chat.host) else { return };
-        self.trusted.insert(ask.folder.clone(), false);
-        let folder = ask.folder.clone();
+        // (by its host and folder: the same path on another host isn't trusted by it)
+        let folder = tool_cards::trust_key(&chat.host, &ask.folder);
+        self.trusted.insert(folder.clone(), false);
         let task = self.runtime.spawn(async move { client.trust_folder(&chat.id, &ask.folder, &ask.config).await });
         cx.spawn(async move |weak, cx| {
             let done = task.await;

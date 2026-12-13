@@ -40,8 +40,13 @@ pub(super) struct Asks {
     pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
     /// Claude's questions' forms (AskUserQuestion), by their ask's request: what's picked, and Other's boxes.
     pub questions: std::collections::HashMap<String, std::rc::Rc<QuestionForm>>,
-    /// Folders asked to be trusted from a note's Trust This Folder: true once they are (Shell::trust_folder).
+    /// Folders asked to be trusted from a note's Trust This Folder, by trust_key: true once they are (Shell::trust_folder).
     pub trusted: std::collections::BTreeMap<String, bool>,
+}
+
+/// A folder on a host, as the trusted ones are kept.
+pub(super) fn trust_key(host: &str, folder: &str) -> String {
+    format!("{host}\n{folder}")
 }
 
 /// How a card's ask is answered (windowremote's decide).

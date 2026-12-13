@@ -233,6 +233,11 @@ pub struct ChatPane {
     pub transcript: chat::TranscriptView,
     /// The messages queued while the agent works, under the conversation (chat::queued_turn), and what they were
     /// last drawn for.
+    /// The lines at the chat's end (client_core::chat::end_lines) and what they were last drawn for.
+    pub end_lines: gtk::Box,
+    end_drawn: RefCell<Option<(HostItem, Vec<client_core::chat::EndLine>, bool)>>,
+    /// The chat whose Continue was pressed, till its host lists it as no longer cut short: "Continuing…".
+    continuing: RefCell<Option<HostItem>>,
     /// "Context Exhausted", over the box while the conversation's more than its model's window holds.
     pub exhausted: gtk::Label,
     pub queued: gtk::Box,
@@ -844,6 +849,108 @@ impl Shell {
 
     /// The watched chats whose turn ended, or that wait on you, while you weren't looking: said by the desktop
     /// (windowsignal.tell_desktop); the open chat's notification taken back once it's seen (seen_chat).
+    /// The lines at the open chat's end (baudewindow.show_cut, show_resume): "Cut short by a restart" and Continue,
+    /// "Resumes at 3:20 PM" and Cancel; drawn again only when they change.
+    fn refresh_end_lines(self: &Rc<Self>) {
+        let item = self.view.borrow().selected_chat.clone();
+        let mut lines = self.current_chat().map(|c| client_core::chat::end_lines(&c)).unwrap_or_default();
+        // (a scene's end-lines: cut short, and resuming in an hour)
+        if self.scene.iter().any(|s| s == "end-lines") {
+            lines = vec![
+                client_core::chat::EndLine::Cut,
+                client_core::chat::EndLine::Resume(client_core::chat::resume_line(client_core::when::now() + 3600.0)),
+            ];
+        }
+        let continuing = {
+            let mut going = self.chat.continuing.borrow_mut();
+            // (its host lists it as carried on: Continue's done)
+            if going.is_some() && (going.as_ref() != item.as_ref() || !lines.contains(&client_core::chat::EndLine::Cut)) {
+                *going = None;
+            }
+            going.is_some()
+        };
+        let state = item.clone().map(|i| (i, lines.clone(), continuing));
+        if *self.chat.end_drawn.borrow() == state {
+            return;
+        }
+        *self.chat.end_drawn.borrow_mut() = state;
+        let holder = &self.chat.end_lines;
+        while let Some(child) = holder.first_child() {
+            holder.remove(&child);
+        }
+        let Some(item) = item else { return };
+        for line in lines {
+            let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Start).css_classes(["cut-note"]).build();
+            let said = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["dim-label"]).build();
+            match line {
+                client_core::chat::EndLine::Cut if continuing => {
+                    row.append(&gtk::Spinner::builder().spinning(true).build());
+                    row.append(&said(&say("cut_short.continuing", &[])));
+                }
+                client_core::chat::EndLine::Cut => {
+                    row.append(&said(&say("cut_short.line", &[])));
+                    let message = say("cut_short.message", &[]);
+                    let go = gtk::Button::builder()
+                        .label(say("common.continue", &[]))
+                        .tooltip_text(say("cut_short.tip", &[("message", message.as_str().into())]))
+                        .build();
+                    let (weak, item) = (Rc::downgrade(self), item.clone());
+                    go.connect_clicked(move |_| {
+                        let Some(shell) = weak.upgrade() else { return };
+                        let Some(client) = shell.network.client(&item.host) else { return };
+                        *shell.chat.continuing.borrow_mut() = Some(item.clone());
+                        shell.refresh_end_lines();
+                        let (id, message) = (item.id.clone(), message.clone());
+                        let task = tokio::spawn(async move { client.send_chat(&id, &message).await.map(drop) });
+                        // (it couldn't be sent: the line back, its Continue to press again)
+                        shell.finish_or(task, |_, ()| {}, |shell| {
+                            shell.chat.continuing.borrow_mut().take();
+                            shell.refresh_end_lines();
+                        });
+                    });
+                    row.append(&go);
+                }
+                client_core::chat::EndLine::Resume(text) => {
+                    row.append(&said(&text));
+                    let cancel = gtk::Button::builder().label(say("common.cancel", &[])).build();
+                    let (weak, item) = (Rc::downgrade(self), item.clone());
+                    cancel.connect_clicked(move |button| {
+                        let Some(shell) = weak.upgrade() else { return };
+                        let Some(client) = shell.network.client(&item.host) else { return };
+                        button.set_sensitive(false);
+                        let message = client_core::wire::types::ResumeCancel {
+                            op: client_core::wire::types::ResumeCancelOp::Value,
+                            req: None,
+                            trace: None,
+                            session: item.id.clone(),
+                        };
+                        let (window, button) = (shell.window.clone(), button.downgrade());
+                        glib::spawn_future_local(async move {
+                            let answer = tokio::spawn(async move {
+                                client
+                                    .call_or_error::<client_core::wire::types::ResumeCancel, client_core::wire::types::ResumeCancelled>(&message)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|r| r.map(drop).map_err(|e| e.error.clone()))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            // (gone as its listing says so; refused: said, and Cancel back)
+                            if let Err(why) = answer {
+                                if let Some(b) = button.upgrade() {
+                                    b.set_sensitive(true);
+                                }
+                                crate::dialogs::toast(&window, &say("limit_resume.not_cancelled", &[("why", why.as_str().into())]));
+                            }
+                        });
+                    });
+                    row.append(&cancel);
+                }
+            }
+            holder.append(&row);
+        }
+    }
+
     /// The open chat seen, if it is (windowsignal.tell_seen): this window in front, on the chat, scrolled to its end:
     /// its host told its last turn's end is seen, once for each end (the host then clears every head's dot).
     pub fn tell_seen(self: &Rc<Self>) {
@@ -1111,6 +1218,7 @@ impl Shell {
         self.open_initial();
         self.tell_desktop();
         crate::chat::asks_in_chat::refresh(self);
+        self.refresh_end_lines();
         // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
@@ -4095,6 +4203,16 @@ fn chat_pane() -> ChatPane {
         .build();
     let conversation = column(0);
     conversation.append(&transcript.list);
+    // (what's said at its end till something's sent to it: cut short by a restart, when it resumes: baudewindow)
+    let end_lines = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(px("gap.chat-h"))
+        .margin_end(px("gap.chat-h"))
+        .build();
+    // (in the chat's column, as its rows are)
+    let (most, tighten) = chat::clamp_sizes(false);
+    conversation.append(&adw::Clamp::builder().child(&end_lines).maximum_size(most).tightening_threshold(tighten).build());
     conversation.append(&queued);
     let voice = voice::Voice::new();
     conversation.append(&voice.bubble);
@@ -4284,6 +4402,9 @@ fn chat_pane() -> ChatPane {
     ChatPane {
         voice,
         root,
+        end_lines,
+        end_drawn: RefCell::default(),
+        continuing: RefCell::default(),
         exhausted,
         queued,
         queued_for: RefCell::default(),

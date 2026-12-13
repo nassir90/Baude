@@ -741,6 +741,9 @@ impl Sidebar {
                 } else {
                     chat_row(&title, depth, dot, dead, asleep)
                 };
+                // (the search's words shaded where they are in its name: chatfind.shade_found)
+                let query = shell.view.borrow().sidebar_query.clone();
+                shade_found(row.upcast_ref(), &query);
                 if !tooltip.is_empty() {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                 }
@@ -998,6 +1001,41 @@ pub(crate) fn draw_tree(rows: &[TreeRow], area: &gtk::DrawingArea, cr: &gtk::cai
         cr.rectangle(x + 1.0, mid, end - x - 1.0, 1.0);
         let _ = cr.fill();
     }
+}
+
+/// The first label in a row (its name) with query's words shaded where they are, in the found.match tint, as Python's
+/// shade_found; none, its shading gone.
+fn shade_found(row: &gtk::Widget, query: &str) {
+    let mut stack = vec![row.clone()];
+    let label = loop {
+        let Some(w) = stack.pop() else { return };
+        if let Ok(label) = w.clone().downcast::<gtk::Label>() {
+            break label;
+        }
+        let mut child = w.last_child();
+        while let Some(c) = child {
+            child = c.prev_sibling();
+            stack.push(c);
+        }
+    };
+    let found = if query.trim().is_empty() { Vec::new() } else { client_core::find::occurrences(&label.text(), query.trim()) };
+    if found.is_empty() {
+        label.set_attributes(None);
+        return;
+    }
+    let [r, g, b, a] = crate::widgets::token_color("found.match").unwrap_or([0xff, 0xc8, 0x00, 89]);
+    let attrs = gtk::pango::AttrList::new();
+    for (start, end) in found {
+        let mut bg = gtk::pango::AttrColor::new_background(u16::from(r) * 257, u16::from(g) * 257, u16::from(b) * 257);
+        bg.set_start_index(start as u32);
+        bg.set_end_index(end as u32);
+        attrs.insert(bg);
+        let mut alpha = gtk::pango::AttrInt::new_background_alpha(u16::from(a) * 257);
+        alpha.set_start_index(start as u32);
+        alpha.set_end_index(end as u32);
+        attrs.insert(alpha);
+    }
+    label.set_attributes(Some(&attrs));
 }
 
 /// Title ··· [dot], one line; a chat another started, nested under it (SessionSidebar.session_row).

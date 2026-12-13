@@ -141,7 +141,7 @@ impl Anchor {
 /// Find's words and its current match, as the transcript shades them.
 type Finding = Rc<RefCell<Option<(String, Option<(usize, usize)>)>>>;
 
-fn clamp_sizes(full: bool) -> (i32, i32) {
+pub(crate) fn clamp_sizes(full: bool) -> (i32, i32) {
     if full {
         (100_000, 100_000)
     } else {

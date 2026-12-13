@@ -1908,7 +1908,102 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
         grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
+    // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live under its line;
+    // once it's answered or gone from the Inbox, Answered in its place: toolcards.show_ask, inboxview.AskInChat)
+    // (the open chat read first: its borrow let go before the ask's drawn)
+    let open = shell.as_ref().and_then(|s| s.view.borrow().selected_chat.clone());
+    if client_core::inboxask::ASKS_PERSON.contains(&name)
+        && let Some(id) = tool.output.as_deref().and_then(client_core::inboxask::ask_made)
+        && let Some(shell) = shell.as_ref()
+        && let Some(item) = open
+    {
+        let holder = column(0);
+        holder.add_css_class("ask-in-chat");
+        grid.attach(&holder, 0, 4096, 1, 1);
+        asks_in_chat::add(shell, &holder, &line, item.host, id);
+    }
     card
+}
+
+/// The asks shown in the chat under the calls that made them (inboxview.AskInChat): each drawn as the Inbox has it
+/// while it waits on the person, Answered once it doesn't; drawn again as the Inbox changes (refresh).
+pub(crate) mod asks_in_chat {
+    use super::*;
+
+    struct Shown {
+        holder: glib::WeakRef<gtk::Box>,
+        /// Its call's line: hidden while the ask's shown in its place (toolcards.show_ask's shown).
+        line: glib::WeakRef<gtk::Box>,
+        host: String,
+        id: String,
+        /// What it was last drawn as (its state, versions and replies), to draw it again only when that changes.
+        drawn: Option<String>,
+    }
+
+    thread_local! {
+        static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn add(shell: &Rc<crate::app::Shell>, holder: &gtk::Box, line: &gtk::Box, host: String, id: String) {
+        SHOWN.with_borrow_mut(|shown| shown.push(Shown { holder: holder.downgrade(), line: line.downgrade(), host, id, drawn: None }));
+        refresh(shell);
+    }
+
+    /// Each drawn again at the next refresh, whatever it was (a picture of one fetched since).
+    pub fn forget_drawn() {
+        SHOWN.with_borrow_mut(|shown| shown.iter_mut().for_each(|s| s.drawn = None));
+    }
+
+    /// Each one drawn again if the Inbox has it otherwise now; those whose cards are gone forgotten.
+    pub fn refresh(shell: &Rc<crate::app::Shell>) {
+        let mut redraw = Vec::new();
+        SHOWN.with_borrow_mut(|shown| {
+            shown.retain(|s| s.holder.upgrade().is_some());
+            if shown.is_empty() {
+                return;
+            }
+            let (asks, listed) = shell.network.read(|app| {
+                let listed: Vec<String> = app.hosts.remotes.iter().filter(|(_, r)| r.inbox_listed).map(|(k, _)| k.clone()).collect();
+                (client_core::inboxask::live_asks(app), listed)
+            });
+            for s in shown.iter_mut() {
+                // (its host's Inbox not come yet: not known to be answered, the call's own line kept meanwhile)
+                if !listed.contains(&s.host) {
+                    continue;
+                }
+                let live = asks.iter().find(|a| a.host == s.host && a.ask.id == s.id).cloned();
+                let key = live.as_ref().map_or_else(
+                    || "answered".to_owned(),
+                    |a| format!("{:?}/{}/{}", a.ask.status, a.ask.versions.len(), a.ask.comments.iter().flatten().count()),
+                );
+                if s.drawn.as_deref() != Some(key.as_str()) {
+                    s.drawn = Some(key);
+                    if let Some(holder) = s.holder.upgrade() {
+                        redraw.push((holder, s.line.upgrade(), live));
+                    }
+                }
+            }
+        });
+        // (drawn off the list's borrow: a card's drawing may come back here)
+        for (holder, line, live) in redraw {
+            while let Some(child) = holder.first_child() {
+                holder.remove(&child);
+            }
+            if let Some(line) = line {
+                line.set_visible(live.is_none());
+            }
+            match live {
+                Some(ask) => holder.append(&shell.inbox.ask_card(shell, &ask, false)),
+                None => holder.append(
+                    &gtk::Label::builder()
+                        .label(say("inbox.answered_in_chat", &[]))
+                        .xalign(0.0)
+                        .css_classes(["dim-label"])
+                        .build(),
+                ),
+            }
+        }
+    }
 }
 
 /// A tool's picture as the large view shows it: named for the file it read, if it read one.

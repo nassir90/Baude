@@ -1655,11 +1655,12 @@ pub(super) fn dep_row(
     };
     // (where it was found, under its name (BaudeInternal#633), selectable to copy: owner, 2026-12-13)
     let path = deps_page::dep_path(dep).map(|p| {
-        let escaped: String = p.chars().flat_map(|c| if "\\`*_{}[]()#+-.!<>|~".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+        let escaped: String = p.chars().flat_map(|c| if "\\`*_{}[]()#+-.!<>|~&".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
         div()
             .text_size(px(13.))
             .text_color(look.dim)
-            .child(gpui_kit::text::TextView::markdown(SharedString::from(format!("dep-path-{name}")), escaped, window, cx).selectable(true))
+            // (kept by its path: the same name on two hosts, or in two groups, isn't one view)
+            .child(gpui_kit::text::TextView::markdown(SharedString::from(format!("dep-path-{p}")), escaped, window, cx).selectable(true))
             .into_any_element()
     });
     kit::action_row_el(name, path, vec![], suffix, look).into_any_element()

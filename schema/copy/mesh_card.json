@@ -3,7 +3,6 @@
   "messages": {
     "session": "Session",
     "chat": "Chat {$id}",
-    "message": "Message",
     "interrupted": "interrupted",
     "expired": "the wait ran out",
     "waiting": "waiting for an answer",

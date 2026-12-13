@@ -541,6 +541,13 @@ impl ToolCall {
     pub fn is_shell(&self) -> bool {
         is_shell(&self.name)
     }
+
+    /// Whether Claude Code could move it to the background (its Ctrl+B, background_tasks by its call): a command or a
+    /// subagent still running in the foreground (toolcards.offer_background).
+    pub fn backgroundable(&self) -> bool {
+        let base = self.name.rsplit("__").next().unwrap_or(&self.name);
+        self.running() && !self.interrupted && (self.is_shell() || matches!(base, "Agent" | "Task"))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -802,6 +809,19 @@ struct DecodedPage {
 }
 
 impl ChatHistory {
+    /// The calls of the chat Claude Code could move to the background now (send now's: windowdrafts.move_foreground).
+    pub fn backgroundable(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for block in &self.blocks {
+            match block {
+                ChatBlock::Tool(t) if t.backgroundable() => ids.push(t.id.clone()),
+                ChatBlock::Tools(run) => ids.extend(run.calls().filter(|t| t.backgroundable()).map(|t| t.id.clone())),
+                _ => {}
+            }
+        }
+        ids
+    }
+
     pub fn read(transcript: &Transcript) -> Self {
         let mut history = Self::default();
         history.update(transcript);

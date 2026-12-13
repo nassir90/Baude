@@ -1755,6 +1755,41 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         });
         toggles.append(&view);
     }
+    // (a command or subagent running in the foreground, its agent Claude Code's: Background moves it there, as Claude
+    // Code's Ctrl+B does; it goes on, and the turn takes in what's sent meanwhile: toolcards.offer_background)
+    let claude = shell.as_ref().is_some_and(|s| s.offers_background());
+    if claude && tool.backgroundable() && ask_for(tool).is_none() {
+        let back = gtk::Button::builder()
+            .label(say("tool_calls.to_background", &[]))
+            .tooltip_text(say("tool_calls.to_background_tip", &[]))
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .css_classes(["tool-toggle"])
+            .build();
+        let (weak, id) = (shell.as_ref().map(Rc::downgrade), tool.id.clone());
+        back.connect_clicked(move |button| {
+            let Some(shell) = crate::app::shell_for(button).or_else(|| weak.as_ref().and_then(std::rc::Weak::upgrade)) else { return };
+            let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+            let Some(client) = shell.network.client(&item.host) else { return };
+            // (asked once: hidden till its result says it's moved, or back if it couldn't be)
+            button.set_sensitive(false);
+            let (button, id, window) = (button.downgrade(), id.clone(), shell.window.clone());
+            glib::spawn_future_local(async move {
+                let asked = tokio::spawn(async move {
+                    client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                if let Err(why) = asked {
+                    if let Some(b) = button.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    crate::dialogs::toast(&window, &say("tool_calls.not_moved_why", &[("why", why.as_str().into())]));
+                }
+            });
+        });
+        toggles.append(&back);
+    }
     // (a result that only says the edit or write went through: no Output to open, the card says it: said_nothing)
     let output = tool.output.clone().filter(|text| !subagent && !client_core::history::said_nothing(name, text, failed));
     if let Some(text) = output {

@@ -153,6 +153,9 @@ pub enum ControlRequest {
     GetSettings,
     GetContextUsage,
     StopTask { task_id: String },
+    /// A command or subagent running in the foreground moved to the background (Claude Code's Ctrl+B), where it goes
+    /// on and the turn takes in what's sent meanwhile.
+    BackgroundTasks { tool_use_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

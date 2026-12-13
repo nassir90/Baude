@@ -2813,6 +2813,17 @@ impl Shell {
             // (☰ → Ongoing Feedback: fixes_page)
             "fixes" => self.open_fixes(cx),
             "meta" => self.show_aside(super::Aside::Meta, cx),
+            // (Meta's page with what show draws under its reply: Open <this host>, its changelog's link)
+            "meta-host" => {
+                if let Some(key) = self.frame.local.clone() {
+                    self.meta.shown = super::meta_page::Shown::Host(key);
+                }
+                self.show_aside(super::Aside::Meta, cx)
+            }
+            "meta-changelog" => {
+                self.meta.shown = super::meta_page::Shown::Changelog;
+                self.show_aside(super::Aside::Meta, cx)
+            }
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),

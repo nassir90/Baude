@@ -763,6 +763,12 @@ impl Shell {
         clicked(&shell.chat.tasks, &shell, |shell| {
             shell.panel.show_panel(shell, true, None);
         });
+        // The first chat can be selected before the window maps, when GTK otherwise
+        // gives Space to the first sidebar action.
+        let input = shell.chat.input.clone();
+        shell.window.connect_map(move |_| {
+            if input.is_mapped() { input.grab_focus(); }
+        });
         shell.wire_voice();
         let escape=gtk::EventControllerKey::new();
         escape.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -2337,6 +2343,7 @@ impl Shell {
         if page == "meta" {
             self.meta_shell(false);
             self.meta.refresh(self);
+            self.meta.input.grab_focus();
         }
         self.sidebar.main_shown(page);
         if page == "shared" {
@@ -2978,7 +2985,14 @@ impl Shell {
     }
 
     fn send_message(self: &Rc<Self>, typed: String, text: String, source: Option<HostItem>, call_id: Option<u64>) {
-        crate::dialogs::telemetry_turn_sent(self);
+        self.dispatch_message(typed, Some(text), source, call_id);
+    }
+
+    /// None starts the Realtime session without sending a synthetic user turn.
+    fn dispatch_message(self: &Rc<Self>, typed: String, text: Option<String>, source: Option<HostItem>, call_id: Option<u64>) {
+        let start_only = text.is_none();
+        if !start_only { crate::dialogs::telemetry_turn_sent(self); }
+        let text = text.unwrap_or_default();
         // (what's sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom)
         self.chat.follow.to_end();
         let Some(host) = self.selection_host() else {
@@ -3036,7 +3050,7 @@ impl Shell {
                 // an agent's child, archived ten minutes after its turn)
                 let prompt = if attachments.is_empty() && child.is_none() { message.as_str() } else { "" };
                 let session = client.start_chat_of(Some(&cwd), &options, prompt, Some(true), child.as_ref()).await?;
-                if prompt.is_empty() {
+                if !start_only && prompt.is_empty() {
                     client.send_chat_with(&session.id, &message, &attachments).await?;
                 }
                 client.read_chat(&session.id).await?;
@@ -3069,8 +3083,8 @@ impl Shell {
                         host,
                     };
                     shell.asked.borrow_mut().insert(item.clone(), asked);
+                    shell.chat.voice.bind_new(call_id, &item);
                     if still_here {
-                        shell.chat.voice.bind_new(call_id, &item);
                         shell.select(item);
                         if let Some(newer) = newer {
                             shell.chat.input.buffer().set_text(&newer);
@@ -3083,6 +3097,7 @@ impl Shell {
                 // (it didn't go: never lost. Back in its box, before anything written since; its chat left
                 // meanwhile, in what that chat keeps for its box)
                 if call_id.is_some() {
+                    if start_only { shell.failed_voice_start(call_id); }
                     return;
                 }
                 if shell.view.borrow().selected_chat == back_to {
@@ -4468,8 +4483,6 @@ fn chat_pane() -> ChatPane {
     let over_chat = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
     over_chat.add_overlay(&greeting.root);
     root.append(&over_chat);
-    // Keep hold hints and live captions beside the composer, independent of transcript length.
-    root.append(&voice.bubble);
 
     // the box (composerview.Composer)
     let input = gtk::TextView::builder()
@@ -4550,8 +4563,10 @@ fn chat_pane() -> ChatPane {
             input.set_right_margin(COMPOSER_INSET + COMPOSER_PAD + count * COMPOSER_BUTTON + (count - 1) * 4);
         }
     });
+    actions.append(&voice.hold.root);
     actions.append(&work_mic);
     actions.append(&send);
+    composer.add_overlay(&voice.bubble);
     composer.add_overlay(&actions);
     let composer_column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)

@@ -752,7 +752,7 @@ impl Shell {
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
-            focus_box: false,
+            focus_box: launch.chat.is_some() && launch.open.is_none(),
             scene_queued_asleep: launch.scene.iter().any(|s| s.starts_with("queued-asleep:")),
             seen_told: Default::default(),
             seen_failed: None,
@@ -968,16 +968,20 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
-        if let Some(gesture) = launch.scene.iter().find_map(|s| baude_voice::Dictation::scene(s.strip_prefix("voice:")?)) {
-            shell.voice.controls.preview.sent(&gesture.preview);
+        if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
+            let state = s.strip_prefix("voice:")?;
+            let gesture = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state))?;
+            Some((state.starts_with("meta-"), gesture))
+        }) {
+            shell.voice.dictating_meta = meta;
             shell.voice.dictation = Some(gesture);
-            shell.scene_busy = true;
+            shell.scene_busy = !meta && launch.chat.is_some();
         }
         if launch.scene.iter().any(|s| s == "voice:hold-configure") {
             shell.voice.menu = true;
             shell.scene_busy = true;
         }
-        shell.voice.drawer = launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
+        shell.voice.drawer = shell.voice.dictating_meta || launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;
             shell.meta.pending.begin("Open a new terminal on the right", 0);

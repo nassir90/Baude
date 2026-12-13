@@ -44,6 +44,8 @@ pub struct MetaPage {
     pub(crate) statusbar:gtk::Box,
     pending: RefCell<meta::PendingPrompt>,
     hint: gtk::Label,
+    pub(crate) hold: crate::review_bar::HoldHint,
+    pub(crate) send_button: gtk::Button,
     pub(crate) caption:gtk::Label,
     pub(crate) answers:RefCell<Vec<String>>,
     note: gtk::Label,
@@ -96,8 +98,9 @@ impl MetaPage {
         let write = crate::markdown_input::message_box(&say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())]));
         let echo=gtk::Label::builder().visible(false).xalign(0.).single_line_mode(true).ellipsize(gtk::pango::EllipsizeMode::End).selectable(true).build();
         below.append(&echo);
-        let caption=gtk::Label::builder().visible(false).xalign(1.).css_classes(["user-bubble","unacked"]).ellipsize(gtk::pango::EllipsizeMode::Start).build();
-        below.append(&caption);
+        let caption=gtk::Label::builder().visible(false).xalign(0.).can_target(false).margin_start(38).margin_end(82).css_classes(["dim-label"]).ellipsize(gtk::pango::EllipsizeMode::Start).build();
+        write.overlay.add_overlay(&caption);
+        let hold = crate::review_bar::HoldHint::new();
         let wrench=gtk::Image::builder().icon_name("baude-meta-symbolic").halign(gtk::Align::Start).margin_start(12).tooltip_text("Meta shell").css_classes(["dim-label"]).build();
         write.overlay.add_overlay(&wrench);
         let hint = gtk::Label::builder()
@@ -128,6 +131,7 @@ impl MetaPage {
         });
         let mic=gtk::Button::builder().icon_name("audio-input-microphone-symbolic").tooltip_text("Talk to Meta").css_classes(["composer-send","voice-idle"]).margin_end(write.send.margin_end()).margin_bottom(write.send.margin_bottom()).valign(gtk::Align::End).build();
         write.actions.prepend(&plus);
+        write.actions.append(&hold.root);
         write.actions.append(&mic);
         write.send.set_visible(false);
         let (talk,send)=(mic.downgrade(),write.send.downgrade());
@@ -152,7 +156,7 @@ impl MetaPage {
         root.append(&below);
         root.append(&statusbar);
         let page=Rc::new(Self {
-            root,below,mic,echo,statusbar,caption,answers:RefCell::default(),
+            root,below,mic,echo,statusbar,caption,hold,send_button:write.send.clone(),answers:RefCell::default(),
             hint, pending: RefCell::default(),
             transcript,
             scroller,
@@ -352,7 +356,7 @@ impl MetaPage {
         if self.hint.text().as_str() != text {
             self.hint.set_text(text);
         }
-        self.hint.set_visible(!text.is_empty() && self.input.buffer().char_count() == 0);
+        self.hint.set_visible(!self.caption.get_visible() && !text.is_empty() && self.input.buffer().char_count() == 0);
     }
 
     fn noted(&self, text: String) {

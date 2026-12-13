@@ -18,6 +18,7 @@ pub(super) struct Voice {
     pub drawer: Cell<bool>,
     floating: RefCell<Option<(gtk::Window, gtk::Image)>>,
     pub meta: Cell<bool>,
+    pub hold: crate::review_bar::HoldHint,
     pub bubble: gtk::Label,
     pub codex: Cell<bool>,
     controls: RefCell<Controls>,
@@ -27,6 +28,8 @@ pub(super) struct Voice {
     session: RefCell<Option<SessionVoice>>,
     dictation: RefCell<Option<baude_voice::Dictation>>,
     configuring: Cell<bool>,
+    dictating: Cell<bool>,
+    receiving: Cell<bool>,
 }
 
 fn preference() -> std::io::Result<PathBuf> {
@@ -35,18 +38,13 @@ fn preference() -> std::io::Result<PathBuf> {
 
 impl Voice {
     pub fn new() -> Self {
-        let bubble = gtk::Label::builder()
-            .halign(gtk::Align::End)
-            .xalign(0.)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .max_width_chars(72)
-            .css_classes(["user-bubble", "unacked", "zoomable"])
-            .margin_bottom(8)
-            .margin_end(12)
-            .visible(false)
-            .build();
+        let bubble = gtk::Label::builder().xalign(0.).can_target(false)
+            .ellipsize(gtk::pango::EllipsizeMode::Start)
+            .css_classes(["dim-label", "zoomable"]).margin_start(COMPOSER_PAD)
+            .margin_end(112).visible(false).build();
+        let hold = crate::review_bar::HoldHint::new();
         Self {
+            hold,
             drawer: Cell::new(false),
             floating: RefCell::default(),
             meta: Cell::new(false),
@@ -59,6 +57,8 @@ impl Voice {
             session: RefCell::default(),
             dictation: RefCell::default(),
             configuring: Cell::new(false),
+            dictating: Cell::new(false),
+            receiving: Cell::new(false),
         }
     }
 
@@ -114,7 +114,9 @@ impl Shell {
         let v = &self.chat.voice;
         let here = self.voice_here();
         let mic = &self.chat.work_mic;
-        let gesture = v.dictation.borrow().as_ref().is_some_and(|d| d.visible());
+        let gesture = v.dictating.get();
+        let listening = (here || gesture) && v.receiving.get();
+        send.set_visible(busy || !v.hold.root.get_visible());
         mic.set_visible(busy && (here || gesture || v.configuring.get()));
         mic.set_sensitive(!self.pending.get() && v.dictation.borrow().is_none());
         mic.set_tooltip_text(Some(if here {
@@ -122,12 +124,12 @@ impl Shell {
         } else {
             "Start voice · Hold to choose · Hold Space in an empty draft to dictate"
         }));
-        mic.remove_css_class(if here || gesture {
+        mic.remove_css_class(if listening {
             "voice-idle"
         } else {
             "voice-listening"
         });
-        mic.add_css_class(if here || gesture {
+        mic.add_css_class(if listening {
             "voice-listening"
         } else {
             "voice-idle"
@@ -144,14 +146,14 @@ impl Shell {
         if here && (v.stopping() || busy) {
             set_send_button(send, true);
             send.add_css_class("voice-stop");
-        } else if (!here && busy) || !self.voice_button() {
+        } else if (!here && busy) || (!gesture && !self.voice_button()) {
             set_send_button(send, !here && busy);
             if busy && !here {
                 send.set_tooltip_text(Some(&format!("{} · Hold Space for voice", say("composer.stop", &[]))));
             }
         } else {
             send.set_icon_name("audio-input-microphone-symbolic");
-            send.add_css_class(if here {
+            send.add_css_class(if listening {
                 "voice-listening"
             } else {
                 "voice-idle"
@@ -195,11 +197,10 @@ impl Shell {
 
     fn show_preview(&self, text: &str) {
         let label = &self.chat.voice.bubble;
-        if label.text().as_str() == text {
-            return;
-        }
+        let visible = !text.is_empty() && self.voice_button();
+        if label.text().as_str() == text && label.get_visible() == visible { return; }
         label.set_text(text);
-        label.set_visible(!text.is_empty());
+        label.set_visible(visible);
         self.chat
             .greeting
             .follow(self.chat_len() == 0 && text.is_empty());
@@ -208,15 +209,20 @@ impl Shell {
         }
     }
 
-    pub(super) fn voice_scene(&self, state: &str) {
+    pub(super) fn voice_scene(self: &Rc<Self>, state: &str) {
         let v = &self.chat.voice;
-        if let Some(gesture) = baude_voice::Dictation::scene(state) {
-            self.show_preview(&gesture.preview);
+        if let Some(gesture) = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state)) {
+            let meta = state.starts_with("meta-");
+            if meta { self.meta_shell(true); }
+            let hint = if meta { &self.meta.hold } else { &v.hold };
+            hint.update(gesture.label, gesture.fill);
+            if meta { self.meta.mic.set_visible(false); }
             *v.dictation.borrow_mut() = Some(gesture);
-            self.refresh_voice_button(true);
+            self.refresh_voice_button(!meta && self.view.borrow().selected_chat.is_some());
             return;
         }
         v.active.set(true);
+        v.receiving.set(true);
         let mut controls = v.controls.borrow_mut();
         controls.start();
         controls.update(matches!(state, "reply" | "cancel"), false);
@@ -230,27 +236,33 @@ impl Shell {
         self.refresh_voice_button(false);
     }
 
-    fn hold_space(self: &Rc<Self>) -> bool {
+    fn hold_space(self: &Rc<Self>, meta: bool) -> bool {
         let v = &self.chat.voice;
-        if v.dictation.borrow().is_some() {
+        if let Some(d) = v.dictation.borrow_mut().as_mut() {
+            if d.recording() { d.release(); }
             return true;
         }
         let owner = self.view.borrow().selected_chat.clone();
+        let input = if meta { &self.meta.input } else { &self.chat.input };
+        if v.active() && input.buffer().char_count() == 0 && (if meta { v.meta.get() } else { self.voice_here() }) {
+            self.stop_voice();
+            return true;
+        }
         if v.active()
-            || self.pending.get()
-            || !self.is_busy()
-            || !self.voice_button()
-            || !self.voice_allowed(&owner)
+            || if meta { self.meta.input.buffer().char_count() != 0 }
+               else { self.pending.get() || !self.voice_button() || !self.voice_allowed(&owner) }
         {
             return false;
         }
-        let input = Settings::load(self.voice_preference(false)).input;
-        let gesture = baude_voice::Dictation::press(input);
+        let settings = Settings::load(if meta {
+            client_core::voice_route::preference(None, true, false)
+        } else { self.voice_preference(false) }).input;
+        let gesture = baude_voice::Dictation::press(settings);
         let started = gesture.started();
         *v.dictation.borrow_mut() = Some(gesture);
-        self.refresh_voice_button(self.is_busy());
+        let input = input.clone();
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local(Duration::from_millis(32), move || {
+        glib::timeout_add_local(Duration::from_millis(16), move || {
             let Some(shell) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -262,35 +274,70 @@ impl Shell {
             if d.started() != started {
                 return glib::ControlFlow::Break;
             }
+            let buffer = input.buffer();
+            let current = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+            // Once the user or another window edits the draft, it owns the text.
             let done = if voice.active()
-                || shell.view.borrow().selected_chat != owner
-                || !shell.window.is_active()
-                || !shell.chat.input.has_focus()
-                || !shell.voice_button()
-                || !shell.voice_allowed(&owner)
+                || !input.has_focus()
+                || !input.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active())
+                || current.as_str() != d.preview.text()
+                || (!meta && (shell.view.borrow().selected_chat != owner || shell.pending.get()
+                    || shell.chat.attached.get_visible() || !shell.voice_allowed(&owner)))
             {
                 Some(Ok(SpaceAction::Draft(String::new())))
             } else {
                 d.poll()
             };
             let Some(result) = done else {
-                let visible = d.visible();
-                let preview = d.preview.clone();
+                let hint = if meta { &shell.meta.hold } else { &voice.hold };
+                let changed = hint.root.get_visible() != !d.label.is_empty();
+                hint.update(d.label, d.fill);
+                let listening = d.recording();
+                let ready = d.receiving();
+                let reception_changed = voice.receiving.replace(ready) != ready;
+                let update = (current.as_str() != d.preview.text()).then(|| d.preview.text().to_owned());
                 drop(slot);
-                if visible && !shell.chat.work_mic.get_visible() && shell.is_busy() {
-                    shell.refresh_voice_button(true);
+                if let Some(text) = update {
+                    buffer.set_text(&text);
+                    buffer.place_cursor(&buffer.end_iter());
                 }
-                shell.show_preview(&preview);
+                if meta {
+                    if changed || listening {
+                        shell.meta.mic.set_visible(!hint.root.get_visible());
+                    }
+                    if listening {
+                        shell.meta.send_button.set_visible(false);
+                        if reception_changed { shell.meta_hold_mic(ready); }
+                    }
+                } else {
+                    let transitioned = voice.dictating.replace(listening) != listening;
+                    if changed || transitioned || reception_changed { shell.refresh_voice_button(shell.is_busy()); }
+                }
                 return glib::ControlFlow::Continue;
             };
             slot.take();
             drop(slot);
-            shell.show_preview("");
+            shell.clear_hold();
             match result {
+                Ok(SpaceAction::Call) if meta => {
+                    voice.meta.set(true);
+                    shell.begin_voice(None);
+                    if !voice.active() { voice.meta.set(false); }
+                }
                 Ok(SpaceAction::Call) => shell.toggle_voice(),
-                Ok(SpaceAction::Configure) => shell.configure_while_working(),
+                Ok(SpaceAction::Configure) => {
+                    voice.meta.set(meta);
+                    voice.configuring.set(!meta);
+                    shell.refresh_voice_button(shell.is_busy());
+                    shell.open_voice_picker();
+                }
+                Ok(SpaceAction::Send(text)) if !text.is_empty() => {
+                    if meta { shell.meta.ask(&text); }
+                    else { input.buffer().set_text(&text); shell.send(); }
+                }
                 Ok(SpaceAction::Draft(text)) if !text.is_empty() => {
-                    shell.chat.input.buffer().set_text(&text)
+                    buffer.set_text(&text);
+                    buffer.place_cursor(&buffer.end_iter());
                 }
                 Err(e) => shell.noted(e),
                 _ => {}
@@ -301,11 +348,30 @@ impl Shell {
         true
     }
 
-    pub(super) fn wire_voice(self: &Rc<Self>) {
-        // The longest tier transfers focus to the search field before key-up.
+    fn meta_hold_mic(&self, active: bool) {
+        self.meta.mic.remove_css_class(if active { "voice-idle" } else { "voice-listening" });
+        self.meta.mic.add_css_class(if active { "voice-listening" } else { "voice-idle" });
+    }
+
+    fn clear_hold(&self) {
+        self.meta_hold_mic(false);
+        self.meta.mic.set_visible(self.meta.input.buffer().char_count() == 0);
+        self.meta.send_button.set_visible(self.meta.input.buffer().char_count() != 0);
+        self.meta.caption.set_text("");
+        self.meta.caption.set_visible(false);
+        self.meta.sync_hint();
+        self.chat.voice.dictating.set(false);
+        self.chat.voice.receiving.set(false);
+        self.show_preview("");
+        self.chat.voice.hold.update("", 0.);
+        self.meta.hold.update("", 0.);
+    }
+
+    pub(crate) fn wire_voice_keys(self: &Rc<Self>, window: &gtk::Window) {
+        // Suppress auto-repeat until the physical key is released.
         let held = Rc::new(Cell::new(false));
         let reset = held.clone();
-        self.window.connect_is_active_notify(move |w| {
+        window.connect_is_active_notify(move |w| {
             if !w.is_active() {
                 reset.set(false);
             }
@@ -319,7 +385,7 @@ impl Shell {
                 return glib::Propagation::Proceed;
             };
             if key == gdk::Key::Escape && shell.chat.voice.dictation.borrow_mut().take().is_some() {
-                shell.show_preview("");
+                shell.clear_hold();
                 shell.refresh_voice_button(shell.is_busy());
                 return glib::Propagation::Stop;
             }
@@ -327,9 +393,9 @@ impl Shell {
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::space
-                && shell.chat.input.has_focus()
+                && (shell.chat.input.has_focus() || shell.meta.input.has_focus())
                 && !state.intersects(gtk::accelerator_get_default_mod_mask())
-                && shell.hold_space()
+                && shell.hold_space(shell.meta.input.has_focus())
             {
                 down.set(true);
                 return glib::Propagation::Stop;
@@ -342,11 +408,16 @@ impl Shell {
                 && held.replace(false)
                 && let Some(shell) = weak.upgrade()
                 && let Some(d) = shell.chat.voice.dictation.borrow_mut().as_mut()
+                && !d.recording()
             {
                 d.release();
             }
         });
-        self.window.add_controller(keys);
+        window.add_controller(keys);
+    }
+
+    pub(super) fn wire_voice(self: &Rc<Self>) {
+        self.wire_voice_keys(self.window.upcast_ref());
         let weak = Rc::downgrade(self);
         self.chat.work_mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
@@ -497,10 +568,15 @@ impl Shell {
         menu.popup();
         search.grab_focus();
     }
+    pub(super) fn failed_voice_start(&self, id: Option<u64>) {
+        if id == Some(self.chat.voice.id.get()) { self.stop_voice(); }
+    }
+
     fn stop_voice(&self) {
         self.chat.voice.session.borrow_mut().take();
         self.chat.voice.meta.set(false);
         self.meta.caption.set_visible(false);
+        self.meta.sync_hint();
         self.meta.mic.remove_css_class("voice-listening");
         self.meta.mic.remove_css_class("voice-stop");
         self.meta.mic.add_css_class("voice-idle");
@@ -512,6 +588,7 @@ impl Shell {
             w.destroy()
         }
         self.chat.voice.active.set(false);
+        self.chat.voice.receiving.set(false);
         self.chat.voice.controls.replace(Controls::default());
         self.show_preview("");
         self.refresh_voice_button(self.is_busy());
@@ -588,6 +665,7 @@ impl Shell {
                 let _ = client.attach_frame_tools(&item.id).await;
             });
         }
+        let start_now = !voice.meta.get() && owner.is_none() && call.engine == Engine::Codex;
         voice.session.replace(Some(SessionVoice {
             background: None,
             active: client_core::voice_route::Active::claim(bot),
@@ -606,6 +684,14 @@ impl Shell {
         voice.controls.borrow_mut().start();
         voice.active.set(true);
         drop(history);
+        if start_now {
+            self.dispatch_message(String::new(), None, None, Some(id));
+            if !self.pending.get() {
+                self.stop_voice();
+                self.noted("Connect to a host to start a voice chat".into());
+                return;
+            }
+        }
         self.float_voice();
         self.refresh_voice_button(self.is_busy());
         let weak = Rc::downgrade(self);
@@ -779,7 +865,8 @@ impl Shell {
         {
             controls.preview.acknowledged(text);
         }
-        let changed = was_stopping != controls.stopping;
+        let ready = s.call.receiving();
+        let changed = voice.receiving.replace(ready) != ready || was_stopping != controls.stopping;
         let opacity = if controls.stopping || !self.voice_button() {
             1.
         } else {
@@ -1088,7 +1175,7 @@ impl Shell {
         overlay.set_child(Some(&avatar));
         let icon = gtk::Image::builder()
             .icon_name("audio-input-microphone-symbolic")
-            .css_classes(["voice-badge", "voice-listening"])
+            .css_classes(["voice-badge"])
             .build();
         // Keep the composer surface opaque behind the translucent accent.
         let surface = gtk::Box::builder()
@@ -1163,7 +1250,8 @@ impl Shell {
                 icon.add_css_class("voice-stop")
             } else {
                 icon.remove_css_class("voice-stop");
-                icon.add_css_class("voice-listening")
+                if speaking || v.receiving.get() { icon.add_css_class("voice-listening") }
+                else { icon.remove_css_class("voice-listening") }
             }
             icon.set_opacity(opacity.into());
         }
@@ -1174,7 +1262,7 @@ impl Shell {
                 self.meta.mic.add_css_class("voice-stop");
             } else {
                 self.meta.mic.remove_css_class("voice-stop");
-                self.meta.mic.add_css_class("voice-listening");
+                self.meta_hold_mic(speaking || v.receiving.get());
             }
             if self.meta.mic.icon_name().as_deref() != Some(key) {
                 self.meta.mic.set_icon_name(key)
@@ -1245,11 +1333,13 @@ impl Shell {
         } else {
             1.
         };
+        v.receiving.set(s.call.receiving());
         let preview = controls.preview.text();
         if self.meta.caption.text().as_str() != preview {
             self.meta.caption.set_text(preview);
         }
-        self.meta.caption.set_visible(!preview.is_empty());
+        self.meta.caption.set_visible(!preview.is_empty() && self.meta.input.buffer().char_count() == 0);
+        self.meta.sync_hint();
         drop(controls);
         self.indicate(speaking, working, opacity);
         if changed {

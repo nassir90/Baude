@@ -230,6 +230,7 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         }
         glib::Propagation::Proceed
     });
+    shell.wire_voice_keys(frame.window.upcast_ref());
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let previous = RefCell::new(None::<glib::WeakRef<gtk::Widget>>);

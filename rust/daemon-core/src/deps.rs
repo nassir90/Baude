@@ -442,7 +442,7 @@ pub(crate) fn say(dep: &wire::Dep, feature: &str) -> String {
 }
 
 /// Settings → Dependencies' groups, in its order.
-const GROUPS: [&str; 9] = [
+const GROUPS: [&str; 8] = [
     "deps.providers",
     "deps.git_github",
     "window.kubernetes",

@@ -123,6 +123,11 @@ pub fn token(path: &str) -> Option<&'static TokenNode> {
     path.split('.').try_fold(base, |node, key| node.get(key))
 }
 
+/// A fixed colour token's hex (base.tokens.json's: the same light and dark), e.g. "signal.pr-open".
+pub fn token_hex(path: &str) -> Option<&'static str> {
+    token(path)?.get("$value")?.get("hex")?.as_str()
+}
+
 /// A dimension token's pixels ("12px" → 12), 0 where there's none.
 pub fn token_px(path: &str) -> f64 {
     token(path)

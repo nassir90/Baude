@@ -518,7 +518,7 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
                 stroke(window, xc, mid, x(c), h, id);
             }
             let dot = if chat {
-                hex(lanes::CHAT)
+                hex(lanes::chat())
             } else {
                 hex(lanes::color(lane.id))
             };
@@ -1210,8 +1210,8 @@ fn card_page(
                             .px(px(10.))
                             .py(px(5.))
                             .rounded(px(6.))
-                            .bg(hex(lanes::CHAT).opacity(0.18))
-                            .text_color(hex(lanes::CHAT))
+                            .bg(hex(lanes::chat()).opacity(0.18))
+                            .text_color(hex(lanes::chat()))
                             .cursor_pointer()
                             .tooltip({
                                 let s = made.subject.clone();

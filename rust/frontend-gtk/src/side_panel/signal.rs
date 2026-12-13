@@ -878,8 +878,24 @@ fn refresh_popover() {
     }
 }
 
+/// The text's colour where widget's drawn, as a logo's SVG takes it (#rrggbb).
+fn text_hex(widget: &impl IsA<gtk::Widget>) -> String {
+    let c = widget.as_ref().color();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.red()), byte(c.green()), byte(c.blue()))
+}
+
 /// A link's logo as a texture: its SVG (schema/icons/links) drawn in colour, px square.
 pub(crate) fn logo_texture(name: &str, colour: &str, px: i32) -> Option<gdk::Texture> {
+    // (a pull request's or a closed issue's logo in its own colour, where it stands: the rest the text's
+    // (widgets.REF_ICON_TINTS, signal.pr-* tokens)
+    let tint = match name {
+        "pr_open" => client_core::prefs::token_hex("signal.pr-open"),
+        "pr_merged" => client_core::prefs::token_hex("signal.pr-merged"),
+        "pr_closed" | "issue_closed" => client_core::prefs::token_hex("signal.pr-closed"),
+        _ => None,
+    };
+    let colour = tint.unwrap_or(colour);
     let file = match name {
         "pr_open" | "pr_merged" | "pr_closed" => "merge",
         "issue_closed" => "issue",
@@ -960,12 +976,8 @@ fn names_popover_of(
     };
     let logo_button = |logo: &str, tip: &str| {
         let image = gtk::Image::builder().pixel_size(16).build();
-        let hex = if adw::StyleManager::default().is_dark() {
-            "#ffffff"
-        } else {
-            "#2e3436"
-        };
-        if let Some(tex) = logo_texture(logo, hex, 16 * anchor.scale_factor().max(1)) {
+        let hex = text_hex(anchor);
+        if let Some(tex) = logo_texture(logo, &hex, 16 * anchor.scale_factor().max(1)) {
             image.set_paintable(Some(&tex));
         }
         let b = gtk::Button::builder()
@@ -1033,12 +1045,8 @@ fn names_popover_of(
                 row.set_opacity(0.6);
             }
             let logo = gtk::Image::builder().pixel_size(16).build();
-            let hex = if adw::StyleManager::default().is_dark() {
-                "#ffffff"
-            } else {
-                "#2e3436"
-            };
-            if let Some(tex) = logo_texture(place.icon, hex, 16 * anchor.scale_factor().max(1)) {
+            let hex = text_hex(anchor);
+            if let Some(tex) = logo_texture(place.icon, &hex, 16 * anchor.scale_factor().max(1)) {
                 logo.set_paintable(Some(&tex));
             }
             row.append(&logo);

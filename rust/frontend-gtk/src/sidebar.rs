@@ -266,6 +266,78 @@ impl Sidebar {
             });
             pop.set_child(Some(&crate::host_list::list(items, &picked, &say("subscriptions.search_hosts", &[]), false, on_pick)));
         });
+        // (a right-click on it, or a press and hold: Activate / Deactivate another machine's host, Add Host…:
+        // sessionsidebar.host_menu)
+        let actions = gtk::gio::SimpleActionGroup::new();
+        let toggle = gtk::gio::SimpleAction::new("toggle", None);
+        let weak = Rc::downgrade(shell);
+        toggle.connect_activate(move |_, _| {
+            let Some(shell) = weak.upgrade() else { return };
+            let Some(key) = shell.sidebar.new_host() else { return };
+            let Some((off, name)) = shell.network.read(|app| {
+                let r = app.hosts.remotes.get(&key)?;
+                Some((!r.deactivated, r.label().unwrap_or(&r.key).to_owned()))
+            }) else {
+                return;
+            };
+            shell.network.deactivate(&key, off);
+            let said = if off { "hosts.now_deactivated" } else { "hosts.now_activated" };
+            crate::dialogs::toast(&shell.window, &say(said, &[("host", name.as_str().into())]));
+            shell.refresh();
+        });
+        actions.add_action(&toggle);
+        let add = gtk::gio::SimpleAction::new("add", None);
+        let weak = Rc::downgrade(shell);
+        add.connect_activate(move |_, _| {
+            if let Some(shell) = weak.upgrade() {
+                ask_add_host(&shell);
+            }
+        });
+        actions.add_action(&add);
+        self.new_host.insert_action_group("hostmenu", Some(&actions));
+        let menu_at = {
+            let weak = Rc::downgrade(shell);
+            move |x: f64, y: f64| {
+                let Some(shell) = weak.upgrade() else { return };
+                let menu = gtk::gio::Menu::new();
+                let other = shell.sidebar.new_host().and_then(|key| {
+                    shell.network.read(|app| app.hosts.remotes.get(&key).filter(|r| !r.is_local()).map(|r| r.deactivated))
+                });
+                if let Some(deactivated) = other {
+                    menu.append(Some(&say(if deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[])), Some("hostmenu.toggle"));
+                }
+                let adding = gtk::gio::Menu::new();
+                adding.append(Some(&say("sidebar.add_host", &[])), Some("hostmenu.add"));
+                menu.append_section(None, &adding);
+                let pop = gtk::PopoverMenu::from_model(Some(&menu));
+                pop.set_has_arrow(false);
+                pop.set_parent(&shell.sidebar.new_host);
+                pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                pop.connect_closed(|pop| {
+                    let pop = pop.clone();
+                    glib::idle_add_local_once(move || pop.unparent());
+                });
+                pop.popup();
+            }
+        };
+        let menu_at = Rc::new(menu_at);
+        let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+        right.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let at = Rc::clone(&menu_at);
+        right.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            at(x, y);
+        });
+        self.new_host.add_controller(right);
+        // (touch only: a slow click with the mouse is a click, its list opened)
+        let hold = gtk::GestureLongPress::builder().touch_only(true).build();
+        hold.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let at = Rc::clone(&menu_at);
+        hold.connect_pressed(move |g, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            at(x, y);
+        });
+        self.new_host.add_controller(hold);
         crate::row_menu::wire(shell, &self.list);
         let weak = Rc::downgrade(shell);
         self.list.connect_row_activated(move |_, row| {
@@ -1307,4 +1379,45 @@ fn host_icon(shell: &Rc<Shell>, key: &str) -> String {
         .into_iter()
         .find(|h| h.remote == key)
         .map_or_else(|| "computer-symbolic".to_owned(), |h| h.icon().to_owned())
+}
+
+/// Add Host…: another machine's host by where ssh goes, which runs Baude's host there; kept from then on, reached or
+/// not (windowremote.ask_add_host, host_form).
+pub(crate) fn ask_add_host(shell: &Rc<Shell>) {
+    let dest = gtk::Entry::builder()
+        .placeholder_text(say("new_session.host_placeholder", &[]))
+        .activates_default(true)
+        .width_chars(30)
+        .build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(say("new_session.add_host", &[]))
+        .extra_child(&dest)
+        .default_response("add")
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", &say("common.cancel", &[]));
+    dialog.add_response("add", &say("common.add", &[]));
+    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+    dialog.set_response_enabled("add", false);
+    let d = dialog.downgrade();
+    dest.connect_changed(move |entry| {
+        if let Some(d) = d.upgrade() {
+            d.set_response_enabled("add", client_core::hosts::ssh_where(&entry.text()).is_some());
+        }
+    });
+    let (weak, entry) = (Rc::downgrade(shell), dest.clone());
+    dialog.connect_response(None, move |_, response| {
+        let Some(shell) = weak.upgrade() else { return };
+        if response != "add" {
+            return;
+        }
+        let text = entry.text().trim().to_owned();
+        if let Some(address) = client_core::hosts::ssh_where(&text) {
+            shell.network.add(address, true);
+            crate::dialogs::toast(&shell.window, &say("hosts.looking_for_baude", &[("dest", text.as_str().into())]));
+            shell.refresh();
+        }
+    });
+    dialog.present(Some(&shell.window));
+    dest.grab_focus();
 }

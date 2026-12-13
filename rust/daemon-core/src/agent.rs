@@ -231,6 +231,11 @@ impl Agent {
                 command.env_remove(key);
             }
         }
+        // (a head's tools (Meta's): every one's schema in its prompt from the start, not deferred behind ToolSearch,
+        // where Meta never found frame and told the owner nothing could split the window: 2026-12-13)
+        if !session.meta.app_tools.is_empty() {
+            command.env("ENABLE_TOOL_SEARCH", "false");
+        }
         command
             .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
             .envs(&session.environment);

@@ -331,7 +331,9 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         })
         .when(output.is_none() && !interrupted && tool.running(), |el| {
             el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
-        });
+        })
+        // (a Meta call that changed things: Keep and Undo for what it changed, on its line)
+        .children(super::meta_page::batch_slot(tool, c.shell, cx));
     // (a permission it waits on, or claude's questions (AskUserQuestion): answered in its card)
     let ask = tool_view::ask_for(tool, &c.asks.list).or_else(|| tool_view::question_ask_for(tool, &c.asks.list));
     // (GTK's .tool-card.error is Adwaita's .error too: its edge and its words in the theme's error colour)

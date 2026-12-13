@@ -2,10 +2,9 @@
   "description": "A chat in a pane of its own, split beside the window's chat or another: its box, and what it says when it can't reach the chat.",
   "messages": {
     "send_tip": "Send (Enter)",
-    "stop": "Stop (Esc)",
-    "host_away": "Lost the connection to {host}",
+    "host_away": "Lost the connection to {$host}",
     "none_open": "No chat is open in this window: name one (its id or title)",
-    "not_found": "No chat has the id or title {chat}",
+    "not_found": "No chat has the id or title {$chat}",
     "pick_tip": "Show another chat here",
     "search": "Find a chat"
   }

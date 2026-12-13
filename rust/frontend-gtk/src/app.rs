@@ -362,6 +362,8 @@ pub struct Shell {
     /// The working dots over time: when the open chat's agent last said something (client_core::dots).
     dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop notifications).
+    turn_watch: RefCell<client_core::notify::Watch>,
     /// The open chat's box kept by its host (host_draft): every head's the same, on any machine.
     pub host_draft: RefCell<Option<crate::host_draft::HostDraft>>,
     /// What's attached to the message being written (attachments).
@@ -622,6 +624,7 @@ impl Shell {
             was_busy: Cell::new(false),
             dots: RefCell::default(),
             drafts: RefCell::default(),
+            turn_watch: RefCell::default(),
             host_draft: RefCell::default(),
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
@@ -810,7 +813,64 @@ impl Shell {
         Ok(shell)
     }
 
+    /// The watched chats whose turn ended, or that wait on you, while you weren't looking: said by the desktop
+    /// (windowsignal.tell_desktop); the open chat's notification taken back once it's seen (seen_chat).
+    fn tell_desktop(self: &Rc<Self>) {
+        use client_core::{notify, prefs::GeneralSettings};
+        let tells = self.network.read(|app| self.turn_watch.borrow_mut().changes(app));
+        let open = self.view.borrow().selected_chat.clone();
+        let looking = |item: &HostItem| {
+            self.window.is_active()
+                && open.as_ref() == Some(item)
+                && self.main_stack.visible_child_name().as_deref() == Some("chat")
+        };
+        let app = self.window.application();
+        if let Some(item) = open.as_ref().filter(|i| looking(i))
+            && let Some(app) = &app
+        {
+            app.withdraw_notification(&notify::Watch::key(item));
+        }
+        if !self.settings.current().notify() {
+            return;
+        }
+        for tell in tells.into_iter().filter(|t| !looking(&t.item)) {
+            let body = notify::body_line(&tell.body);
+            let title = if tell.title.is_empty() { say("common.untitled", &[]) } else { tell.title.clone() };
+            // (macOS: Notification Center through osascript, as Python's fallback; elsewhere GLib's, a click opening
+            // the chat)
+            if cfg!(target_os = "macos") {
+                let _ = std::process::Command::new("osascript")
+                    .args(["-e", &notify::macos_script(&title, &body)])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                continue;
+            }
+            let Some(app) = &app else { continue };
+            let n = gio::Notification::new(&title);
+            n.set_body(Some(&body));
+            n.set_default_action_and_target_value("app.open-chat", Some(&format!("{}\n{}", tell.item.host, tell.item.id).to_variant()));
+            app.send_notification(Some(&notify::Watch::key(&tell.item)), &n);
+        }
+    }
+
     fn actions(self: &Rc<Self>) {
+        // (a notification clicked: its chat opened, its window brought up; one action for the app, whichever window
+        // posted it)
+        if let Some(app) = self.window.application()
+            && app.lookup_action("open-chat").is_none()
+        {
+            let open = gio::SimpleAction::new("open-chat", Some(glib::VariantTy::STRING));
+            open.connect_activate(|_, target| {
+                let Some((host, id)) = target.and_then(|t| t.str()).and_then(|t| t.split_once('\n')).map(|(h, i)| (h.to_owned(), i.to_owned())) else { return };
+                let Some(shell) = active_shell() else { return };
+                shell.window.present();
+                shell.show_main("chat");
+                shell.open(HostItem { host, id });
+            });
+            app.add_action(&open);
+        }
         let theme = gio::SimpleAction::new("theme", None);
         let weak = Rc::downgrade(self);
         theme.connect_activate(move |_, _| {
@@ -949,6 +1009,7 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        self.tell_desktop();
         crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
@@ -2205,6 +2266,8 @@ impl Shell {
     fn select(self: &Rc<Self>, item: HostItem) {
         // (another chat opened: a New session that wasn't sent is let go, its grey row with it)
         self.new_child.borrow_mut().take();
+        // (watched from now on: its turn's end said if you aren't looking then)
+        self.network.read(|app| self.turn_watch.borrow_mut().watch(app, &item));
         let chat = self.network.read(|app| app.session(&item).cloned());
         *self.options.borrow_mut() = chat
             .as_ref()

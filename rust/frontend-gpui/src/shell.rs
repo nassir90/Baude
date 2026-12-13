@@ -444,6 +444,8 @@ struct Shell {
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
     /// Each sidebar chat's skin card as last picked while not searching (GTK's STATE.kept): a search keeps them.
     cards_kept: std::cell::RefCell<std::collections::HashMap<String, String>>,
+    /// The asks shown in the chat under the calls that made them, their views kept (tool_cards::InChat).
+    ask_views: Rc<std::cell::RefCell<std::collections::HashMap<(String, String), Entity<inbox::AskInChat>>>>,
     scene_still: bool,
     /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
     scene_no_draft: bool,
@@ -783,7 +785,7 @@ impl Shell {
                     }
                     Rc::new(blocks)
                 })
-            }.or_else(|| launch.scene.iter().any(|s| s == "ask-question").then(|| Rc::new(vec![std::sync::Arc::new(tool_cards::question_block())]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
+            }.or_else(|| launch.scene.iter().any(|s| s == "ask-question").then(|| Rc::new(vec![std::sync::Arc::new(tool_cards::question_block())]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("ask-user:")).map(|id| Rc::new(vec![std::sync::Arc::new(tool_cards::ask_user_block(id))]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
             }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
                 let (blocks, open) = match which.as_str() {
@@ -812,6 +814,7 @@ impl Shell {
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             cards_kept: std::cell::RefCell::default(),
+            ask_views: Rc::default(),
             scene_still: !launch.scene.is_empty(),
             scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
@@ -1732,7 +1735,35 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone() }
+        // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
+        // Inbox once for all the cards, and only if there are any)
+        let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for block in self.shown.iter() {
+            let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
+                client_core::history::ChatBlock::Tool(t) => vec![t],
+                client_core::history::ChatBlock::Tools(run) => run.calls().collect(),
+                _ => vec![],
+            };
+            for t in calls {
+                if client_core::inboxask::ASKS_PERSON.contains(&t.name.as_str())
+                    && let Some(id) = t.output.as_deref().and_then(client_core::inboxask::ask_made)
+                {
+                    latest.insert(id, t.id.clone());
+                }
+            }
+        }
+        let inbox = if latest.is_empty() {
+            Rc::default()
+        } else {
+            let (live, listed): (Vec<_>, std::collections::BTreeSet<String>) = self.network.read(|app| {
+                let listed = app.hosts.remotes.iter().filter(|(_, r)| r.inbox_listed).map(|(k, _)| k.clone()).collect();
+                (client_core::inboxask::live_asks(app), listed)
+            });
+            // (the views of asks no longer waiting let go of, once their host's Inbox has said so)
+            self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
+            Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
+        };
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox }
     }
 
     /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude

@@ -31,7 +31,7 @@ use gpui::{
     Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
 };
 use gpui_kit::{
-    ActiveTheme, Sizable,
+    ActiveTheme,
     input::{Input, InputEvent, InputState},
 };
 
@@ -865,7 +865,7 @@ impl Shell {
             .child(div().font_weight(FontWeight::BOLD).child(title))
             .child(div().text_color(theme.muted_foreground).truncate().child(host))
             .children(pickers)
-            .child(div().w(px(220.)).child(Input::new(&f.filter).small()))
+            .child(div().w(px(220.)).child(Input::new(&f.filter)))
             .child(div().flex_1())
             .child(
                 icon_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
@@ -1515,7 +1515,7 @@ impl Shell {
                     .child(div().max_w(px(220.)).truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(logs.state.clone()))
                     .children(pick)
                     .children(previous)
-                    .when(finding, |el| el.child(div().w(px(200.)).child(Input::new(&find).small())))
+                    .when(finding, |el| el.child(div().w(px(200.)).child(Input::new(&find))))
                     .child(toggle("res-follow", "adwaita/go-bottom-symbolic.svg", say("kube.follow_tip", &[]), following, &theme).on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(Tab { kind: Kind::Logs(l), .. }) = this.res_mut(w).and_then(|f| f.dock.current()) {
                             l.follow(!following);

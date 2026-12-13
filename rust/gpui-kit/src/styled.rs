@@ -172,10 +172,9 @@ pub trait StyledExt: Styled + Sized {
     /// Set as Popover style
     #[inline]
     fn popover_style(self, cx: &App) -> Self {
+        // (Baude: no outline, its shadow only, as GTK's popovers (owner: the whitish edge on menus))
         self.bg(cx.theme().popover)
             .text_color(cx.theme().popover_foreground)
-            .border_1()
-            .border_color(cx.theme().border)
             .shadow_lg()
             .rounded(cx.theme().radius)
     }

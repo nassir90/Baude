@@ -83,9 +83,17 @@ pub(in crate::shell) struct DbView {
     rows_loading: bool,
     find: Entity<InputState>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    focus: gpui::FocusHandle,
     head_h: f64,
     row_h: f64,
     fit_next: bool,
+}
+
+impl DbView {
+    /// Its cards are in (a scene's ask may go ahead).
+    pub(in crate::shell) fn has_cards(&self) -> bool {
+        !self.cards.is_empty()
+    }
 }
 
 impl Shell {
@@ -94,14 +102,17 @@ impl Shell {
         let Some(key) = host.or_else(|| self.host_for_new()).or_else(|| self.frame.local.clone()) else { return };
         let fresh = self.databases.as_ref().is_none_or(|d| d.host != key);
         if fresh {
-            let generation = self.databases.as_ref().map_or(0, |d| d.generation + 1);
+            // (the reads' numbers carried on from the Shell's: a late answer from before isn't taken for this one's)
+            self.db_generation += 1;
+            let generation = self.db_generation;
             let find = cx.new(|cx| InputState::new(window, cx).placeholder(say("common.search", &[])));
             cx.subscribe(&find, |this, find, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let q = find.read(cx).value().to_string();
                     this.db_find(&q, cx);
                 }
-                InputEvent::PressEnter { secondary } => this.db_next(if *secondary { -1 } else { 1 }, cx),
+                // (Shift+Enter, the one before: the box's wrapper's)
+                InputEvent::PressEnter { .. } => this.db_next(1, cx),
                 _ => {}
             })
             .detach();
@@ -138,12 +149,17 @@ impl Shell {
                 rows_loading: false,
                 find,
                 bounds: Rc::new(Cell::new(Bounds::default())),
+                focus: cx.focus_handle(),
                 head_h: frontend_gpui::theme::number_or("schema.head-h", 34., cx) as f64,
                 row_h: frontend_gpui::theme::number_or("schema.row-h", 24., cx) as f64,
                 fit_next: false,
             }));
         }
         self.menu = None;
+        // (its keys its own: Esc, ⌘F, ⌘ +/−/0)
+        if let Some(d) = self.databases.as_ref() {
+            window.focus(&d.focus, cx);
+        }
         self.db_discover(cx);
         cx.notify();
     }
@@ -153,18 +169,23 @@ impl Shell {
         cx.notify();
     }
 
-    fn db_say(&mut self, text: String) {
+    fn db_say(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(d) = self.databases.as_mut() {
             d.status = text;
+            d.faded = false;
         }
+        cx.notify();
     }
 
     /// The host's database servers and their databases; the first server's first database read.
     fn db_discover(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.databases.as_mut() else { return };
-        d.status = say("databases.looking_for_servers", &[]);
-        let host = d.host.clone();
-        let Some(client) = self.network.client(&host) else { return };
+        let Some(host) = self.databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some(client) = self.network.client(&host) else {
+            return self.db_say(say("host_status.connection_dropped", &[]), cx);
+        };
+        if let Some(d) = self.databases.as_mut() {
+            d.status = say("databases.looking_for_servers", &[]);
+        }
         let task = self.runtime.spawn(async move { client.call_or_error::<_, DatabasesReply>(&db_view::servers()).await });
         cx.spawn(async move |weak, cx| {
             let reply = task.await;
@@ -174,20 +195,20 @@ impl Shell {
                 }
                 let r = match reply {
                     Ok(Ok(Ok(r))) => r,
-                    Ok(Ok(Err(e))) => return this.db_say(e.error),
-                    Ok(Err(e)) => return this.db_say(e.to_string()),
-                    Err(e) => return this.db_say(e.to_string()),
+                    Ok(Ok(Err(e))) => return this.db_say(e.error, cx),
+                    Ok(Err(e)) => return this.db_say(e.to_string(), cx),
+                    Err(e) => return this.db_say(e.to_string(), cx),
                 };
                 if let Some(missing) = &r.missing {
                     // (what's missing on the host, said as the host says it)
-                    return this.db_say(serde_json::to_value(missing).ok().and_then(|v| v.get("why").or(v.get("name")).and_then(|w| w.as_str().map(str::to_owned))).unwrap_or_else(|| say("databases.no_postgres", &[])));
+                    return this.db_say(serde_json::to_value(missing).ok().and_then(|v| v.get("why").or(v.get("name")).and_then(|w| w.as_str().map(str::to_owned))).unwrap_or_else(|| say("databases.no_postgres", &[])), cx);
                 }
                 if let Some(e) = r.error.clone().filter(|e| !e.is_empty()) {
-                    return this.db_say(e);
+                    return this.db_say(e, cx);
                 }
                 let servers = r.servers.unwrap_or_default();
                 if servers.is_empty() {
-                    return this.db_say(say("databases.no_postgres", &[]));
+                    return this.db_say(say("databases.no_postgres", &[]), cx);
                 }
                 let keep = this.databases.as_ref().and_then(|d| d.server).filter(|&i| i < servers.len()).unwrap_or(0);
                 if let Some(d) = this.databases.as_mut() {
@@ -214,16 +235,21 @@ impl Shell {
 
     /// A database's schema read; its first schema (or the one shown) drawn.
     fn db_load(&mut self, database: &str, cx: &mut Context<Self>) {
+        let Some(host) = self.databases.as_ref().map(|d| d.host.clone()) else { return };
+        let Some(client) = self.network.client(&host) else {
+            return self.db_say(say("host_status.connection_dropped", &[]), cx);
+        };
+        self.db_generation += 1;
+        let next = self.db_generation;
         let Some(d) = self.databases.as_mut() else { return };
         let Some(container) = d.server.and_then(|i| d.servers.get(i)).map(|s| s.container.clone()) else { return };
         d.database = Some(database.to_owned());
-        d.generation += 1;
-        d.rows_generation += 1;
+        d.generation = next;
+        d.rows_generation = next;
         d.faded = true;
         d.rows_open = false;
         d.status = say("databases.reading", &[("database", database.into())]);
-        let (seq, host, database) = (d.generation, d.host.clone(), database.to_owned());
-        let Some(client) = self.network.client(&host) else { return };
+        let (seq, database) = (d.generation, database.to_owned());
         let started = Instant::now();
         let ask = db_view::schema(&container, &database);
         let task = self.runtime.spawn(async move { client.call_or_error::<_, DatabasesReply>(&ask).await });
@@ -234,12 +260,12 @@ impl Shell {
                 d.faded = false;
                 let r = match reply {
                     Ok(Ok(Ok(r))) => r,
-                    Ok(Ok(Err(e))) => return this.db_say(format!("{database}: {}", e.error)),
-                    Ok(Err(e)) => return this.db_say(format!("{database}: {e}")),
-                    Err(e) => return this.db_say(format!("{database}: {e}")),
+                    Ok(Ok(Err(e))) => return this.db_say(format!("{database}: {}", e.error), cx),
+                    Ok(Err(e)) => return this.db_say(format!("{database}: {e}"), cx),
+                    Err(e) => return this.db_say(format!("{database}: {e}"), cx),
                 };
                 if let Some(e) = r.error.clone().filter(|e| !e.is_empty()) {
-                    return this.db_say(format!("{database}: {e}"));
+                    return this.db_say(format!("{database}: {e}"), cx);
                 }
                 let took = r.took.as_ref().and_then(serde_json::Number::as_f64).unwrap_or_else(|| started.elapsed().as_secs_f64());
                 let tables = r.tables.unwrap_or_default();
@@ -271,7 +297,8 @@ impl Shell {
         let Some((tables, links, took)) = d.pending.take() else { return };
         let pad = frontend_gpui::theme::number_or("schema.pad", 10., cx) as f64;
         let max_w = frontend_gpui::theme::number_or("schema.max-w", 360., cx) as f64;
-        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+        // (at the size and in the font they're painted in: 13 px at a scale of 1)
+        let font_size = px(13.);
         let font = window.text_style().font();
         let measure = |text: &str, bold: bool| -> f64 {
             if text.is_empty() {
@@ -403,8 +430,10 @@ impl Shell {
 
     /// A table's first rows, in the pane under the diagram.
     fn db_load_rows(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.db_generation += 1;
+        let next = self.db_generation;
         let Some(d) = self.databases.as_mut() else { return };
-        d.rows_generation += 1;
+        d.rows_generation = next;
         let Some(container) = d.server.and_then(|k| d.servers.get(k)).map(|s| s.container.clone()) else { return };
         let Some(table) = d.cards.get(i).map(|c| c.table.clone()) else { return };
         let (seq, host, database) = (d.rows_generation, d.host.clone(), d.database.clone().unwrap_or_default());
@@ -501,7 +530,10 @@ impl Shell {
             return self.db_mini_centre(x, y, cx);
         }
         let hit = self.db_card_at(x, y);
-        if ev.click_count >= 2 {
+        if ev.click_count > 2 {
+            return;
+        }
+        if ev.click_count == 2 {
             if let Some(i) = hit {
                 self.db_select(Some(i), cx);
                 self.db_load_rows(i, cx);
@@ -576,6 +608,13 @@ impl Shell {
                 d.fit_next = false;
             }
             self.db_zoom(0, cx);
+        } else {
+            // (a smaller view, the rows opened under it: still over the diagram)
+            let (w, h) = self.db_size();
+            let rects = self.db_rects();
+            if let Some(d) = self.databases.as_mut() {
+                d.view.constrain(&rects, w, h);
+            }
         }
         let theme = cx.theme().clone();
         let entity = cx.entity().downgrade();
@@ -610,7 +649,15 @@ impl Shell {
         };
         let bounds_cell = Rc::clone(&d.bounds);
         let diagram = canvas(
-            move |bounds, _, _| bounds_cell.set(bounds),
+            // (its size as laid out: drawn again once it changes, the fit or the view kept over it following)
+            move |bounds, window, _| {
+                if bounds_cell.get().size != bounds.size {
+                    bounds_cell.set(bounds);
+                    window.refresh();
+                } else {
+                    bounds_cell.set(bounds);
+                }
+            },
             move |bounds, _, window, cx| paint(&snapshot, &colours, bounds, window, cx),
         )
         .size_full();
@@ -659,7 +706,17 @@ impl Shell {
             .when(!servers.is_empty(), |el| el.child(picker("db-server", server_words, servers.clone(), 0)))
             .when(!names.is_empty(), |el| el.child(picker("db-database", db_words, names.clone(), 1)))
             .when(!spaces.is_empty(), |el| el.child(picker("db-schema", d.namespace.clone(), spaces.clone(), 2)))
-            .child(div().w(px(220.)).child(Input::new(&d.find)))
+            .child(
+                div()
+                    .w(px(220.))
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                        if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift {
+                            this.db_next(-1, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(Input::new(&d.find)),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("db-rows")
@@ -684,7 +741,12 @@ impl Shell {
             .min_h_0()
             .overflow_hidden()
             .when(d.faded, |el| el.opacity(0.4))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.db_pressed(ev, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if let Some(d) = this.databases.as_ref() {
+                    window.focus(&d.focus, cx);
+                }
+                this.db_pressed(ev, cx)
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.db_moved(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| {
                 if let Some(d) = this.databases.as_mut() {
@@ -864,7 +926,7 @@ fn paint(s: &Snapshot, c: &Colours, bounds: Bounds<Pixels>, window: &mut Window,
     let to_view = |x: f64, y: f64| (s.view.ox + x * k, s.view.oy + y * k);
     // (a dotted canvas, as the zoom's spacing allows)
     let step = s.grid * k;
-    if step >= 8. {
+    if step >= 12. {
         let (x0, y0) = (s.view.ox.rem_euclid(step), s.view.oy.rem_euclid(step));
         let mut x = x0;
         while x < w {
@@ -933,10 +995,13 @@ fn paint(s: &Snapshot, c: &Colours, bounds: Bounds<Pixels>, window: &mut Window,
         }
         let selected = s.selected == Some(i);
         let radius = px((8. * k) as f32);
+        let card_bounds = rect(vx, vy, vw, vh);
         window.paint_quad(gpui::quad(rect(vx, vy, vw, vh), radius, c.card, px(0.), gpui::transparent_black(), gpui::BorderStyle::Solid));
         let hh = s.head_h * k;
         window.paint_quad(gpui::quad(rect(vx, vy, vw, hh), gpui::Corners { top_left: radius, top_right: radius, bottom_left: px(0.), bottom_right: px(0.) }, c.head, px(0.), gpui::transparent_black(), gpui::BorderStyle::Solid));
         window.paint_quad(fill(rect(vx, vy + hh, vw, 1.), c.border));
+        // (what's on it kept inside it, as GTK's clip)
+        window.with_content_mask(Some(gpui::ContentMask { bounds: card_bounds }), |window| {
         let q = &s.query;
         if !q.is_empty() && card.table.name.to_lowercase().contains(q.as_str()) {
             window.paint_quad(fill(rect(vx, vy, vw, hh), c.find.opacity(0.22)));
@@ -973,6 +1038,7 @@ fn paint(s: &Snapshot, c: &Colours, bounds: Bounds<Pixels>, window: &mut Window,
             let tw = f64::from(f32::from(ty_line.width));
             let _ = ty_line.paint(at(vx + vw - pad - tw, ry + (rh - text_h) / 2.), px(text_h as f32), gpui::TextAlign::Left, None, window, cx);
         }
+        });
         let edge = if selected { c.accent } else if near.contains(&i) { c.fk } else { c.border };
         let width = if selected || near.contains(&i) { 2. } else { 1. };
         window.paint_quad(gpui::quad(rect(vx, vy, vw, vh), radius, gpui::transparent_black(), px(width), edge, gpui::BorderStyle::Solid));

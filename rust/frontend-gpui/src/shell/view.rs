@@ -353,8 +353,8 @@ impl Render for Shell {
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
         // (the databases scene's ask, once its cards are in)
-        if let Some(ask) = self.db_scene.clone()
-            && self.databases.is_some()
+        if self.db_scene.is_some() && self.databases.as_ref().is_some_and(|d| d.has_cards())
+            && let Some(ask) = self.db_scene.take()
         {
             self.databases_scene(&ask, window, cx);
         }

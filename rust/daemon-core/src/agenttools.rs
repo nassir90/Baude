@@ -1,6 +1,6 @@
 //! The MCP servers a chat's agent has of this host, and the rules that let their tools run without asking
 //! (serversessions.agent_tools): the chat's own tools, every chat's; its browser, every chat's; the mesh's, a Bot's and
-//! its chats'; a Bot's terminals. Each is this binary, run as that tool server (tools/), on this host's socket.
+//! its chats', and Meta's; a Bot's terminals. Each is this binary, run as that tool server (tools/), on this host's socket.
 
 use std::{
     collections::BTreeMap,
@@ -140,12 +140,16 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
     };
     servers.insert("emission".into(), server_of("emission-tools"));
     // (the tools its head runs itself, start's app_tools: a relay each, to this host; all of each server's allowed)
+    let mut head_tools = false;
     for (name, args) in crate::apptools::servers(server, sid, &socket) {
         rules.push(format!("mcp__{name}"));
         servers.insert(name, spec(args, BTreeMap::new()));
+        head_tools = true;
     }
     let unattended = session.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty()) || session.meta.task_run.is_some();
-    let mesh_tools = session.meta.bot.is_some() || bot.is_some();
+    // (the mesh's tools: a Bot's and its chats'; and Meta's (a chat a head relays its own tools to: start's app_tools),
+    // which operates the app for its user and talks to their agents on any host, as a Bot does: owner, 2026-12-13)
+    let mesh_tools = session.meta.bot.is_some() || bot.is_some() || head_tools;
     if mesh_tools {
         servers.insert("mesh".into(), server_of("mesh-tools"));
         if session.meta.bot.is_some() {

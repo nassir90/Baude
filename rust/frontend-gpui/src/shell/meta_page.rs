@@ -510,22 +510,79 @@ impl Shell {
         }
     }
 
-    /// An action's Undo (or Redo): Meta's own undo tool, as it would call it.
-    fn meta_undo(&mut self, id: String, redo: bool, cx: &mut Context<Self>) {
+    /// Those actions undone (or done again), newest first (done again, oldest first), as Meta's undo and redo do; read
+    /// as the journal has them when pressed.
+    fn meta_undo_many(&mut self, ids: Vec<String>, undo: bool, cx: &mut Context<Self>) {
         let (journal, settings, network, runtime) =
             (Rc::clone(&self.meta.journal), self.area.settings.clone(), self.network.clone(), self.runtime.clone());
         cx.spawn(async move |weak, cx| {
             let env = GpuiEnv { shell: weak.clone(), cx: cx.clone() };
-            let tool = if redo { "redo" } else { "undo" };
-            let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": id}))).await;
-            let _ = weak.update(cx, |this, cx| {
+            let tool = if undo { "undo" } else { "redo" };
+            let order: Vec<String> = if undo { ids.into_iter().rev().collect() } else { ids };
+            for id in order {
+                let result = entered(&runtime, meta::call(&journal, &env, &network, &settings, tool, serde_json::json!({"action": id}))).await;
                 if result.is_error {
-                    this.meta.note = Some(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
+                    let _ = weak.update(cx, |this, _| {
+                        this.meta.note = Some(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
+                    });
+                    break;
                 }
-                cx.notify();
-            });
+            }
+            let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
+    }
+
+    /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together
+    /// (metacards.batch_controls); none for a call that changed nothing.
+    fn meta_batch_controls(&self, key: &str, card: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let batch = self.meta.journal.batch(key);
+        if batch.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let tip = batch.iter().map(|a| a.label.clone()).collect::<Vec<_>>().join("\n");
+        let any_done = batch.iter().any(|a| !a.undone);
+        let unkept = batch.iter().any(|a| !a.undone && !a.kept);
+        let button = |id: String, path: &'static str, tip: String| {
+            div()
+                .id(SharedString::from(id))
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                .child(super::view::tinted(path, theme.foreground))
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        };
+        let (k1, k2) = (key.to_owned(), key.to_owned());
+        let tip = tip.clone();
+        Some(
+            row()
+                .gap(px(2.))
+                .flex_shrink_0()
+                .when(unkept, |el| {
+                    el.child(button(format!("batch-keep-{card}"), "adwaita/object-select-symbolic.svg", format!("{}\n{tip}", say("meta.keep", &[]))).on_click(cx.listener(move |this, _, _, cx| {
+                        // (as the journal has them now: one undone since isn't kept)
+                        let ids: Vec<String> = this.meta.journal.batch(&k1).into_iter().filter(|a| !a.undone).map(|a| a.id).collect();
+                        this.meta.journal.keep(&ids);
+                        cx.notify();
+                    })))
+                })
+                .child({
+                    let (path, word) = if any_done { ("adwaita/edit-undo-symbolic.svg", say("common.undo", &[])) } else { ("adwaita/edit-redo-symbolic.svg", say("common.redo", &[])) };
+                    button(format!("batch-undo-{card}"), path, format!("{word}\n{tip}")).on_click(cx.listener(move |this, _, _, cx| {
+                        // (as the journal has them now: the bar's Undo may have undone them since this was drawn)
+                        let batch = this.meta.journal.batch(&k2);
+                        let undo = batch.iter().any(|a| !a.undone);
+                        let ids: Vec<String> = batch.into_iter().filter(|a| a.undone != undo).map(|a| a.id).collect();
+                        this.meta_undo_many(ids, undo, cx);
+                    }))
+                })
+                .into_any_element(),
+        )
     }
 
     /// Meta's page: its conversation, what a tool showed, its actions, a note, its box and status bar.
@@ -635,30 +692,30 @@ impl Shell {
                     .into_any_element(),
             ),
         };
-        let actions = column().gap(px(2.)).children(self.meta.journal.actions().into_iter().map(|action| {
-            let (word, redo) = if action.undone { (say("common.redo", &[]), true) } else { (say("common.undo", &[]), false) };
-            let id = action.id.clone();
+        // (over the box, while changes Meta made in the left bar aren't kept: how many, Keep and Undo; each call's own
+        // on its card: meta_batch_controls)
+        let unkept = self.meta.journal.unkept();
+        let actions = column().children((!unkept.is_empty()).then(|| {
+            let ids: Vec<String> = unkept.iter().map(|a| a.id.clone()).collect();
+            let kept = ids.clone();
+            let word = |id: &'static str, text: String| {
+                div().id(id).px(px(10.)).py(px(4.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(text)
+            };
+            // (a faint bar: the accent's changes-bar-alpha, changes-bar-radius)
             row()
                 .gap(px(8.))
+                .items_center()
+                .px(px(10.))
+                .py(px(2.))
+                .rounded(px(frontend_gpui::theme::number_or("changes-bar-radius", 8., cx)))
+                .bg(theme.primary.opacity(frontend_gpui::theme::number_or("changes-bar-alpha", 0.12, cx)))
                 .text_size(px(metrics.caption))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(action.undone, |d| d.text_color(theme.muted_foreground))
-                        .child(say("meta_actions.by_meta", &[("action", action.label.as_str().into())])),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("meta-{}-{}", if redo { "redo" } else { "undo" }, action.id)))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                        .child(word)
-                        .on_click(cx.listener(move |this, _, _, cx| this.meta_undo(id.clone(), redo, cx))),
-                )
+                .child(div().flex_1().min_w_0().child(say("meta.changes", &[("n", client_core::copy::Arg::Number(unkept.len() as f64))])))
+                .child(word("meta-keep-all", say("meta.keep", &[])).on_click(cx.listener(move |this, _, _, cx| {
+                    this.meta.journal.keep(&kept);
+                    cx.notify();
+                })))
+                .child(word("meta-undo-all", say("common.undo", &[])).on_click(cx.listener(move |this, _, _, cx| this.meta_undo_many(ids.clone(), true, cx))))
         }));
         // (its status bar, as a chat's: the working dots, its model, what it's cost, how much of its context)
         let chat = self.meta.chat();
@@ -817,4 +874,45 @@ impl Shell{
             .child(row().gap(px(4.)).child(plus).child(action))
             .into_any_element()
     }
+}
+
+/// A Meta call's Keep and Undo on its card (metacards.batch_controls): a view of its own, drawn as the window lays out.
+pub(super) struct BatchSlot {
+    shell: gpui::WeakEntity<Shell>,
+    key: String,
+    /// Its card's call's id: its buttons' own.
+    card: String,
+}
+
+impl gpui::Render for BatchSlot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (key, card) = (self.key.clone(), self.card.clone());
+        self.shell
+            .update(cx, |shell, cx| shell.meta_batch_controls(&key, &card, cx))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+thread_local! {
+    static BATCHES: RefCell<std::collections::HashMap<(gpui::EntityId, String), gpui::Entity<BatchSlot>>> = RefCell::default();
+}
+
+/// The controls for a Meta call's card (an mcp__app__ tool's), by its call's key; none for another tool's.
+pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::WeakEntity<Shell>, cx: &mut gpui::App) -> Option<gpui::Entity<BatchSlot>> {
+    if !tool.name.starts_with("mcp__app__") {
+        return None;
+    }
+    let key = meta::call_key(&tool.name, &tool.input);
+    // (none for a call that changed nothing: no room taken on its line)
+    if shell.upgrade()?.read(cx).meta.journal.batch(&key).is_empty() {
+        return None;
+    }
+    // (a card's own: two calls alike each theirs, the journal's batch the same)
+    Some(BATCHES.with_borrow_mut(|b| {
+        b.entry((shell.entity_id(), tool.id.clone()))
+            .or_insert_with(|| gpui::AppContext::new(cx, |_| BatchSlot { shell: shell.clone(), key, card: tool.id.clone() }))
+            .clone()
+    }))
 }

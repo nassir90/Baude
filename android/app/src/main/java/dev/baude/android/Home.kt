@@ -787,6 +787,13 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
                 top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
             val title = chatName(s) ?: Wording.Common.untitled
+            // (a sub-Bot, a Bot under another: its picture small before its name, a chat row's height, as the
+            // desktop's: BaudeInternal#648)
+            if (item.bot != null && item.depth > 0 && !dead) {
+                val contact = Contact(item.hostId, s)
+                LaunchedEffect(contact.pictureKey) { Mesh.picture(contact) }
+                Avatar(contact.name, Mesh.pictures[contact.pictureKey], size = Tokens.Gap.subAvatar.icon)
+            }
             val mark = metaMark(item.hostId, item.id)
             Text(foundIn(markedName(title, mark?.how, mark != null)), style = Type.body, color = if (dead || off ||
                 s.botChildArchiveAt != null || item.greyed) c.dim else c.fg, // (a finished Bot subagent on its archive

@@ -342,6 +342,10 @@ impl Render for Shell {
                 eprintln!("Quad: {e}");
             }
         }
+        // (a restart's chat wells split in again, as their chats come)
+        if self.restoring.is_some() {
+            self.restore_wells(window, cx);
+        }
         // (split-main:VIEW:SIDE, a chat pane's chat after: split-main:chat:right:CHAT; waits for the chat to be listed)
         if let Some(spec) = self.split_scene.clone().filter(|_| self.frame.local.is_some()) {
             let mut parts = spec.splitn(3, ':');

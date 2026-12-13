@@ -119,6 +119,9 @@ struct Launch {
     open: Option<String>,
     /// A view moved out of another window (Move out): its kind (docker, kubernetes) and host, over this one.
     view_out: Option<(String, String)>,
+    /// A restart's chat wells, split in again once their chats are listed, and the one that was active.
+    wells: Vec<client_core::wells::WellState>,
+    active: client_core::wells::WellId,
 }
 
 impl Launch {
@@ -207,7 +210,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
-            let others = if snapshot.is_none() { app_dialogs::take_restored() } else { Vec::new() };
+            let (first, others) = if snapshot.is_none() { app_dialogs::take_restored() } else { (None, Vec::new()) };
+            let mut launch = launch;
+            if let Some(first) = first {
+                launch.wells = first.wells;
+                launch.active = first.active;
+            }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
             let opening = open_shell(launch, package, runtime, network, bounds, cx);
@@ -223,6 +231,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     chat: other.session.clone(),
                     cwd: Some(other.cwd.clone()).filter(|c| !c.is_empty()),
                     panel: other.panel,
+                    wells: other.wells.clone(),
+                    active: other.active,
                     ..Launch::default()
                 };
                 open_shell(launch, package, more_runtime.clone(), more_network.clone(), bounds, cx).detach();
@@ -494,8 +504,13 @@ struct Shell {
     /// is active (its state the window's own) and the frame it's in; and whether one's being drawn with its state
     /// swapped in (focus-only work skipped).
     wells: Vec<wells::Well>,
-    well_seq: usize,
-    active_well: usize,
+    well_ids: client_core::wells::Wells,
+    /// The active well's place (what it was split beside, the side), traded with the wells' as they're activated.
+    active_of: client_core::wells::WellId,
+    active_side: String,
+    /// A restart's chat wells still to split in again (its active one, since when), and their ids then → now.
+    restoring: Option<(Vec<client_core::wells::WellState>, client_core::wells::WellId, std::time::Instant)>,
+    restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
     active_frame: Option<u64>,
     drawing_inactive: bool,
     chat_focus: gpui::FocusHandle,
@@ -864,8 +879,11 @@ impl Shell {
             inbox_fetching: BTreeMap::new(),
             chat_sel: None,
             wells: Vec::new(),
-            well_seq: 0,
-            active_well: wells::MAIN,
+            well_ids: Default::default(),
+            active_of: wells::MAIN,
+            active_side: String::new(),
+            restoring: (!launch.wells.is_empty()).then(|| (launch.wells.clone(), launch.active, std::time::Instant::now())),
+            restored_ids: BTreeMap::new(),
             active_frame: None,
             drawing_inactive: false,
             chat_focus: cx.focus_handle(),

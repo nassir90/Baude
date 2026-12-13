@@ -54,7 +54,7 @@ enum Pane {
     Terminal(Entity<TermView>),
     Resources(Entity<Resources>),
     /// A chat of its own (chat_tile.rs): the Baude window's tile, by its number.
-    Chat(usize),
+    Chat(client_core::wells::WellId),
 }
 struct Resources {
     client: Option<client_core::connection::Client>,
@@ -196,7 +196,7 @@ impl Frame {
                 let id = window.window_handle().window_id().as_u64();
                 let n = shell.update(cx, |shell, cx| {
                     let chat = wanted.map_or_else(|| shell.chat_named(None), Ok)?;
-                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), window, cx))
+                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), super::wells::MAIN, "right", window, cx))
                 })?;
                 self.panes.push(Pane::Chat(n))
             }
@@ -738,7 +738,7 @@ pub(super) struct Quad {
     /// browser, the first terminal, the second (the frame tool's split and close move them).
     pub cell: [Option<usize>; 4],
     /// The chats split in (chat_tile.rs), after those four: each one's number and cell; closed, it's gone.
-    pub tiles: Vec<(usize, usize)>,
+    pub tiles: Vec<(client_core::wells::WellId, usize)>,
     browser: Entity<EmissionView>,
     terminals: [Entity<TermView>; 2],
     cuts: Cuts,
@@ -907,7 +907,7 @@ impl Shell {
             // (a chat split in: chat-N)
             _ => id
                 .strip_prefix("chat-")
-                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| n.parse::<client_core::wells::WellId>().ok())
                 .and_then(|n| self.quad.as_ref()?.tiles.iter().position(|(m, _)| *m == n))
                 .map(|i| 4 + i)
                 .ok_or_else(|| format!("No pane {id:?}: they're chat, browser, terminal-1, terminal-2, chat-1… (list gives them)")),
@@ -993,7 +993,12 @@ impl Shell {
         q.set_cells(&cell);
         if new >= 4 {
             let chat = chat.ok_or("Say which chat the pane shows")?;
-            let n = self.new_well(Some(chat), None, window, cx);
+            // (beside the chat well it's split from, else the window's own: what a restart splits it in again beside)
+            let of = match base {
+                4.. => self.quad.as_ref().and_then(|q| q.tiles.get(base - 4)).map_or(super::wells::MAIN, |t| t.0),
+                _ => super::wells::MAIN,
+            };
+            let n = self.new_well(Some(chat), None, of, side, window, cx);
             let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
             q.tiles.push((n, target));
         }
@@ -1075,7 +1080,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tiles: Vec<usize> = self.quad.as_ref().map(|q| q.tiles.iter().map(|(n, _)| *n).collect()).unwrap_or_default();
+        let tiles: Vec<client_core::wells::WellId> = self.quad.as_ref().map(|q| q.tiles.iter().map(|(n, _)| *n).collect()).unwrap_or_default();
         let tile_views: Vec<AnyElement> = tiles.into_iter().map(|n| self.draw_well(n, window, cx)).collect();
         let q = self.quad.as_ref().unwrap();
         let (w, fallback) = Quad::dimensions(window);

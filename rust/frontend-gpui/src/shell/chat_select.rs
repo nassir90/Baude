@@ -100,6 +100,10 @@ impl Shell {
     /// The selection given to the window's text views to shade, kept to its pane's columns (a conversation beside it,
     /// split in, not shaded by it).
     pub(super) fn share_selection(&self, window: &Window) {
+        // (a well drawn with its state swapped in: the active one's selection is the window's, left as it is)
+        if self.drawing_inactive {
+            return;
+        }
         let id = window.window_handle().window_id();
         let frame = (id != self.window.window_id()).then(|| id.as_u64());
         // (the active well's window: the Baude window, or the frame it's in)

@@ -389,6 +389,8 @@ struct Shell {
     /// ⌘K while it's open, the @ list while an @word's typed, and the box as last followed (palette.rs).
     palette: Option<palette::Palette>,
     at_list: Option<palette::AtList>,
+    /// The / list over the box (palette::SlashList).
+    slash_list: Option<palette::SlashList>,
     at_last: Option<(String, usize)>,
     /// The palette:Q scene (⌘K opened, Q typed) and the at:TEXT scene (TEXT typed into the box a key at a time).
     scene_palette: Option<String>,
@@ -406,6 +408,8 @@ struct Shell {
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
     scene_still: bool,
+    /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
+    scene_no_draft: bool,
     /// The Shared page: the Shared notebook from the host that keeps it, the latest look for it, and its host now.
     shared: Option<Entity<docs_pane::DocsPane>>,
     shared_looking: u32,
@@ -716,6 +720,7 @@ impl Shell {
             attachments: BTreeMap::new(),
             palette: None,
             at_list: None,
+            slash_list: None,
             at_last: None,
             scene_palette: launch.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))).map(str::to_owned),
             scene_at: launch.scene.iter().find_map(|s| s.strip_prefix("at:")).map(|t| (t.chars().collect(), 0)),
@@ -726,6 +731,7 @@ impl Shell {
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
+            scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
             shared_looking: 0,
             shared_target: None,
@@ -1853,19 +1859,10 @@ impl Shell {
     /// A New session's is where it starts; a chat's on this machine moves there from its next message on (its host's
     /// set_cwd), the conversation kept. Another machine's chat stays in its folder there; not at a turn.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_move_folder(cx) {
+            return;
+        }
         let item = self.view.selected_chat.clone();
-        // (a chat's host, or the one a New session starts on: another machine's folders aren't this one's to pick)
-        let host = item.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
-        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
-        if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
-            let name = self.frame.hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
-            self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", name.into())]));
-            return cx.notify();
-        }
-        if item.is_some() && self.chat_busy() {
-            self.failure = Some(say("slash_commands.cd_busy", &[]));
-            return cx.notify();
-        }
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -1878,41 +1875,91 @@ impl Shell {
             let cwd = path.to_string_lossy().into_owned();
             let _ = weak.update(cx, |this, cx| {
                 // (the chat it was asked for, still: another opened meanwhile isn't moved)
-                if this.view.selected_chat != item {
-                    return;
+                if this.view.selected_chat == item {
+                    this.move_to_folder(item, cwd, cx);
                 }
-                let Some(item) = item else {
-                    this.cwd = Some(cwd);
-                    return cx.notify();
-                };
-                let Some(client) = this.network.client(&item.host) else { return };
-                let message = client_core::wire::types::SetCwd {
-                    op: Default::default(),
-                    req: None,
-                    trace: None,
-                    session: item.id.clone(),
-                    cwd: Some(cwd),
-                };
-                let task = this.runtime.spawn(async move {
-                    client.call_or_error::<_, client_core::wire::types::CwdSet>(&message).await
-                });
-                cx.spawn(async move |weak, cx| {
-                    let reply = task.await;
-                    let _ = weak.update(cx, |this, cx| {
-                        match reply {
-                            Ok(Ok(Ok(_))) => this.refresh(cx),
-                            Ok(Ok(Err(why))) => {
-                                this.failure = Some(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())]))
-                            }
-                            Ok(Err(error)) => {
-                                this.failure = Some(say("chat_notes.folder_not_changed", &[("why", error.to_string().into())]))
-                            }
-                            Err(_) => {}
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the open chat's folder may be moved now: not another machine's chat (or a New session on another
+    /// machine), not at a turn; said why not.
+    fn may_move_folder(&mut self, cx: &mut Context<Self>) -> bool {
+        let item = self.view.selected_chat.clone();
+        // (a chat's host, or the one a New session starts on: another machine's folders aren't this one's to pick)
+        let host = item.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
+            let name = self.frame.hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", name.into())]));
+            cx.notify();
+            return false;
+        }
+        if item.is_some() && self.chat_busy() {
+            self.failure = Some(say("slash_commands.cd_busy", &[]));
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own (~ home), moved to as the foot's
+    /// folder moves it; not one that isn't a folder here.
+    /// False if it couldn't (said why), the box's text kept.
+    fn cd(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        if !self.may_move_folder(cx) {
+            return false;
+        }
+        // (~ and ~/…: home; ~name isn't expanded, a folder of that name)
+        let expanded = match path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+            Some(rest) => client_core::terminal::pty::home().join(rest.trim_start_matches('/')),
+            None => std::path::PathBuf::from(path),
+        };
+        let from = self
+            .current()
+            .and_then(|c| c.cwd.clone().flatten())
+            .or_else(|| self.cwd.clone())
+            .unwrap_or_else(|| client_core::terminal::pty::home().to_string_lossy().into_owned());
+        let target = std::path::Path::new(&from).join(expanded);
+        let Some(target) = target.canonicalize().ok().filter(|t| t.is_dir()) else {
+            self.failure = Some(say("chat_notes.not_a_folder", &[("path", target.to_string_lossy().as_ref().into())]));
+            cx.notify();
+            return false;
+        };
+        let item = self.view.selected_chat.clone();
+        self.move_to_folder(item, target.to_string_lossy().into_owned(), cx);
+        true
+    }
+
+    /// The chat (none: the New session) moved to cwd: a New session's is where it starts; a chat's on this machine moves
+    /// there from its next message on (its host's set_cwd), the conversation kept.
+    fn move_to_folder(&mut self, item: Option<HostItem>, cwd: String, cx: &mut Context<Self>) {
+        let Some(item) = item else {
+            self.cwd = Some(cwd);
+            return cx.notify();
+        };
+        let Some(client) = self.network.client(&item.host) else { return };
+        let message = client_core::wire::types::SetCwd {
+            op: Default::default(),
+            req: None,
+            trace: None,
+            session: item.id.clone(),
+            cwd: Some(cwd),
+        };
+        let task = self.runtime.spawn(async move { client.call_or_error::<_, client_core::wire::types::CwdSet>(&message).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                match reply {
+                    Ok(Ok(Ok(_))) => this.refresh(cx),
+                    Ok(Ok(Err(why))) => {
+                        this.failure = Some(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())]))
+                    }
+                    Ok(Err(error)) => this.failure = Some(say("chat_notes.folder_not_changed", &[("why", error.to_string().into())])),
+                    Err(_) => {}
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -2045,6 +2092,32 @@ impl Shell {
                 self.show_page(client_core::side_panel::Page::SideQuestions, cx);
             }
             return;
+        }
+        // (Baude's own commands, handled here and never sent: /new and /clear a fresh session, /cd another folder)
+        match client_core::slash::local(&text) {
+            Some(client_core::slash::Local::New) => {
+                // (a start already under way: left typed, nothing switched)
+                if self.pending {
+                    return;
+                }
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                // (on the chat's own host, in its folder: windowproc's new_session_on)
+                let cwd = self.current().and_then(|c| c.cwd.clone().flatten()).or_else(|| self.cwd.clone());
+                if let Some(item) = self.view.selected_chat.clone() {
+                    self.new_host = Some(item.host);
+                }
+                return self.start(cwd, None, cx);
+            }
+            Some(client_core::slash::Local::Cd(path)) => {
+                // (emptied only once it's moved: refused, what was typed stays)
+                if self.cd(&path, cx) {
+                    let composer = self.composer.clone();
+                    composer.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                return;
+            }
+            None => {}
         }
         if self.pending {
             return;

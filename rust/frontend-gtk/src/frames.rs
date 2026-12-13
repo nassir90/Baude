@@ -22,12 +22,213 @@ impl Browser {
     fn preview_activity(&self) {}
 }
 
-struct Frame {
+/// Where a pane goes beside another, as Meta's window tool says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+impl Side {
+    /// side ("left", "right", "above", "below"), else direction ("vertical": below), else right.
+    pub(crate) fn of(args: &Value) -> Self {
+        match args["side"].as_str() {
+            Some("left") => Side::Left,
+            Some("above") | Some("top") => Side::Above,
+            Some("below") | Some("bottom") => Side::Below,
+            Some("right") => Side::Right,
+            _ if args["direction"] == "vertical" => Side::Below,
+            _ => Side::Right,
+        }
+    }
+}
+
+/// A window's panes, laid out as split: each split of one pane makes it and the new one share its room, side by side
+/// or one over the other, and closing one gives its room back. The main window's (its chat the first) and every
+/// frame's alike: one tiling.
+enum Node {
+    Leaf(String),
+    Split { vertical: bool, first: Box<Node>, second: Box<Node> },
+}
+
+impl Node {
+    fn split(&mut self, of: &str, new: &str, side: Side) -> bool {
+        match self {
+            Node::Leaf(id) if id == of => {
+                let old = Node::Leaf(id.clone());
+                let added = Node::Leaf(new.to_owned());
+                let vertical = matches!(side, Side::Above | Side::Below);
+                let (first, second) = if matches!(side, Side::Left | Side::Above) { (added, old) } else { (old, added) };
+                *self = Node::Split { vertical, first: Box::new(first), second: Box::new(second) };
+                true
+            }
+            Node::Leaf(_) => false,
+            Node::Split { first, second, .. } => first.split(of, new, side) || second.split(of, new, side),
+        }
+    }
+
+    /// The leaf id taken out, its sibling in its parent's place; false if it isn't here (or it's the only one).
+    fn close(&mut self, id: &str) -> bool {
+        let Node::Split { first, second, .. } = self else { return false };
+        let keep = match (&**first, &**second) {
+            (Node::Leaf(a), _) if a == id => Some(std::mem::replace(&mut **second, Node::Leaf(String::new()))),
+            (_, Node::Leaf(b)) if b == id => Some(std::mem::replace(&mut **first, Node::Leaf(String::new()))),
+            _ => None,
+        };
+        match keep {
+            Some(node) => {
+                *self = node;
+                true
+            }
+            None => first.close(id) || second.close(id),
+        }
+    }
+
+    fn leaves(&self, out: &mut Vec<String>) {
+        match self {
+            Node::Leaf(id) => out.push(id.clone()),
+            Node::Split { first, second, .. } => {
+                first.leaves(out);
+                second.leaves(out);
+            }
+        }
+    }
+}
+
+pub(crate) struct Tiles {
+    pub(crate) body: gtk::Box,
+    tree: RefCell<Option<Node>>,
+    wells: RefCell<std::collections::HashMap<String, gtk::Widget>>,
+    /// The splits it's made, let go of as it's laid out again.
+    paneds: RefCell<Vec<gtk::Paned>>,
+    /// Each split's divider as it was, by the panes either side of it (their first): kept as it's laid out again.
+    kept: RefCell<std::collections::HashMap<String, i32>>,
+    /// The main window's: its splits' gutters its panes' own margins (as its chat's), not a separator's width.
+    main: std::cell::Cell<bool>,
+}
+
+impl Tiles {
+    pub(crate) fn new() -> Self {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.set_hexpand(true);
+        body.set_vexpand(true);
+        Self { body, tree: RefCell::default(), wells: RefCell::default(), paneds: RefCell::default(), kept: RefCell::default(), main: std::cell::Cell::new(false) }
+    }
+
+    /// Its panes' ids, in reading order.
+    pub(crate) fn ids(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(tree) = self.tree.borrow().as_ref() {
+            tree.leaves(&mut out);
+        }
+        out
+    }
+
+    /// widget as pane id, beside of (none: beside the last) at side; the first pane alone.
+    pub(crate) fn split(&self, id: &str, widget: gtk::Widget, of: Option<&str>, side: Side) -> Result<(), String> {
+        {
+            let mut tree = self.tree.borrow_mut();
+            match tree.as_mut() {
+                None => *tree = Some(Node::Leaf(id.to_owned())),
+                Some(node) => {
+                    let mut all = Vec::new();
+                    node.leaves(&mut all);
+                    let of = of.map(str::to_owned).or_else(|| all.last().cloned()).unwrap_or_default();
+                    if !node.split(&of, id, side) {
+                        return Err(format!("No pane {of}: they're {}", all.join(", ")));
+                    }
+                }
+            }
+        }
+        self.wells.borrow_mut().insert(id.to_owned(), widget);
+        self.layout();
+        Ok(())
+    }
+
+    /// Pane id taken away, its room given to the one beside it; its widget, to let go of.
+    pub(crate) fn close(&self, id: &str) -> Result<gtk::Widget, String> {
+        let closed = self.tree.borrow_mut().as_mut().is_some_and(|t| t.close(id));
+        if !closed {
+            return Err(format!("No pane {id} to close: they're {}", self.ids().join(", ")));
+        }
+        let widget = self.wells.borrow_mut().remove(id).ok_or("no such pane")?;
+        self.layout();
+        Ok(widget)
+    }
+
+    /// Laid out again from its tree: every split let go of, its panes put in new ones.
+    fn layout(&self) {
+        for paned in self.paneds.borrow_mut().drain(..) {
+            // (its divider kept, by the panes it's between: a split or a close elsewhere doesn't reset it)
+            if let Some(key) = unsafe { paned.data::<String>("tiles-key") }.map(|k| unsafe { k.as_ref() }.clone()) {
+                if paned.position() > 0 {
+                    self.kept.borrow_mut().insert(key, paned.position());
+                }
+            }
+            paned.set_start_child(None::<&gtk::Widget>);
+            paned.set_end_child(None::<&gtk::Widget>);
+        }
+        while let Some(child) = self.body.first_child() {
+            self.body.remove(&child);
+        }
+        for well in self.wells.borrow().values() {
+            if let Some(parent) = well.parent() {
+                if let Some(b) = parent.downcast_ref::<gtk::Box>() {
+                    b.remove(well);
+                }
+            }
+        }
+        let tree = self.tree.borrow();
+        let Some(tree) = tree.as_ref() else { return };
+        if let Some(root) = self.build(tree) {
+            self.body.append(&root);
+        }
+    }
+
+    fn build(&self, node: &Node) -> Option<gtk::Widget> {
+        match node {
+            Node::Leaf(id) => self.wells.borrow().get(id).cloned(),
+            Node::Split { vertical, first, second } => {
+                let (a, b) = (self.build(first)?, self.build(second)?);
+                let (mut fa, mut fb) = (Vec::new(), Vec::new());
+                first.leaves(&mut fa);
+                second.leaves(&mut fb);
+                let key = format!("{}|{}|{vertical}", fa.first().cloned().unwrap_or_default(), fb.first().cloned().unwrap_or_default());
+                let split = pair_at(&a, &b, *vertical, self.kept.borrow().get(&key).copied());
+                unsafe { split.set_data("tiles-key", key) };
+                if self.main.get() {
+                    split.add_css_class("main-tiles");
+                }
+                self.paneds.borrow_mut().push(split.clone());
+                Some(split.upcast())
+            }
+        }
+    }
+}
+
+/// What a pane brought: its header (in its window's header stack), its browser or terminal, if it's one.
+struct Part {
+    header: Option<gtk::Widget>,
+    browser: Option<Rc<Browser>>,
+    #[cfg(not(windows))]
+    terminal: Option<Rc<crate::terminal::view::TerminalView>>,
+    well: gtk::Widget,
+}
+
+pub(crate) struct Frame {
     id: u32,
     window: adw::ApplicationWindow,
-    body: gtk::Box,
+    tiles: Tiles,
     headers: gtk::Stack,
-    host: Option<String>,
+    host: RefCell<Option<String>>,
+    /// The main window's (its chat the first pane, never closed), not a frame window of its own.
+    main: bool,
+    /// How many of each kind it's had: its panes' ids (terminal-1, terminal-2…).
+    made: RefCell<std::collections::HashMap<String, u32>>,
+    /// Each pane's header and what it runs: let go of as it's closed.
+    parts: RefCell<std::collections::HashMap<String, Part>>,
     kinds: RefCell<Vec<String>>,
     browsers: RefCell<Vec<Rc<Browser>>>,
     resources: RefCell<Vec<crate::resources::Pane>>,
@@ -151,7 +352,8 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         .default_width(960)
         .default_height(640)
         .build();
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let tiles = Tiles::new();
+    let body = tiles.body.clone();
     let gap = crate::widgets::px("gap.inside");
     crate::widgets::margins(&body, gap, gap);
     body.add_css_class("frame-grid");
@@ -174,16 +376,19 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
     let frame = Rc::new(Frame {
         id,
         window,
-        body,
+        tiles,
         headers,
-        host: host.or_else(|| shell.here()),
+        host: RefCell::new(host.or_else(|| shell.here())),
+        main: false,
+        made: RefCell::default(),
+        parts: RefCell::default(),
         kinds: RefCell::default(),
         resources: Default::default(),
         browsers: RefCell::default(),
         #[cfg(not(windows))]
         terminals: RefCell::default(),
     });
-    frame.add(shell, kind, false)?;
+    frame.add(shell, kind, None, Side::Right)?;
     let menu = gtk::MenuButton::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("Split frame")
@@ -201,7 +406,7 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
                 p.popdown()
             }
             if let (Some(f), Some(shell)) = (f.upgrade(), weak.upgrade())
-                && let Err(e) = f.add(&shell, kind, false)
+                && let Err(e) = f.add(&shell, kind, None, Side::Right)
             {
                 crate::dialogs::toast(&f.window, &e)
             }
@@ -291,7 +496,7 @@ impl Frame {
             #[cfg(not(windows))]
             "terminal" => {
                 use crate::terminal::view::{Hosts, TerminalView, hosted};
-                let key = self.host.clone().ok_or("Choose a connected host first")?;
+                let key = self.host.borrow().clone().ok_or("Choose a connected host first")?;
                 let weak = Rc::downgrade(shell);
                 let hosts = Hosts {
                     picked: Box::new(move || Some(key.clone())),
@@ -351,7 +556,7 @@ impl Frame {
                 (content, header.upcast())
             }
             "docker" | "kubernetes" => {
-                let host = self.host.clone().ok_or("Choose a connected host first")?;
+                let host = self.host.borrow().clone().ok_or("Choose a connected host first")?;
                 let pane = crate::resources::Pane::open(shell, host, kind == "docker");
                 let content = pane.frame().root.clone();
                 let header = adw::HeaderBar::new();
@@ -382,20 +587,165 @@ impl Frame {
         child.set_vexpand(true);
         Ok(well.upcast())
     }
-    fn add(&self, shell: &Rc<Shell>, kind: &str, vertical: bool) -> Result<(), String> {
-        let child = self.pane(shell, kind, None)?;
-        if let Some(previous) = self.body.first_child() {
-            self.body.remove(&previous);
-            let split = pair(&previous, &child, vertical);
-            self.body.append(&split);
-        } else {
-            self.body.append(&child)
+    /// A pane of kind added beside of (none: beside the last) at side: its id.
+    pub(crate) fn add(&self, shell: &Rc<Shell>, kind: &str, of: Option<&str>, side: Side) -> Result<String, String> {
+        if kind == "chat" {
+            return Err("A window has its chat already: open a new Baude window for another".into());
         }
-        let mut names = self.kinds.borrow_mut();
-        names.push(VIEWS.iter().find(|p| p.0 == kind).unwrap().1.into());
-        self.window
-            .set_title(Some(&format!("{} · Frame {}", names.join(" / "), self.id)));
+        let (browsers, terminals) = (self.browsers.borrow().len(), self.terminal_count());
+        let child = self.pane(shell, kind, None)?;
+        // (in the main window: inset as its chat is, each pane's own edge and the window's gap round it)
+        if self.main {
+            let gap = crate::widgets::px("gap.inside");
+            child.add_css_class("baude-inside");
+            child.set_margin_end(gap);
+            child.set_margin_bottom(gap);
+        }
+        let part = Part {
+            header: self.headers.last_child().filter(|h| self.headers.page(h).name().is_none()),
+            browser: self.browsers.borrow().get(browsers).cloned(),
+            #[cfg(not(windows))]
+            terminal: self.terminals.borrow().get(terminals).cloned(),
+            well: child.clone(),
+        };
+        let _ = terminals;
+        let n = {
+            let mut made = self.made.borrow_mut();
+            let n = made.entry(kind.to_owned()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let id = format!("{kind}-{n}");
+        self.tiles.split(&id, child, of, side)?;
+        self.parts.borrow_mut().insert(id.clone(), part);
+        if !self.main {
+            let mut names = self.kinds.borrow_mut();
+            names.push(VIEWS.iter().find(|p| p.0 == kind).map_or(kind, |v| v.1).into());
+            self.window.set_title(Some(&format!("{} · Frame {}", names.join(" / "), self.id)));
+        }
+        Ok(id)
+    }
+
+    /// Pane id closed (the main window's chat stays).
+    pub(crate) fn close(&self, id: &str) -> Result<(), String> {
+        if self.main && id == "chat" {
+            return Err("The chat stays: close another pane".into());
+        }
+        self.tiles.close(id)?;
+        // (what it ran let go of: its header out of the window's bar, its browser given back, its terminal closed)
+        if let Some(part) = self.parts.borrow_mut().remove(id) {
+            if let Some(h) = part.header {
+                if self.headers.visible_child().as_ref() == Some(&h) {
+                    let back = if self.main { "chat" } else { "idle" };
+                    if self.headers.child_by_name(back).is_some() {
+                        self.headers.set_visible_child_name(back);
+                    }
+                }
+                self.headers.remove(&h);
+            }
+            if let Some(b) = part.browser {
+                b.let_go();
+                self.browsers.borrow_mut().retain(|x| !Rc::ptr_eq(x, &b));
+            }
+            #[cfg(not(windows))]
+            if let Some(t) = part.terminal {
+                self.terminals.borrow_mut().retain(|x| !Rc::ptr_eq(x, &t));
+            }
+            self.resources.borrow_mut().retain(|r| !r.frame().root.is_ancestor(&part.well));
+        }
         Ok(())
+    }
+
+    fn terminal_count(&self) -> usize {
+        #[cfg(not(windows))]
+        return self.terminals.borrow().len();
+        #[cfg(windows)]
+        0
+    }
+
+    /// Its panes, as list says them.
+    fn panes(&self) -> Vec<Value> {
+        self.tiles.ids().into_iter().map(|id| json!({"pane": id})).collect()
+    }
+}
+
+/// The main window's header's split menu: a terminal, Emission, Kubernetes or Docker beside the chat, as a frame's
+/// + splits a frame.
+pub(crate) fn split_menu() -> gtk::MenuButton {
+    let menu = gtk::MenuButton::builder()
+        .icon_name("view-dual-symbolic")
+        .tooltip_text("Split the window")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    let pop = gtk::Popover::new();
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    for (kind, title) in VIEWS.into_iter().skip(1) {
+        let button = gtk::Button::builder().label(title).css_classes(["flat"]).build();
+        let p = pop.downgrade();
+        button.connect_clicked(move |b| {
+            if let Some(p) = p.upgrade() {
+                p.popdown()
+            }
+            if let Some(shell) = crate::app::shell_for(b).or_else(crate::app::active_shell)
+                && let Err(e) = shell.main_frame.split_main(&shell, kind, None, Side::Right)
+            {
+                crate::dialogs::toast(&shell.window, &e)
+            }
+        });
+        options.append(&button)
+    }
+    pop.set_child(Some(&options));
+    menu.set_popover(Some(&pop));
+    menu
+}
+
+/// The main window's frame: its chat area (the main column) the first pane of its tiles, split as any frame's.
+pub(crate) fn main_frame(window: &adw::ApplicationWindow, headers: &gtk::Stack, chat: &gtk::Widget) -> Rc<Frame> {
+    let frame = Rc::new(Frame {
+        id: 0,
+        window: window.clone(),
+        tiles: Tiles::new(),
+        headers: headers.clone(),
+        host: RefCell::new(None),
+        main: true,
+        made: RefCell::default(),
+        parts: RefCell::default(),
+        kinds: RefCell::default(),
+        resources: Default::default(),
+        browsers: RefCell::default(),
+        #[cfg(not(windows))]
+        terminals: RefCell::default(),
+    });
+    frame.tiles.main.set(true);
+    // (the gap at the window's left edge the tiles', so a pane split to the chat's left has it too, and every gutter
+    // is one gap: each pane's end and bottom margins, as the chat's)
+    let gap = crate::widgets::px("gap.inside");
+    frame.tiles.body.set_margin_start(gap);
+    if let Some(stack) = chat.first_child() {
+        let mut page = stack.first_child();
+        while let Some(p) = page {
+            if p.has_css_class("baude-inside") {
+                p.set_margin_start(0);
+            }
+            page = p.next_sibling();
+        }
+    }
+    let _ = frame.tiles.split("chat", chat.clone(), None, Side::Right);
+    frame
+}
+
+impl Frame {
+    /// What holds its panes, to put in its window.
+    pub(crate) fn body(&self) -> gtk::Widget {
+        self.tiles.body.clone().upcast()
+    }
+
+    /// Split from the main window (its header's menu, Meta): on the chat's host, beside pane (the chat by default).
+    pub(crate) fn split_main(&self, shell: &Rc<Shell>, kind: &str, pane: Option<&str>, side: Side) -> Result<String, String> {
+        let host = shell.selection_host().or_else(|| shell.here());
+        *self.host.borrow_mut() = host;
+        self.add(shell, kind, pane.or(Some("chat")), side)
     }
 }
 
@@ -406,18 +756,20 @@ pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
         return open(shell, kind, None);
     }
     if action == "list" {
+        // (each Baude window with its panes (its chat, and what's been split beside it), each frame with its own)
         let mut rows:Vec<_>=crate::app::desktops().into_iter().map(|s|
-            json!({"id":(1u64<<32)+s.serial as u64,"view":"Baude","title":s.window.title().as_deref(),"current":Rc::ptr_eq(&s,shell)})
+            json!({"id":(1u64<<32)+s.serial as u64,"view":"Baude","title":s.window.title().as_deref(),"current":Rc::ptr_eq(&s,shell),"panes":s.main_frame.panes()})
         ).collect();
         FRAMES.with_borrow(|fs| {
             rows.extend(
                 fs.iter()
-                    .map(|f| json!({"id":f.id,"views":*f.kinds.borrow(),"host":f.host})),
+                    .map(|f| json!({"id":f.id,"views":*f.kinds.borrow(),"host":*f.host.borrow(),"panes":f.panes()})),
             )
         });
         return Ok(Value::Array(rows).to_string());
     }
-    let id = args["id"].as_u64().ok_or("Specify a frame id from list")?;
+    // (no id: the window Meta's asked in, its main frame)
+    let id = args["id"].as_u64().unwrap_or((1u64 << 32) + shell.serial as u64);
     let frame = FRAMES.with_borrow(|fs| fs.iter().find(|f| u64::from(f.id) == id).cloned());
     let desktop = crate::app::desktops()
         .into_iter()
@@ -448,11 +800,31 @@ pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
             window.unmaximize();
             window.set_default_size(w, h);
         }
-        "split" => frame.as_ref().ok_or("Split a content frame")?.add(
-            shell,
-            kind,
-            args["direction"] == "vertical",
-        )?,
+        // (one tiling for both: a Baude window's panes, its chat among them, as a frame's)
+        "split" => {
+            let side = Side::of(args);
+            let pane = args["pane"].as_str();
+            let made = match (&desktop, &frame) {
+                (Some(s), _) => s.main_frame.split_main(s, kind, pane, side)?,
+                (None, Some(f)) => f.add(shell, kind, pane, side)?,
+                (None, None) => return Err("No window with that id: list gives them".into()),
+            };
+            return Ok(format!("Split: {made} added {} {}", match side {
+                Side::Left => "left of",
+                Side::Right => "right of",
+                Side::Above => "above",
+                Side::Below => "below",
+            }, pane.unwrap_or(if desktop.is_some() { "chat" } else { "the last pane" })));
+        }
+        "close" => {
+            let pane = args["pane"].as_str().ok_or("Name the pane to close (list gives them)")?;
+            match (&desktop, &frame) {
+                (Some(s), _) => s.main_frame.close(pane)?,
+                (None, Some(f)) => f.close(pane)?,
+                (None, None) => return Err("No window with that id: list gives them".into()),
+            }
+            return Ok(format!("Closed {pane}"));
+        }
         _ => return Err("Unknown frame action".into()),
     }
     Ok(format!("{action} requested for frame {id}"))
@@ -483,6 +855,17 @@ fn pair(
     child: &impl IsA<gtk::Widget>,
     vertical: bool,
 ) -> gtk::Paned {
+    pair_at(previous, child, vertical, None)
+}
+
+/// pair, its divider at position (none: the middle, once it has a size); its panes never squeezed past their least,
+/// so none's cut off at an edge.
+fn pair_at(
+    previous: &impl IsA<gtk::Widget>,
+    child: &impl IsA<gtk::Widget>,
+    vertical: bool,
+    position: Option<i32>,
+) -> gtk::Paned {
     let split = gtk::Paned::new(if vertical {
         gtk::Orientation::Vertical
     } else {
@@ -490,6 +873,8 @@ fn pair(
     });
     split.set_start_child(Some(previous));
     split.set_end_child(Some(child));
+    split.set_shrink_start_child(false);
+    split.set_shrink_end_child(false);
     // Meta can split a window before the compositor gives it a size.
     // Set the midpoint once, after allocation, then leave it to the user.
     split.set_wide_handle(false);
@@ -503,7 +888,7 @@ fn pair(
         if extent <= 1 {
             return glib::ControlFlow::Continue;
         }
-        split.set_position(extent / 2);
+        split.set_position(position.unwrap_or(extent / 2));
         glib::ControlFlow::Break
     });
 
@@ -559,15 +944,23 @@ pub fn quad(shell: &Rc<Shell>, url: Option<&str>) -> Result<(), String> {
         remove_grid(id);
         return Ok(());
     }
-    let column = shell
+    let chat_column = shell
         .main_stack
         .parent()
         .and_downcast::<gtk::Box>()
         .ok_or("Missing chat")?;
-    let split = column
-        .parent()
-        .and_downcast::<gtk::Paned>()
-        .ok_or("Missing panel")?;
+    // (the main split, the side panel's: above the window's tiles, whatever's been split beside the chat)
+    let mut up = chat_column.parent();
+    let split = loop {
+        match up {
+            Some(w) if w.has_css_class("inside-before") => break w.downcast::<gtk::Paned>().map_err(|_| "Missing panel")?,
+            Some(w) => up = w.parent(),
+            None => return Err("Missing panel".into()),
+        }
+    };
+    // (what the quad grid takes the place of, and gives it back once it's let go of: the window's tiles, its chat and
+    // all that's split beside it)
+    let column = split.start_child().and_downcast::<gtk::Box>().ok_or("Missing chat")?;
     let sidebar = split
         .parent()
         .and_downcast::<gtk::Paned>()
@@ -578,8 +971,11 @@ pub fn quad(shell: &Rc<Shell>, url: Option<&str>) -> Result<(), String> {
         id,
         window: shell.window.clone(),
         headers: shell.frame_headers.clone(),
-        host: shell.here(),
-        body: gtk::Box::new(gtk::Orientation::Vertical, 0),
+        host: RefCell::new(shell.here()),
+        tiles: Tiles::new(),
+        main: false,
+        made: RefCell::default(),
+        parts: RefCell::default(),
         kinds: Default::default(),
         resources: Default::default(),
         browsers: Default::default(),

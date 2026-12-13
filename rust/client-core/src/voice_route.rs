@@ -130,6 +130,25 @@ fn realtime_context_is_bounded_visible_dialogue_in_order() {
     assert_eq!(recent_messages(&many)[0].1, "68");
 }
 
+/// The chat target names among chats (each its host, id, name, whether it's a Bot's, last used; the last used
+/// first): its whole id, else the start of one (6 or more characters), else a Bot's name as matches_bot reads it,
+/// else a name that's the same (any case, punctuation aside), else one that has it; the last used of the best.
+fn pick_target<'a>(
+    chats: &'a [(&'a String, &'a String, String, bool, f64)],
+    target: &str,
+) -> Option<(&'a String, &'a String, String)> {
+    let wanted = normalized(target);
+    let bot_name = wanted.strip_suffix(" bot").unwrap_or(&wanted).to_owned();
+    let tiers: [&dyn Fn(&(&String, &String, String, bool, f64)) -> bool; 5] = [
+        &|c| c.1.as_str() == target,
+        &|c| target.len() >= 6 && c.1.starts_with(target),
+        &|c| c.3 && matches_bot(&c.2, &bot_name),
+        &|c| normalized(&c.2) == wanted,
+        &|c| !wanted.is_empty() && normalized(&c.2).contains(&wanted),
+    ];
+    tiers.iter().find_map(|tier| chats.iter().find(|c| tier(c))).map(|c| (c.0, c.1, c.2.clone()))
+}
+
 pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result<PathBuf> {
     let default = crate::network::default_home()?.with_file_name("voice-default");
     let file = if meta {
@@ -170,6 +189,8 @@ struct Owner {
 
 thread_local! {
     static ACTIVE: std::cell::RefCell<Owner> = Default::default();
+    /// Who handed the call to whom, the latest last (None: Meta): what back hands it to.
+    static HANDED: std::cell::RefCell<Vec<(Option<HostItem>, Option<HostItem>)>> = Default::default();
 }
 
 #[derive(Debug)]
@@ -276,32 +297,48 @@ pub(crate) fn voice_tool(
         if owner.as_ref() != Some(caller) {
             return Err("Only the current voice owner can control the call".into());
         }
-        let bots = || {
-            app.hosts
+        // (any chat the call can go to, a Bot's or not (owner, 2026-12-13: "an arbitrary restriction"): not archived,
+        // not read-only; its name its Bot's, else its title; the last used first)
+        let chats = || {
+            let mut all: Vec<_> = app
+                .hosts
                 .remotes
                 .iter()
                 .filter(|(_, r)| !r.deactivated)
                 .flat_map(|(host, remote)| {
                     remote.chats.iter().filter_map(move |chat| {
-                        let bot = chat.bot.as_ref()?.as_ref()?;
-                        (chat.archived != Some(true)
-                            && !crate::main_menu::read_only(&app.settings, &chat.id))
-                        .then_some((host, &chat.id, &bot.name))
+                        (chat.archived != Some(true) && !crate::main_menu::read_only(&app.settings, &chat.id))
+                            .then(|| (host, &chat.id, crate::desktop::chat_title(chat), chat.bot.as_ref().is_some_and(Option::is_some), crate::desktop::last_used(chat)))
                     })
                 })
+                .collect();
+            all.sort_by(|a, b| b.4.total_cmp(&a.4));
+            all
         };
         let (route, message) = match args["action"].as_str() {
             Some("list") => {
-                let available: Vec<_> = bots()
-                    .map(|(host, id, name)| {
-                        serde_json::json!({
-                            "host":host,"id":id,"name":name
-                        })
-                    })
+                // (the Bots, then the 20 chats last used: short, so a switch can name one straight after)
+                let all = chats();
+                let pick = all.iter().filter(|c| c.3).chain(all.iter().filter(|c| !c.3).take(20));
+                let lines: Vec<String> = pick
+                    .map(|(host, id, name, bot, _)| format!("{} {name}{} (host {host})", &id[..id.len().min(8)], if *bot { " [Bot]" } else { "" }))
                     .collect();
-                return Ok(serde_json::json!({"bots": available, "meta":true}).to_string());
+                return Ok(format!("Meta, and these chats (id, name). Switch with target set to a name or id:\n{}", lines.join("\n")));
             }
             Some("end") => (Route::End, "Ending voice call".to_owned()),
+            // (to whoever handed it here, the one who had it before: one call, no list)
+            Some("back") => {
+                let me = (!meta).then(|| caller.clone());
+                let from = HANDED.with_borrow(|h| h.iter().rev().find(|(to, _)| *to == me).map(|(_, from)| from.clone()));
+                match from {
+                    Some(None) if !meta => (Route::Meta, "Handing the call back to Meta".to_owned()),
+                    Some(Some(item)) => {
+                        let name = app.session(&item).map(crate::desktop::chat_title).unwrap_or_default();
+                        (Route::Bot(item), format!("Handing the call back to {name}"))
+                    }
+                    _ => return Err("Nobody handed this call here: switch to a chat by its name instead".into()),
+                }
+            }
             Some("meta") if meta => return Ok("Already talking to Meta".into()),
             Some("meta") => (Route::Meta, "Switching to Meta".to_owned()),
             Some("switch") => {
@@ -309,20 +346,13 @@ pub(crate) fn voice_tool(
                     .as_str()
                     .map(str::trim)
                     .filter(|v| !v.is_empty())
-                    .ok_or("Specify a bot name or id")?;
+                    .ok_or("Name the chat or Bot to switch to (its name, title or id)")?;
                 let host_filter = args["host"].as_str();
-                let normalized = normalized(target);
-                let name = normalized.strip_suffix(" bot").unwrap_or(&normalized);
-                let mut options = bots().filter(|(host, id, label)| {
-                    host_filter.is_none_or(|h| h == host.as_str())
-                        && (id.as_str() == target || matches_bot(label, name))
-                });
-                let (host, id, label) = options
-                    .next()
-                    .ok_or("No available bot matches. Use list to see the choices.")?;
-                if options.next().is_some() {
-                    return Err("Ambiguous bot. Use list, then specify its host and id.".into());
-                }
+                let all: Vec<_> = chats().into_iter().filter(|c| host_filter.is_none_or(|h| h == c.0.as_str())).collect();
+                let (host, id, label) = pick_target(&all, target).ok_or_else(|| {
+                    let near: Vec<_> = all.iter().take(8).map(|c| format!("{} {}", &c.1[..c.1.len().min(8)], c.2)).collect();
+                    format!("No chat is called {target}. The last used: {}", near.join("; "))
+                })?;
                 let item = HostItem {
                     host: host.clone(),
                     id: id.clone(),
@@ -332,10 +362,24 @@ pub(crate) fn voice_tool(
                 }
                 (Route::Bot(item), format!("Switching to {label}"))
             }
-            _ => return Err("Expected list, switch, meta or end".into()),
+            _ => return Err("Expected switch, back, meta, end or list".into()),
         };
         if state.pending.is_some() {
             return Err("A voice change is already pending".into());
+        }
+        // (kept, so back can return it)
+        let to = match &route {
+            Route::Meta => Some(None),
+            Route::Bot(item) => Some(Some(item.clone())),
+            Route::End => None,
+        };
+        if let Some(to) = to {
+            let from = (!meta).then(|| caller.clone());
+            HANDED.with_borrow_mut(|h| {
+                h.push((to, from));
+                let over = h.len().saturating_sub(32);
+                h.drain(..over);
+            });
         }
         state.pending = Some(route);
         Ok(message)
@@ -389,4 +433,19 @@ impl BackgroundHistory {
             self.history.update(&incoming);
         }
     }
+}
+
+#[test]
+fn a_switch_names_any_chat_in_one_call() {
+    let (h, a, b, c) = ("mac".to_string(), "85056a27-3570".to_string(), "1b1f3242-df0c".to_string(), "9ce2eb6d-ae0e".to_string());
+    let chats = vec![
+        (&h, &a, "Add full Space Edits to App Lab".to_string(), false, 30.0),
+        (&h, &b, "Stack Slicer (Kube One)".to_string(), true, 20.0),
+        (&h, &c, "Release notes".to_string(), false, 10.0),
+    ];
+    assert_eq!(pick_target(&chats, "space edits").map(|t| t.1.clone()), Some(a.clone()));
+    assert_eq!(pick_target(&chats, "Stack Slicer").map(|t| t.1.clone()), Some(b.clone()));
+    assert_eq!(pick_target(&chats, "9ce2eb").map(|t| t.1.clone()), Some(c.clone()));
+    assert_eq!(pick_target(&chats, "release notes").map(|t| t.1.clone()), Some(c.clone()));
+    assert!(pick_target(&chats, "nothing like it").is_none());
 }

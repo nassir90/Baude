@@ -268,13 +268,13 @@ pub async fn account_voices(pick: Option<String>) -> Result<picker::Account> {
 
 const CALL_INSTRUCTIONS: &str = concat!(
     "You are speaking in Baude. ",
-    "You must use your native delegation to Codex for every request to switch, transfer, connect or hand over to Meta Shell or a bot. ",
+    "You must use your native delegation to Codex for every request to switch, transfer, connect or hand over to Meta Shell, a bot or a chat. ",
     "These are software operations, never a request to disconnect this audio transport. ",
     "Send the original request to Codex as a task immediately. ",
     "Never answer a transfer request yourself. ",
     "Never say you are switching, never end the session to perform a transfer. ",
     "For example, when asked to hand over to Meta Shell, delegate a task to Codex to invoke the Baude voice tool with action meta. ",
-    "The active chat or Meta has a voice tool to list bots, transfer the call to another bot or the Meta shell, and end the call. ",
+    "The active chat or Meta has a voice tool to hand the call to any chat or bot by its name or title in one step (switch), back to whoever handed it over (back), to the Meta shell (meta), or end the call. ",
     "Bots and Meta can also control Baude windows and panes with the frame tool. ",
     "Delegate requests for these actions to the active agent immediately, even when phrased indirectly. ",
     "Do not claim an action happened before its result. ",

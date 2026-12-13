@@ -13,6 +13,33 @@ thread_local! {
     static COLOURS: RefCell<Option<Colours>> = const { RefCell::new(None) };
     static FINDER: RefCell<Option<Finder>> = const { RefCell::new(None) };
     static OPENER: RefCell<Option<Opener>> = const { RefCell::new(None) };
+    /// A picture clicked (not a link's): whether the app opens it (its address), and opening it.
+    static PICTURES: RefCell<Option<(Wants, Opener)>> = const { RefCell::new(None) };
+}
+
+type Wants = Box<dyn Fn(&str) -> bool>;
+
+/// A picture in Markdown clicked (one that isn't a link): wants says which the app opens itself (a large view), as it
+/// draws (they're shown clickable); open opens one.
+pub fn set_picture_opener(wants: impl Fn(&str) -> bool + 'static, open: impl Fn(&str, &mut Window, &mut App) -> bool + 'static) {
+    PICTURES.with_borrow_mut(|p| *p = Some((Box::new(wants), Box::new(open))));
+}
+
+pub(super) fn picture_wanted(url: &str) -> bool {
+    PICTURES.with_borrow(|p| p.as_ref().is_some_and(|(wants, _)| wants(url)))
+}
+
+pub(super) fn open_picture(url: &str, window: &mut Window, cx: &mut App) -> bool {
+    // (taken out while it runs: what it opens may draw Markdown, which looks here again)
+    let taken = PICTURES.with_borrow_mut(Option::take);
+    let Some((wants, open)) = taken else { return false };
+    let done = open(url, window, cx);
+    PICTURES.with_borrow_mut(|p| {
+        if p.is_none() {
+            *p = Some((wants, open));
+        }
+    });
+    done
 }
 
 /// A code block's colours: (code, its language, dark) → each coloured span's byte range and colour.

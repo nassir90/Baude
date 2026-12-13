@@ -724,6 +724,15 @@ impl Paragraph {
                         .object_fit(ObjectFit::Contain)
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
+                        // (not a link: one the app opens itself, large (set_picture_opener), clickable)
+                        .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
+                            let url = url.clone();
+                            this.cursor_pointer().on_click(move |_, window, cx| {
+                                if super::hooks::open_picture(&url, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            })
+                        })
                         .when_some(image.link.clone(), |this, link| {
                             let title = image.title();
                             this.cursor_pointer()

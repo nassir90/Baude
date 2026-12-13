@@ -263,10 +263,13 @@ impl MetaPage {
         });
     }
 
-    /// text asked of Meta, as if typed and sent (the meta:TEXT scene).
-    pub(crate) fn ready_for_voice(&self)->bool {
-        !self.starting.get() && !self.resuming.get() && self.input.buffer().char_count()==0
+    pub(crate) fn pending(&self) -> bool {
+        self.starting.get() || self.resuming.get()
     }
+    pub(crate) fn ready_for_voice(&self)->bool {
+        !self.pending() && self.input.buffer().char_count()==0
+    }
+    /// text asked of Meta, as if typed and sent (the meta:TEXT scene).
     pub fn ask(self: &Rc<Self>, text: &str) {
         self.input.buffer().set_text(text);
         self.send();

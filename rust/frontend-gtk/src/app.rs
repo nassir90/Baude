@@ -769,7 +769,6 @@ impl Shell {
         shell.window.connect_map(move |_| {
             if input.is_mapped() { input.grab_focus(); }
         });
-        shell.wire_voice();
         let escape=gtk::EventControllerKey::new();
         escape.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak=Rc::downgrade(&shell);
@@ -787,6 +786,7 @@ impl Shell {
             glib::Propagation::Proceed
         });
         shell.window.add_controller(escape);
+        shell.wire_voice();
         clicked(&shell.chat.send, &shell, |shell| {
             if shell.voice_here() && (shell.chat.voice.stopping() || shell.is_busy()) {
                 shell.cancel_voice_reply();
@@ -2824,8 +2824,9 @@ impl Shell {
                     let Some(client) = shell.network.client(&item.host) else { return };
                     if what == "edit" {
                         let typed = shell.draft();
-                        let put = if typed.trim().is_empty() { text.clone() } else { format!("{typed}\n\n{text}") };
+                        let put = shell.chat.voice.restore_queued(&typed, &text);
                         shell.chat.input.buffer().set_text(&put);
+                        shell.chat.input.buffer().place_cursor(&shell.chat.input.buffer().end_iter());
                         shell.chat.input.grab_focus();
                     }
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());

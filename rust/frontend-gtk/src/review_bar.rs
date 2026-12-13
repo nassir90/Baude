@@ -22,6 +22,7 @@ fn paint_hold(cr: &gtk::cairo::Context, w: i32, h: i32, fill: f32) {
 pub(crate) struct HoldHint {
     pub root: gtk::Overlay,
     label: gtk::Label,
+    content: gtk::Box,
     area: gtk::DrawingArea,
     fill: Rc<std::cell::Cell<f32>>,
 }
@@ -29,20 +30,24 @@ impl HoldHint {
     pub fn new() -> Self {
         let label = gtk::Label::new(None);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        content.set_halign(gtk::Align::Center);
+        content.set_halign(gtk::Align::Start);
         content.append(&gtk::Image::from_icon_name("audio-input-microphone-symbolic"));
         content.append(&label);
         let root = gtk::Overlay::builder().valign(gtk::Align::Center).width_request(108)
             .overflow(gtk::Overflow::Hidden).css_classes(["hold-hint"])
-            .visible(false).child(&content).build();
+            .visible(false).build();
+        root.add_overlay(&content);
         let fill = Rc::new(std::cell::Cell::new(0.));
         let progress = fill.clone();
         let area = gtk::DrawingArea::builder().can_target(false).build();
         area.set_draw_func(move |_, cr, w, h| paint_hold(cr, w, h, progress.get()));
         root.add_overlay(&area);
-        Self {root, label, fill, area}
+        Self {root, label, content, fill, area}
     }
-    pub fn update(&self, text: &str, fill: f32) {
+    pub fn update(&self, text: &str, fill: f32, expansion: f32) {
+        self.root.set_width_request(28 + (80. * expansion).round() as i32);
+        self.label.set_opacity(expansion as f64);
+        self.content.set_margin_start(6 + (6. * expansion).round() as i32);
         if self.label.text().as_str() != text {
             self.label.set_text(text);
             self.root.set_visible(!text.is_empty());

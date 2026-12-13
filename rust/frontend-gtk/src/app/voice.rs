@@ -27,6 +27,7 @@ pub(super) struct Voice {
     settings: Cell<Settings>,
     id: Cell<u64>,
     session: RefCell<Option<SessionVoice>>,
+    dictation_owner: RefCell<Option<HostItem>>,
     dictation: RefCell<Option<baude_voice::Dictation>>,
     configuring: Cell<bool>,
     dictating: Cell<bool>,
@@ -58,6 +59,7 @@ impl Voice {
             settings: Cell::new(Settings::load(preference())),
             id: Cell::new(0),
             session: RefCell::default(),
+            dictation_owner: RefCell::default(),
             dictation: RefCell::default(),
             configuring: Cell::new(false),
             dictating: Cell::new(false),
@@ -66,6 +68,9 @@ impl Voice {
     }
 
     pub fn bind_new(&self, id: Option<u64>, item: &HostItem) {
+        if self.dictation.borrow().is_some() && self.dictation_owner.borrow().is_none() {
+            self.dictation_owner.replace(Some(item.clone()));
+        }
         if id == Some(self.id.get())
             && let Some(s) = self.session.borrow_mut().as_mut()
         {
@@ -73,6 +78,10 @@ impl Voice {
             s.cursor = 0;
             s.rebuilds = 0;
         }
+    }
+    pub(super) fn restore_queued(&self, current: &str, queued: &str) -> String {
+        let mut slot = self.dictation.borrow_mut();
+        baude_voice::Dictation::restore(slot.as_mut().filter(|_| self.dictating.get()), current, queued)
     }
     pub fn active(&self) -> bool {
         self.active.get()
@@ -137,12 +146,12 @@ impl Shell {
         let gesture = v.dictating.get();
         let listening = (here || gesture) && v.receiving.get();
         send.set_visible(busy || !v.hold.root.get_visible());
-        mic.set_visible(busy && (here || gesture || v.configuring.get()));
+        mic.set_visible(busy && !v.hold.root.get_visible() && (here || gesture || v.configuring.get()));
         mic.set_sensitive(!self.pending.get() && v.dictation.borrow().is_none());
         mic.set_tooltip_text(Some(if here {
             "Turn microphone off"
         } else {
-            "Start voice · Hold to choose · Hold Space in an empty draft to dictate"
+            "Start voice · Hold to choose · Hold Space to dictate"
         }));
         mic.remove_css_class(if listening {
             "voice-idle"
@@ -235,7 +244,7 @@ impl Shell {
             let meta = state.starts_with("meta-");
             if meta { self.meta_shell(true); }
             let hint = if meta { &self.meta.hold } else { &v.hold };
-            hint.update(gesture.label, gesture.fill);
+            hint.update(gesture.label, gesture.fill, gesture.expansion);
             if meta { self.meta.mic.set_visible(false); }
             *v.dictation.borrow_mut() = Some(gesture);
             self.refresh_voice_button(!meta && self.view.borrow().selected_chat.is_some());
@@ -271,15 +280,15 @@ impl Shell {
             return true;
         }
         if v.active()
-            || if meta { self.meta.input.buffer().char_count() != 0 }
-               else { self.pending.get() || !self.voice_button() || !self.voice_allowed(&owner) }
+            || input.buffer().has_selection() || input.buffer().cursor_position() != input.buffer().char_count()
+            || (!meta && (self.pending.get() || self.chat.attached.get_visible() || !self.voice_allowed(&owner)))
         {
             return false;
         }
-        let settings = Settings::load(if meta {
-            client_core::voice_route::preference(None, true, false)
-        } else { self.voice_preference(false) }).input;
-        let gesture = baude_voice::Dictation::press(settings);
+        let buffer = input.buffer();
+        let draft = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+        v.dictation_owner.replace(owner);
+        let gesture = baude_voice::Dictation::gesture(&draft);
         let started = gesture.started();
         *v.dictation.borrow_mut() = Some(gesture);
         let input = input.clone();
@@ -298,26 +307,34 @@ impl Shell {
             }
             let buffer = input.buffer();
             let current = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-            // Once the user or another window edits the draft, it owns the text.
+            if d.needs_input() {
+                d.set_input(Settings::load(if meta {
+                    client_core::voice_route::preference(None, true, false)
+                } else { shell.voice_preference(false) }).input);
+            }
+            let pending = if meta { shell.meta.pending() } else { shell.pending.get() };
             let done = if voice.active()
-                || !input.has_focus()
+                || (!input.has_focus() && (!d.recording() || meta))
                 || !input.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active())
-                || current.as_str() != d.preview.text()
-                || (!meta && (shell.view.borrow().selected_chat != owner || shell.pending.get()
-                    || shell.chat.attached.get_visible() || !shell.voice_allowed(&owner)))
+                || (!meta && (shell.view.borrow().selected_chat != *voice.dictation_owner.borrow()
+                    || shell.chat.attached.get_visible() || !shell.voice_allowed(&voice.dictation_owner.borrow())))
             {
                 Some(Ok(SpaceAction::Draft(String::new())))
+            } else if pending && d.recording() && d.receiving() {
+                return glib::ControlFlow::Continue;
             } else {
-                d.poll()
+                d.poll_editor(current.as_str())
             };
             let Some(result) = done else {
                 let hint = if meta { &shell.meta.hold } else { &voice.hold };
                 let changed = hint.root.get_visible() != !d.label.is_empty();
-                hint.update(d.label, d.fill);
+                if changed || !d.label.is_empty() {
+                    hint.update(d.label, d.fill, d.expansion);
+                }
                 let listening = d.recording();
                 let ready = d.receiving();
                 let reception_changed = voice.receiving.replace(ready) != ready;
-                let update = (current.as_str() != d.preview.text()).then(|| d.preview.text().to_owned());
+                let update = (current.as_str() != d.rendered()).then(|| d.rendered().to_owned());
                 drop(slot);
                 if let Some(text) = update {
                     buffer.set_text(&text);
@@ -337,6 +354,12 @@ impl Shell {
                 }
                 return glib::ControlFlow::Continue;
             };
+            if let Ok(SpaceAction::Send(text)) = &result {
+                drop(slot);
+                if meta { shell.meta.ask(text); }
+                else { buffer.set_text(text); shell.send(); }
+                return glib::ControlFlow::Continue;
+            }
             slot.take();
             drop(slot);
             shell.clear_hold();
@@ -352,10 +375,6 @@ impl Shell {
                     voice.configuring.set(!meta);
                     shell.refresh_voice_button(shell.is_busy());
                     shell.open_voice_picker();
-                }
-                Ok(SpaceAction::Send(text)) if !text.is_empty() => {
-                    if meta { shell.meta.ask(&text); }
-                    else { input.buffer().set_text(&text); shell.send(); }
                 }
                 Ok(SpaceAction::Draft(text)) if !text.is_empty() => {
                     buffer.set_text(&text);
@@ -385,8 +404,8 @@ impl Shell {
         self.chat.voice.dictating.set(false);
         self.chat.voice.receiving.set(false);
         self.show_preview("");
-        self.chat.voice.hold.update("", 0.);
-        self.meta.hold.update("", 0.);
+        self.chat.voice.hold.update("", 0., 0.);
+        self.meta.hold.update("", 0., 0.);
     }
 
     pub(crate) fn wire_voice_keys(self: &Rc<Self>, window: &gtk::Window) {
@@ -415,12 +434,16 @@ impl Shell {
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::space
-                && (shell.chat.input.has_focus() || shell.meta.input.has_focus())
+                && (shell.chat.input.has_focus() || shell.meta.input.has_focus() || shell.chat.voice.dictating.get())
                 && !state.intersects(gtk::accelerator_get_default_mod_mask())
-                && shell.hold_space(shell.meta.input.has_focus())
             {
-                down.set(true);
-                return glib::Propagation::Stop;
+                let meta = shell.meta.input.has_focus();
+                let input = if meta { &shell.meta.input } else { &shell.chat.input };
+                let consume = shell.chat.voice.dictation.borrow().is_some() || input.buffer().char_count() == 0;
+                if shell.hold_space(meta) {
+                    down.set(true);
+                    if consume { return glib::Propagation::Stop; }
+                }
             }
             glib::Propagation::Proceed
         });

@@ -779,7 +779,7 @@ impl Shell{
                     }
                 }).detach();
             }));
-        let action = if !self.meta.input.read(cx).value().trim().is_empty() && !(self.voice.dictating_meta && self.voice.dictation.is_some()) {
+        let action = if !self.meta.input.read(cx).value().trim().is_empty() && !(self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible())) {
             button("meta-send")
                 .bg(theme.foreground.opacity(0.1))
                 .hover(|s| s.bg(theme.foreground.opacity(0.15)))

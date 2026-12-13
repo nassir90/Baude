@@ -779,6 +779,12 @@ impl Shell {
         if !s.active.current() {
             return Err(String::new());
         }
+        let meta = if voice.meta.get() { self.meta.chat() } else { None };
+        if let Some(route) = s.active.take_route(meta) {
+            drop(session);
+            self.route_voice(route);
+            return Ok(());
+        }
         let item = s.owner.clone();
         let same = selected == item;
         self.sync_widget(same);

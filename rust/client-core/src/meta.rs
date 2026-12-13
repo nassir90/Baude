@@ -134,11 +134,12 @@ pub struct Link {
     /// a line comes (an open can come before the chat's start is answered); a number opened again is the new one's.
     open: RefCell<std::collections::BTreeMap<(String, u64), (Option<String>, Option<String>)>>,
     tools: std::sync::OnceLock<Vec<Tool>>,
+    bot_tools: std::sync::OnceLock<Vec<Tool>>,
 }
 
 impl Link {
     /// A host's relayed event: what to do with it (none: it isn't Meta's).
-    pub fn take(&self, host: &str, event: &crate::state::AppToolEvent) -> Vec<LinkOut> {
+    pub fn take(&self, app: &AppState, host: &str, event: &crate::state::AppToolEvent) -> Vec<LinkOut> {
         use crate::state::AppToolKind;
         match event.kind {
             AppToolKind::Open => {
@@ -162,14 +163,29 @@ impl Link {
                 if !ours && frames.is_none(){return Vec::new()}
                 let all=self.tools.get_or_init(tools);
                 let tools=if frames.is_some(){
-                    let Some(frame)=all.iter().find(|t|t.name=="frame") else{return Vec::new()};
-                    std::slice::from_ref(frame)
+                    self.bot_tools.get_or_init(|| all.iter()
+                        .filter(|t| matches!(t.name.as_str(), "frame" | "voice"))
+                        .cloned().collect()).as_slice()
                 }else{all.as_slice()};
                 let server = baude_mcp::server::Server { name: if ours{SERVER}else{"frames"}, title: "Baude", tools };
                 match server.step(event.line.as_deref().unwrap_or_default().as_bytes()) {
                     baude_mcp::server::Step::Reply(line) => vec![LinkOut::Send { host: host.to_owned(), conn: event.conn, line }],
                     baude_mcp::server::Step::Call { id, tool, args } => {
-                        if let Some(session)=frames && (tool!="frame" || !crate::voice_route::controls_frames(host,&session)){
+                        if tool == "voice" {
+                            let caller = if let Some(session) = &frames {
+                                HostItem { host: host.into(), id: session.clone() }
+                            } else if let Some(item) = self.chat.borrow().clone() {
+                                item
+                            } else {
+                                return Vec::new();
+                            };
+                            let result = match crate::voice_route::voice_tool(app, &caller, ours, &args) {
+                                Ok(message) => text(message),
+                                Err(message) => error(message),
+                            };
+                            return vec![LinkOut::Send { host: host.into(), conn: event.conn, line: result_line(&id, &result) }];
+                        }
+                        if let Some(session) = frames && (tool != "frame" || !crate::voice_route::controls_frames(host, &session)) {
                             return vec![LinkOut::Send{host:host.to_owned(),conn:event.conn,line:result_line(&id,&error("Only the active voice bot can control frames"))}]
                         }
                         vec![LinkOut::Call { host: host.to_owned(), conn: event.conn, id, tool, args }]
@@ -988,6 +1004,7 @@ mod tests {
 
     #[test]
     fn the_link_answers_only_meta_chats_relays() {
+        let app = AppState::default();
         use crate::state::{AppToolEvent, AppToolKind};
         let link = Link::default();
         *link.chat.borrow_mut() = Some(HostItem { host: "h".into(), id: "s".into() });
@@ -999,34 +1016,91 @@ mod tests {
             line: line.map(str::to_owned),
         };
         let list = ev(AppToolKind::Line, None, Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#));
-        assert!(link.take("h", &list).is_empty(), "not open yet");
-        assert!(link.take("h", &ev(AppToolKind::Open, Some("other"), None)).is_empty());
-        assert!(link.take("h", &list).is_empty(), "another chat's relay");
-        link.take("h", &ev(AppToolKind::Open, Some("s"), None));
-        match &link.take("h", &list)[..] {
+        assert!(link.take(&app, "h", &list).is_empty(), "not open yet");
+        assert!(link.take(&app, "h", &ev(AppToolKind::Open, Some("other"), None)).is_empty());
+        assert!(link.take(&app, "h", &list).is_empty(), "another chat's relay");
+        link.take(&app, "h", &ev(AppToolKind::Open, Some("s"), None));
+        match &link.take(&app, "h", &list)[..] {
             [LinkOut::Send { conn: 7, line, .. }] => assert!(line.contains("set_setting")),
             other => panic!("{other:?}"),
         }
         let call = ev(AppToolKind::Line, None, Some(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_index","arguments":{"section":"hosts"}}}"#));
-        assert!(matches!(&link.take("h", &call)[..], [LinkOut::Call { tool, .. }] if tool == "app_index"));
-        link.take("h", &ev(AppToolKind::Close, None, None));
-        assert!(link.take("h", &list).is_empty(), "closed");
+        assert!(matches!(&link.take(&app, "h", &call)[..], [LinkOut::Call { tool, .. }] if tool == "app_index"));
+        link.take(&app, "h", &ev(AppToolKind::Close, None, None));
+        assert!(link.take(&app, "h", &list).is_empty(), "closed");
     }
 
     #[test]
-    fn frame_relay_only_exposes_frame_to_the_active_bot(){
+    fn bot_relay_only_exposes_frame_and_voice(){
+        let app = AppState::default();
         use crate::state::{AppToolEvent, AppToolKind};
         let link=Link::default();
         let event=|kind,line:&str|AppToolEvent{kind,conn:42,name:Some("frames".into()),session:Some("bot".into()),line:Some(line.into())};
-        link.take("host",&event(AppToolKind::Open,""));
+        link.take(&app, "host",&event(AppToolKind::Open,""));
         let list=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
-        assert!(matches!(&link.take("host",&list)[..],[LinkOut::Send{line,..}] if line.contains("frame") && !line.contains("set_setting")));
+        assert!(matches!(&link.take(&app, "host",&list)[..],[LinkOut::Send{line,..}] if line.contains("frame") && line.contains("voice") && !line.contains("set_setting")));
         let call=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"frame","arguments":{"action":"list"}}}"#);
-        assert!(matches!(&link.take("host",&call)[..],[LinkOut::Send{..}]));
+        assert!(matches!(&link.take(&app, "host",&call)[..],[LinkOut::Send{..}]));
         let _active=crate::voice_route::Active::claim(Some(HostItem{host:"host".into(),id:"bot".into()}));
-        assert!(matches!(&link.take("host",&call)[..],[LinkOut::Call{tool,..}] if tool=="frame"));
+        assert!(matches!(&link.take(&app, "host",&call)[..],[LinkOut::Call{tool,..}] if tool=="frame"));
         let other=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_setting","arguments":{}}}"#);
-        assert!(!matches!(&link.take("host",&other)[..],[LinkOut::Call{..}]));
+        assert!(!matches!(&link.take(&app, "host",&other)[..],[LinkOut::Call{..}]));
+    }
+
+    #[test]
+    fn only_the_voice_owner_can_transfer_or_end_a_call() {
+        use crate::hosts::{FoundBy, Remote};
+        use crate::state::{AppToolEvent, AppToolKind};
+        use crate::voice_route::{Active, Route};
+        let mut app = AppState::default();
+        for host in ["work", "home"] {
+            let mut remote = Remote::new(0, host.into(), wire::Where::default(), FoundBy::Local);
+            remote.chats.push(wire::Session {
+                id: format!("bot-{host}"),
+                bot: Some(Some(wire::BotListing { name: "Juniper".into(), since: None, picture: None })),
+                ..Default::default()
+            });
+            app.hosts.remotes.insert(host.into(), remote);
+        }
+        let link = Link::default();
+        let bot = HostItem { host: "work".into(), id: "bot-work".into() };
+        let meta = HostItem { host: "work".into(), id: "meta".into() };
+        *link.chat.borrow_mut() = Some(meta.clone());
+        for (conn, name, item) in [(1, "frames", &bot), (2, SERVER, &meta)] {
+            link.take(&app, "work", &AppToolEvent {
+                kind: AppToolKind::Open, conn, name: Some(name.into()), session: Some(item.id.clone()), line: None,
+            });
+        }
+        let invoke = |conn, args: Value| {
+            let event = AppToolEvent {
+                kind: AppToolKind::Line, conn, name: None, session: None,
+                line: Some(json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+                    "params":{"name":"voice","arguments":args}}).to_string()),
+            };
+            let replies = link.take(&app, "work", &event);
+            let [LinkOut::Send { line, .. }] = replies.as_slice() else { panic!("{replies:?}") };
+            let reply: Value = serde_json::from_str(line).unwrap();
+            reply["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+        };
+        let lease = Active::claim(Some(bot));
+        assert!(invoke(1, json!({"action":"list"})).contains("bot-home"));
+        assert!(invoke(1, json!({"action":"switch","target":"Juniper"})).contains("Ambiguous"));
+        assert!(invoke(2, json!({"action":"end"})).contains("Only"));
+        assert_eq!(lease.take_route(None), None);
+        invoke(1, json!({"action":"meta"}));
+        assert_eq!(lease.take_route(None), Some(Route::Meta));
+
+        let next = Active::claim(None);
+        next.take_route(Some(meta.clone()));
+        assert!(invoke(1, json!({"action":"end"})).contains("Only"));
+        invoke(2, json!({"action":"switch","target":"Juniper","host":"home"}));
+        assert_eq!(lease.take_route(None), None);
+        assert_eq!(next.take_route(Some(meta.clone())), Some(Route::Bot(HostItem {
+            host: "home".into(), id: "bot-home".into(),
+        })));
+        invoke(2, json!({"action":"end"}));
+        assert_eq!(next.take_route(Some(meta)), Some(Route::End));
+        assert_eq!(next.take_route(None), None);
     }
 
     #[test]

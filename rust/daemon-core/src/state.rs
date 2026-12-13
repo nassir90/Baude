@@ -393,6 +393,8 @@ pub(crate) struct Session {
     pub allowed: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
     pub process: Option<super::agent::Agent>,
+    /// The running adapter was launched with an older MCP server set.
+    pub tools_changed: bool,
     pub busy: bool,
     /// When its turn going on began (Python's turn_began: autofix's).
     pub turn_began: Option<f64>,

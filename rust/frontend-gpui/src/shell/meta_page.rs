@@ -247,7 +247,7 @@ impl Shell {
                     // (every window shares the host's connection, so each hears every line: one answers them, the
                     // first still open, so a tool runs once)
                     if this.meta_answers(cx) {
-                        for out in this.meta.link.take(&host, &event) {
+                        for out in this.network.read(|app| this.meta.link.take(app, &host, &event)) {
                             this.meta_run(out, cx);
                         }
                     }

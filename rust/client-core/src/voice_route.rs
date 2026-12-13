@@ -99,16 +99,8 @@ pub fn route(app: &AppState, text: &str) -> Option<Route> {
             });
         }
     }
-    // "Switch to dark mode" and similar instructions belong to the agent.
-    // Only claim a general switch command for a known voice destination.
-    if found.is_none() && (s.starts_with("switch to ") || s.starts_with("switch over to ")) {
-        return None;
-    }
-    Some(
-        found
-            .map(Route::Bot)
-            .unwrap_or_else(|| Route::Unknown(format!("No active bot named {name}."))),
-    )
+    // Indirect requests need the agent to resolve the intended bot.
+    found.map(Route::Bot)
 }
 
 pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result<PathBuf> {
@@ -189,48 +181,154 @@ fn spoken_switches_reach_bots_and_meta_only_when_addressed() {
     }
     for text in [
         "Switch to dark mode",
+        "Connect me to whoever handles localization",
+        "Switch me to Missing Bot",
         "Don't switch me to Meta",
         "What happens if I say switch me to Stack Slicer?",
         "Switch to the Meta shell and open a terminal",
     ] {
         assert_eq!(route(&app, text), None);
     }
-    assert!(matches!(
-        route(&app, "Switch me to Missing Bot"),
-        Some(Route::Unknown(_))
-    ));
 }
 
 // The UI thread owns all voice sessions in a desktop process. Only the most
 // recently activated session can receive microphone events or drive frames.
-thread_local! {
-    static ACTIVE:std::cell::RefCell<(u64,Option<HostItem>)>=const{std::cell::RefCell::new((0,None))};
+#[derive(Default)]
+struct Owner {
+    generation: u64,
+    bot: Option<HostItem>,
+    meta: Option<HostItem>,
+    pending: Option<Route>,
 }
+
+thread_local! {
+    static ACTIVE: std::cell::RefCell<Owner> = Default::default();
+}
+
 #[derive(Debug)]
 pub struct Active(u64);
+
 impl Active {
     pub fn claim(bot: Option<HostItem>) -> Self {
         ACTIVE.with_borrow_mut(|state| {
-            state.0 += 1;
-            state.1 = bot;
-            Self(state.0)
+            *state = Owner {
+                generation: state.generation + 1,
+                bot,
+                ..Default::default()
+            };
+            Self(state.generation)
         })
     }
+
     pub fn current(&self) -> bool {
-        ACTIVE.with_borrow(|state| state.0 == self.0)
+        ACTIVE.with_borrow(|state| state.generation == self.0)
+    }
+
+    /// The Meta chat can be created after the call starts. Only the
+    /// window holding this lease may take a requested transfer.
+    pub fn take_route(&self, meta: Option<HostItem>) -> Option<Route> {
+        ACTIVE.with_borrow_mut(|state| {
+            if state.generation != self.0 {
+                return None;
+            }
+            state.meta = meta;
+            state.pending.take()
+        })
     }
 }
 impl Drop for Active {
     fn drop(&mut self) {
         ACTIVE.with_borrow_mut(|s| {
-            if s.0 == self.0 {
-                s.1 = None;
+            if s.generation == self.0 {
+                *s = Owner {
+                    generation: s.generation,
+                    ..Default::default()
+                };
             }
         });
     }
 }
 pub(crate) fn controls_frames(host: &str, id: &str) -> bool {
-    ACTIVE.with_borrow(|s| s.1.as_ref().is_some_and(|c| c.host == host && c.id == id))
+    ACTIVE.with_borrow(|s| s.bot.as_ref().is_some_and(|c| c.host == host && c.id == id))
+}
+
+/// Resolve structured tool arguments against the live sidebar. Never
+/// interpret agent-generated speech as a command or pick an ambiguous bot.
+pub(crate) fn voice_tool(
+    app: &AppState,
+    caller: &HostItem,
+    meta: bool,
+    args: &serde_json::Value,
+) -> Result<String, String> {
+    ACTIVE.with_borrow_mut(|state| {
+        let owner = if meta { &state.meta } else { &state.bot };
+        if owner.as_ref() != Some(caller) {
+            return Err("Only the current voice owner can control the call".into());
+        }
+        let bots = || {
+            app.hosts
+                .remotes
+                .iter()
+                .filter(|(_, r)| !r.deactivated)
+                .flat_map(|(host, remote)| {
+                    remote.chats.iter().filter_map(move |chat| {
+                        let bot = chat.bot.as_ref()?.as_ref()?;
+                        (chat.archived != Some(true)
+                            && !crate::main_menu::read_only(&app.settings, &chat.id))
+                        .then_some((host, &chat.id, &bot.name))
+                    })
+                })
+        };
+        let (route, message) = match args["action"].as_str() {
+            Some("list") => {
+                let available: Vec<_> = bots()
+                    .map(|(host, id, name)| {
+                        serde_json::json!({
+                            "host":host,"id":id,"name":name
+                        })
+                    })
+                    .collect();
+                return Ok(serde_json::json!({"bots": available, "meta":true}).to_string());
+            }
+            Some("end") => (Route::End, "Ending voice call".to_owned()),
+            Some("meta") if meta => return Ok("Already talking to Meta".into()),
+            Some("meta") => (Route::Meta, "Switching to Meta".to_owned()),
+            Some("switch") => {
+                let target = args["target"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .ok_or("Specify a bot name or id")?;
+                let host_filter = args["host"].as_str();
+                let normalized = normalized(target);
+                let name = normalized.strip_suffix(" bot").unwrap_or(&normalized);
+                let mut options = bots().filter(|(host, id, label)| {
+                    host_filter.is_none_or(|h| h == host.as_str())
+                        && (id.as_str() == target || matches_bot(label, name))
+                });
+                let (host, id, label) = options
+                    .next()
+                    .ok_or("No available bot matches. Use list to see the choices.")?;
+                if options.next().is_some() {
+                    return Err("Ambiguous bot. Use list, then specify its host and id.".into());
+                }
+                let item = HostItem {
+                    host: host.clone(),
+                    id: id.clone(),
+                };
+                if &item == caller {
+                    return Ok("Already talking to that bot".into());
+                }
+                (Route::Bot(item), format!("Switching to {label}"))
+            }
+            _ => return Err("Expected list, switch, meta or end".into()),
+        };
+        if state.pending.is_some() {
+            return Err("A voice change is already pending".into());
+        }
+        state.pending = Some(route);
+        Ok(message)
+    })
 }
 
 #[test]

@@ -505,6 +505,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        let meta = if self.voice.meta { self.meta.chat() } else { None };
+        if let Some(route) = self.voice.active.as_ref().and_then(|a| a.take_route(meta)) {
+            self.apply_voice_route(route, cx);
+            return;
+        }
         if self.voice.meta {
             self.meta_voice_tick(cx);
             return;
@@ -927,13 +932,18 @@ mod tests {
 
 impl Shell {
     fn route_voice(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        use client_core::voice_route::Route;
         let Some(route) = self
             .network
             .read(|app| client_core::voice_route::route(app, text))
         else {
             return false;
         };
+        self.apply_voice_route(route, cx);
+        true
+    }
+
+    fn apply_voice_route(&mut self, route: client_core::voice_route::Route, cx: &mut Context<Self>) {
+        use client_core::voice_route::Route;
         match route {
             Route::End => self.voice.stop(),
             Route::Unknown(msg) => {
@@ -967,7 +977,6 @@ impl Shell {
             }
         }
         cx.notify();
-        true
     }
 
     fn meta_voice_tick(&mut self, cx: &mut Context<Self>) {

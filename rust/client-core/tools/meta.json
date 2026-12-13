@@ -315,6 +315,20 @@
   }
  },
  {
+  "name": "voice",
+  "description": "Control the current desktop voice call when the user asks. List available bots, transfer the microphone and conversation to another bot (switch), open and talk to the Meta shell (meta), or hang up (end). Use this for natural requests to talk to someone else. Use frame for window layout. Only the active voice bot or Meta can act.",
+  "inputSchema": {
+   "type": "object",
+   "required": ["action"],
+   "additionalProperties": false,
+   "properties": {
+    "action": {"type": "string", "enum": ["list", "switch", "meta", "end"]},
+    "target": {"type": "string", "description": "For switch, the bot name or exact session id from list."},
+    "host": {"type": "string", "description": "Host id from list to disambiguate bots with the same name."}
+   }
+  }
+ },
+ {
   "name": "frame",
   "description": "Manage desktop windows. List first to discover ids. Open a new frame or split a frame with terminal, Emission browser tabs, Kubernetes or Docker. Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
   "inputSchema": {

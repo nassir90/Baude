@@ -3588,6 +3588,12 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
+            // (paste: what's on the clipboard pasted into the box, as ⌘V does, the box emptied first)
+            if shell.scene.iter().any(|s| s == "paste") && !md_drawn {
+                md_drawn = true;
+                shell.chat.input.buffer().set_text("");
+                shell.chat.input.emit_paste_clipboard();
+            }
             // (add-host: the host menu's Add Host… dialog open, a destination typed)
             if shell.scene.iter().any(|s| s == "add-host") && !md_drawn {
                 md_drawn = true;

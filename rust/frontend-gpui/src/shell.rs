@@ -956,6 +956,15 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
+        if let Some(gesture) = launch.scene.iter().find_map(|s| baude_voice::Dictation::scene(s.strip_prefix("voice:")?)) {
+            shell.voice.controls.preview.sent(&gesture.preview);
+            shell.voice.dictation = Some(gesture);
+            shell.scene_busy = true;
+        }
+        if launch.scene.iter().any(|s| s == "voice:hold-configure") {
+            shell.voice.menu = true;
+            shell.scene_busy = true;
+        }
         shell.voice.drawer = launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;

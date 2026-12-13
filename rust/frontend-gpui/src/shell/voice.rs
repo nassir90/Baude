@@ -2,7 +2,7 @@
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
 use baude_voice::picker::{Account, Choice, Settings};
-use baude_voice::{Call, Controls, Engine, Event, decision};
+use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
 use client_core::history::ChatBlock;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -44,6 +44,7 @@ pub(super) struct Voice {
     request: u64,
     pub menu: bool,
     pub call: Option<Call>,
+    pub(super) dictation: Option<baude_voice::Dictation>,
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,
@@ -170,6 +171,83 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn hold_space(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.voice.dictation.is_some() {
+            return true;
+        }
+        let Some(owner) = self.box_key() else {
+            return false;
+        };
+        if self.pending
+            || self.read_only().0
+            || self.voice.call.is_some()
+            || !self.chat_busy()
+            || !self.composer.read(cx).value().is_empty()
+            || self
+                .attachments
+                .get(&Some(owner.clone()))
+                .is_some_and(|a| !a.is_empty())
+        {
+            return false;
+        }
+        let input = Settings::load(self.voice_preference(false)).input;
+        let gesture = baude_voice::Dictation::press(input);
+        let started = gesture.started();
+        self.voice.dictation = Some(gesture);
+        cx.spawn_in(window, async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(32))
+                    .await;
+                if !weak
+                    .update_in(cx, |this, window, cx| {
+                        let cancel = this.voice.call.is_some()
+                            || this.box_key().as_ref() != Some(&owner)
+                            || this.read_only().0
+                            || !window.is_window_active()
+                            || !gpui::Focusable::focus_handle(this.composer.read(cx), cx)
+                                .is_focused(window)
+                            || !this.composer.read(cx).value().is_empty();
+                        let Some(d) = this.voice.dictation.as_mut() else {
+                            return false;
+                        };
+                        if d.started() != started {
+                            return false;
+                        }
+                        let done = if cancel {
+                            Some(Ok(SpaceAction::Draft(String::new())))
+                        } else {
+                            d.poll()
+                        };
+                        cx.notify();
+                        let Some(result) = done else {
+                            this.voice.controls.preview.partial(d.preview.clone());
+                            this.voice.controls.preview.tick();
+                            return true;
+                        };
+                        this.voice.dictation = None;
+                        this.voice.controls.preview.clear();
+                        match result {
+                            Ok(SpaceAction::Call) => this.start_voice(false, cx),
+                            Ok(SpaceAction::Configure) => this.open_voice_picker(false, window, cx),
+                            Ok(SpaceAction::Draft(text)) if !text.is_empty() => this
+                                .composer
+                                .update(cx, |i, cx| i.set_value(text, window, cx)),
+                            Err(e) => this.toast(e, cx),
+                            _ => {}
+                        }
+                        false
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        true
+    }
+
     pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.voice.held = false;
         self.voice.press += 1;
@@ -179,25 +257,29 @@ impl Shell {
             timer.await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 if this.voice.press == press && this.voice.call.is_none() {
-                    this.voice.pick_meta = meta;
-                    this.voice.menu = true;
-                    this.voice.settings = Settings::load(this.voice_preference(false));
                     this.voice.held = true;
-
-                    this.menu = None;
-                    this.model_search.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                        input.focus(window, cx);
-                    });
-                    if this.voice.settings.effective(this.voice_codex()).output == Engine::Codex {
-                        this.fetch_voices(None, cx);
-                    }
-                    cx.notify()
+                    this.open_voice_picker(meta, window, cx);
                 }
             });
         })
         .detach();
     }
+    fn open_voice_picker(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice.pick_meta = meta;
+        self.voice.menu = true;
+        self.voice.settings = Settings::load(self.voice_preference(false));
+
+        self.menu = None;
+        self.model_search.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        if self.voice.settings.effective(self.voice_codex()).output == Engine::Codex {
+            self.fetch_voices(None, cx);
+        }
+        cx.notify()
+    }
+
     pub(super) fn voice_release(&mut self) {
         self.voice.press += 1;
     }
@@ -215,14 +297,14 @@ impl Shell {
         self.start_voice(false, cx);
     }
     pub(super) fn start_voice(&mut self, meta: bool, cx: &mut Context<Self>) {
-        if !meta && (self.pending || self.read_only().0) {
+        if self.voice.dictation.is_some() || (!meta && (self.pending || self.read_only().0)) {
             return;
         }
         let previous = self.voice.call.take();
         self.voice.stop();
         self.voice.meta = meta;
         self.voice.settings = Settings::load(self.voice_preference(false));
-        let call = match Call::handoff(
+        let mut call = match Call::handoff(
             previous,
             self.runtime.handle(),
             self.voice.settings.effective(self.voice_codex()),
@@ -255,6 +337,12 @@ impl Shell {
             self.history.settled()
         };
         self.voice.rebuilds = self.history.rebuilds;
+        if !meta && let Some(prefix) = self.history.blocks[self.voice.cursor..].iter().find_map(|block| match block {
+            ChatBlock::Reply(text) => Some(text),
+            _ => None,
+        }) {
+            call.join_reply(prefix);
+        }
         self.voice.call = Some(call);
         self.voice.controls.start();
         let epoch = self.voice.epoch;
@@ -372,6 +460,7 @@ impl Shell {
                     self.failure = Some(error);
                     self.voice.stop();
                 }
+                Event::Status(msg) if msg.starts_with("No microphone") => self.toast(msg,cx),
                 Event::SpeechStarted | Event::Status(_) | Event::Caption(_) => {}
                 Event::Partial(text) => self.voice.controls.preview.partial(text),
                 Event::Said(text) => self.voice_said(text, cx),
@@ -790,6 +879,7 @@ impl Shell {
             || !self.meta.input.read(cx).value().is_empty();
         while let Some(call) = self.voice.call.as_mut() {
             match call.try_event(false, None) {
+                Ok(Event::Status(msg)) if msg.starts_with("No microphone") => self.toast(msg,cx),
                 Ok(Event::Failed(e)) => {
                     self.failure = Some(e);
                     self.voice.stop();

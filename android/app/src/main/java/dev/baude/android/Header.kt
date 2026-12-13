@@ -702,13 +702,17 @@ private fun ModelList(query: String, setQuery: (String) -> Unit, choices: List<M
  * line, the tick on the one picked. */
 @Composable
 private fun ModelRow(m: ModelChoice, on: Boolean, onClick: () -> Unit) {
-    val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    MenuLine(onLongClick = { showSlug(ctx, m.resolved ?: m.value) }, onClick = onClick) {
-        val logo = modelLogo(m.value, m.name)
+    ModelOption(m.name, modelLogo(m.value, m.name), on, { showSlug(ctx, m.resolved ?: m.value) }, onClick)
+}
+
+@Composable
+internal fun ModelOption(name: String, logo: ImageVector?, on: Boolean, hold: (() -> Unit)? = null, onClick: () -> Unit) {
+    val c = LocalBaude.current
+    MenuLine(onLongClick = hold, label = name, onClick = onClick) {
         if (logo != null) Icon(logo, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         else androidx.compose.foundation.layout.Spacer(Modifier.size(16.dp.icon))
-        Text(m.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Icon(Adwaita.ObjectSelect, null, tint = c.accent, modifier = Modifier.size(16.dp.icon).alpha(if (on) 1f else 0f))
     }
 }

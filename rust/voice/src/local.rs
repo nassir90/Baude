@@ -34,7 +34,7 @@ pub(super) fn path(folder: &str, name: &str) -> Option<String> {
             .into_owned(),
     )
 }
-fn asr() -> Result<OfflineRecognizer> {
+pub(super) fn asr() -> Result<OfflineRecognizer> {
     let mut cfg = OfflineRecognizerConfig::default();
     let m = &mut cfg.model_config;
     m.whisper.encoder = path(ASR, "base.en-encoder.int8.onnx");
@@ -90,7 +90,7 @@ fn voice_prompt(voice: &str) -> Result<GenerationConfig> {
     };
     Ok(prompt)
 }
-fn recognize(model: &OfflineRecognizer, samples: &[f32]) -> String {
+pub(super) fn recognize(model: &OfflineRecognizer, samples: &[f32]) -> String {
     let stream = model.create_stream();
     stream.set_option("max_tokens_per_second", "12");
     // Whisper also needs context before a tightly cropped initial consonant.

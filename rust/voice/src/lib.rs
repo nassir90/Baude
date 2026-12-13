@@ -9,9 +9,13 @@ use std::sync::{
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 mod controls;
+mod dictation;
 pub use controls::{Controls, Preview};
+pub use dictation::{Dictation, SpaceAction};
 pub mod dependencies;
 mod local;
+#[cfg(target_os = "macos")]
+mod microphone_macos;
 mod mlx;
 mod narration;
 pub mod picker;
@@ -142,6 +146,9 @@ impl Call {
             let _ = self.speak.send((ticket, text));
         }
     }
+    pub fn join_reply(&mut self, text: &str) {
+        self.narration.join(text)
+    }
     pub fn reply(&mut self, text: &str, settled: bool) {
         if (settled || self.engine != Engine::Codex)
             && let Some(part) = self.narration.next(text, settled, self.output.ticket())
@@ -229,40 +236,19 @@ fn devices(
     output: Playback,
     events: Events,
 ) -> Result<(cpal::Stream, cpal::Stream)> {
-    use cpal::SampleFormat;
-    let host = cpal::default_host();
-    let input = host.default_input_device().context("No microphone")?;
-    let speaker = host.default_output_device().context("No audio output")?;
-    let ic = input.default_input_config()?;
+    let capture = microphone(mic, events.clone())?;
+    let speaker = cpal::default_host()
+        .default_output_device()
+        .context("No audio output")?;
     let oc = speaker.default_output_config()?;
-    if ic.sample_format() != SampleFormat::F32 || oc.sample_format() != SampleFormat::F32 {
-        bail!("Select a floating-point audio device")
+    if oc.sample_format() != cpal::SampleFormat::F32 {
+        bail!("Select a floating-point audio output")
     }
-    let (ir, or) = (ic.sample_rate().0, oc.sample_rate().0);
-    let (inch, outch) = (ic.channels() as usize, oc.channels() as usize);
+    let or = oc.sample_rate().0;
+    let outch = oc.channels() as usize;
     let err = move |e: cpal::StreamError| {
         let _ = events.send(Event::Failed(e.to_string()));
     };
-    let mut pending = Vec::with_capacity(960);
-    let mut phase = 0;
-    let capture = input
-        .build_input_stream(
-            &ic.config(),
-            move |data: &[f32], _| {
-                for frame in data.chunks_exact(inch) {
-                    resample(&frame[..1], ir, 48000, &mut phase, |x| {
-                        pending.push(x);
-                        if pending.len() == 960 {
-                            let _ = mic
-                                .try_send(std::mem::replace(&mut pending, Vec::with_capacity(960)));
-                        }
-                    });
-                }
-            },
-            err.clone(),
-            None,
-        )
-        .context("Microphone unavailable. Check microphone access for Baude")?;
     let mut read = 0;
     let play = speaker.build_output_stream(
         &oc.config(),
@@ -284,7 +270,6 @@ fn devices(
         None,
     )?;
     play.play()?;
-    capture.play()?;
     Ok((capture, play))
 }
 #[cfg(test)]
@@ -325,4 +310,66 @@ pub fn prose(text: &str) -> String {
         .chars()
         .take(1000)
         .collect()
+}
+
+fn microphone(mic: mpsc::Sender<Vec<f32>>, events: Events) -> Result<cpal::Stream> {
+    #[cfg(target_os = "macos")]
+    microphone_macos::authorize()?;
+    if events.is_closed() {
+        bail!("Voice stopped");
+    }
+    let warn = events.clone();
+    use cpal::SampleFormat;
+    let host = cpal::default_host();
+    let input = host.default_input_device().context("No microphone")?;
+    let ic = input.default_input_config()?;
+    if ic.sample_format() != SampleFormat::F32 {
+        bail!("Select a floating-point audio device")
+    }
+    let ir = ic.sample_rate().0;
+    let inch = ic.channels() as usize;
+    let err = move |e: cpal::StreamError| {
+        let _ = events.send(Event::Failed(e.to_string()));
+    };
+    let received = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heard = received.clone();
+    let mut pending = Vec::with_capacity(960);
+    let mut phase = 0;
+    let capture = input
+        .build_input_stream(
+            &ic.config(),
+            move |data: &[f32], _| {
+                if !heard.load(Ordering::Relaxed) && data.iter().any(|v| *v != 0.) {
+                    heard.store(true, Ordering::Relaxed);
+                }
+                for frame in data.chunks_exact(inch) {
+                    resample(&frame[..1], ir, 48000, &mut phase, |x| {
+                        pending.push(x);
+                        if pending.len() == 960 {
+                            let _ = mic
+                                .try_send(std::mem::replace(&mut pending, Vec::with_capacity(960)));
+                        }
+                    });
+                }
+            },
+            err.clone(),
+            None,
+        )
+        .context("Microphone unavailable. Check microphone access for Baude")?;
+    capture
+        .play()
+        .context("Cannot start microphone. Check microphone access for Baude")?;
+    let weak = Arc::downgrade(&received);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        if weak
+            .upgrade()
+            .is_some_and(|flag| !flag.load(Ordering::Relaxed))
+        {
+            let _ = warn.send(Event::Status(
+                "No microphone signal. Check input, mute and microphone permissions.".into(),
+            ));
+        }
+    });
+    Ok(capture)
 }

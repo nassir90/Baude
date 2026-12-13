@@ -89,17 +89,7 @@ async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedRece
     let req = asked.req.clone();
     let say = |kind, text: String| send_on(tx, event(&req, kind, None, Some(text)));
     say(wire::VoiceEventKind::Status, "Connecting Codex…".to_owned());
-    let exe = crate::codex::exe().ok_or("Codex isn't installed on this host")?;
-    let mut child = Command::new(exe)
-        .arg("app-server")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_API_KEY")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("Couldn't start Codex: {e}"))?;
+    let mut child = codex_child()?;
     let mut input = child.stdin.take().ok_or("Codex has no input")?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("Codex has no output")?).lines();
     let io = |e: std::io::Error| format!("Codex: {e}");
@@ -192,5 +182,70 @@ async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedRece
                 _ => {}
             },
         }
+    }
+}
+
+fn codex_child() -> Result<tokio::process::Child, String> {
+    let exe = crate::codex::exe().ok_or("Codex isn't installed on this host")?;
+    Command::new(exe)
+        .arg("app-server")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Couldn't start Codex: {e}"))
+}
+
+/// A settings request uses a short-lived app-server, independent of any active call.
+pub(crate) async fn settings(
+    req: crate::server::Req,
+    voice: Option<String>,
+) -> Result<wire::VoiceChoices, String> {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let mut child = codex_child()?;
+        let mut input = child.stdin.take().ok_or("Codex has no input")?;
+        let mut lines = BufReader::new(child.stdout.take().ok_or("Codex has no output")?).lines();
+        let io = |e: std::io::Error| format!("Codex: {e}");
+        write(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await.map_err(io)?;
+        let mut expected = 1;
+        loop {
+            let line = lines.next_line().await.map_err(io)?.ok_or("Codex disconnected")?;
+            let msg: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if msg["id"].as_u64() != Some(expected) || msg.get("method").is_some() { continue; }
+            if let Some(error) = msg["error"]["message"].as_str() { return Err(error.to_owned()); }
+            match expected {
+                1 => write(&mut input, json!({"method":"initialized"})).await.map_err(io)?,
+                2 | 4 => {
+                    let result = &msg["result"];
+                    let selected = result["selected"].as_str().ok_or("No selected Codex voice")?.to_owned();
+                    let (voices, names): (Vec<_>, Vec<_>) = result["voices"].as_array().ok_or("No Codex voices")?.iter()
+                        .filter_map(|v| Some((v["voice"].as_str()?.to_owned(), v["name"].as_str()?.to_owned()))).unzip();
+                    if expected == 2 && let Some(pick) = &voice && pick != &selected {
+                        if !voices.contains(pick) { return Err("Unknown Codex voice".into()); }
+                        expected = 3;
+                        write(&mut input, json!({"id":3,"method":"account/voiceSettings/write","params":{"voice":pick}})).await.map_err(io)?;
+                        continue;
+                    }
+                    return Ok(wire::VoiceChoices { op: wire::VoiceChoicesOp::Value, req, selected, voices, names });
+                }
+                _ => {}
+            }
+            expected += 1;
+            write(&mut input, json!({"id":expected,"method":"account/voiceSettings/read","params":{}})).await.map_err(io)?;
+        }
+    }).await.map_err(|_| "Codex voice settings timed out".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    #[ignore = "reads the signed-in Codex voice list on this host"]
+    async fn phone_reads_account_voices() {
+        let reply = super::settings(None, None).await.unwrap();
+        assert_eq!(reply.names.len(), reply.voices.len());
+        assert!(reply.voices.contains(&reply.selected));
     }
 }

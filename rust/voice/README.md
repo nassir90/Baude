@@ -52,12 +52,14 @@ conversation, model and tools are shared with the Meta page. Click its mic
 to talk to Meta, or hold to pick its local speech settings. Meta still
 requires a Claude model for the app tool server.
 
-While talking, say a complete phrase such as “Let me talk to the Stack
-Slicer bot”, “Let me talk to Meta”, or “Okay, that's all for now”.
-Baude resolves these locally before sending any text. A short name can
-omit a trailing parenthesized qualifier when it identifies just one
-unarchived bot. No match or multiple matches leave the current target in
-place. The active call owns the floating avatar. Its badge shows the mic
+During a call, ask the active bot or Meta to connect you to another bot,
+switch to Meta, or end the call. The agent uses the `voice` tool to list
+available bots and request a change. Only the current call owner can
+use it. An ambiguous destination leaves the call in place so the agent
+can ask which bot you meant. Spoken transfers require a tool-capable
+agent. Transcript text alone never switches or ends a call.
+
+The active call owns the floating avatar. Its badge shows the mic
 while ready, a pulsating mic during detected speech, a speaker during
 playback and a stop square while the model works.
 

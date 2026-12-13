@@ -589,7 +589,15 @@ async fn attempt(
                             .as_str()
                             .context("Missing Codex thread")?
                             .into();
-                        write(&mut input,json!({"id":4,"method":"thread/realtime/start","params":{"threadId":thread,"version":"v3","outputModality":"audio","includeStartupContext":false,"clientManagedHandoffs":true,"transport":{"type":"webrtc","sdp":sdp}}})).await?;
+                        write(&mut input, json!({
+                            "id":4, "method":"thread/realtime/start",
+                            "params":{
+                                "threadId":thread, "version":"v3", "outputModality":"audio",
+                                "includeStartupContext":false, "clientManagedHandoffs":true,
+                                "initialItems":[{"role":"developer","text":"You are speaking in Baude. The active bot or Meta has a voice tool to list bots, transfer the call to another bot or the Meta shell, and end the call. Its frame tool controls Baude windows and panes. Delegate requests for these actions to the active agent immediately, even when phrased indirectly. Do not claim an action happened before its result. Answer ordinary conversation directly."}],
+                                "transport":{"type":"webrtc","sdp":sdp}
+                            }
+                        })).await?;
                     }
                     _ => {}
                 }

@@ -241,7 +241,7 @@ impl MetaPage {
                 if !answers(&me) {
                     continue;
                 }
-                for out in me.link.take(&host, &event) {
+                for out in shell.network.read(|app| me.link.take(app, &host, &event)) {
                     me.run(&shell, out);
                 }
             }

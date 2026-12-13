@@ -505,6 +505,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        let meta = if self.voice.meta { self.meta.chat() } else { None };
+        if let Some(route) = self.voice.active.as_ref().and_then(|a| a.take_route(meta)) {
+            self.apply_voice_route(route, cx);
+            return;
+        }
         if self.voice.meta {
             self.meta_voice_tick(cx);
             return;
@@ -563,7 +568,6 @@ impl Shell {
                 Event::SpeechStarted | Event::Status(_) | Event::Caption(_) => {}
                 Event::Partial(text) => self.voice.controls.preview.partial(text),
                 Event::Transcript(text) => {
-                    if self.route_voice(&text, cx) { return; }
                     self.voice.controls.preview.sent(&text);
                 }
                 Event::Said(text) => self.voice_said(text, cx),
@@ -656,9 +660,6 @@ impl Shell {
     fn voice_said(&mut self, text: String, cx: &mut Context<Self>) {
         let text = text.trim().to_owned();
         if text.is_empty() {
-            return;
-        }
-        if self.route_voice(&text, cx) {
             return;
         }
         self.voice.controls.next_turn();
@@ -926,20 +927,10 @@ mod tests {
 }
 
 impl Shell {
-    fn route_voice(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    fn apply_voice_route(&mut self, route: client_core::voice_route::Route, cx: &mut Context<Self>) {
         use client_core::voice_route::Route;
-        let Some(route) = self
-            .network
-            .read(|app| client_core::voice_route::route(app, text))
-        else {
-            return false;
-        };
         match route {
             Route::End => self.voice.stop(),
-            Route::Unknown(msg) => {
-                self.voice.controls.preview.clear();
-                self.failure = Some(msg)
-            }
             Route::Meta => {
                 self.voice.drawer = true;
                 self.meta_refresh(cx);
@@ -967,7 +958,6 @@ impl Shell {
             }
         }
         cx.notify();
-        true
     }
 
     fn meta_voice_tick(&mut self, cx: &mut Context<Self>) {
@@ -992,13 +982,9 @@ impl Shell {
                 }
                 Ok(Event::Partial(s)) => self.voice.controls.preview.partial(s),
                 Ok(Event::Transcript(text)) => {
-                    if self.route_voice(&text, cx) { return; }
                     self.voice.controls.preview.sent(&text);
                 }
                 Ok(Event::Said(text)) => {
-                    if self.route_voice(&text, cx) {
-                        return;
-                    }
                     self.voice.controls.preview.clear();
                     self.voice.queued_meta.push(text);
                     break;

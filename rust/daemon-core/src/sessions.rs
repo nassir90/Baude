@@ -757,10 +757,14 @@ fn session_request(
                 // (none here for it, the host having restarted since it started: made again from what it keeps)
                 if !crate::apptools::has(server, session.session_id()) {
                     let mut names = session.meta.app_tools.clone();
-                    // A desktop attaching to talk to a bot may serve its frame tool.
-                    // Keep this out of the persisted agent config and Meta's server.
-                    if names.is_empty() && session.meta.bot.is_some() && server.allowed(conn,"shell",Some(session)){
+                    // The desktop serves only frame and voice for a bot. Keep
+                    // the relay out of the persisted config and Meta's server.
+                    if names.is_empty() && session.meta.bot.is_some()
+                        && crate::agenttools::supports_tools(session)
+                        && server.allowed(conn, "shell", Some(session))
+                    {
                         names.push("frames".into());
+                        session.tools_changed = session.process.is_some();
                     }
                     crate::apptools::begin(server, conn, session.session_id(), &names);
                 }
@@ -1140,8 +1144,15 @@ fn session_request(
                     }
                 }
             }
+            let was_bot = session.meta.bot.is_some();
             match bot::set(server, session, asked) {
                 Ok(result) => {
+                    if was_bot != session.meta.bot.is_some() {
+                        session.tools_changed = session.process.is_some() && crate::agenttools::supports_tools(session);
+                        if was_bot && session.meta.app_tools.is_empty() {
+                            crate::apptools::end(server, session.session_id());
+                        }
+                    }
                     server.dirty = true;
                     Outgoing::from(result)
                 }
@@ -1549,7 +1560,15 @@ fn trash(path: &Path) -> io::Result<PathBuf> {
 
 fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     if session.process.as_ref().is_some_and(|proc| !proc.stopping) {
-        return Ok(());
+        // Promotion and first voice attachment can both change the server
+        // list. Our adapters get that list at launch. Resume on the next
+        // safe turn, preserving ongoing work and background tasks.
+        if !session.tools_changed || bot::at_work(server, session, 0) {
+            return Ok(());
+        }
+        if let Some(proc) = &mut session.process {
+            proc.stop(true, true);
+        }
     }
     let adapter = !matches!(program(session.meta.model.as_deref()), "claude" | "apple" | "pi");
     if let Some(cwd) = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).filter(|c| !Path::new(c).is_dir()) {
@@ -1619,6 +1638,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             tools,
         )?
     });
+    session.tools_changed = false;
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());

@@ -97,9 +97,13 @@ impl Tools {
     }
 }
 
+pub(crate) fn supports_tools(session: &Session) -> bool {
+    !session.meta.ephemeral && TOOLED.contains(&crate::sessions::program(session.meta.model.as_deref()))
+}
+
 pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
     let program = crate::sessions::program(session.meta.model.as_deref());
-    if !TOOLED.contains(&program) || session.meta.ephemeral {
+    if !supports_tools(session) {
         return None;
     }
     let exe = std::env::current_exe().ok()?.to_string_lossy().into_owned();

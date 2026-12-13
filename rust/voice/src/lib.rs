@@ -78,7 +78,7 @@ impl Call {
     fn start_with_history(
         runtime: &tokio::runtime::Handle,
         settings: picker::Settings,
-        history: impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync + 'static,
+        history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync + 'static,
     ) -> Result<Self> {
         let engine = settings.output;
         let (tx, events) = mpsc::unbounded_channel();
@@ -144,7 +144,7 @@ impl Call {
         previous: Option<Self>,
         runtime: &tokio::runtime::Handle,
         settings: picker::Settings,
-        history: impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync + 'static,
+        history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync + 'static,
     ) -> Result<Self> {
         if let Some(mut call) = previous
             && call.engine != Engine::Codex

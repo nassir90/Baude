@@ -61,9 +61,9 @@ pub fn meta_target(
 pub fn call_history(
     network: crate::network::Network,
     owner: Option<HostItem>,
-) -> impl FnOnce() -> Vec<(&'static str, String)> + Send {
+) -> impl Fn() -> Vec<(&'static str, String)> + Send {
     move || {
-        let Some(owner) = owner else {
+        let Some(owner) = owner.as_ref() else {
             return Vec::new();
         };
         let transcript = network.read(|app| {

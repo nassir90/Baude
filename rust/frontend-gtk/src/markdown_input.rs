@@ -268,7 +268,7 @@ impl Dressed {
             t.set_paragraph_background_rgba(Some(&tone(0.07)));
             t.set_foreground_rgba(Some(&tone(0.45)));
         });
-        set("quote", &|t| t.set_foreground_rgba(Some(&tone(0.7))));
+        set("quote", &|t| t.set_foreground_rgba(Some(&tone(client_core::prefs::token_number("markdown.quote-opacity") as f32))));
         set("inline", &|t| t.set_background_rgba(Some(&tone(0.10))));
         set("marker", &|t| t.set_foreground_rgba(Some(&tone(0.7))));
         set("syntax", &|t| t.set_foreground_rgba(Some(&tone(0.4))));

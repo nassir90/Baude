@@ -219,11 +219,9 @@ impl PageEditor {
         add(t);
         let t = tag("quote");
         t.set_left_margin(3 + 10);
-        t.set_foreground(Some("rgba(128,128,128,1)"));
         add(t);
         let t = tag("link");
         t.set_underline(pango::Underline::Single);
-        t.set_foreground(Some("#1c71d8"));
         add(t);
         let t = tag("newlink");
         t.set_foreground(Some("#8a8a8a"));
@@ -291,6 +289,33 @@ impl PageEditor {
             link: RefCell::default(),
             written: RefCell::new(Box::new(|_| true)),
             caret_lines: Cell::new((-1, -1)),
+        });
+        // (its colours (headings, quotes, links) follow the theme: drawn again as it's shown, as light or dark changes
+        // and as the accent does, as the message box's are)
+        let weak = Rc::downgrade(&editor);
+        view.connect_map(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.highlight();
+            }
+        });
+        let manager = adw::StyleManager::default();
+        let handlers: Vec<glib::SignalHandlerId> = ["notify::dark", "notify::accent-color"]
+            .into_iter()
+            .map(|signal| {
+                let weak = Rc::downgrade(&editor);
+                manager.connect_local(signal, false, move |_| {
+                    if let Some(editor) = weak.upgrade() {
+                        editor.highlight();
+                    }
+                    None
+                })
+            })
+            .collect();
+        let held = RefCell::new(handlers);
+        view.connect_destroy(move |_| {
+            for handler in held.take() {
+                adw::StyleManager::default().disconnect(handler);
+            }
         });
         let weak = Rc::downgrade(&editor);
         buffer.connect_changed(move |_| {
@@ -521,6 +546,18 @@ impl PageEditor {
         buffer.remove_all_tags(&start, &end);
         let text = buffer.text(&start, &end, true).to_string();
         let ink = self.view.color();
+        // (a quote's text the page's at markdown.quote-opacity, a link in the accent's shade for text, as Baude's links
+        // are: diaryeditor's quote_colors and accent_changed)
+        if let Some(tag) = buffer.tag_table().lookup("quote") {
+            let mut quote = ink;
+            quote.set_alpha(ink.alpha() * client_core::prefs::token_number("markdown.quote-opacity") as f32);
+            tag.set_foreground_rgba(Some(&quote));
+        }
+        #[allow(deprecated)]
+        let link = self.view.style_context().lookup_color("accent_color").unwrap_or_else(|| crate::widgets::accent_rgba(&self.view));
+        if let Some(tag) = buffer.tag_table().lookup("link") {
+            tag.set_foreground_rgba(Some(&link));
+        }
         for (n, share) in HEADING_INK.iter().enumerate() {
             if *share < 1.
                 && let Some(tag) = buffer.tag_table().lookup(&format!("h{}", n + 1))

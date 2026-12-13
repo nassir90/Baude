@@ -13,7 +13,8 @@ use crate::{
     wire::types::{HealthItem, HealthItemKind, Session},
 };
 
-/// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: Bots first with no heading, Claude
+/// One group of the sessions sidebar, as `SessionSidebar.groups` lists them: by folder, Bots first with no heading (by
+/// date, they're among the chats by their time), Claude
 /// Desktop's chats, then each folder (the window's own first, then by when each was last used), a folder on another
 /// host with that host's name, and Archived last.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +48,12 @@ pub struct SidebarRow {
 }
 
 impl SidebarRow {
+    /// A Bot at the top level: drawn as a Bot's row, its picture beside it (in whichever group it's listed: by date,
+    /// Bots are among the chats).
+    pub fn bot_row(&self) -> bool {
+        self.depth == 0 && self.chat.bot.as_ref().is_some_and(Option::is_some)
+    }
+
     pub fn item(&self) -> HostItem {
         HostItem {
             host: self.host.clone(),
@@ -533,7 +540,8 @@ pub fn sidebar_groups_at(
             archived.extend(tree);
             continue;
         }
-        if is_bot {
+        // (by folder, Bots first; by date, among the chats by their time)
+        if is_bot && grouping == SidebarGrouping::Folder {
             bots.push(tree);
             continue;
         }
@@ -787,6 +795,28 @@ mod tests {
         assert_eq!(created[0].rows[0].chat.id, "older");
         assert_eq!(created[1].rows[0].chat.id, "parent");
         assert_eq!(created[1].rows[1].chat.id, "child");
+    }
+
+    #[test]
+    fn bots_lead_by_folder_and_are_among_the_chats_by_date() {
+        let mut app = AppState::default();
+        let now = 1_700_000_000.0;
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let bot = crate::wire::types::BotListing { name: "Juniper".into(), since: None, picture: None };
+        let newer = Session { id: "newer".into(), cwd: Some(Some("/proj/a".into())), said: num(now - 60.), ..Default::default() };
+        let bot_chat = Session { id: "bot".into(), cwd: Some(Some("/proj/b".into())), said: num(now - 600.), bot: Some(Some(bot)), ..Default::default() };
+        let older = Session { id: "older".into(), cwd: Some(Some("/proj/a".into())), said: num(now - 3600.), ..Default::default() };
+        let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+        remote.chats = vec![newer, bot_chat, older];
+        app.hosts.remotes.insert("local".into(), remote);
+        let mut view = ViewState { sidebar_grouping: SidebarGrouping::Updated, ..Default::default() };
+        let by_date = sidebar_groups_at(&app, &view, None, &[], now);
+        assert!(by_date.iter().all(|g| !g.bots), "no Bots group by date");
+        let ids: Vec<&str> = by_date.iter().flat_map(|g| g.rows.iter().map(|r| r.chat.id.as_str())).collect();
+        assert_eq!(ids, ["newer", "bot", "older"], "by their time");
+        view.sidebar_grouping = SidebarGrouping::Folder;
+        let by_folder = sidebar_groups_at(&app, &view, None, &[], now);
+        assert!(by_folder[0].bots && by_folder[0].rows[0].chat.id == "bot", "by folder, Bots first");
     }
 
     #[test]

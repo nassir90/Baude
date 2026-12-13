@@ -51,7 +51,7 @@ enum Down {
 fn anchor(rows: &[SidebarRow], at: usize, bots: bool) -> (f32, bool) {
     let row = &rows[at];
     let base = MARGIN + PAD_H;
-    if bots && row.depth == 0 {
+    if (bots && row.depth == 0) || row.bot_row() {
         return (base + BOT_START, true);
     }
     (base + START + row.depth as f32 * INDENT, false)
@@ -60,7 +60,7 @@ fn anchor(rows: &[SidebarRow], at: usize, bots: bool) -> (f32, bool) {
 /// Half the height of what a row's children hang from: a Bot's picture, a sub-Bot's small one, else its name's line.
 fn half_anchor(rows: &[SidebarRow], at: usize, bots: bool) -> f32 {
     let row = &rows[at];
-    if bots && row.depth == 0 {
+    if (bots && row.depth == 0) || row.bot_row() {
         AVATAR / 2.
     } else if row.chat.bot.as_ref().is_some_and(Option::is_some) {
         SUB_AVATAR / 2.

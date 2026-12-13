@@ -513,7 +513,7 @@ impl Sidebar {
                     // (a Bot at the top is a Bot's row; one under another Bot, a sub-bot, keeps a chat's row, its
                     // indent and the line to it, with its picture beside its name)
                     let a_bot = row.chat.bot.as_ref().and_then(Option::as_ref);
-                    let is_bot = group.bots && row.depth == 0;
+                    let is_bot = (group.bots && row.depth == 0) || row.bot_row();
                     let picture = a_bot
                         .filter(|_| is_bot || row.depth > 0)
                         .and_then(|b| b.picture.as_ref()?.as_ref())

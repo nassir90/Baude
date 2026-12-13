@@ -656,7 +656,7 @@ impl Shell {
             .frame
             .groups
             .iter()
-            .flat_map(|group| group.rows.iter().map(move |row| (group.bots, &row.chat)))
+            .flat_map(|group| group.rows.iter().map(move |row| ((group.bots && row.depth == 0) || row.bot_row(), &row.chat)))
             // (not a New session's grey row: no present of its own)
             .filter(|(_, chat)| !chat.id.is_empty())
             .take(14)
@@ -1503,7 +1503,7 @@ impl Shell {
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 let title = desktop::chat_title(&chat_row.chat);
                 let depth = chat_row.depth;
-                let is_bot = group.bots && depth == 0;
+                let is_bot = (group.bots && depth == 0) || chat_row.bot_row();
                 let a_bot = chat_row.chat.bot.as_ref().and_then(Option::as_ref);
                 let sub_bot = a_bot.is_some() && depth > 0;
                 let picture = a_bot
@@ -1646,7 +1646,7 @@ impl Shell {
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
                 rows = rows.child(if dressed {
-                    let kind = look.card_for(&chat.id, 0, group.bots);
+                    let kind = look.card_for(&chat.id, 0, is_bot);
                     // (no tree lines across cards yet: GTK draws them in the card's ink, measured from the cards; the
                     // indent says the nesting here)
                     let _ = &geometry;

@@ -114,9 +114,19 @@ impl Shell {
                 });
             }
         }
+        // (the search a tint of the text on the popover, as an entry in a popover is, not the window's darker inside;
+        // the menu it's in pads it from the popover's edges once, as GTK's palette's 6: not again here)
         column()
             .gap(px(4.))
-            .child(Input::new(&self.model_search))
+            .child(
+                div()
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(ink.fg.opacity(0.08))
+                    .child(Input::new(&self.model_search).appearance(false)),
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("{prefix}-model-list")))
@@ -194,8 +204,9 @@ pub(super) fn model_row(id:SharedString,mark:AnyElement,label:&str,on:bool,fg:Hs
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .h(px(32.))
-                    .px(px(10.))
+                    // (a menu's row height, GTK's .model-row's 30)
+                    .h(px(30.))
+                    .px(px(8.))
                     .rounded(px(6.))
                     .text_color(fg)
                     .child(mark)

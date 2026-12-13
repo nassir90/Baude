@@ -386,6 +386,8 @@ pub struct Shell {
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
     /// The last turn's end told its host as seen (the chat, the end's uuid): told once each (tell_seen).
     seen_told: RefCell<Option<(HostItem, String)>>,
+    /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
+    remote_cwd: RefCell<std::collections::HashMap<String, String>>,
     /// The chat and model the context usage was last shown for: a model picked since asks it again.
     usage_for: RefCell<Option<(Option<HostItem>, Option<String>)>>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
@@ -654,6 +656,7 @@ impl Shell {
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             seen_told: RefCell::default(),
+            remote_cwd: RefCell::default(),
             usage_for: RefCell::default(),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
@@ -2209,9 +2212,14 @@ impl Shell {
         }
         *self.usage_for.borrow_mut() = Some(usage_for);
         let exhausted = client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), busy);
+        // (a New session on another host: the folder picked there, else its home; not this machine's)
+        let elsewhere = (!mine && item.is_none())
+            .then(|| host.as_ref().and_then(|h| self.remote_cwd.borrow().get(h).cloned()).or_else(|| home.clone()))
+            .flatten();
         let path = chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
+            .or(elsewhere)
             .unwrap_or(cwd);
         // (the status bar's ⚙ button: what runs in the background, update_tasks_indicator)
         let commands = client_core::side_panel::running_line(&self.panel.running_tasks(self));
@@ -2384,6 +2392,13 @@ impl Shell {
     /// it starts; a chat's on this machine moves there from its next message on (its host's set_cwd), the conversation
     /// kept. Another machine's chat stays in its folder there; not at a turn.
     pub fn change_folder(self: &Rc<Self>) {
+        // (another machine's chat, or New session there: its folders, browsed in the app)
+        if let Some(host) = self.selection_host().filter(|host| !self.is_here(host)) {
+            if self.view.borrow().selected_chat.is_some() && self.is_busy() {
+                return self.noted(say("slash_commands.cd_busy", &[]));
+            }
+            return self.ask_host_folder(host);
+        }
         if !self.may_move_folder() {
             return;
         }
@@ -2402,6 +2417,108 @@ impl Shell {
             }
             shell.move_folder(item, path);
         });
+    }
+
+    /// Open a folder on another host (windowremote.ask_host_folder): a path typed, from the chat's folder there (else
+    /// the host's home), the host's folders listed under it as it's typed (list_dir); one clicked is gone into; Open
+    /// moves the chat there (a New session there starts there).
+    fn ask_host_folder(self: &Rc<Self>, host: String) {
+        use client_core::folder_browser as fb;
+        let item = self.view.borrow().selected_chat.clone();
+        let home = self.network.read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone()).unwrap_or_else(|| "/".into());
+        let start = match &item {
+            Some(_) => self.current_chat().and_then(|c| c.cwd.flatten()),
+            None => self.remote_cwd.borrow().get(&host).cloned(),
+        }
+        .unwrap_or_else(|| home.clone());
+        let entry = gtk::Entry::builder().text(format!("{}/", start.trim_end_matches('/'))).activates_default(true).width_chars(44).build();
+        let rows = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&rows)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_height(240)
+            .max_content_height(240)
+            .build();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        body.append(&entry);
+        body.append(&scroll);
+        let dialog = adw::AlertDialog::builder()
+            .heading(say("sidebar.open_folder_on", &[("host", self.host_name(&host).into())]))
+            .extra_child(&body)
+            .default_response("open")
+            .close_response("cancel")
+            .build();
+        dialog.add_response("cancel", &say("common.cancel", &[]));
+        dialog.add_response("open", &say("common.open", &[]));
+        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+        // (each listing asked for anew as it's typed; an answer to an older one dropped)
+        let asked = Rc::new(Cell::new(0u64));
+        let list: Rc<dyn Fn()> = {
+            let (weak, entry, rows, host, home, asked) = (Rc::downgrade(self), entry.clone(), rows.clone(), host.clone(), home.clone(), Rc::clone(&asked));
+            Rc::new(move || {
+                let Some(shell) = weak.upgrade() else { return };
+                let Some(client) = shell.network.client(&host) else { return };
+                let (dir, part) = fb::listing_for(&entry.text(), &home);
+                let n = asked.get() + 1;
+                asked.set(n);
+                let message = client_core::wire::types::ListDir { op: Default::default(), req: None, trace: None, path: Some(dir.clone()) };
+                let (rows, entry, asked) = (rows.clone(), entry.clone(), Rc::clone(&asked));
+                glib::spawn_future_local(async move {
+                    let got = tokio::spawn(async move {
+                        client.call_or_error::<_, client_core::wire::types::Dir>(&message).await.ok().and_then(Result::ok)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if asked.get() != n {
+                        return;
+                    }
+                    while let Some(child) = rows.first_child() {
+                        rows.remove(&child);
+                    }
+                    let Some(listed) = got else { return };
+                    let entries: Vec<(String, bool)> =
+                        listed.entries.iter().flatten().filter_map(|e| Some((e.name.clone()?, e.dir.unwrap_or(false)))).collect();
+                    for name in fb::shown(&dir, &part, &entries) {
+                        let row = gtk::Button::builder()
+                            .child(&gtk::Label::builder().label(&name).xalign(0.0).build())
+                            .css_classes(["flat"])
+                            .build();
+                        let (entry, dir) = (entry.clone(), dir.clone());
+                        row.connect_clicked(move |_| {
+                            entry.set_text(&fb::into(&dir, &name));
+                            entry.set_position(-1);
+                        });
+                        rows.append(&row);
+                    }
+                });
+            })
+        };
+        let again = Rc::clone(&list);
+        entry.connect_changed(move |_| again());
+        list();
+        let (weak, entry2, home2) = (Rc::downgrade(self), entry.clone(), home.clone());
+        dialog.connect_response(None, move |_, response| {
+            let Some(shell) = weak.upgrade() else { return };
+            if response != "open" {
+                return;
+            }
+            let path = fb::opened(&entry2.text(), &home2);
+            // (the chat it was asked for, still: another opened meanwhile isn't moved)
+            if shell.view.borrow().selected_chat != item {
+                return;
+            }
+            match &item {
+                Some(_) => shell.move_folder(item.clone(), PathBuf::from(path)),
+                None => {
+                    shell.remote_cwd.borrow_mut().insert(host.clone(), path);
+                    shell.refresh();
+                }
+            }
+        });
+        dialog.present(Some(&self.window));
+        entry.grab_focus();
+        entry.set_position(-1);
     }
 
     /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own, moved to as the foot's folder
@@ -2824,6 +2941,8 @@ impl Shell {
         let mine = self.here().as_deref() == Some(host.as_str());
         let cwd = if mine {
             self.cwd.borrow().to_string_lossy().into_owned()
+        } else if let Some(picked) = self.remote_cwd.borrow().get(&host).cloned() {
+            picked
         } else {
             self.network
                 .read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone())
@@ -3594,6 +3713,14 @@ impl Shell {
                 md_drawn = true;
                 shell.chat.input.buffer().set_text("");
                 shell.chat.input.emit_paste_clipboard();
+            }
+            // (host-folder: Open a folder on <host>, for the open chat's host as if it were another's)
+            if shell.scene.iter().any(|s| s == "host-folder")
+                && !md_drawn
+                && let Some(host) = shell.selection_host()
+            {
+                md_drawn = true;
+                shell.ask_host_folder(host);
             }
             // (add-host: the host menu's Add Host… dialog open, a destination typed)
             if shell.scene.iter().any(|s| s == "add-host") && !md_drawn {

@@ -451,7 +451,6 @@ const GROUPS: [&str; 9] = [
     "deps.multiplex",
     "mesh_versions.emission",
     "side_panel.signal",
-    "telemetry.title",
 ];
 
 /// Every dependency of this platform's (the deps op's answer), in Settings → Dependencies' order: by GROUPS, then by

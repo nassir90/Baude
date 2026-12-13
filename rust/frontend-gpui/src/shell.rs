@@ -479,6 +479,8 @@ struct Shell {
     answered_asks: BTreeSet<String>,
     /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
     scene_asks: Vec<client_core::wire::types::Ask>,
+    /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
+    questions: std::collections::HashMap<String, Rc<tool_cards::QuestionForm>>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
     scene_ask_tints: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -689,7 +691,7 @@ impl Shell {
                     }
                     Rc::new(blocks)
                 })
-            }.or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
+            }.or_else(|| launch.scene.iter().any(|s| s == "ask-question").then(|| Rc::new(vec![std::sync::Arc::new(tool_cards::question_block())]))).or_else(|| launch.scene.iter().find_map(|s| s.strip_prefix("md:")).map(|text| {
                 Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(text.replace("\\n", "\n")))])
             }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
                 let (blocks, open) = match which.as_str() {
@@ -780,12 +782,24 @@ impl Shell {
             answered_asks: BTreeSet::new(),
             // (the tools scene: its running Bash call waits on the person's say)
             scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
-            scene_asks: if launch.scene.iter().any(|s| s == "tools") {
-                serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
+            scene_asks: {
+                let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
+                    serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                // (ask-question: claude's AskUserQuestion waiting, its input as its host sends it, cut short)
+                if launch.scene.iter().any(|s| s == "ask-question") {
+                    asks.extend(serde_json::from_value::<Vec<client_core::wire::types::Ask>>(serde_json::json!([{
+                        "request_id": "scene-q", "tool": "AskUserQuestion", "input": {"questions": [
+                            {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": "(list)"},
+                            {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": "(list)"}]}
+                    }])).unwrap_or_default());
+                }
+                asks
             },
+            questions: Default::default(),
             picks: Default::default(),
             row_menu_open: None,
             scene_row_menu: launch.scene.iter().find_map(|s| {
@@ -1544,6 +1558,44 @@ impl Shell {
         self.mesh_lines = Rc::new(lines);
     }
 
+    /// A form for each AskUserQuestion the open chat's waiting on (its picks, Other's boxes), made where there's a
+    /// window; those no longer asked let go of.
+    pub(super) fn make_question_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = self.chat_asks().list;
+        let mut wanted: Vec<(String, usize)> = Vec::new();
+        for block in self.shown.iter() {
+            let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
+                client_core::history::ChatBlock::Tool(t) => vec![t],
+                client_core::history::ChatBlock::Tools(run) => run.calls().collect(),
+                _ => vec![],
+            };
+            for t in calls {
+                if let Some(ask) = client_core::tool_view::question_ask_for(t, &asks) {
+                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).count()));
+                }
+            }
+        }
+        self.questions.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
+        for (id, n) in wanted {
+            if self.questions.contains_key(&id) {
+                continue;
+            }
+            let own: Vec<_> = (0..n)
+                .map(|_| {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])));
+                    cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    })
+                    .detach();
+                    input
+                })
+                .collect();
+            self.questions.insert(id, Rc::new(tool_cards::QuestionForm { picks: std::cell::RefCell::new(vec![Default::default(); n]), own }));
+        }
+    }
+
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
         let list = if self.scene_asks.is_empty() {
@@ -1554,7 +1606,7 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone() }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone() }
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
@@ -1574,11 +1626,37 @@ impl Shell {
     }
 
     /// A permission answered in its call's card: Allow lets the call run, Deny refuses it (on the chat it came from).
-    fn answer_ask(&mut self, chat: HostItem, request: String, allow: bool, cx: &mut Context<Self>) {
+    fn answer_ask(&mut self, chat: HostItem, request: String, how: tool_cards::AskHow, cx: &mut Context<Self>) {
+        use client_core::inbox::PermissionAnswer;
         let Some(client) = self.network.client(&chat.host) else { return };
         self.answered_asks.insert(request.clone());
         let asked = request.clone();
-        let task = self.runtime.spawn(async move { client.answer_permission(&chat.id, &request, allow).await });
+        let (answer, always) = match how {
+            tool_cards::AskHow::Allow => (PermissionAnswer::Allow, None),
+            tool_cards::AskHow::Always(tool) => (PermissionAnswer::Allow, Some(tool)),
+            tool_cards::AskHow::Deny => (PermissionAnswer::Deny, None),
+            tool_cards::AskHow::Skip => (PermissionAnswer::Skip, None),
+            tool_cards::AskHow::Answered(input) => (PermissionAnswer::Answered(input), None),
+        };
+        // (Always: its host allows the tool whenever this chat's agent asks for it, a window attached or not; refused,
+        // said, and this call allowed all the same)
+        if let Some(tool) = always {
+            let (client, id, asked_tool) = (client.clone(), chat.id.clone(), tool.clone());
+            let task = self.runtime.spawn(async move { client.always_allow(&id, &asked_tool).await });
+            cx.spawn(async move |weak, cx| {
+                let why = match task.await {
+                    Ok(Ok(())) => return,
+                    Ok(Err(e)) => e.to_string(),
+                    Err(e) => e.to_string(),
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    this.failure = Some(say("asks.not_always_allowed", &[("tool", tool.as_str().into()), ("why", why.as_str().into())]));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        let task = self.runtime.spawn(async move { client.answer_permission_as(&chat.id, &request, answer).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {

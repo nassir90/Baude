@@ -38,6 +38,65 @@ pub(super) struct Asks {
     /// The mesh calls' lines (start_session, message_chat) by their call's id, as the hosts' listings read now: their
     /// cards' (mesh_card).
     pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
+    /// Claude's questions' forms (AskUserQuestion), by their ask's request: what's picked, and Other's boxes.
+    pub questions: std::collections::HashMap<String, std::rc::Rc<QuestionForm>>,
+}
+
+/// How a card's ask is answered (windowremote's decide).
+pub(super) enum AskHow {
+    Allow,
+    /// Allowed, and its tool allowed whenever this chat's agent asks for it from now on.
+    Always(String),
+    Deny,
+    /// AskUserQuestion's questions not answered.
+    Skip,
+    /// AskUserQuestion's questions answered: the call's input with its answers added.
+    Answered(serde_json::Value),
+}
+
+/// An AskUserQuestion's form as it's being filled (toolcards.QuestionForm): each question's picks (its options' places)
+/// and whether Other's picked, and Other's box for one's own answer.
+pub(super) struct QuestionForm {
+    pub picks: RefCell<Vec<(BTreeSet<usize>, bool)>>,
+    pub own: Vec<gpui::Entity<gpui_kit::input::InputState>>,
+}
+
+impl QuestionForm {
+    /// Each question's answer as it's sent: the labels picked and Other's words, comma-joined.
+    pub fn answers(&self, input: &serde_json::Value, cx: &App) -> serde_json::Map<String, serde_json::Value> {
+        let picks = self.picks.borrow();
+        questions(input)
+            .enumerate()
+            .map(|(qi, (question, _, options, _))| {
+                let (chosen, other) = picks.get(qi).cloned().unwrap_or_default();
+                let mut said: Vec<String> = options.iter().enumerate().filter(|(i, _)| chosen.contains(i)).map(|(_, (l, _))| l.clone()).collect();
+                let own = self.own.get(qi).map(|o| o.read(cx).value().trim().to_owned()).unwrap_or_default();
+                if other && !own.is_empty() {
+                    said.push(own);
+                }
+                (question, serde_json::Value::String(said.join(", ")))
+            })
+            .collect()
+    }
+}
+
+/// An AskUserQuestion's questions from the call's own input (whole: the ask's on the wire is cut short): each one's
+/// question, header, options (label, description) and whether several may be picked.
+pub(super) fn questions(input: &serde_json::Value) -> impl Iterator<Item = (String, String, Vec<(String, String)>, bool)> + '_ {
+    input["questions"].as_array().into_iter().flatten().filter_map(|q| {
+        let question = q["question"].as_str().filter(|s| !s.is_empty())?.to_owned();
+        let header = q["header"].as_str().unwrap_or_default().to_owned();
+        let options = q["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|o| {
+                let label = o["label"].as_str().map(str::to_owned).unwrap_or_else(|| o.as_str().unwrap_or_default().to_owned());
+                (label, o["description"].as_str().unwrap_or_default().to_owned())
+            })
+            .collect();
+        Some((question, header, options, q["multiSelect"].as_bool().unwrap_or(false)))
+    })
 }
 
 pub(super) struct Ctx<'a> {
@@ -193,7 +252,8 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .when(output.is_none() && !interrupted && tool.running(), |el| {
             el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
         });
-    let ask = tool_view::ask_for(tool, &c.asks.list);
+    // (a permission it waits on, or claude's questions (AskUserQuestion): answered in its card)
+    let ask = tool_view::ask_for(tool, &c.asks.list).or_else(|| tool_view::question_ask_for(tool, &c.asks.list));
     let border = if tool.failed {
         theme.danger
     } else if interrupted {
@@ -218,27 +278,36 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .when_some(output.filter(|_| output_open), |el, text| {
             el.child(div().pt(px(UNDER_LINE)).child(output_view(tool, text, c, window, cx)))
         })
-        .children(ask.map(|ask| ask_row(tool, ask, c, cx)))
+        .children(ask.map(|ask| ask_row(tool, ask, c, window, cx)))
         .children(tool.images.iter().enumerate().map(|(n, image)| picture(tool, image, n, c, cx)))
         .into_any_element()
 }
 
 /// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny and Allow; answered once, both
-/// let go of as either's pressed, till the ask's gone from the chat.
-fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, cx: &mut App) -> AnyElement {
+/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny, Always allow Bash and Allow; a
+/// question claude asks (AskUserQuestion), its form. Answered once, each let go of as one's pressed, till the ask's
+/// gone from the chat.
+fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    if tool.name == "AskUserQuestion" {
+        return question_form(tool, ask, c, window, cx);
+    }
     let theme = cx.theme().clone();
     let answered = c.asks.answered.contains(&ask.request_id);
-    let button = |id: &str, word: String, allow: bool| {
-        let (shell, request, chat) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone());
+    let label = history::tool_label(&tool.name);
+    let asked_tool = ask.tool.clone().flatten().unwrap_or_else(|| tool.name.clone());
+    let button = |id: &str, word: String, how: fn(String) -> AskHow, strong: bool| {
+        let (shell, request, chat, asked_tool) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone(), asked_tool.clone());
         div()
             .id(SharedString::from(format!("ask-{id}:{}", ask.request_id)))
             .h(px(28.))
             .px(px(12.))
             .flex()
             .items_center()
+            .flex_shrink_0()
+            .max_w(px(320.))
             .rounded(px(6.))
             .map(|el| {
-                if allow {
+                if strong {
                     el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD)
                 } else {
                     el.when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.08))))
@@ -248,24 +317,184 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, cx: &m
             .when(!answered, |el| {
                 el.cursor_pointer().on_click(move |_, _, cx| {
                     if let Some(chat) = chat.clone() {
-                        let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), allow, cx));
+                        let how = how(asked_tool.clone());
+                        let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), how, cx));
                     }
                 })
             })
-            .child(word)
+            .child(div().truncate().child(word))
     };
     row()
         .gap(px(6.))
-        .pt(px(UNDER_LINE))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(say("asks.allow_tool", &[("tool", history::tool_label(&tool.name).as_str().into())])),
-        )
-        .child(button("deny", say("common.deny", &[]), false))
-        .child(button("allow", say("common.allow", &[]), true))
+        .pt(px(6.))
+        .child(div().flex_1().min_w_0().child(say("asks.allow_tool", &[("tool", label.as_str().into())])))
+        .child(button("deny", say("common.deny", &[]), |_| AskHow::Deny, false))
+        // (allowed now, and whenever this chat's agent asks for it again)
+        .child(button("always", say("asks.always_allow", &[("tool", label.as_str().into())]), AskHow::Always, false))
+        .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, true))
         .into_any_element()
+}
+
+/// claude's AskUserQuestion (toolcards.QuestionForm), drawn from the call's own input: each question, its header dim
+/// before it, its options (one picked, or several if it says so) each with its description under it, and Other with a
+/// box for one's own answer. Answer sends {question: the labels picked, comma-joined} back in the call's input once
+/// every question has one; Skip declines them all.
+fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+    let _ = window;
+    let theme = cx.theme().clone();
+    let Some(form) = c.asks.questions.get(&ask.request_id).cloned() else { return div().into_any_element() };
+    let answered = c.asks.answered.contains(&ask.request_id);
+    let answers = form.answers(&tool.input, cx);
+    let complete = !answers.is_empty() && answers.values().all(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    let picks = form.picks.borrow().clone();
+    let mut col = column().gap(px(10.)).pt(px(8.)).w_full();
+    for (qi, (question, header, options, multi)) in questions(&tool.input).enumerate() {
+        let (chosen, other) = picks.get(qi).cloned().unwrap_or_default();
+        let mut q = column().gap(px(4.)).child(
+            row()
+                .gap(px(8.))
+                .when(!header.is_empty(), |el| el.child(div().text_color(theme.muted_foreground).child(header.clone())))
+                .child(div().font_weight(FontWeight::BOLD).child(question.clone())),
+        );
+        // (a pick: one of the question's (replacing what was picked, unless several may be), or Other)
+        let pick = |at: Option<usize>| {
+            let (form, shell) = (std::rc::Rc::clone(&form), c.shell.clone());
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                {
+                    let mut picks = form.picks.borrow_mut();
+                    if picks.len() <= qi {
+                        picks.resize(qi + 1, Default::default());
+                    }
+                    let (chosen, other) = &mut picks[qi];
+                    match at {
+                        Some(i) if multi => {
+                            if !chosen.remove(&i) {
+                                chosen.insert(i);
+                            }
+                        }
+                        Some(i) => {
+                            chosen.clear();
+                            chosen.insert(i);
+                            *other = false;
+                        }
+                        None if multi => *other = !*other,
+                        None => {
+                            chosen.clear();
+                            *other = true;
+                        }
+                    }
+                }
+                let _ = shell.update(cx, |_, cx| cx.notify());
+            }
+        };
+        // (a radio's ring and dot for one pick, a check box's tick for several, as GTK's check buttons)
+        let mark = |on: bool| {
+            let ring = div()
+                .mt(px(2.))
+                .size(px(16.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_1()
+                .border_color(if on { theme.primary } else { theme.muted_foreground })
+                .when(on, |el| el.bg(theme.primary));
+            if multi {
+                ring.rounded(px(4.)).when(on, |el| {
+                    el.child(icon("adwaita/object-select-symbolic.svg").size(px(12.)).text_color(theme.primary_foreground))
+                })
+            } else {
+                ring.rounded_full().when(on, |el| el.child(div().size(px(6.)).rounded_full().bg(theme.primary_foreground)))
+            }
+        };
+        for (i, (label, description)) in options.iter().enumerate() {
+            let on = chosen.contains(&i);
+            q = q.child(
+                row()
+                    .id(SharedString::from(format!("q:{}:{qi}:{i}", ask.request_id)))
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .when(!answered, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.05))).on_click(pick(Some(i))))
+                    .child(mark(on))
+                    .child(
+                        column()
+                            .child(label.clone())
+                            .when(!description.is_empty(), |el| el.child(div().text_color(theme.muted_foreground).child(description.clone()))),
+                    ),
+            );
+        }
+        q = q.child(
+            row()
+                .id(SharedString::from(format!("q:{}:{qi}:other", ask.request_id)))
+                .items_start()
+                .gap(px(8.))
+                .px(px(6.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .when(!answered, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.05))).on_click(pick(None)))
+                .child(mark(other))
+                .child(say("common.other", &[])),
+        );
+        if other && let Some(own) = form.own.get(qi) {
+            q = q.child(div().pl(px(30.)).child(gpui_kit::input::Input::new(own)));
+        }
+        col = col.child(q);
+    }
+    let (shell, chat, request, input) = (c.shell.clone(), c.asks.chat.clone(), ask.request_id.clone(), tool.input.clone());
+    let (shell2, chat2, request2) = (c.shell.clone(), c.asks.chat.clone(), ask.request_id.clone());
+    let can_answer = complete && !answered;
+    col.child(
+        row()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("q-answer:{}", ask.request_id)))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .font_weight(FontWeight::BOLD)
+                    .when(!can_answer, |el| el.opacity(0.5))
+                    .when(can_answer, |el| {
+                        let form = std::rc::Rc::clone(&form);
+                        el.cursor_pointer().on_click(move |_, _, cx| {
+                            let Some(chat) = chat.clone() else { return };
+                            let mut updated = input.clone();
+                            let answers = form.answers(&input, cx);
+                            if let Some(map) = updated.as_object_mut() {
+                                map.insert("answers".into(), serde_json::Value::Object(answers));
+                            }
+                            let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), AskHow::Answered(updated), cx));
+                        })
+                    })
+                    .child(say("asks.answer", &[])),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("q-skip:{}", ask.request_id)))
+                    .h(px(28.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .when(answered, |el| el.opacity(0.5))
+                    .when(!answered, |el| {
+                        el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).on_click(move |_, _, cx| {
+                            if let Some(chat) = chat2.clone() {
+                                let _ = shell2.update(cx, |this, cx| this.answer_ask(chat, request2.clone(), AskHow::Skip, cx));
+                            }
+                        })
+                    })
+                    .child(say("asks.skip", &[])),
+            ),
+    )
+    .into_any_element()
 }
 
 /// What a call was given, as its kind reads best (tool_view::input_view).
@@ -1085,4 +1314,26 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
     refused.failed = true;
     let blocks = [going, lost, waiting, answered, refused, done].into_iter().map(|t| Arc::new(ChatBlock::Tool(t))).collect();
     (blocks, vec![("mesh-going".into(), false)])
+}
+
+/// The ask-question scene's call: claude's AskUserQuestion still running, its questions whole (GTK's scene's).
+pub(super) fn question_block() -> history::ChatBlock {
+    let input = serde_json::json!({"questions": [
+        {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": [
+            {"label": "On the host", "description": "The same on every device"},
+            {"label": "On this Mac", "description": "Only this window sees it"}]},
+        {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": [
+            {"label": "macOS"}, {"label": "Linux"}, {"label": "Windows"}]}]});
+    history::ChatBlock::Tool(ToolCall {
+        id: "scene-question".into(),
+        name: "AskUserQuestion".into(),
+        description: String::new(),
+        body: serde_json::to_string_pretty(&input).unwrap_or_default(),
+        input,
+        output: None,
+        images: Vec::new(),
+        failed: false,
+        ended: false,
+        interrupted: false,
+    })
 }

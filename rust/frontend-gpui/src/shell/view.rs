@@ -224,6 +224,8 @@ impl Render for Shell {
         // themselves (gpui-kit's set_find); none while the chat isn't what's shown, or find's closed)
         let chat_shown = self.aside.is_none() && !self.view.inbox_open;
         gpui_kit::text::set_find(window.window_handle().window_id(), chat_shown.then(|| self.find_marks(cx)).flatten());
+        // (claude's questions' forms, for the cards that show them)
+        self.make_question_forms(window, cx);
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()

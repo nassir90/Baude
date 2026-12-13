@@ -49,6 +49,8 @@ pub struct Hooks {
     pub filters: Hook<(String, BTreeMap<String, Vec<String>>)>,
     /// The view closed.
     pub closed: Hook<()>,
+    /// What's beside the table hidden (its object no longer shown).
+    pub hidden: Hook<()>,
     /// A row's last column: its buttons, put in the box for the row.
     pub buttons: RefCell<Option<Rc<dyn Fn(&gtk::Box, &Row)>>>,
 }
@@ -97,6 +99,8 @@ pub struct Frame {
     /// The status line's last count's extra (Kubernetes' metrics), after the count.
     pub extra: RefCell<String>,
     syncing: Cell<bool>,
+    /// A read's under way (the timer waits for it).
+    loading: Cell<bool>,
     pub hooks: Hooks,
     focus_back: RefCell<Option<Box<dyn Fn()>>>,
     timer: RefCell<Option<glib::SourceId>>,
@@ -280,6 +284,7 @@ impl Frame {
             note: RefCell::new(None),
             extra: RefCell::new(String::new()),
             syncing: Cell::new(false),
+            loading: Cell::new(false),
             hooks: Hooks::default(),
             focus_back: RefCell::new(None),
             timer: RefCell::new(None),
@@ -404,7 +409,7 @@ impl Frame {
             let weak = Rc::downgrade(self);
             let id = glib::timeout_add_local(every, move || {
                 let Some(f) = weak.upgrade() else { return glib::ControlFlow::Break };
-                if f.root.is_visible() && f.refresh_icons.visible_child_name().as_deref() != Some("spinner") {
+                if f.root.is_visible() && !f.loading.get() {
                     f.fire_reload(true);
                 }
                 glib::ControlFlow::Continue
@@ -485,6 +490,7 @@ impl Frame {
 
     /// A read begun: the spinner (unless quiet), the table faded if it's another context or page (switch).
     pub fn reading(&self, quiet: bool, switch: bool, said: &str) {
+        self.loading.set(true);
         if switch {
             self.table_scroll.set_opacity(0.4);
         }
@@ -496,6 +502,7 @@ impl Frame {
 
     /// A read done (whatever it brought).
     pub fn read(&self) {
+        self.loading.set(false);
         self.refresh_icons.set_visible_child_name("icon");
         self.table_scroll.set_opacity(1.);
     }
@@ -773,7 +780,7 @@ impl Frame {
             .map(|(v, n)| crate::host_list::Item { key: v.clone(), name: resources::value_label(v, *n), icon: String::new() })
             .collect();
         let weak = Rc::downgrade(self);
-        let popover = pop.clone();
+        let popover = pop.downgrade();
         let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |value, additive| {
             let Some(f) = weak.upgrade() else { return };
             f.filters.borrow_mut().pick(i, &value, additive);
@@ -786,6 +793,7 @@ impl Frame {
                 hook((page, saved));
             }
             f.refilter();
+            let Some(popover) = popover.upgrade() else { return };
             if additive {
                 f.fill_funnel(i, &popover);
             } else {
@@ -856,6 +864,10 @@ impl Frame {
 
     pub fn hide_details(&self) {
         self.details_box.set_visible(false);
+        let hook = self.hooks.hidden.borrow().clone();
+        if let Some(hook) = hook {
+            hook(());
+        }
         if let Some(t) = self.table.borrow().as_ref() {
             t.selection.set_selected(gtk::INVALID_LIST_POSITION);
         }

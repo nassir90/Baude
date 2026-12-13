@@ -179,6 +179,13 @@ impl DockerView {
             }
         }));
         let weak = Rc::downgrade(&view);
+        *hooks.hidden.borrow_mut() = Some(Rc::new(move |()| {
+            if let Some(view) = weak.upgrade() {
+                view.state.borrow_mut().inspected = None;
+                view.frame.details.root.set_opacity(1.);
+            }
+        }));
+        let weak = Rc::downgrade(&view);
         *hooks.reload.borrow_mut() = Some(Rc::new(move |quiet| {
             if let Some(view) = weak.upgrade() {
                 // (a page that can't be read isn't asked again by the timer: Try Again is)
@@ -235,9 +242,8 @@ impl DockerView {
             state.host_name = name;
         }
         self.frame.present(REFRESH);
-        if !same || context.is_some() || self.state.borrow().context.is_none() {
-            self.read_contexts(context);
-        }
+        // (read again each time it's opened: what's there may have changed, a fault may be gone)
+        self.read_contexts(context);
     }
 
     /// Another host: the last one's logs and shells, table and contexts let go of.
@@ -488,7 +494,10 @@ impl DockerView {
         glib::spawn_future_local(async move {
             let reply = tokio_call::<_, DockerReply>(client, resources::docker_inspect(&context, &page, &id, yaml)).await;
             let Some(view) = weak.upgrade() else { return };
-            if view.state.borrow().inspected.as_deref() != Some(id.as_str()) || view.state.borrow().context.as_deref() != Some(context.as_str()) {
+            let stale = view.state.borrow().inspected.as_deref() != Some(id.as_str())
+                || view.state.borrow().context.as_deref() != Some(context.as_str())
+                || (view.format_dd.selected() == 1) != yaml;
+            if stale {
                 return;
             }
             let fmt = if yaml { "yaml" } else { "json" };
@@ -659,10 +668,10 @@ impl DockerView {
         dialog.add_response("cancel", &say("common.cancel", &[]));
         dialog.add_response("remove", &say("common.remove", &[]));
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-        let (weak, row) = (Rc::downgrade(self), row.clone());
+        let (weak, row, host) = (Rc::downgrade(self), row.clone(), self.state.borrow().host.clone());
         dialog.connect_response(None, move |_, response| {
             let Some(view) = weak.upgrade() else { return };
-            if response == "remove" && view.state.borrow().context.as_deref() == Some(context.as_str()) {
+            if response == "remove" && view.state.borrow().context.as_deref() == Some(context.as_str()) && view.state.borrow().host == host {
                 view.run(&row, DockerAct::Remove);
             }
         });
@@ -672,12 +681,13 @@ impl DockerView {
     fn run(self: &Rc<Self>, row: &DockerRow, act: DockerAct) {
         let (Some(context), Some(page)) = (self.state.borrow().context.clone(), self.frame.table_page()) else { return };
         self.frame.set_note(&act.doing(&row.name));
+        let host = self.state.borrow().host.clone();
         let client = self.client();
         let (weak, id) = (Rc::downgrade(self), row.id.clone());
         glib::spawn_future_local(async move {
             let reply = tokio_call::<_, DockerReply>(client, resources::docker_act(&context, &page, &id, act)).await;
             let Some(view) = weak.upgrade() else { return };
-            if view.state.borrow().context.as_deref() != Some(context.as_str()) {
+            if view.state.borrow().context.as_deref() != Some(context.as_str()) || view.state.borrow().host != host {
                 return;
             }
             let said = match reply {

@@ -66,12 +66,22 @@ impl CodeView {
         }
         let dark = adw::StyleManager::default().is_dark();
         let table = self.buffer.tag_table();
+        // (byte offsets to char offsets in one pass: spans come in order)
+        let mut at = (0usize, 0i32);
+        let mut char_at = |byte: usize| -> Option<i32> {
+            if byte < at.0 {
+                at = (0, 0);
+            }
+            let n = text.get(at.0..byte)?.chars().count() as i32;
+            at = (byte, at.1 + n);
+            Some(at.1)
+        };
         for (start, end, [r, g, b]) in client_core::side_panel::code::spans(text, &lang, dark) {
             let name = format!("fg-{r:02x}{g:02x}{b:02x}");
             if table.lookup(&name).is_none() {
                 self.buffer.create_tag(Some(&name), &[("foreground", &format!("#{r:02x}{g:02x}{b:02x}"))]);
             }
-            let (Some(from), Some(to)) = (char_at(text, start), char_at(text, end)) else { continue };
+            let (Some(from), Some(to)) = (char_at(start), char_at(end)) else { continue };
             let a = self.buffer.iter_at_offset(from);
             let z = self.buffer.iter_at_offset(to);
             self.buffer.apply_tag_by_name(&name, &a, &z);
@@ -108,11 +118,6 @@ impl Default for CodeView {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// The char offset of a byte index in text.
-fn char_at(text: &str, byte: usize) -> Option<i32> {
-    text.get(..byte).map(|s| s.chars().count() as i32)
 }
 
 /// Every match of q marked; the first after the top shown (scroll).

@@ -20,6 +20,10 @@ struct State {
     /// Gone on into another label: this selection's, not GTK's.
     across: bool,
     pressed: bool,
+    /// Where the pointer is in the chat's scroller, while a drag's going on.
+    pointer: (f64, f64),
+    /// The drag near the scroller's top or bottom scrolling it (chatfind.ChatSelection's edge ticks).
+    ticking: Option<glib::SourceId>,
 }
 
 /// Made over root, its shading in marks (an overlay over root, of its size), heard on area (the chat's scroller).
@@ -31,6 +35,8 @@ pub fn attach(area: &gtk::ScrolledWindow, root: &gtk::Widget, marks: &gtk::Drawi
         head: None,
         across: false,
         pressed: false,
+        pointer: (0., 0.),
+        ticking: None,
     }));
     marks.set_can_target(false);
     MAIN.with_borrow_mut(|m| {
@@ -218,6 +224,8 @@ fn event_heard(state: &Rc<RefCell<State>>, area: &gtk::Widget, event: &gdk::Even
             if state.borrow().pressed && event.modifier_state().contains(gdk::ModifierType::BUTTON1_MASK) =>
         {
             let Some((x, y)) = point_in(area, event) else { return glib::Propagation::Proceed };
+            state.borrow_mut().pointer = (x, y);
+            edge_scroll(state, area);
             let Some(hit) = label_at(area, &root, x, y) else {
                 return if state.borrow().across { glib::Propagation::Stop } else { glib::Propagation::Proceed };
             };
@@ -242,11 +250,69 @@ fn event_heard(state: &Rc<RefCell<State>>, area: &gtk::Widget, event: &gdk::Even
             let ours = primary && s.pressed && s.across;
             if primary {
                 s.pressed = false;
+                if let Some(tick) = s.ticking.take() {
+                    tick.remove();
+                }
             }
             if ours { glib::Propagation::Stop } else { glib::Propagation::Proceed }
         }
         _ => glib::Propagation::Proceed,
     }
+}
+
+/// How near the scroller's top or bottom a drag scrolls it, and how fast: SPEED px a tick for each px past EDGE.
+const EDGE: f64 = 28.;
+const SPEED: f64 = 0.35;
+
+/// A drag near the scroller's top or bottom: the chat scrolled on while it's there and the button's down, the
+/// selection reaching what comes under the pointer (chatfind.ChatSelection's ticks).
+fn edge_scroll(state: &Rc<RefCell<State>>, area: &gtk::Widget) {
+    let past = |area: &gtk::Widget, y: f64| {
+        let h = f64::from(area.height());
+        if y < EDGE { y - EDGE } else if y > h - EDGE { y - (h - EDGE) } else { 0. }
+    };
+    if state.borrow().ticking.is_some() || past(area, state.borrow().pointer.1) == 0. {
+        return;
+    }
+    let (held, area_w) = (Rc::downgrade(state), area.downgrade());
+    let tick = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+        let (Some(state), Some(area)) = (held.upgrade(), area_w.upgrade()) else { return glib::ControlFlow::Break };
+        let (x, y) = state.borrow().pointer;
+        let by = past(&area, y);
+        // (the button let go, a release this never heard too: stopped)
+        let held_down = area.display().default_seat().and_then(|seat| seat.pointer()).is_none_or(|pointer| {
+            area.native().and_then(|n| n.surface()).is_none_or(|surface| {
+                surface.device_position(&pointer).is_none_or(|(_, _, mods)| mods.contains(gdk::ModifierType::BUTTON1_MASK))
+            })
+        });
+        if !state.borrow().pressed || by == 0. || !held_down {
+            state.borrow_mut().ticking = None;
+            return glib::ControlFlow::Break;
+        }
+        if let Some(scroller) = area.downcast_ref::<gtk::ScrolledWindow>() {
+            let adj = scroller.vadjustment();
+            adj.set_value((adj.value() + by * SPEED).clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
+        }
+        // (what's under the pointer now, scrolled to: the selection's head)
+        let root = state.borrow().root.clone();
+        // (the pointer past the edge, out of the chat: what's at the edge it's past)
+        let y = y.clamp(0., (f64::from(area.height()) - 1.).max(0.));
+        if let Some(hit) = label_at(&area, &root, x, y) {
+            let mut s = state.borrow_mut();
+            if let Some(anchor) = s.anchor.clone()
+                && (s.across || hit.0 != anchor.0)
+            {
+                if !s.across {
+                    anchor.0.select_region(0, 0);
+                }
+                s.across = true;
+                s.head = Some(hit);
+                s.marks.queue_draw();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    state.borrow_mut().ticking = Some(tick);
 }
 
 fn clear(state: &Rc<RefCell<State>>) {
@@ -317,15 +383,41 @@ fn parts(s: &State) -> Vec<(gtk::Label, usize, usize)> {
 
 fn selected_text(s: &State) -> String {
     let mut out = String::new();
+    let mut last_item = false;
     for (i, (label, start, end)) in parts(s).into_iter().enumerate() {
-        if i > 0 {
-            out.push_str("\n\n");
-        }
         let text = label.text();
         let (start, end) = (floor(&text, start), floor(&text, end));
+        // (a list's item with its marker, indented as deep as it is, its items a line apart: chatfind's text)
+        let item = list_marker(&label).filter(|_| start == 0);
+        if i > 0 {
+            out.push_str(if last_item && item.is_some() { "\n" } else { "\n\n" });
+        }
+        if let Some((depth, marker)) = &item {
+            out.push_str(&"  ".repeat(*depth));
+            out.push_str(&if marker.starts_with(['•', '◦']) { "-".to_owned() } else { marker.clone() });
+            out.push(' ');
+        }
+        last_item = item.is_some();
         out.push_str(&text[start..end]);
     }
     out
+}
+
+/// A list item's body's marker ("•", "◦", "3.") and how deep its list is, if label is one (chat.rs's Block::Item row:
+/// its marker beside it, the row indented 18 px a level).
+fn list_marker(label: &gtk::Label) -> Option<(usize, String)> {
+    // (the body may be wrapped (its logos drawn over it): the marker's beside what wraps it)
+    let mut w: gtk::Widget = label.clone().upcast();
+    let mark = (0..3).find_map(|_| {
+        let found = w.prev_sibling().and_downcast::<gtk::Label>().filter(|m| m.has_css_class("md-marker"));
+        if found.is_none() {
+            w = w.parent()?;
+        }
+        found
+    })?;
+    let row = mark.parent()?;
+    let depth = usize::try_from((row.margin_start() - 6) / 18).unwrap_or(0);
+    Some((depth, mark.text().to_string()))
 }
 
 fn floor(text: &str, mut at: usize) -> usize {

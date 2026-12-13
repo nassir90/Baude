@@ -163,6 +163,11 @@ async fn take_over(app: &adw::Application, pid: &str) -> Result<(), String> {
             if info.hosted {
                 return Err("another app hosts the Bot's browser".into());
             }
+            // (watched from elsewhere (a Browser pane, the phone): drawn where it is, for them; not taken here, where it'd
+            // be drawn only while this page shows it)
+            if info.watchers > 0 {
+                return Err("someone's watching the Bot's browser".into());
+            }
             if info.idle_s < IDLE_TAKE_S {
                 return Err("the Bot's browser is busy".into());
             }

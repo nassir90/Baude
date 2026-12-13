@@ -561,8 +561,12 @@ impl Shell {
                         .child(
                             gpui_kit::button::ButtonVariants::primary(gpui_kit::button::Button::new("meta-open-host"))
                                 .label(say("meta.open_item", &[("name", name.as_str().into())]))
+                                // (only a host New session can start on: as GTK's pick_new_host)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.new_host = Some(key.clone());
+                                    if this.frame.new_hosts.iter().any(|h| h.remote == key) {
+                                        this.new_host = Some(key.clone());
+                                        this.refresh(cx);
+                                    }
                                     cx.notify();
                                 })),
                         )

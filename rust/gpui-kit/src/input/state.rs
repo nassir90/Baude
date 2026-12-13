@@ -1510,10 +1510,7 @@ impl InputState {
         if let Some(clipboard) = cx.read_from_clipboard() {
             // (other apps' line breaks made ours: Windows' \r\n, old Macs' \r, Word's and Notes' line and paragraph
             // separators; kept, they ran a paste's lines together)
-            let mut new_text = clean_line_breaks(&clipboard.text().unwrap_or_default());
-            if !self.mode.is_multi_line() {
-                new_text = new_text.replace('\n', "");
-            }
+            let new_text = clean_line_breaks(&clipboard.text().unwrap_or_default(), self.mode.is_single_line());
 
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             self.scroll_to(self.cursor(), None, cx);
@@ -2016,11 +2013,11 @@ impl EntityInputHandler for InputState {
         if self.disabled {
             return;
         }
-        // (Baude: a single-line input takes no newline, from whatever puts text in (set_value, a draft, an input
-        // method), as paste already drops them: a space in its place, so its words don't run together)
+        // (Baude: line breaks from whatever puts text in (set_value, a draft, an input method, the menu's Paste) made
+        // \n, as paste's are; a single-line input takes none: a space in its place, so its words don't run together)
         let cleaned;
-        let new_text = if self.mode.is_single_line() && new_text.contains(['\n', '\r']) {
-            cleaned = new_text.replace("\r\n", " ").replace(['\n', '\r'], " ");
+        let new_text = if new_text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+            cleaned = clean_line_breaks(new_text, self.mode.is_single_line());
             cleaned.as_str()
         } else {
             new_text
@@ -2248,9 +2245,11 @@ impl Render for InputState {
     }
 }
 
-/// Text from elsewhere with its line breaks as \n: \r\n, a lone \r, U+2028 and U+2029 each one.
-pub(crate) fn clean_line_breaks(text: &str) -> String {
-    text.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+/// Text from elsewhere with its line breaks as \n (or, for one line, a space): \r\n, a lone \r, U+2028 and U+2029
+/// each one.
+pub(crate) fn clean_line_breaks(text: &str, one_line: bool) -> String {
+    let to = if one_line { " " } else { "\n" };
+    text.replace("\r\n", to).replace(['\n', '\r', '\u{2028}', '\u{2029}'], to)
 }
 
 #[cfg(test)]
@@ -2259,7 +2258,9 @@ mod line_break_tests {
 
     #[test]
     fn other_apps_breaks_are_newlines() {
-        assert_eq!(clean_line_breaks("a\r\nb\rc\u{2028}d\u{2029}e\nf"), "a\nb\nc\nd\ne\nf");
-        assert_eq!(clean_line_breaks("plain"), "plain");
+        assert_eq!(clean_line_breaks("a\r\nb\rc\u{2028}d\u{2029}e\nf", false), "a\nb\nc\nd\ne\nf");
+        assert_eq!(clean_line_breaks("plain", false), "plain");
+        // (one line: a space for each, so words don't run together)
+        assert_eq!(clean_line_breaks("a\r\nb\rc\u{2028}d\ne", true), "a b c d e");
     }
 }

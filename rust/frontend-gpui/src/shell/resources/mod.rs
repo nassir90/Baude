@@ -11,6 +11,7 @@
 pub(in crate::shell) mod dock;
 pub(in crate::shell) mod docker;
 pub(in crate::shell) mod kube;
+pub(in crate::shell) mod kube_home;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},

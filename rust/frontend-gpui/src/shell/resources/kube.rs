@@ -88,15 +88,16 @@ pub(in crate::shell) struct KubeView {
     contexts_seq: u64,
     pub open_list: Option<KubeList>,
     scene: Option<KubeScene>,
+    /// Home's samples, summary and what's drawn of it.
+    pub home: super::kube_home::HomeState,
 }
 
 fn page_key(page: &KubePage) -> String {
     page.crd.clone().flatten().filter(|c| !c.is_empty()).unwrap_or_else(|| page.resource.clone())
 }
 
-/// Home's page (source summary): not drawn here yet, so not offered.
-fn listed(page: &KubePage) -> bool {
-    page.source.as_deref() != Some("summary")
+fn is_home(page: &KubePage) -> bool {
+    page.source.as_deref() == Some("summary")
 }
 
 impl Shell {
@@ -134,6 +135,7 @@ impl Shell {
                 contexts_seq: 0,
                 open_list: None,
                 scene: None,
+                home: Default::default(),
             }));
         }
         let name = self.res_host_name(&key);
@@ -174,6 +176,11 @@ impl Shell {
         if quiet && k.watch.is_some() {
             return;
         }
+        // (Refresh: Home read now; a quiet tick leaves a Refresh still owed as it is)
+        if !quiet && let Some(k) = self.kube.as_mut() {
+            k.home.fresh = true;
+        }
+        let Some(k) = self.kube.as_ref() else { return };
         if k.context.is_some() && k.page.is_some() {
             self.kube_load(quiet, false, cx);
         } else if !quiet {
@@ -360,6 +367,7 @@ impl Shell {
         k.sections.clear();
         k.generation += 1;
         k.rows.clear();
+        k.home.forget();
         k.frame.hide_details();
         k.frame.clear();
         // (its logs' and shells' tabs: what they ran is stopped, and they say so)
@@ -395,6 +403,11 @@ impl Shell {
         k.watch_fails = 0;
         let seq = k.generation;
         k.frame.clear();
+        // (the last cluster's Home not shown while this one connects)
+        k.home.forget();
+        if matches!(k.frame.body, Body::Own("home")) {
+            k.frame.body = Body::Empty;
+        }
         k.sync_namespaces();
         if !here && let Some(h) = k.host.clone() {
             k.last_context.insert(h, key.clone());
@@ -437,14 +450,14 @@ impl Shell {
         k.sections = sections;
         k.namespaces = namespaces.into_iter().filter(|n| !n.is_empty()).collect();
         k.node_count = nodes;
-        // (the page shown, if this cluster serves it; else a scene's; else its pods)
+        // (the page shown, if this cluster serves it, or a scene's; else Home, else its pods)
         let served = |p: &KubePage| p.served != Some(false);
-        let all: Vec<KubePage> = k.sections.iter().flat_map(|x| x.pages.iter().flatten().cloned()).filter(listed).collect();
+        let all: Vec<KubePage> = k.sections.iter().flat_map(|x| x.pages.iter().flatten().cloned()).collect();
         let asked = k.scene.as_mut().and_then(|s| s.page.take());
         let keep = asked
             .and_then(|a| all.iter().find(|q| page_key(q) == a && served(q)).cloned())
             .or_else(|| k.page.as_ref().and_then(|p| all.iter().find(|q| page_key(q) == page_key(p) && served(q)).cloned()));
-        k.page = keep.or_else(|| all.iter().find(|q| q.resource == "pods").cloned());
+        k.page = keep.or_else(|| all.iter().find(|q| is_home(q)).cloned()).or_else(|| all.iter().find(|q| q.resource == "pods").cloned());
         k.fill_side();
         k.sync_namespaces();
         k.update_nodes();
@@ -480,6 +493,10 @@ impl Shell {
             k.ns_by_context.insert(key, names);
         }
         k.sync_namespaces();
+        // (Home's totals are the host's to add up again)
+        if k.page.as_ref().is_some_and(is_home) {
+            return self.kube_load(false, true, cx);
+        }
         k.frame.update_status(&q);
         cx.notify();
     }
@@ -516,6 +533,10 @@ impl Shell {
         let seq = k.generation;
         let server = k.server.clone();
         k.stop_watch();
+        if is_home(&page) {
+            return self.kube_read_summary(quiet, switch, seq, cx);
+        }
+        k.home.clear_hover();
         k.frame.reading(quiet, switch, &say("kube.reading", &[("kind", page.title.to_lowercase().as_str().into()), ("context", context.as_str().into())]));
         cx.notify();
         self.call_host::<_, KubeReply>(&host, kube_view::list(&context, &server, &page), cx, move |this, reply, cx| {
@@ -693,6 +714,61 @@ impl Shell {
         if let Some(k) = self.kube.as_mut() {
             k.watch = Some(handle);
         }
+    }
+
+    /// Home's totals, for the namespaces shown, as the host adds them up; only the samples since the newest here.
+    fn kube_read_summary(&mut self, quiet: bool, switch: bool, seq: u64, cx: &mut Context<Self>) {
+        let Some(k) = self.kube.as_mut() else { return };
+        let (context, server, host) = (k.context.clone().unwrap_or_default(), k.server.clone(), k.host.clone().unwrap_or_default());
+        let key = (k.host.clone(), context.clone(), k.ns_shown.clone());
+        if k.home.key.as_ref() != Some(&key) {
+            k.home.key = Some(key);
+            k.home.history.clear();
+        }
+        let since = k.home.history.last().and_then(|h| h.at.as_ref()).and_then(serde_json::Number::as_f64);
+        let (namespaces, fresh) = (k.ns_shown.clone(), std::mem::take(&mut k.home.fresh));
+        k.frame.reading(quiet, switch, &say("kube.reading", &[("kind", "home".into()), ("context", context.as_str().into())]));
+        cx.notify();
+        let ctx = context.clone();
+        self.call_host::<_, KubeReply>(&host, kube_view::summary(&context, &server, namespaces, since, fresh), cx, move |this, reply, cx| {
+            let Some(k) = this.kube.as_mut() else { return };
+            if k.generation != seq {
+                // (Refresh's read-now isn't lost with a dropped answer)
+                if fresh {
+                    k.home.fresh = true;
+                }
+                return;
+            }
+            let r = match reply {
+                Err(e) => return k.frame.show_error(&ctx, &e, "", "", ""),
+                Ok(r) => r,
+            };
+            if let Some(dep) = &r.missing {
+                return k.frame.show_missing(dep);
+            }
+            if r.removed == Some(true) {
+                return this.kube_cluster_removed(cx);
+            }
+            if k.failed(&ctx, r.fault.clone(), r.error.clone()) {
+                return;
+            }
+            let summary = r.summary.unwrap_or_default();
+            let at = |h: &client_core::wire::types::KubeSample| h.at.as_ref().and_then(serde_json::Number::as_f64).unwrap_or(0.);
+            // (a sample from before this history began: another cluster's, the context's name reused)
+            let began = summary.began.as_ref().and_then(serde_json::Number::as_f64).unwrap_or(0.);
+            let mut held: Vec<_> = k.home.history.iter().filter(|h| at(h) >= began).cloned().collect();
+            let last = held.last().map(at);
+            held.extend(summary.history.iter().flatten().filter(|h| last.is_none_or(|l| at(h) > l)).cloned());
+            let minutes = summary.minutes.as_ref().and_then(|m| m.as_i64()).filter(|m| *m > 0).unwrap_or(30) as f64;
+            let edge = held.last().map_or(0., |h| at(h) - 60. * minutes);
+            held.retain(|h| at(h) >= edge);
+            let metrics = summary.metrics == Some(true);
+            k.home.show(summary, held);
+            k.frame.read();
+            k.frame.body = Body::Own("home");
+            k.frame.say(if metrics { String::new() } else { say("kube.no_metrics", &[]) });
+            cx.notify();
+        });
     }
 
     // ---- an object: its YAML
@@ -1101,6 +1177,9 @@ impl Shell {
                 .child(super::bar_picker("kube-removed-pick", say("kube.context_tip", &[]), say("kube.context_tip", &[]), removed_list, &theme, toggle(KubeList::Removed)))
                 .into_any_element()
         });
+        let home = matches!(k.frame.body, Body::Own("home"));
+        let own = if home { Some(self.kube_home(cx)) } else { own };
+        let Some(k) = self.kube.as_ref() else { return None };
         let pods = k.page.as_ref().is_some_and(|p| p.resource == "pods");
         let delete = say("common.delete", &[]);
         let force = say("kube.force_delete", &[]);
@@ -1182,7 +1261,7 @@ impl KubeView {
         let context = self.context.clone().unwrap_or_default();
         let mut rows = Vec::new();
         for section in &self.sections {
-            let pages: Vec<&KubePage> = section.pages.iter().flatten().filter(|p| listed(p) && (p.optional != Some(true) || p.served == Some(true))).collect();
+            let pages: Vec<&KubePage> = section.pages.iter().flatten().filter(|p| p.optional != Some(true) || p.served == Some(true)).collect();
             if pages.is_empty() {
                 continue;
             }

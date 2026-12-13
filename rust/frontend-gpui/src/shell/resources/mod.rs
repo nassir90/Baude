@@ -899,11 +899,28 @@ impl Shell {
                 icon_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
+            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out)
+            .child(
+                icon_button("res-out", "adwaita/window-new-symbolic.svg", say("common.move_out", &[]), &theme)
+                    .on_click(cx.listener(move |this, _, window, cx| this.res_move_out(w, window, cx))),
+            )
             .child(
                 icon_button("res-close", "adwaita/window-close-symbolic.svg", say("images.close", &[]), &theme)
                     .on_click(cx.listener(move |this, _, window, cx| this.res_close(w, window, cx))),
             )
             .into_any_element()
+    }
+
+    /// Move out: the same view, on the same host, in a frame window of its own; then this one closed.
+    fn res_move_out(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
+        let (kind, host) = match w {
+            Which::Docker => ("docker", self.docker.as_ref().and_then(|d| d.host.clone())),
+            Which::Kube => ("kubernetes", self.kube.as_ref().and_then(|k| k.host.clone())),
+        };
+        match self.open_frame(kind, host, window, cx) {
+            Ok(_) => self.res_close(w, window, cx),
+            Err(e) => self.toast(e, cx),
+        }
     }
 
     fn res_side(&mut self, w: Which, cx: &mut Context<Self>) -> AnyElement {

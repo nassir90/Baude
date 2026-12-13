@@ -11,7 +11,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 mod controls;
 mod dictation;
 pub use controls::{Controls, Preview};
-pub use dictation::Dictation;
+pub use dictation::{Dictation, SpaceAction};
 pub mod dependencies;
 mod local;
 #[cfg(target_os = "macos")]
@@ -315,7 +315,9 @@ pub fn prose(text: &str) -> String {
 fn microphone(mic: mpsc::Sender<Vec<f32>>, events: Events) -> Result<cpal::Stream> {
     #[cfg(target_os = "macos")]
     microphone_macos::authorize()?;
-    if events.is_closed() { bail!("Voice stopped"); }
+    if events.is_closed() {
+        bail!("Voice stopped");
+    }
     let warn = events.clone();
     use cpal::SampleFormat;
     let host = cpal::default_host();

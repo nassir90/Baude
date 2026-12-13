@@ -2,7 +2,7 @@
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
 use baude_voice::picker::{Account, Choice, Settings};
-use baude_voice::{Call, Controls, Engine, Event, decision};
+use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
 use client_core::history::ChatBlock;
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -191,13 +191,9 @@ impl Shell {
             return false;
         }
         let input = Settings::load(self.voice_preference(false)).input;
-        match baude_voice::Dictation::press(input) {
-            Ok(d) => self.voice.dictation = Some(d),
-            Err(e) => {
-                self.toast(e.to_string(), cx);
-                return true;
-            }
-        }
+        let gesture = baude_voice::Dictation::press(input);
+        let started = gesture.started();
+        self.voice.dictation = Some(gesture);
         cx.spawn_in(window, async move |weak, cx| {
             loop {
                 cx.background_executor()
@@ -215,8 +211,11 @@ impl Shell {
                         let Some(d) = this.voice.dictation.as_mut() else {
                             return false;
                         };
+                        if d.started() != started {
+                            return false;
+                        }
                         let done = if cancel {
-                            Some(Ok(String::new()))
+                            Some(Ok(SpaceAction::Draft(String::new())))
                         } else {
                             d.poll()
                         };
@@ -229,7 +228,9 @@ impl Shell {
                         this.voice.dictation = None;
                         this.voice.controls.preview.clear();
                         match result {
-                            Ok(text) if !text.is_empty() => this
+                            Ok(SpaceAction::Call) => this.start_voice(false, cx),
+                            Ok(SpaceAction::Configure) => this.open_voice_picker(false, window, cx),
+                            Ok(SpaceAction::Draft(text)) if !text.is_empty() => this
                                 .composer
                                 .update(cx, |i, cx| i.set_value(text, window, cx)),
                             Err(e) => this.toast(e, cx),
@@ -256,25 +257,29 @@ impl Shell {
             timer.await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 if this.voice.press == press && this.voice.call.is_none() {
-                    this.voice.pick_meta = meta;
-                    this.voice.menu = true;
-                    this.voice.settings = Settings::load(this.voice_preference(false));
                     this.voice.held = true;
-
-                    this.menu = None;
-                    this.model_search.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                        input.focus(window, cx);
-                    });
-                    if this.voice.settings.effective(this.voice_codex()).output == Engine::Codex {
-                        this.fetch_voices(None, cx);
-                    }
-                    cx.notify()
+                    this.open_voice_picker(meta, window, cx);
                 }
             });
         })
         .detach();
     }
+    fn open_voice_picker(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.voice.pick_meta = meta;
+        self.voice.menu = true;
+        self.voice.settings = Settings::load(self.voice_preference(false));
+
+        self.menu = None;
+        self.model_search.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        if self.voice.settings.effective(self.voice_codex()).output == Engine::Codex {
+            self.fetch_voices(None, cx);
+        }
+        cx.notify()
+    }
+
     pub(super) fn voice_release(&mut self) {
         self.voice.press += 1;
     }

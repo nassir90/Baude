@@ -440,6 +440,9 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
                 super::side_panel::signal::enter(cx.entity_id());
                 let key=&ev.keystroke;
+                if key.key=="space" && ev.is_held && this.voice.menu {
+                    window.prevent_default();cx.stop_propagation();return
+                }
                 if key.key=="escape" && this.voice.dictation.take().is_some(){
                     this.voice.controls.preview.clear();window.prevent_default();cx.stop_propagation();cx.notify();return
                 }
@@ -2139,7 +2142,7 @@ impl Shell {
                         .hover(|s| s.bg(theme.danger.opacity(0.32)))
                         .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
                         .tooltip(|window, cx| {
-                            gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx)
+                            gpui_kit::tooltip::Tooltip::new(format!("{} · Hold Space for voice", say("composer.stop", &[]))).build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx)))
                 } else if voice {
@@ -2223,8 +2226,8 @@ impl Shell {
                         .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
                 ),
             )
-            .child(row().gap(px(4.)).child(attach).when(working,|el|{
-                let active=self.voice_here();
+            .child(row().gap(px(4.)).child(attach).when(working && (self.voice_here() || self.voice.dictation.as_ref().is_some_and(|d|d.visible()) || (self.voice.menu && !self.voice.pick_meta)),|el|{
+                let active=self.voice_here() || self.voice.dictation.is_some();
                 let color=if active {theme.primary} else {theme.muted_foreground};
                 el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
                     .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))

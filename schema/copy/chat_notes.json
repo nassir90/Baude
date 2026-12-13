@@ -6,6 +6,7 @@
     "control_error": "Control error: {$why}",
     "signing_out": "Signing out…",
     "signed_out": "Signed out of Claude",
+    "login_needs_chat": "Open a chat first: /login signs in on the machine it runs on",
     "sign_out_failed": "Sign-out failed: {$why}",
     "not_a_folder": "Not a folder: {$path}",
     "folder_not_changed": "Folder not changed: {$why}",

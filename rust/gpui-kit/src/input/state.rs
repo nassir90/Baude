@@ -1506,6 +1506,13 @@ impl InputState {
         self.replace_text_in_range_silent(None, "", window, cx);
     }
 
+    /// text put in as a paste is (in place of what's selected, its line breaks made ours, no completions asked for,
+    /// the cursor kept in view): a paste whose words were made elsewhere (a copy's HTML as Markdown).
+    pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range_silent(None, text, window, cx);
+        self.scroll_to(self.cursor(), None, cx);
+    }
+
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(clipboard) = cx.read_from_clipboard() {
             // (other apps' line breaks made ours: Windows' \r\n, old Macs' \r, Word's and Notes' line and paragraph

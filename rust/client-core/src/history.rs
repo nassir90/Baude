@@ -328,6 +328,40 @@ fn unescape(text: &str) -> String {
 }
 
 /// Text a client put before what you typed: the <system-reminder> blocks at its start (transcripts.strip_reminders).
+/// text without the <app_index>…</app_index> blocks in it (Meta's index, sent with its first message), the blank
+/// lines round them closed up.
+pub fn strip_app_index(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut stripped = false;
+    // (a block as meta::first_message puts one: the tag on a line of its own, closed on one of its own; one in prose,
+    // or never closed, is what was said)
+    while let Some(at) = rest.find("<app_index>\n") {
+        let line_start = at == 0 || rest[..at].ends_with('\n');
+        let close = rest[at..].find("\n</app_index>").map(|e| at + e + "\n</app_index>".len());
+        match close.filter(|_| line_start) {
+            Some(end) => {
+                out.push_str(&rest[..at]);
+                rest = &rest[end..];
+                stripped = true;
+            }
+            None => {
+                out.push_str(&rest[..at + "<app_index>\n".len()]);
+                rest = &rest[at + "<app_index>\n".len()..];
+            }
+        }
+    }
+    out.push_str(rest);
+    if !stripped {
+        return text.to_owned();
+    }
+    let mut text = out.trim().to_owned();
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    text
+}
+
 fn strip_reminders(text: &str) -> &str {
     let mut rest = text;
     while let Some(after) = rest.trim_start().strip_prefix("<system-reminder>") {
@@ -342,6 +376,14 @@ fn strip_reminders(text: &str) -> &str {
 /// local command's output, a caveat, the mark of a stopped turn).
 fn said(text: &str) -> Option<ChatBlock> {
     let text = strip_reminders(text);
+    // (Meta's index, sent with its first message (meta::first_message): the app's, never shown as what you said)
+    let unindexed;
+    let text = if text.contains("<app_index>") {
+        unindexed = strip_app_index(text);
+        unindexed.as_str()
+    } else {
+        text
+    };
     // (an Inbox answer, a sender's line before it (from the Inbox, its host): the card, which says whose it is)
     let unsent = crate::sender::said_by(text).map_or(text, |(_, said)| said);
     if let Some(reply) = inbox_reply(text).or_else(|| inbox_reply(unsent.trim())) {
@@ -1772,6 +1814,15 @@ mod tests {
         transcript.chunks.insert(0, first);
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running()));
+    }
+
+    #[test]
+    fn metas_index_is_never_shown_as_what_was_said() {
+        assert_eq!(said("hi there\n\n<app_index>\nsettings: x\n</app_index>"), Some(ChatBlock::User("hi there".into())));
+        assert_eq!(said("<app_index>\nchats: 3\n</app_index>\n\nadd a host"), Some(ChatBlock::User("add a host".into())));
+        assert_eq!(said("<app_index>\nchats: 3\n</app_index>"), None);
+        assert_eq!(said("what does <app_index> do?"), Some(ChatBlock::User("what does <app_index> do?".into())));
+        assert_eq!(strip_app_index("a\n\n\nb"), "a\n\n\nb");
     }
 
     #[test]

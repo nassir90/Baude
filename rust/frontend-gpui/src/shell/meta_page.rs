@@ -438,7 +438,7 @@ impl Shell {
             .blocks
             .into_iter()
             .map(|b| match b {
-                ChatBlock::User(t) => ChatBlock::User(meta::said_of(&t).to_owned()),
+                ChatBlock::User(t) => ChatBlock::User(meta::said_of(&t)),
                 other => other,
             })
             .map(Arc::new)

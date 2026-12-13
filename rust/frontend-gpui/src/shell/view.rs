@@ -220,6 +220,10 @@ impl Render for Shell {
                 );
             }
         }
+        // (find's marks: each match in found.match's tint, the current one in found.current's, drawn by the views
+        // themselves (gpui-kit's set_find); none while the chat isn't what's shown, or find's closed)
+        let chat_shown = self.aside.is_none() && !self.view.inbox_open;
+        gpui_kit::text::set_find(window.window_handle().window_id(), chat_shown.then(|| self.find_marks(cx)).flatten());
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
         if let Some((from, to, since)) = self.scene_drag.as_mut()
             && !self.shown.is_empty()
@@ -1918,11 +1922,6 @@ impl Shell {
         // (the list's count can be a frame behind the chat's blocks after a switch: an index past them draws nothing,
         // and the next refresh resets the list to the count)
         let item_skin = Rc::clone(skin);
-        // (find's shading: the messages with a match, the current one's stronger)
-        let shades: std::collections::BTreeMap<usize, bool> = (0..shown.len())
-            .filter_map(|i| self.find_shade(i).map(|c| (i, c)))
-            .collect();
-        let accent = theme.primary;
         // (the open chat's permission asks, put in its running calls' cards)
         let asks = Rc::new(self.chat_asks());
         // (the chat's selection, as window points for its views to shade this frame)
@@ -1932,17 +1931,9 @@ impl Shell {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
-            let item = transcript_item(
+            transcript_item(
                 &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
-            );
-            match shades.get(&index) {
-                None => item,
-                Some(current) => div()
-                    .rounded(px(8.))
-                    .bg(accent.opacity(if *current { 0.2 } else { 0.07 }))
-                    .child(item)
-                    .into_any_element(),
-            }
+            )
         })
         .flex_1()
         .min_h_0()

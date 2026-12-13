@@ -1,7 +1,7 @@
 //! Find in the chat (chatfind.ChatFind, ⌘F/Ctrl+F), as GTK's (frontend-gtk/src/find.rs): a bar over the chat with
 //! the words looked for, its count ("3 of 12", "No matches"), previous, next and ×; the matching's client-core's
-//! (find). GPUI's markdown can't shade words in it, so the messages that have a match are shaded, the current one's
-//! in the accent, and it's scrolled to. Enter steps on, wrapping; Esc or × closes it.
+//! (find). Each match is marked where it is in the found.match tint, the current one in found.current's (the views
+//! mark them: gpui-kit's set_find), and its message scrolled to. Enter steps on, wrapping; Esc or × closes it.
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -49,7 +49,12 @@ impl Shell {
     pub(super) fn find_look(&mut self, words: &str, cx: &mut Context<Self>) {
         let blocks = std::rc::Rc::clone(&self.shown);
         if let Some(f) = &mut self.find {
-            f.matches = find::matches(&blocks, words);
+            // (counted in the text as it's drawn (Markdown's words, not its marks), as the views mark them)
+            f.matches = blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(i, b)| (0..find::occurrences(&drawn_text(find::block_text(b)), words).len()).map(move |n| (i, n)))
+                .collect();
             f.at = f.matches.len().checked_sub(1);
         }
         self.find_show(cx);
@@ -66,6 +71,12 @@ impl Shell {
         if let Some(block) = self.find_current() {
             self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(block);
+            // (drawn again once it's laid out where it's scrolled to: the current match's place is read a frame on)
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -86,10 +97,22 @@ impl Shell {
         f.matches.get(f.at?).map(|(b, _)| *b)
     }
 
-    /// Whether a block has a match: Some(true) for the current one's.
-    pub(super) fn find_shade(&self, block: usize) -> Option<bool> {
+    /// What the views mark this frame: the words looked for in found.*'s tints (light or dark), the current match's
+    /// block (where it's drawn) and which of its matches it is; none while find's closed or looks for nothing.
+    pub(super) fn find_marks(&self, cx: &gpui::App) -> Option<gpui_kit::text::FindMarks> {
         let f = self.find.as_ref()?;
-        f.matches.iter().any(|(b, _)| *b == block).then(|| self.find_current() == Some(block))
+        let words = f.input.read(cx).value().to_string();
+        if words.trim().is_empty() {
+            return None;
+        }
+        let at = f.at.and_then(|at| f.matches.get(at).copied());
+        Some(gpui_kit::text::FindMarks {
+            words,
+            found: frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx),
+            current: frontend_gpui::theme::token_or("found.current", gpui::hsla(0.1, 1., 0.5, 0.7), cx),
+            current_in: at.and_then(|(block, _)| self.list.bounds_for_item(block)),
+            current_n: at.map_or(usize::MAX, |(_, n)| n),
+        })
     }
 
     /// The bar, while it's open.
@@ -126,5 +149,30 @@ impl Shell {
                 .when(f.matches.is_empty() && !words.trim().is_empty(), |el| el)
                 .into_any_element(),
         )
+    }
+}
+
+/// Markdown's text as it's drawn: its words and code, not its marks, links' targets or fences (each paragraph, item
+/// and block a line of its own), so a match counted here is one a view marks.
+fn drawn_text(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    let mut out = String::new();
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Text(t) | Event::Code(t) => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => out.push('\n'),
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push('\n'),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_links_target_and_marks_arent_counted() {
+        let drawn = super::drawn_text("see [docs](https://x/login) then **login**");
+        assert_eq!(client_core::find::occurrences(&drawn, "login").len(), 1);
     }
 }

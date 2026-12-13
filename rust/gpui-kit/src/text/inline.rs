@@ -187,8 +187,20 @@ impl Inline {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let mut start = selection.start;
-        let mut end = selection.end;
+        Self::paint_range(selection.start, selection.end, cx.theme().selection, text_layout, bounds, window);
+    }
+
+    /// A stretch of the text (bytes start..end) shaded in colour, line by line as a selection is.
+    fn paint_range(
+        start: usize,
+        end: usize,
+        colour: gpui::Hsla,
+        text_layout: &TextLayout,
+        bounds: &Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        let mut start = start;
+        let mut end = end;
         if end < start {
             std::mem::swap(&mut start, &mut end);
         }
@@ -207,7 +219,7 @@ impl Inline {
                     point(end_position.x, end_position.y + line_height),
                 ),
                 px(0.),
-                cx.theme().selection,
+                colour,
                 Edges::default(),
                 gpui::transparent_black(),
                 BorderStyle::default(),
@@ -219,7 +231,7 @@ impl Inline {
                     point(bounds.right(), start_position.y + line_height),
                 ),
                 px(0.),
-                cx.theme().selection,
+                colour,
                 Edges::default(),
                 gpui::transparent_black(),
                 BorderStyle::default(),
@@ -232,7 +244,7 @@ impl Inline {
                         point(bounds.right(), end_position.y),
                     ),
                     px(0.),
-                    cx.theme().selection,
+                    colour,
                     Edges::default(),
                     gpui::transparent_black(),
                     BorderStyle::default(),
@@ -245,7 +257,7 @@ impl Inline {
                     point(end_position.x, end_position.y + line_height),
                 ),
                 px(0.),
-                cx.theme().selection,
+                colour,
                 Edges::default(),
                 gpui::transparent_black(),
                 BorderStyle::default(),
@@ -396,6 +408,14 @@ impl Element for Inline {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
         }
 
+        // (the words looked for (find), each match in found's tint, the current one's stronger: hooks::set_find)
+        if let Some(marks) = super::hooks::find_marks(window.window_handle().window_id()) {
+            let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
+            for (start, end) in occurrences(&self.text, &marks.words) {
+                let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
+                Self::paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
+            }
+        }
         if let Some(selection) = &state.selection {
             Self::paint_selection(selection, &text_layout, &bounds, window, cx);
         }
@@ -477,6 +497,25 @@ fn word_ends(
     let last_w = layout.position_for_index(end).filter(|n| n.y == last.y).map_or(line_height.half(), |n| n.x - last.x);
     let half = line_height.half();
     Some((Point::new(first.x + px(1.), first.y + half), Point::new(last.x + last_w - px(1.), last.y + half)))
+}
+
+/// Where words are in text (bytes), any case, as a chat's find counts them (client_core::find::occurrences).
+fn occurrences(text: &str, words: &str) -> Vec<(usize, usize)> {
+    let words = words.trim();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let lower = text.to_lowercase();
+    let needle = words.to_lowercase();
+    let (hay, needle) = if lower.len() == text.len() { (lower.as_str(), needle) } else { (text, words.to_owned()) };
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = hay[from..].find(&needle) {
+        let start = from + at;
+        out.push((start, start + needle.len()));
+        from = start + needle.len().max(1);
+    }
+    out
 }
 
 /// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line

@@ -2839,10 +2839,10 @@ impl Shell {
             "feedback" => self.open_feedback(window, cx),
             // (☰ → Databases on this machine's host; databases:select, :rows, :find:TEXT once its cards are in)
             "databases" => {
-                self.db_scene = arg.clone().filter(|a| a != "sample");
+                self.db_scene = arg.clone().filter(|a| a != "sample").map(|a| a.strip_prefix("sample:").map(str::to_owned).unwrap_or(a));
                 self.open_databases(None, window, cx);
                 // (databases:sample: a made-up schema drawn, no server needed)
-                if arg.as_deref() == Some("sample") {
+                if arg.as_deref().is_some_and(|a| a == "sample" || a.starts_with("sample:")) {
                     self.databases_sample();
                 }
             }

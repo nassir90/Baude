@@ -87,6 +87,8 @@ pub(in crate::shell) struct DbView {
     head_h: f64,
     row_h: f64,
     fit_next: bool,
+    /// The sample scene's: no host asked (its made-up schema stands).
+    sample: bool,
 }
 
 impl DbView {
@@ -153,6 +155,7 @@ impl Shell {
                 head_h: frontend_gpui::theme::number_or("schema.head-h", 34., cx) as f64,
                 row_h: frontend_gpui::theme::number_or("schema.row-h", 24., cx) as f64,
                 fit_next: false,
+                sample: false,
             }));
         }
         self.menu = None;
@@ -179,6 +182,9 @@ impl Shell {
 
     /// The host's database servers and their databases; the first server's first database read.
     fn db_discover(&mut self, cx: &mut Context<Self>) {
+        if self.databases.as_ref().is_some_and(|d| d.sample) {
+            return;
+        }
         let Some(host) = self.databases.as_ref().map(|d| d.host.clone()) else { return };
         let Some(client) = self.network.client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
@@ -836,8 +842,13 @@ impl Shell {
     /// The sample scene's schema (databases:sample): a few tables and their foreign keys, as a host's answer gives
     /// them, laid out as a read one is (no server needed for a shot).
     pub(in crate::shell) fn databases_sample(&mut self) {
-        let col = |name: &str, ty: &str, pk: bool, fk: Option<&str>, null: bool| {
-            serde_json::json!({"name": name, "type": ty, "pk": pk, "fk": fk, "null": null})
+        // (`nullable`: in json! a bare null is JSON's)
+        let col = |name: &str, ty: &str, pk: bool, fk: Option<&str>, nullable: bool| {
+            let mut c = serde_json::json!({"name": name, "type": ty, "pk": pk, "null": nullable});
+            if let Some(fk) = fk {
+                c["fk"] = fk.into();
+            }
+            c
         };
         let table = |name: &str, rows: i64, cols: Vec<serde_json::Value>| serde_json::json!({"schema": "public", "name": name, "kind": "r", "rows": rows, "columns": cols});
         let tables: Vec<DbTable> = serde_json::from_value(serde_json::json!([
@@ -847,7 +858,10 @@ impl Shell {
             table("items", 8800, vec![col("id", "bigint", true, None, false), col("order_id", "bigint", false, Some("orders.id"), false), col("sku", "text", false, None, false), col("qty", "integer", false, None, false)]),
             table("audit_log", 51000, vec![col("id", "bigint", true, None, false), col("at", "timestamptz", false, None, false), col("what", "jsonb", false, None, true)]),
         ]))
-        .unwrap_or_default();
+        .unwrap_or_else(|e| {
+            eprintln!("databases sample: {e}");
+            Vec::new()
+        });
         let links: Vec<DbLink> = serde_json::from_value(serde_json::json!([
             {"from_table": "users", "from_column": "account_id", "to_table": "accounts", "to_column": "id"},
             {"from_table": "orders", "from_column": "user_id", "to_table": "users", "to_column": "id"},
@@ -855,6 +869,7 @@ impl Shell {
         ]))
         .unwrap_or_default();
         let Some(d) = self.databases.as_mut() else { return };
+        d.sample = true;
         d.generation += 1;
         d.database = Some("shop".into());
         d.spaces = vec!["public".into()];

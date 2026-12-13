@@ -29,6 +29,11 @@ pub fn hsla(color: Color) -> Hsla {
 pub struct Skin {
     pub look: Look,
     textures: std::collections::BTreeMap<String, Arc<RenderImage>>,
+    /// The pictures a Bot card's trim and ornament are drawn with (baude_theme::pictures: bows, the postmarked stamp,
+    /// the perforation, baubles, holly, stars), by name.
+    trims: std::collections::BTreeMap<String, Arc<RenderImage>>,
+    /// The ribbon's colour on a red-toned card: the postcard's stamp.
+    stamp: Hsla,
     pub presents: Vec<Arc<RenderImage>>,
     pub wood: Option<Arc<RenderImage>>,
     pub welcome: Option<Arc<RenderImage>>,
@@ -51,6 +56,29 @@ impl Skin {
             .iter()
             .filter_map(|(name, paper)| Some((name.clone(), decode(paper.texture.as_deref()?)?)))
             .collect();
+        // (a Bot card's trims: drawn as GTK's skin draws them, once, into a folder of this skin's own)
+        let sk = theme.artwork().and_then(|a| a.skin.as_ref()).map(|s| s.properties.clone()).unwrap_or_default();
+        let dir = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            serde_json::to_string(&sk).unwrap_or_default().hash(&mut h);
+            format!("{:?}", look.gold).hash(&mut h);
+            std::env::temp_dir().join(format!("baude-skin-pictures-{:x}", h.finish()))
+        };
+        let trims = if look.dressed() && baude_theme::pictures::draw(&look, &sk, &dir).is_ok() {
+            ["bow-gold", "bow-red", "stamp-postmarked", "perforation", "bauble-gold", "bauble-red", "holly-gold", "holly-red", "star-gold", "star-red"]
+                .iter()
+                .filter_map(|n| Some(((*n).to_owned(), decode(&std::fs::read(dir.join(format!("{n}.png"))).ok()?)?)))
+                .collect()
+        } else {
+            Default::default()
+        };
+        let stamp = sk
+            .get("postcard")
+            .and_then(|p| p.get("stamp"))
+            .and_then(|v| v.as_str())
+            .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#').get(..6)?, 16).ok())
+            .map_or_else(|| gpui::rgb(0xc8261d).into(), |n| gpui::rgb(n).into());
         let shelf = look.shelf.as_ref();
         // a present for each page, in turn, its icon on a label on its front (presents.rs, as themeshelf.py)
         let presents = shelf
@@ -76,6 +104,8 @@ impl Skin {
             .and_then(|picture| decode(&picture.bytes));
         Self {
             textures,
+            trims,
+            stamp,
             presents,
             wood,
             welcome,
@@ -590,6 +620,59 @@ impl Skin {
             .when_some(tint.filter(|tint| tint.0[3] > 0), |el, tint| {
                 el.child(div().absolute().inset_0().rounded(radius).bg(hsla(tint)))
             })
+    }
+
+    /// A Bot's card (themeskin.bot_css): its paper, its trim (a gold rule just inside its edge; a ribbon down its right
+    /// with a bow at its top; a postmarked stamp and a perforation) and its ornament (a bauble, holly, a star) at its top
+    /// right, gold on greeting and evergreen paper, red on the rest; its rows kept clear of them.
+    pub fn bot_card(&self, look: baude_theme::skin::BotLook, key: &str, content: Div) -> Div {
+        let (paper, trim, orn) = look;
+        let tone = if matches!(paper, "greeting" | "evergreen") { "gold" } else { "red" };
+        let gold = self.gold();
+        let pic = |name: String| self.trims.get(&name).cloned();
+        // (room at its right for the ribbon or stamp, and the ornament left of them)
+        let right = match (trim, orn) {
+            (_, "none") if trim == "rule" => 0.,
+            ("rule", _) => 28.,
+            (_, "none") => 44.,
+            _ => 68.,
+        };
+        let card = self.card(paper, key, false, content.pr(px(right)));
+        let card = match trim {
+            "stamp" => card
+                .child(
+                    div().absolute().top_0().bottom_0().right(px(40.)).w(px(1.)).overflow_hidden().flex().flex_col().children(
+                        pic("perforation".into()).map(|p| (0..120).map(move |_| gpui::img(p.clone()).w(px(1.)).h(px(6.)).flex_shrink_0())).into_iter().flatten(),
+                    ),
+                )
+                .children(pic("stamp-postmarked".into()).map(|p| gpui::img(p).absolute().top(px(2.)).right(px(4.)).size(px(34.)))),
+            "ribbon" => {
+                let band = if tone == "gold" { gold } else { self.stamp };
+                card.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(18.))
+                        .w(px(10.))
+                        .bg(band)
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(gpui::black().opacity(0.25)),
+                )
+                .children(pic(format!("bow-{tone}")).map(|p| gpui::img(p).absolute().top_0().right(px(4.)).w(px(38.)).h(px(26.))))
+            }
+            _ => card.child(div().absolute().inset(px(4.)).rounded(px(2.)).border_1().border_color(gold)),
+        };
+        if orn == "none" {
+            return card;
+        }
+        let (top, right, w, h) = match orn {
+            "bauble" => (0., 46., 18., 32.),
+            "holly" => (4., 44., 24., 20.),
+            _ => (6., 46., 20., 20.),
+        };
+        card.children(pic(format!("{orn}-{tone}")).map(|p| gpui::img(p).absolute().top(px(top)).right(px(right)).w(px(w)).h(px(h))))
     }
 
     /// A chat's row on its card (themeskin.css's .card-<kind>): its paper and what's printed on it.

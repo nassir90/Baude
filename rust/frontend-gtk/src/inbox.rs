@@ -45,6 +45,8 @@ pub struct InboxPage {
     page_column: gtk::Box,
     /// The opened ask's foot: its box to write in.
     page_foot: gtk::Box,
+    /// The foot's column (the reply box's): as wide as the ask's, Full-width text or not.
+    foot_clamp: adw::Clamp,
     page_clamp: adw::Clamp,
     /// The ask opened, and what it was drawn from (drawn again only as that changes).
     open: RefCell<Option<HostItem>>,
@@ -86,7 +88,8 @@ impl InboxPage {
         page.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).hexpand(true).child(&page_clamp).css_classes(["inbox-page"]).build());
         // (the box you write in stays at the page's foot, its ask scrolling over it: inboxview.AskPage)
         let page_foot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(20).margin_end(20).margin_bottom(10).build();
-        page.append(&adw::Clamp::builder().maximum_size(INBOX_MAX).child(&page_foot).build());
+        let foot_clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&page_foot).build();
+        page.append(&foot_clamp);
         let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(&scroller, Some("list"));
         root.add_named(&page, Some("ask"));
@@ -97,6 +100,7 @@ impl InboxPage {
             page_title,
             page_column,
             page_foot,
+            foot_clamp,
             page_clamp,
             open: RefCell::default(),
             open_drawn: RefCell::default(),
@@ -227,6 +231,7 @@ impl InboxPage {
     pub fn set_full_width(&self, full: bool) {
         self.clamp.set_maximum_size(if full { 100_000 } else { INBOX_MAX });
         self.page_clamp.set_maximum_size(if full { 100_000 } else { INBOX_MAX });
+        self.foot_clamp.set_maximum_size(if full { 100_000 } else { INBOX_MAX });
     }
 
     /// Drawn again if what it shows changed (the network's state, the view's search and filters).

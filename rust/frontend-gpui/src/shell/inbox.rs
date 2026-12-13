@@ -313,6 +313,15 @@ impl Shell {
         for name in missing {
             self.fetch_ask_picture(&host, &id, number, name, cx);
         }
+        // (its pictures here, in its order: one clicked opens large, ← → through them)
+        let kept: Vec<String> = version
+            .pictures
+            .iter()
+            .map(|p| inboxask::kept_picture(&host, &id, number, &p.name))
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        ask_pictures(window, cx.entity().downgrade(), &id, kept);
         card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
@@ -665,4 +674,75 @@ impl Shell {
             .child(div().flex_1().min_w_0().child(Input::new(write).appearance(false)))
             .child(self.draft_action(write, move |this, w, cx| this.send_reply(&input, item.clone(), w, cx), cx))
     }
+}
+
+thread_local! {
+    /// Each window's Inbox items' pictures (as drawn last), by ask, and its Shell: what a picture clicked in one opens
+    /// among (gpui-kit's picture opener is the app's, not a window's).
+    static ASK_PICTURES: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, (gpui::WeakEntity<Shell>, BTreeMap<String, Vec<String>>)>> =
+        std::cell::RefCell::default();
+}
+
+/// A picture's path from the file:// address Markdown has for it (inboxask's, percent-encoded).
+fn picture_path(url: &str) -> Option<String> {
+    let bytes = url.strip_prefix("file://")?.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%')
+            .then(|| bytes.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// An Inbox item's pictures noted for this window, and the app's picture opener set (once): a picture of an item
+/// clicked opens large among that item's, ← → through them (inboxview's lightbox).
+fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pictures: Vec<String>) {
+    thread_local! { static SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if !SET.replace(true) {
+        let among = |window: Option<gpui::WindowId>, path: &str| {
+            ASK_PICTURES.with_borrow(|all| {
+                all.iter()
+                    .filter(|(w, _)| window.is_none_or(|id| **w == id))
+                    .find_map(|(_, (shell, asks))| asks.values().find(|p| p.iter().any(|q| q == path)).map(|p| (shell.clone(), p.clone())))
+            })
+        };
+        gpui_kit::text::set_picture_opener(
+            move |url| picture_path(url).is_some_and(|path| among(None, &path).is_some()),
+            move |url, window, cx| {
+                let Some(path) = picture_path(url) else { return false };
+                let Some((shell, paths)) = among(Some(window.window_handle().window_id()), &path) else { return false };
+                let at = paths.iter().position(|p| *p == path).unwrap_or(0);
+                shell
+                    .update(cx, |this, cx| {
+                        let items = super::lightbox::files(&paths);
+                        if let Some(me) = items.get(at).cloned() {
+                            this.open_picture_among(&me, Some(items), None, window, cx);
+                        }
+                    })
+                    .is_ok()
+            },
+        );
+    }
+    ASK_PICTURES.with_borrow_mut(|all| {
+        let entry = all.entry(window.window_handle().window_id()).or_insert_with(|| (shell.clone(), BTreeMap::new()));
+        entry.0 = shell;
+        if pictures.is_empty() {
+            entry.1.remove(ask);
+        } else {
+            entry.1.insert(ask.to_owned(), pictures);
+        }
+    });
 }

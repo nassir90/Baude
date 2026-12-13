@@ -142,7 +142,7 @@ pub(crate) fn handle(
             return None;
         }
         Request::VoiceSpeak(asked) => {
-            return Some(match crate::voicecall::speak(asked) {
+            return Some(match crate::voicecall::speak(asked, &tx) {
                 Ok(spoken) => spoken.into(),
                 Err(said) => failed(req, said).into(),
             });

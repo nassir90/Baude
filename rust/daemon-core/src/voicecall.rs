@@ -26,8 +26,21 @@ enum Ask {
     Stop,
 }
 
-/// The calls running, by id: what to tell each.
-static CALLS: LazyLock<Mutex<HashMap<String, mpsc::UnboundedSender<Ask>>>> = LazyLock::new(Default::default);
+/// The calls running, by id: what to tell each, and the connection that started it (only it may speak or stop it).
+static CALLS: LazyLock<Mutex<HashMap<String, (mpsc::UnboundedSender<Ask>, Sender)>>> = LazyLock::new(Default::default);
+
+fn calls() -> std::sync::MutexGuard<'static, HashMap<String, (mpsc::UnboundedSender<Ask>, Sender)>> {
+    CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A call's entry, taken out however its task ends (a panic too).
+struct Listed(String);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        calls().remove(&self.0);
+    }
+}
 
 /// How Codex is told, as the desktop's voice tells it (it answers every request it's sent).
 const INSTRUCTIONS: &str = "You are the voice interface for Baude. Never run tools or start tasks. Baude handles the chat and all actions.";
@@ -47,19 +60,21 @@ pub(crate) fn call(asked: &wire::VoiceCall, tx: &Sender) {
     tokio::spawn(async move {
         let id = uuid::Uuid::new_v4().to_string();
         let (ask_tx, ask_rx) = mpsc::unbounded_channel();
-        CALLS.lock().unwrap().insert(id.clone(), ask_tx);
+        calls().insert(id.clone(), (ask_tx, tx.clone()));
+        let listed = Listed(id.clone());
         let req = asked.req.clone();
         send_on(&tx, event(&req, wire::VoiceEventKind::Call, Some(&id), None));
         let why = run(&asked, &tx, ask_rx).await.err().unwrap_or_default();
-        CALLS.lock().unwrap().remove(&id);
+        drop(listed);
         send_on(&tx, event(&req, wire::VoiceEventKind::Closed, Some(&id), Some(why)));
     });
 }
 
 /// voice_speak: a chat's reply for the call to say, or it stopped.
-pub(crate) fn speak(asked: &wire::VoiceSpeak) -> Result<wire::VoiceSpoken, String> {
-    let calls = CALLS.lock().unwrap();
-    let Some(to) = calls.get(&asked.call) else {
+pub(crate) fn speak(asked: &wire::VoiceSpeak, from: &Sender) -> Result<wire::VoiceSpoken, String> {
+    let calls = calls();
+    // (another connection's call: as if there were none)
+    let Some((to, _)) = calls.get(&asked.call).filter(|(_, owner)| owner.same_channel(from)) else {
         return Err("That voice call has ended".to_owned());
     };
     let ask = if asked.stop == Some(true) { Ask::Stop } else { Ask::Say(asked.text.clone().unwrap_or_default()) };
@@ -91,17 +106,21 @@ async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedRece
     write(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await.map_err(io)?;
     let (mut thread, mut id, mut ready) = (String::new(), 4u64, false);
     let mut partial = String::new();
+    // (replies given it before the call's up: said once it is, as the desktop's voice keeps them)
+    let mut pending: std::collections::VecDeque<String> = Default::default();
     let timeout = tokio::time::sleep(Duration::from_secs(30));
     tokio::pin!(timeout);
     loop {
+        if ready && let Some(text) = pending.pop_front() {
+            id += 1;
+            write(&mut input, json!({"id":id,"method":"thread/realtime/appendSpeech","params":{"threadId":thread,"text":text}})).await.map_err(io)?;
+            continue;
+        }
         let line = tokio::select! {
             _ = &mut timeout, if !ready => return Err("Codex voice connection timed out".to_owned()),
             ask = asks.recv() => {
                 match ask {
-                    Some(Ask::Say(text)) if ready && !text.trim().is_empty() => {
-                        id += 1;
-                        write(&mut input, json!({"id":id,"method":"thread/realtime/appendSpeech","params":{"threadId":thread,"text":text}})).await.map_err(io)?;
-                    }
+                    Some(Ask::Say(text)) if !text.trim().is_empty() => pending.push_back(text),
                     Some(Ask::Say(_)) => {}
                     Some(Ask::Stop) | None => {
                         if !thread.is_empty() {

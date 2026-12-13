@@ -1,7 +1,7 @@
 //! Find in the chat (chatfind.ChatFind, ⌘F/Ctrl+F), as GTK's (frontend-gtk/src/find.rs): a bar over the chat with
 //! the words looked for, its count ("3 of 12", "No matches"), previous, next and ×; the matching's client-core's
-//! (find). GPUI's markdown can't shade words in it, so the messages that have a match are shaded, the current one's
-//! in the accent, and it's scrolled to. Enter steps on, wrapping; Esc or × closes it.
+//! (find). Each match is marked where it is in the found.match tint, the current one in found.current's (the views
+//! mark them: gpui-kit's set_find), and its message scrolled to. Enter steps on, wrapping; Esc or × closes it.
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -86,10 +86,22 @@ impl Shell {
         f.matches.get(f.at?).map(|(b, _)| *b)
     }
 
-    /// Whether a block has a match: Some(true) for the current one's.
-    pub(super) fn find_shade(&self, block: usize) -> Option<bool> {
+    /// What the views mark this frame: the words looked for in found.*'s tints (light or dark), the current match's
+    /// block (where it's drawn) and which of its matches it is; none while find's closed or looks for nothing.
+    pub(super) fn find_marks(&self, cx: &gpui::App) -> Option<gpui_kit::text::FindMarks> {
         let f = self.find.as_ref()?;
-        f.matches.iter().any(|(b, _)| *b == block).then(|| self.find_current() == Some(block))
+        let words = f.input.read(cx).value().to_string();
+        if words.trim().is_empty() {
+            return None;
+        }
+        let at = f.at.and_then(|at| f.matches.get(at).copied());
+        Some(gpui_kit::text::FindMarks {
+            words,
+            found: frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx),
+            current: frontend_gpui::theme::token_or("found.current", gpui::hsla(0.1, 1., 0.5, 0.7), cx),
+            current_in: at.and_then(|(block, _)| self.list.bounds_for_item(block)),
+            current_n: at.map_or(usize::MAX, |(_, n)| n),
+        })
     }
 
     /// The bar, while it's open.

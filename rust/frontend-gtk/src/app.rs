@@ -3196,6 +3196,8 @@ impl Shell {
                 if shell.scene.iter().any(|s| s == "ask") {
                     tool.name = "Bash".into();
                     tool.input = serde_json::json!({"command": "rm -rf build"});
+                    // (what a shell's card shows: its command, as a call read from a transcript has it)
+                    tool.body = "rm -rf build".into();
                     tool.output = None;
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =

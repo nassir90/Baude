@@ -50,6 +50,8 @@ pub fn install(shell: &Rc<Shell>) {
     crate::main_menu::install(shell);
     #[cfg(not(windows))]
     crate::terminal::view::register(shell);
+    #[cfg(not(windows))]
+    crate::resources::docker::register(shell);
     restored(shell);
     feedback::keep_filing();
 }
@@ -2287,6 +2289,10 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             // moved out to a window of its own)
             #[cfg(not(windows))]
             "terminal" => crate::terminal::view::scene(&shell, arg.as_deref()),
+            // (☰ → Docker on this machine's host; arg: the page, then after a comma "select" (its first row inspected),
+            // "logs" (its log in the dock), "filter" (a column's filter opened), "remove" (its remove asked))
+            #[cfg(not(windows))]
+            "docker" => crate::resources::docker::scene(arg.as_deref()),
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note)
             "compose" => {

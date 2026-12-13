@@ -86,6 +86,7 @@ pub mod queue;
 pub mod reach;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record_launch;
+pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
 pub mod row_menu;

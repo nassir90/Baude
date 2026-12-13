@@ -2105,6 +2105,26 @@ mod turn_tests {
     }
 
     #[test]
+    fn a_said_messages_pictures_are_drawn_with_it_and_its_transcript_copy_left_out() {
+        // (as Network::said_with pushes it: the attachment's typed block, then the text)
+        let block = crate::inboxask::Attachment { name: "shot.png".into(), media_type: "image/png".into(), data: b"\x89PNG".to_vec() }.typed_block();
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "u1",
+            "message": {"role": "user", "content": [serde_json::to_value(block).unwrap(), {"type": "text", "text": "look"}]}}));
+        transcript.push_live(serde_json::from_str(
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}},{"type":"text","text":"look"}]}}"#,
+        ).unwrap());
+        let history = ChatHistory::read(&transcript);
+        match &history.blocks[..] {
+            [ChatBlock::Pictures(pictures), ChatBlock::User(text)] => {
+                assert_eq!(pictures.len(), 1);
+                assert_eq!(text, "look");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn pictures_sent_with_a_message_are_kept_before_its_text() {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::from_str(

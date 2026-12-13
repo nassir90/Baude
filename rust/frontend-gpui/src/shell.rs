@@ -2659,7 +2659,8 @@ impl Shell {
             // (shown at once, as the host tells this chat's other windows, till its transcript has it)
             // (held by its host for its subscription: listed in its queue, not shown as said)
             if !held {
-                network.said(&host, &id, &uuid, &said);
+                // (its pictures with it: the bubble shows what was attached, as the transcript's copy would)
+            network.said_with(&host, &id, &uuid, &said, &attachments);
             }
             Ok::<(), client_core::connection::Error>(())
         });

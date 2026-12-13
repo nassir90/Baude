@@ -254,6 +254,25 @@ impl Network {
         }
     }
 
+    /// A message sent with what's attached to it, shown at once as `said` does, its pictures with it (the transcript's
+    /// copy, left out as it comes, won't bring them).
+    pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment]) {
+        if attachments.is_empty() {
+            return self.said(host, session, uuid, text);
+        }
+        let mut content: Vec<serde_json::Value> = attachments.iter().filter_map(|a| serde_json::to_value(a.typed_block()).ok()).collect();
+        if !text.trim().is_empty() {
+            content.push(serde_json::json!({"type": "text", "text": text}));
+        }
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let entry = remote.transcripts.entry(session.to_owned()).or_default();
+            entry.push_live(serde_json::json!({"type": "_said", "uuid": uuid,
+                "message": {"role": "user", "content": content}}));
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// A chat's queue as its host answered this window's change to it (its other windows are told by the host): kept
     /// unless a later one's been heard already.
     pub fn queue_now(&self, host: &str, session: &str, queue: baude_wire::types::ChatQueue) {

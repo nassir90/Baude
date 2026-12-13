@@ -1053,6 +1053,8 @@ impl Shell {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
+                    // (each pane inset as the chat's is outside the panes: its own whole border, rounded as it)
+                    .rounded(px(4.))
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(cx.theme().list)

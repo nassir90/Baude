@@ -233,6 +233,13 @@ pub struct ChatPane {
     pub transcript: chat::TranscriptView,
     /// The messages queued while the agent works, under the conversation (chat::queued_turn), and what they were
     /// last drawn for.
+    /// The lines at the chat's end (client_core::chat::end_lines) and what they were last drawn for.
+    pub end_lines: gtk::Box,
+    end_drawn: RefCell<Option<(HostItem, Vec<client_core::chat::EndLine>, bool)>>,
+    /// The chat whose Continue was pressed, till its host lists it as no longer cut short: "Continuing…".
+    continuing: RefCell<Option<HostItem>>,
+    /// "Context Exhausted", over the box while the conversation's more than its model's window holds.
+    pub exhausted: gtk::Label,
     pub queued: gtk::Box,
     pub queued_for: RefCell<Vec<(String, String)>>,
     /// The box you write in (a scene's glass over it while the chat's empty).
@@ -376,6 +383,10 @@ pub struct Shell {
     pub attachments: RefCell<BTreeMap<Option<HostItem>, Vec<client_core::inboxask::Attachment>>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
+    /// The last turn's end told its host as seen (the chat, the end's uuid): told once each (tell_seen).
+    seen_told: RefCell<Option<(HostItem, String)>>,
+    /// The chat and model the context usage was last shown for: a model picked since asks it again.
+    usage_for: RefCell<Option<(Option<HostItem>, Option<String>)>>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
     parts: RefCell<Arc<Vec<Arc<ChatBlock>>>>,
     /// Recently parsed chats kept in memory so switching back needs zero re-parsing.
@@ -641,6 +652,8 @@ impl Shell {
             host_draft: RefCell::default(),
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
+            seen_told: RefCell::default(),
+            usage_for: RefCell::default(),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
             parse_gen: Cell::new(0),
@@ -836,6 +849,152 @@ impl Shell {
 
     /// The watched chats whose turn ended, or that wait on you, while you weren't looking: said by the desktop
     /// (windowsignal.tell_desktop); the open chat's notification taken back once it's seen (seen_chat).
+    /// The lines at the open chat's end (baudewindow.show_cut, show_resume): "Cut short by a restart" and Continue,
+    /// "Resumes at 3:20 PM" and Cancel; drawn again only when they change.
+    fn refresh_end_lines(self: &Rc<Self>) {
+        let item = self.view.borrow().selected_chat.clone();
+        let mut lines = self.current_chat().map(|c| client_core::chat::end_lines(&c)).unwrap_or_default();
+        // (a scene's end-lines: cut short, and resuming in an hour)
+        if self.scene.iter().any(|s| s == "end-lines") {
+            lines = vec![
+                client_core::chat::EndLine::Cut,
+                client_core::chat::EndLine::Resume(client_core::chat::resume_line(client_core::when::now() + 3600.0)),
+            ];
+        }
+        let continuing = {
+            let mut going = self.chat.continuing.borrow_mut();
+            // (its host lists it as carried on: Continue's done)
+            // (kept while another chat's open: back on it before its host's said, still Continuing…, not a second Continue)
+            if going.is_some() && going.as_ref() == item.as_ref() && !lines.contains(&client_core::chat::EndLine::Cut) {
+                *going = None;
+            }
+            going.is_some() && going.as_ref() == item.as_ref()
+        };
+        let state = item.clone().map(|i| (i, lines.clone(), continuing));
+        if *self.chat.end_drawn.borrow() == state {
+            return;
+        }
+        *self.chat.end_drawn.borrow_mut() = state;
+        let holder = &self.chat.end_lines;
+        while let Some(child) = holder.first_child() {
+            holder.remove(&child);
+        }
+        let Some(item) = item else { return };
+        for line in lines {
+            let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Start).css_classes(["cut-note"]).build();
+            let said = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["dim-label"]).build();
+            match line {
+                client_core::chat::EndLine::Cut if continuing => {
+                    row.append(&gtk::Spinner::builder().spinning(true).build());
+                    row.append(&said(&say("cut_short.continuing", &[])));
+                }
+                client_core::chat::EndLine::Cut => {
+                    row.append(&said(&say("cut_short.line", &[])));
+                    let message = say("cut_short.message", &[]);
+                    let go = gtk::Button::builder()
+                        .label(say("common.continue", &[]))
+                        .tooltip_text(say("cut_short.tip", &[("message", message.as_str().into())]))
+                        .build();
+                    let (weak, item) = (Rc::downgrade(self), item.clone());
+                    go.connect_clicked(move |_| {
+                        let Some(shell) = weak.upgrade() else { return };
+                        let Some(client) = shell.network.client(&item.host) else { return };
+                        *shell.chat.continuing.borrow_mut() = Some(item.clone());
+                        shell.refresh_end_lines();
+                        let (id, message) = (item.id.clone(), message.clone());
+                        let task = tokio::spawn(async move { client.send_chat(&id, &message).await.map(drop) });
+                        // (it couldn't be sent: the line back, its Continue to press again)
+                        shell.finish_or(task, |_, ()| {}, |shell| {
+                            shell.chat.continuing.borrow_mut().take();
+                            shell.refresh_end_lines();
+                        });
+                    });
+                    row.append(&go);
+                }
+                client_core::chat::EndLine::Resume(text) => {
+                    row.append(&said(&text));
+                    let cancel = gtk::Button::builder().label(say("common.cancel", &[])).build();
+                    let (weak, item) = (Rc::downgrade(self), item.clone());
+                    cancel.connect_clicked(move |button| {
+                        let Some(shell) = weak.upgrade() else { return };
+                        let Some(client) = shell.network.client(&item.host) else { return };
+                        button.set_sensitive(false);
+                        let message = client_core::wire::types::ResumeCancel {
+                            op: client_core::wire::types::ResumeCancelOp::Value,
+                            req: None,
+                            trace: None,
+                            session: item.id.clone(),
+                        };
+                        let (window, button) = (shell.window.clone(), button.downgrade());
+                        glib::spawn_future_local(async move {
+                            let answer = tokio::spawn(async move {
+                                client
+                                    .call_or_error::<client_core::wire::types::ResumeCancel, client_core::wire::types::ResumeCancelled>(&message)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|r| r.map(drop).map_err(|e| e.error.clone()))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            // (gone as its listing says so; refused: said, and Cancel back)
+                            if let Err(why) = answer {
+                                if let Some(b) = button.upgrade() {
+                                    b.set_sensitive(true);
+                                }
+                                crate::dialogs::toast(&window, &say("limit_resume.not_cancelled", &[("why", why.as_str().into())]));
+                            }
+                        });
+                    });
+                    row.append(&cancel);
+                }
+            }
+            holder.append(&row);
+        }
+    }
+
+    /// The open chat seen, if it is (windowsignal.tell_seen): this window in front, on the chat, scrolled to its end:
+    /// its host told its last turn's end is seen, once for each end (the host then clears every head's dot).
+    pub fn tell_seen(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        if !self.window.is_active() || self.main_stack.visible_child_name().as_deref() != Some("chat") || !self.chat.follow.at_end() {
+            return;
+        }
+        let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
+        let told = (item.clone(), end);
+        if self.seen_told.borrow().as_ref() == Some(&told) {
+            return;
+        }
+        let Some(client) = self.network.client(&item.host) else { return };
+        *self.seen_told.borrow_mut() = Some(told.clone());
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let message = client_core::wire::types::Seen {
+                op: client_core::wire::types::SeenOp::Value,
+                req: None,
+                trace: None,
+                session: item.id.clone(),
+                upto: upto.into(),
+            };
+            let end = told.1.clone();
+            // (taken only if its answer says that end's seen: one it didn't take, upto short of it, told again)
+            let said = tokio::spawn(async move {
+                client
+                    .call_or_error::<client_core::wire::types::Seen, client_core::wire::types::SeenSet>(&message)
+                    .await
+                    .is_ok_and(|answer| answer.is_ok_and(|set| set.seen.flatten().is_some_and(|seen| seen.uuid == end)))
+            })
+            .await
+            .unwrap_or(false);
+            // (not taken: told again as it's next looked at)
+            if !said
+                && let Some(shell) = weak.upgrade()
+                && shell.seen_told.borrow().as_ref() == Some(&told)
+            {
+                *shell.seen_told.borrow_mut() = None;
+            }
+        });
+    }
+
     fn tell_desktop(self: &Rc<Self>) {
         use client_core::{notify, prefs::GeneralSettings};
         let tells = self.network.read(|app| self.turn_watch.borrow_mut().changes(app));
@@ -903,6 +1062,21 @@ impl Shell {
                 && let Some(shell) = weak.upgrade()
             {
                 shell.tell_desktop();
+                shell.tell_seen();
+            }
+        });
+        // (scrolled to its end: seen, if the rest holds)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_value_changed(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
+        // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_upper_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
             }
         });
         let theme = gio::SimpleAction::new("theme", None);
@@ -1044,6 +1218,15 @@ impl Shell {
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
         self.tell_desktop();
+        crate::chat::asks_in_chat::refresh(self);
+        self.refresh_end_lines();
+        // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
         crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
@@ -1141,6 +1324,13 @@ impl Shell {
         self.chat.stick.set(false);
         self.chat.transcript.open_run(at);
         self.chat.transcript.jump_to(at)
+    }
+
+    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
+    /// Code does (background_tasks); Codex, pi and Apple's model have no way to (windowdrafts.offers_background).
+    pub fn offers_background(&self) -> bool {
+        self.current_chat()
+            .is_some_and(|c| c.model.flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
     }
 
     pub fn current_chat(&self) -> Option<Session> {
@@ -1669,6 +1859,8 @@ impl Shell {
                     };
                     shell.host_accounts.borrow_mut().insert(host, (at, Some(reply)));
                     shell.refresh_header();
+                    // (its subscriptions' state as read now: the queued messages' zzz with it)
+                    shell.refresh_queue();
                     if pending {
                         let weak = Rc::downgrade(&shell);
                         glib::timeout_add_local_once(Duration::from_millis(1100), move || {
@@ -2004,6 +2196,18 @@ impl Shell {
             .and_then(|c| c.model.clone().flatten())
             .or_else(|| self.options.borrow().model.clone());
         let context = client_core::chat::context_shown(usage.as_ref(), model.as_deref());
+        // (another model picked: its window asked again, so Context Exhausted goes with a bigger one)
+        let usage_for = (item.clone(), model.clone());
+        if self.usage_for.borrow().as_ref().is_some_and(|was| was.0 == usage_for.0 && was.1 != usage_for.1) && !busy {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.ask_usage();
+                }
+            });
+        }
+        *self.usage_for.borrow_mut() = Some(usage_for);
+        let exhausted = client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), busy);
         let path = chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
@@ -2017,6 +2221,7 @@ impl Shell {
             &home,
             mine,
             (&context.0, context.1.to_bits(), &context.2),
+            exhausted,
             &commands,
             self.pending.get(),
         );
@@ -2038,7 +2243,8 @@ impl Shell {
         self.refresh_voice_button(busy);
         self.chat
             .send
-            .set_sensitive(self.chat.voice.active() || busy || (!self.pending.get() && host.is_some()));
+            .set_sensitive(self.chat.voice.active() || busy || (!self.pending.get() && host.is_some() && !exhausted));
+        self.chat.exhausted.set_visible(exhausted);
         let (count, fill, tip) = context;
         self.chat.context_count.set_text(&count);
         self.chat.context_bar.set_value(fill);
@@ -2467,7 +2673,9 @@ impl Shell {
             .as_ref()
             .map(|item| self.network.read(|app| client_core::queue::queued(app, item)))
             .unwrap_or_default();
-        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
+        // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz)
+        let asleep = item.as_ref().is_some_and(|item| self.chat_asleep(item));
+        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), format!("{}{}", u8::from(asleep), t.text))).collect();
         if *self.chat.queued_for.borrow() == shown {
             return;
         }
@@ -2491,7 +2699,14 @@ impl Shell {
                         shell.chat.input.grab_focus();
                     }
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
+                    // (send now's: each command and subagent running in the foreground moved to the background, so the
+                    // turn takes in what's sent now; unsaid if one can't be: windowdrafts.move_foreground)
+                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable(&shell.chat.transcript.asks()) } else { Vec::new() };
                     let task = tokio::spawn(async move {
+                        // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
+                        for tool_use_id in moving {
+                            let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+                        }
                         let queue = match what {
                             "send" => client.queue_send_now(&item.id, &id).await?,
                             _ => client.queue_drop(&item.id, &id).await?,
@@ -2504,8 +2719,14 @@ impl Shell {
             };
             self.chat
                 .queued
-                .append(&chat::queued_turn(&turn.text, full, act("drop"), act("send"), act("edit")));
+                .append(&chat::queued_turn(&turn.text, full, asleep, act("drop"), act("send"), act("edit")));
         }
+    }
+
+    /// Whether what's sent to the open chat waits for its subscription (disabled, or used up till it resets): its host
+    /// keeps it queued, sent once it's back (account_picker::asleep).
+    fn chat_asleep(self: &Rc<Self>, item: &HostItem) -> bool {
+        self.current_chat().is_some_and(|chat| chat.id == item.id && client_core::account_picker::asleep(&chat, self.accounts_of(&item.host).as_ref()))
     }
 
     fn is_busy(&self) -> bool {
@@ -2559,10 +2780,15 @@ impl Shell {
         if (text.trim().is_empty() && !attached) || self.pending.get() {
             return;
         }
+        // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
+        if self.chat.exhausted.is_visible() && !text.trim_start().starts_with('/') {
+            return;
+        }
         let source = self.view.borrow().selected_chat.clone();
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
-        if let Some(item) = source.clone().filter(|_| self.is_busy() && !attached) {
+        // (its subscription disabled or used up: queued the same way, held by its host till it's back, a zzz beside it)
+        if let Some(item) = source.clone().filter(|item| (self.is_busy() || self.chat_asleep(item)) && !attached) {
             if self.enqueue_message(item, text) {
                 crate::host_draft::sent(self);
                 self.drafts.borrow_mut().remove(&source);
@@ -2624,11 +2850,15 @@ impl Shell {
             crate::host_draft::sent(self);
             self.drafts.borrow_mut().remove(&source);
         }
+        // (held by its host for its subscription: listed in its queue, not shown as said)
+        let held = origin.as_ref().is_some_and(|item| self.chat_asleep(item));
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
                 let uuid = client.send_chat_with(&item.id, &message, &attachments).await?;
                 // (shown at once, as the host tells this chat's other windows, till its transcript has it)
-                network.said(&item.host, &item.id, &uuid, &message);
+                if !held {
+                    network.said(&item.host, &item.id, &uuid, &message);
+                }
                 Ok(None)
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
@@ -2645,11 +2875,21 @@ impl Shell {
                 Ok(Some((target, session, asked)))
             }
         });
+        // (/clear or /compact: the conversation's size changes with no turn of its own to say so: its usage asked again)
+        let resized = ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c));
         let (back, back_to) = (typed.clone(), source.clone());
         self.finish_or(
             task,
             move |shell, result: Option<(String, Session, ChatAsked)>| {
                 shell.pending.set(false);
+                if resized {
+                    let weak = Rc::downgrade(&shell);
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.ask_usage();
+                        }
+                    });
+                }
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
                 // (written meanwhile, in the box the send left empty: carried into the chat it started)
@@ -2874,9 +3114,12 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's queued message, queued:TEXT, \n a new line: put under the chat with its buttons shown as the
-            // pointer shows them, once, then the shot)
-            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("queued:")).filter(|_| !sent) {
-                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, || {}, || {}, || {});
+            // pointer shows them, once, then the shot; queued-asleep:TEXT, held for its subscription, its zzz beside it)
+            let queued_scene = shell.scene.iter().find_map(|s| {
+                s.strip_prefix("queued:").map(|t| (t, false)).or_else(|| s.strip_prefix("queued-asleep:").map(|t| (t, true)))
+            });
+            if let Some((text, asleep)) = queued_scene.filter(|_| !sent) {
+                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, asleep, || {}, || {}, || {});
                 fn shown(w: &gtk::Widget) {
                     if w.has_css_class("revert-turn")
                         && let Some(row) = w.parent()
@@ -3246,6 +3489,11 @@ impl Shell {
                         tool.images.push(client_core::history::ToolImage { media_type: "image/png".into(), data: data.into() });
                     }
                 }
+                // (with "ask-user": an ask_user call whose result made the ask TEXT names, that ask shown under it)
+                if shell.scene.iter().any(|s| s == "ask-user") {
+                    tool.name = "mcp__chat__ask_user".into();
+                    tool.output = Some(serde_json::json!({"ask": text, "status": "waiting"}).to_string());
+                }
                 // (with "ask": a Bash call still running that waits on the person's say, asked in its card)
                 if shell.scene.iter().any(|s| s == "ask") {
                     tool.name = "Bash".into();
@@ -3339,6 +3587,22 @@ impl Shell {
                 shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
+            }
+            // (paste: what's on the clipboard pasted into the box, as ⌘V does, the box emptied first)
+            if shell.scene.iter().any(|s| s == "paste") && !md_drawn {
+                md_drawn = true;
+                shell.chat.input.buffer().set_text("");
+                shell.chat.input.emit_paste_clipboard();
+            }
+            // (add-host: the host menu's Add Host… dialog open, a destination typed)
+            if shell.scene.iter().any(|s| s == "add-host") && !md_drawn {
+                md_drawn = true;
+                crate::sidebar::ask_add_host(&shell);
+            }
+            // (exhausted: the chat as its conversation outgrows its model's window: Context Exhausted over the box)
+            if shell.scene.iter().any(|s| s == "exhausted") && !shell.chat.exhausted.is_visible() {
+                shell.chat.exhausted.set_visible(true);
+                shell.chat.send.set_sensitive(false);
             }
             // (md:TEXT: a reply drawn into the chat as it is, \n a new line, for a shot of how Markdown's drawn)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("md:")).filter(|_| !md_drawn) {
@@ -3951,6 +4215,16 @@ fn chat_pane() -> ChatPane {
         .build();
     let conversation = column(0);
     conversation.append(&transcript.list);
+    // (what's said at its end till something's sent to it: cut short by a restart, when it resumes: baudewindow)
+    let end_lines = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(px("gap.chat-h"))
+        .margin_end(px("gap.chat-h"))
+        .build();
+    // (in the chat's column, as its rows are)
+    let (most, tighten) = chat::clamp_sizes(false);
+    conversation.append(&adw::Clamp::builder().child(&end_lines).maximum_size(most).tightening_threshold(tighten).build());
     conversation.append(&queued);
     let voice = voice::Voice::new();
     conversation.append(&voice.bubble);
@@ -4073,6 +4347,20 @@ fn chat_pane() -> ChatPane {
         .build();
     let attached = crate::attachments::strip();
     composer_column.append(&attached);
+    // (the conversation more than its model's window holds: said over the box, in plain grey, its send off:
+    // chatparts.Exhausted)
+    let exhausted = gtk::Label::builder()
+        .label(say("context_usage.exhausted", &[]))
+        .xalign(0.0)
+        .wrap(true)
+        .max_width_chars(1)
+        .hexpand(true)
+        .margin_start(10)
+        .margin_end(10)
+        .visible(false)
+        .css_classes(["dim-label"])
+        .build();
+    composer_column.append(&exhausted);
     composer_column.append(&composer);
     root.append(&composer_column);
 
@@ -4126,6 +4414,10 @@ fn chat_pane() -> ChatPane {
     ChatPane {
         voice,
         root,
+        end_lines,
+        end_drawn: RefCell::default(),
+        continuing: RefCell::default(),
+        exhausted,
         queued,
         queued_for: RefCell::default(),
         composer,

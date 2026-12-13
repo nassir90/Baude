@@ -397,6 +397,17 @@ struct Shell {
     opened_to_ask: std::collections::HashMap<String, bool>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
+    /// The queued-asleep:TEXT scene: its queued messages shown as held for their subscription (their zzz).
+    scene_queued_asleep: bool,
+    /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell); and when
+    /// a telling last failed (the next tried a few seconds on, not every frame).
+    seen_told: std::collections::HashMap<HostItem, String>,
+    seen_failed: Option<std::time::Instant>,
+    /// The calls asked to be moved to the background, not answered yet.
+    backgrounding: BTreeSet<String>,
+    /// The menu a press outside it just closed, and when: its own button's click that follows (the same press) isn't
+    /// taken for opening it again (GTK's closes_on_its_button, BaudeInternal#662: it flickered off and back on).
+    menu_closed: Option<(Menu, std::time::Instant)>,
     /// The queued messages last drawn (their ids and words): the list's last item measured again as they change.
     queued_seen: std::cell::RefCell<(usize, Vec<(String, String)>)>,
     /// The history's blocks shared (each made once), and as they're drawn: runs of calls folded (history::grouped).
@@ -431,6 +442,8 @@ struct Shell {
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
+    /// Each sidebar chat's skin card as last picked while not searching (GTK's STATE.kept): a search keeps them.
+    cards_kept: std::cell::RefCell<std::collections::HashMap<String, String>>,
     scene_still: bool,
     /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
     scene_no_draft: bool,
@@ -528,6 +541,10 @@ struct Shell {
     scene_lightbox: bool,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
+    /// The "exhausted" scene: Context Exhausted over the box whatever the chat's usage.
+    scene_exhausted: bool,
+    /// The chat and model the context usage was last shown for: another model picked asks it again.
+    usage_for: Option<(Option<HostItem>, Option<String>)>,
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
@@ -647,7 +664,12 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        cx.observe_window_activation(window, |this, window, _| this.window_active = window.is_window_active()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
+            // (come to the front: what's open looked at now, its dot cleared)
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&search, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.view.sidebar_query = input.read(cx).value().to_string();
@@ -714,6 +736,11 @@ impl Shell {
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
             focus_box: false,
+            scene_queued_asleep: launch.scene.iter().any(|s| s.starts_with("queued-asleep:")),
+            seen_told: Default::default(),
+            seen_failed: None,
+            backgrounding: BTreeSet::new(),
+            menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
             turn_watch: Default::default(),
@@ -778,6 +805,7 @@ impl Shell {
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
+            cards_kept: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
             scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
@@ -787,7 +815,7 @@ impl Shell {
             scene_queued: launch
                 .scene
                 .iter()
-                .filter_map(|s| s.strip_prefix("queued:"))
+                .filter_map(|s| s.strip_prefix("queued:").or_else(|| s.strip_prefix("queued-asleep:")))
                 .enumerate()
                 .map(|(n, t)| {
                     let mut m = client_core::queue::message(&t.replace("\\n", "\n"));
@@ -873,6 +901,8 @@ impl Shell {
             lightbox: None,
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
+            scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
+            usage_for: None,
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),
@@ -1693,7 +1723,63 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone() }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone() }
+    }
+
+    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
+    /// Code does (background_tasks); Codex, pi and Apple's model have no way to (windowdrafts.offers_background).
+    fn offers_background(&self) -> bool {
+        self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
+    }
+
+    /// A running command or subagent moved to the background (its card's Background): asked of the chat's agent, its
+    /// answer read off the chat as it comes, for up to 15 s; refused (or nothing to move), said, and its button back.
+    fn to_background(&mut self, tool_use_id: String, what: String, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        let Some(client) = self.network.client(&item.host) else { return };
+        self.backgrounding.insert(tool_use_id.clone());
+        cx.notify();
+        let (chat, id) = (item.id.clone(), tool_use_id.clone());
+        let asked = self.runtime.spawn(async move {
+            client.control(&chat, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |weak, cx| {
+            let mut answered = true;
+            let outcome = match asked.await.unwrap_or_else(|e| Err(e.to_string())) {
+                Err(why) => Err(Some(why)),
+                Ok(request_id) => {
+                    // (no answer in 15 s: its button back, quietly, as it may have moved all the same)
+                    answered = false;
+                    let mut got = Ok(());
+                    for _ in 0..60 {
+                        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                        let Ok(answer) = weak.update(cx, |this, _| this.network.read(|app| client_core::chat::background_outcome(app, &item, &request_id))) else { return };
+                        if let Some(answer) = answer {
+                            got = answer;
+                            answered = true;
+                            break;
+                        }
+                    }
+                    got
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                if !answered {
+                    this.backgrounding.remove(&tool_use_id);
+                }
+                // (moved: its card goes on as its call does; not moved: its button back, and why)
+                if let Err(why) = outcome {
+                    this.backgrounding.remove(&tool_use_id);
+                    let said = match why {
+                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
+                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
+                    };
+                    this.toast(said, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
@@ -2172,6 +2258,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether the open chat's conversation is more than its model's window holds (client_core's, as GTK's): "Context
+    /// Exhausted" over the box, its send off and Enter sending only a /command (/clear, /compact: the ways out).
+    pub(super) fn context_exhausted(&self) -> bool {
+        if self.scene_exhausted {
+            return true;
+        }
+        let chat = self.current();
+        let usage = chat.and_then(|c| c.context.clone().flatten());
+        let model = chat.and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), self.chat_busy())
+    }
+
+    /// The open chat's context usage asked of its agent again, after `after` (a model picked, the conversation
+    /// cleared or compacted: nothing else says its size changed, so Context Exhausted would stick).
+    pub(super) fn ask_usage_after(&mut self, after: std::time::Duration, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = weak.update(cx, |this, _| {
+                // (another chat opened meanwhile: not asked)
+                if this.view.selected_chat.as_ref() != Some(&item) {
+                    return;
+                }
+                let Some(client) = this.network.client(&item.host) else { return };
+                let id = item.id.clone();
+                this.runtime.spawn(async move {
+                    let _ = client.control(&id, &client_core::chat::ControlRequest::GetContextUsage).await;
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Another model picked for the open chat (none running): its window asked again, so Context Exhausted goes
+    /// with a bigger one.
+    pub(super) fn usage_follow_model(&mut self, cx: &mut Context<Self>) {
+        let item = self.view.selected_chat.clone();
+        let model = self.current().and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        let now = (item, model);
+        if self.usage_for.as_ref().is_some_and(|was| was.0 == now.0 && was.1 != now.1) && !self.chat_busy() {
+            self.ask_usage_after(std::time::Duration::from_millis(800), cx);
+        }
+        if self.usage_for.as_ref() != Some(&now) {
+            self.usage_for = Some(now);
+        }
+    }
+
     fn chat_busy(&self) -> bool {
         self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
     }
@@ -2222,14 +2355,19 @@ impl Shell {
         if self.pending {
             return;
         }
+        // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
+        if self.context_exhausted() && !text.trim_start().starts_with('/') {
+            return;
+        }
         let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
         if text.trim().is_empty() && !attached {
             return;
         }
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
+        // (its subscription disabled or used up: queued the same way, held by its host till it's back, a zzz beside it)
         if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty() && !attached)
-            && self.chat_busy()
+            && (self.chat_busy() || self.chat_asleep(&chat, cx))
         {
             self.draft_sent = Some(typed.to_string());
             let composer = self.composer.clone();
@@ -2258,7 +2396,23 @@ impl Shell {
             return;
         };
         let network = self.network.clone();
+        // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
+        // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background):
+        // windowdrafts.move_foreground)
+        // (the history this chat's, not the last one's still, a moment after a switch)
+        let moving = if matches!(change, QueueChange::SendNow(_))
+            && self.offers_background()
+            && self.view.selected_chat.as_ref() == Some(&chat)
+            && self.history_key.as_ref() == Some(&chat)
+        {
+            self.history.backgroundable(&self.chat_asks().list)
+        } else {
+            Vec::new()
+        };
         let task = self.runtime.spawn(async move {
+            for tool_use_id in moving {
+                let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+            }
             let queue = match &change {
                 QueueChange::Add(text) => client.queue_add(&chat.id, text).await?,
                 QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await?,
@@ -2299,11 +2453,15 @@ impl Shell {
             .unwrap_or_default();
         let sent_with: Vec<u64> =
             self.attachments.get(&source).map(|held| held.iter().map(|h| h.id).collect()).unwrap_or_default();
+        let held = self.chat_asleep(&chat, cx);
         let task = self.runtime.spawn(async move {
             let said = sent.trim().to_owned();
             let uuid = client.send_chat_with(&id, &said, &attachments).await?;
             // (shown at once, as the host tells this chat's other windows, till its transcript has it)
-            network.said(&host, &id, &uuid, &said);
+            // (held by its host for its subscription: listed in its queue, not shown as said)
+            if !held {
+                network.said(&host, &id, &uuid, &said);
+            }
             Ok::<(), client_core::connection::Error>(())
         });
         let window = self.window.clone();
@@ -2313,6 +2471,11 @@ impl Shell {
                 this.pending = false;
                 match result {
                     Ok(Ok(())) => {
+                        // (/clear or /compact taken: the conversation's size changes with no turn of its own to say
+                        // so: its usage asked again, so Context Exhausted goes)
+                        if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
+                            this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
+                        }
                         this.attachments_sent(&source, &sent_with);
                         let now = this.composer.read(cx).value();
                         if client_core::markdown_box::to_markdown(&now) == text.as_str() {
@@ -2641,3 +2804,51 @@ fn capture_native(window:&Window,path:&std::path::Path)->Option<()>{
     let view=unsafe{&*raw.ns_view.as_ptr().cast::<objc2_app_kit::NSView>()};
     client_core::frame::snapshot_window(&*view.window()?,path)
 }
+
+impl Shell {
+    /// The open chat told seen to its host (the wire's seen, as the phone does: its blue unread dot cleared everywhere)
+    /// once you're looking at its end: this window in front, the chat the page shown, scrolled to its newest. Told once
+    /// a chat and end; a refusal forgotten, so the next look tells it again (client_core::desktop::seen_to_tell).
+    fn tell_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        if !self.window_active || self.view.inbox_open || self.aside.is_some() || !self.area.overlays.is_empty() {
+            return;
+        }
+        // (at its end, or all of it in sight once it's laid out: not a chat just opened, its heights not known yet)
+        match self.list.is_scrolled_to_end() {
+            Some(true) => {}
+            None if f32::from(self.list.viewport_bounds().size.height) > 0. && self.list.item_count() == self.shown.len() => {}
+            _ => return,
+        }
+        if self.seen_failed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
+        let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
+        if self.seen_told.get(&item) == Some(&end) {
+            return;
+        }
+        let Some(client) = self.network.client(&item.host) else { return };
+        self.seen_told.insert(item.clone(), end.clone());
+        let message = client_core::wire::types::Seen { op: client_core::wire::types::SeenOp::Value, req: None, trace: None, session: item.id.clone(), upto: upto.into() };
+        let task = self.runtime.spawn(async move { client.call_or_error::<_, client_core::wire::types::SeenSet>(&message).await });
+        let key = item.clone();
+        cx.spawn(async move |weak, cx| {
+            // (taken only if its host says it's seen up to that end, as GTK's: refused, short, or lost, told again later)
+            let taken = matches!(task.await, Ok(Ok(Ok(set))) if set.seen.as_ref().and_then(Option::as_ref).is_some_and(|seen| seen.uuid == end));
+            if !taken {
+                let _ = weak.update(cx, |this, cx| {
+                    this.seen_told.remove(&key);
+                    this.seen_failed = Some(std::time::Instant::now());
+                    // (looked at again once the wait's over)
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                });
+            }
+        })
+        .detach();
+    }
+}
+

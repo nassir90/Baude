@@ -176,6 +176,14 @@ fn take_in(
 
 fn draw_block(block: &ChatBlock) -> AnyView {
     match block {
+        ChatBlock::StartPrompt(text) => view! {
+            <div class="message start-prompt">
+                <div class="dim caption">{say("chat_turns.started_with_prompt", &[])}</div>
+                <Markdown source=text.clone()/>
+                <hr/>
+            </div>
+        }
+        .into_any(),
         ChatBlock::User(text) => view! {
             <div class="message user"><Markdown source=text.clone() class="user-bubble"/></div>
         }

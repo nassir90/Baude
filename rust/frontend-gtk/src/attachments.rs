@@ -58,6 +58,38 @@ pub fn wire(shell: &Rc<Shell>) {
                     add_paths(&shell, files.files().iter().filter_map(|f| f.path()).collect());
                 }
             });
+        } else if let Some(html_type) = formats.mime_types().iter().find(|m| m.starts_with("text/html")).map(|m| m.to_string()).filter(|_| text) {
+            // (a copy with HTML (a web page's, a chat app's, a document's): its lists and marks kept as Markdown, which
+            // its plain text drops; plain text if its HTML has none of that: client_core::paste)
+            view.stop_signal_emission_by_name("paste-clipboard");
+            let view = view.clone();
+            glib::spawn_future_local(async move {
+                let html = async {
+                    let (stream, _) = clipboard.read_future(&[html_type.as_str()], glib::Priority::DEFAULT).await.ok()?;
+                    let mut bytes = Vec::new();
+                    loop {
+                        let chunk = stream.read_bytes_future(64 * 1024, glib::Priority::DEFAULT).await.ok()?;
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                }
+                .await;
+                let text = match html.as_deref().and_then(client_core::paste::html_to_markdown) {
+                    Some(markdown) => Some(markdown),
+                    None => clipboard.read_text_future().await.ok().flatten().map(|t| t.to_string()),
+                };
+                if let Some(text) = text {
+                    let buffer = view.buffer();
+                    buffer.begin_user_action();
+                    buffer.delete_selection(true, view.is_editable());
+                    buffer.insert_at_cursor(&text);
+                    buffer.end_user_action();
+                    view.scroll_mark_onscreen(&buffer.get_insert());
+                }
+            });
         } else if !text
             && (formats.contains_type(gdk::Texture::static_type())
                 || formats.mime_types().iter().any(|m| m.starts_with("image/")))

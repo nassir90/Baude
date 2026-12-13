@@ -141,7 +141,7 @@ impl Anchor {
 /// Find's words and its current match, as the transcript shades them.
 type Finding = Rc<RefCell<Option<(String, Option<(usize, usize)>)>>>;
 
-fn clamp_sizes(full: bool) -> (i32, i32) {
+pub(crate) fn clamp_sizes(full: bool) -> (i32, i32) {
     if full {
         (100_000, 100_000)
     } else {
@@ -225,6 +225,11 @@ impl TranscriptView {
     /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
     pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {
         self.scope.borrow_mut().link_base = folder;
+    }
+
+    /// Its chat's permission asks (as last set).
+    pub fn asks(&self) -> Vec<client_core::wire::types::Ask> {
+        self.scope.borrow().asks.clone()
     }
 
     /// Its chat's permission asks, and what answers one.
@@ -677,6 +682,28 @@ fn render_linked_with(
     disclosed: &Disclosed,
 ) -> gtk::Widget {
     match block {
+        // (what a chat started from outside was first asked: a dim heading, the prompt in a box that scrolls once it's
+        // long, a rule under it: composerview.start_prompt_view)
+        ChatBlock::StartPrompt(text) => {
+            let box_ = column(6);
+            box_.add_css_class("start-prompt");
+            box_.append(
+                &gtk::Label::builder()
+                    .label(say("chat_turns.started_with_prompt", &[]))
+                    .xalign(0.0)
+                    .css_classes(["dim-label", "caption-heading"])
+                    .build(),
+            );
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .max_content_height(260)
+                .propagate_natural_height(true)
+                .child(&markdown(text.trim()))
+                .build();
+            box_.append(&scroll);
+            box_.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
+            box_.upcast()
+        }
         // (a message from another than you, its host's sender tag at its head: grey, who it's from on top, the tag
         // never shown: SenderTurn)
         ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {
@@ -1755,6 +1782,62 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         });
         toggles.append(&view);
     }
+    // (a command or subagent running in the foreground, its agent Claude Code's: Background moves it there, as Claude
+    // Code's Ctrl+B does; it goes on, and the turn takes in what's sent meanwhile: toolcards.offer_background)
+    let claude = shell.as_ref().is_some_and(|s| s.offers_background());
+    if claude && tool.backgroundable() && ask_for(tool).is_none() {
+        let back = gtk::Button::builder()
+            .label(say("tool_calls.to_background", &[]))
+            .tooltip_text(say("tool_calls.to_background_tip", &[]))
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .css_classes(["tool-toggle"])
+            .build();
+        let (weak, id, what) = (shell.as_ref().map(Rc::downgrade), tool.id.clone(), tool_label(name));
+        back.connect_clicked(move |button| {
+            let Some(shell) = crate::app::shell_for(button).or_else(|| weak.as_ref().and_then(std::rc::Weak::upgrade)) else { return };
+            let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+            let Some(client) = shell.network.client(&item.host) else { return };
+            // (asked once: hidden till its result says it's moved, or back if it couldn't be)
+            button.set_sensitive(false);
+            let (button, window, network, what) = (button.downgrade(), shell.window.clone(), shell.network.clone(), what.clone());
+            let id = id.clone();
+            glib::spawn_future_local(async move {
+                let chat = item.clone();
+                let asked = tokio::spawn(async move {
+                    client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                // (its answer read off the chat as it comes, for up to 15 s: no answer leaves it greyed, as it may yet move)
+                let outcome = match asked {
+                    Err(why) => Err(Some(why)),
+                    Ok(request_id) => {
+                        let mut got = Ok(());
+                        for _ in 0..60 {
+                            glib::timeout_future(std::time::Duration::from_millis(250)).await;
+                            if let Some(answer) = network.read(|app| client_core::chat::background_outcome(app, &item, &request_id)) {
+                                got = answer;
+                                break;
+                            }
+                        }
+                        got
+                    }
+                };
+                if let Err(why) = outcome {
+                    if let Some(b) = button.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    let said = match why {
+                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
+                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
+                    };
+                    crate::dialogs::toast(&window, &said);
+                }
+            });
+        });
+        toggles.append(&back);
+    }
     // (a result that only says the edit or write went through: no Output to open, the card says it: said_nothing)
     let output = tool.output.clone().filter(|text| !subagent && !client_core::history::said_nothing(name, text, failed));
     if let Some(text) = output {
@@ -1847,7 +1930,102 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
         grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
+    // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live under its line;
+    // once it's answered or gone from the Inbox, Answered in its place: toolcards.show_ask, inboxview.AskInChat)
+    // (the open chat read first: its borrow let go before the ask's drawn)
+    let open = shell.as_ref().and_then(|s| s.view.borrow().selected_chat.clone());
+    if client_core::inboxask::ASKS_PERSON.contains(&name)
+        && let Some(id) = tool.output.as_deref().and_then(client_core::inboxask::ask_made)
+        && let Some(shell) = shell.as_ref()
+        && let Some(item) = open
+    {
+        let holder = column(0);
+        holder.add_css_class("ask-in-chat");
+        grid.attach(&holder, 0, 4096, 1, 1);
+        asks_in_chat::add(shell, &holder, &line, item.host, id);
+    }
     card
+}
+
+/// The asks shown in the chat under the calls that made them (inboxview.AskInChat): each drawn as the Inbox has it
+/// while it waits on the person, Answered once it doesn't; drawn again as the Inbox changes (refresh).
+pub(crate) mod asks_in_chat {
+    use super::*;
+
+    struct Shown {
+        holder: glib::WeakRef<gtk::Box>,
+        /// Its call's line: hidden while the ask's shown in its place (toolcards.show_ask's shown).
+        line: glib::WeakRef<gtk::Box>,
+        host: String,
+        id: String,
+        /// What it was last drawn as (its state, versions and replies), to draw it again only when that changes.
+        drawn: Option<String>,
+    }
+
+    thread_local! {
+        static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn add(shell: &Rc<crate::app::Shell>, holder: &gtk::Box, line: &gtk::Box, host: String, id: String) {
+        SHOWN.with_borrow_mut(|shown| shown.push(Shown { holder: holder.downgrade(), line: line.downgrade(), host, id, drawn: None }));
+        refresh(shell);
+    }
+
+    /// Each drawn again at the next refresh, whatever it was (a picture of one fetched since).
+    pub fn forget_drawn() {
+        SHOWN.with_borrow_mut(|shown| shown.iter_mut().for_each(|s| s.drawn = None));
+    }
+
+    /// Each one drawn again if the Inbox has it otherwise now; those whose cards are gone forgotten.
+    pub fn refresh(shell: &Rc<crate::app::Shell>) {
+        let mut redraw = Vec::new();
+        SHOWN.with_borrow_mut(|shown| {
+            shown.retain(|s| s.holder.upgrade().is_some());
+            if shown.is_empty() {
+                return;
+            }
+            let (asks, listed) = shell.network.read(|app| {
+                let listed: Vec<String> = app.hosts.remotes.iter().filter(|(_, r)| r.inbox_listed).map(|(k, _)| k.clone()).collect();
+                (client_core::inboxask::live_asks(app), listed)
+            });
+            for s in shown.iter_mut() {
+                // (its host's Inbox not come yet: not known to be answered, the call's own line kept meanwhile)
+                if !listed.contains(&s.host) {
+                    continue;
+                }
+                let live = asks.iter().find(|a| a.host == s.host && a.ask.id == s.id).cloned();
+                let key = live.as_ref().map_or_else(
+                    || "answered".to_owned(),
+                    |a| format!("{:?}/{}/{}", a.ask.status, a.ask.versions.len(), a.ask.comments.iter().flatten().count()),
+                );
+                if s.drawn.as_deref() != Some(key.as_str()) {
+                    s.drawn = Some(key);
+                    if let Some(holder) = s.holder.upgrade() {
+                        redraw.push((holder, s.line.upgrade(), live));
+                    }
+                }
+            }
+        });
+        // (drawn off the list's borrow: a card's drawing may come back here)
+        for (holder, line, live) in redraw {
+            while let Some(child) = holder.first_child() {
+                holder.remove(&child);
+            }
+            if let Some(line) = line {
+                line.set_visible(live.is_none());
+            }
+            match live {
+                Some(ask) => holder.append(&shell.inbox.ask_card(shell, &ask, false)),
+                None => holder.append(
+                    &gtk::Label::builder()
+                        .label(say("inbox.answered_in_chat", &[]))
+                        .xalign(0.0)
+                        .css_classes(["dim-label"])
+                        .build(),
+                ),
+            }
+        }
+    }
 }
 
 /// A tool's picture as the large view shows it: named for the file it read, if it read one.
@@ -2385,6 +2563,7 @@ fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
 pub fn queued_turn(
     text: &str,
     full: bool,
+    asleep: bool,
     on_drop: impl Fn() + 'static,
     on_send: impl Fn() + 'static,
     on_edit: impl Fn() + 'static,
@@ -2418,6 +2597,13 @@ pub fn queued_turn(
     button(&icon("view-refresh-symbolic"), &client_core::copy::say("chat_turns.queued_edit", &[]), Box::new(on_edit));
     let line = gtk::Box::builder().spacing(6).hexpand(true).build();
     line.append(&buttons);
+    // (held for its subscription, disabled or used up: a muted zzz beside it, as an offline chat's cloud)
+    if asleep {
+        let zzz = gtk::Image::builder().icon_name("baude-sleeping-symbolic").valign(gtk::Align::End).css_classes(["dim-label"]).build();
+        zzz.set_margin_bottom(px("gap.bubble-v"));
+        zzz.set_tooltip_text(Some(&client_core::copy::say("chat_turns.queued_asleep", &[])));
+        line.append(&zzz);
+    }
     line.append(&bubble);
     // (the buttons faded in and out with the pointer, 150 ms, as the revert's: UserTurn.FADE_MS)
     let fade = adw::TimedAnimation::new(

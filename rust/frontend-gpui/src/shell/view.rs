@@ -122,6 +122,10 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        // (the open chat told seen once you're looking at its end: its unread dot cleared everywhere)
+        self.tell_seen(cx);
+        // (another model picked: its context usage asked again, Context Exhausted following it)
+        self.usage_follow_model(cx);
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
             let composer = self.composer.clone();
@@ -511,7 +515,7 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::mem::discriminant(block).hash(&mut h);
     match block {
-        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
+        ChatBlock::User(t) | ChatBlock::StartPrompt(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
             t.chars().take(80).collect::<String>().hash(&mut h)
         }
         ChatBlock::Tool(t) => t.id.hash(&mut h),
@@ -676,6 +680,12 @@ impl Shell {
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        // (the press that closed it, outside it, was on its own button: closed it stays, not opened again)
+        if self.menu != Some(menu)
+            && self.menu_closed.take().is_some_and(|(m, at)| m == menu && at.elapsed() < std::time::Duration::from_millis(250))
+        {
+            return cx.notify();
+        }
         self.menu = if self.menu == Some(menu) {
             None
         } else {
@@ -1416,14 +1426,25 @@ impl Shell {
                     )),
             )
             .child(
-                nav_row(
-                    "inbox",
-                    "adwaita/mail-unread-symbolic.svg",
-                    say("inbox.title", &[]),
-                )
+                // (in foil when the skin dresses it so: GTK's .skin-foil, its icon in the foil's ink too)
+                match skin.inbox_foil() {
+                    Some(foil) => skin.foil(
+                        &foil,
+                        "inbox",
+                        metrics.body,
+                        self.view.inbox_open && aside.is_none(),
+                        row()
+                            .px(px(10.))
+                            .gap(px(10.))
+                            .child(icon("adwaita/mail-unread-symbolic.svg").text_color(hsla(foil.ink)))
+                            .child(say("inbox.title", &[])),
+                    ),
+                    None => nav_row("inbox", "adwaita/mail-unread-symbolic.svg", say("inbox.title", &[])),
+                }
                 .mt(px(2.))
                 .when(inbox_count > 0, |el| {
-                    el.child(div().flex_1()).child(div().text_color(dim).child(inbox_count.to_string()))
+                    let ink = skin.inbox_foil().map_or(dim, |foil| hsla(foil.ink));
+                    el.child(div().flex_1()).child(div().text_color(ink).child(inbox_count.to_string()))
                 })
                 .when(self.view.inbox_open && aside.is_none(), |el| el.bg(lit))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.tip", &[])).build(window, cx))
@@ -1498,6 +1519,11 @@ impl Shell {
             if folded && !group.bots {
                 continue;
             }
+            // (a skin's cards: each top-level chat and the sub-chats under it one card (themeskin's card-top … card-bottom),
+            // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
+            let mut card: Option<(String, String, Hsla, Vec<AnyElement>)> = None;
+            // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
+            let mut plain_card = false;
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
@@ -1645,14 +1671,63 @@ impl Shell {
                     }))
                 };
                 let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
-                rows = rows.child(if dressed {
-                    let kind = look.card_for(&chat.id, 0, is_bot);
-                    // (no tree lines across cards yet: GTK draws them in the card's ink, measured from the cards; the
-                    // indent says the nesting here)
-                    let _ = &geometry;
-                    rowed(skin.card(&kind, &chat.id, active, div().h(px(height)).flex().child(line)).mx(px(12.)).id(id))
-                        .into_any_element()
-                } else {
+                if dressed && (depth == 0 || (card.is_none() && !plain_card)) {
+                    // (a top-level chat starts a card: as GTK's dress_sidebar, its paper by how many hang under it, a
+                    // Bot's its own look's; while searching, what it was before (the rows under it may be hidden))
+                    if let Some((kind, key, _, els)) = card.take() {
+                        rows = rows.child(skin.card(&kind, &key, false, column().children(els)).mx(px(12.)));
+                    }
+                    let kids = group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0).count();
+                    let bot = is_bot && !chat_row.dead;
+                    let picked = look
+                        .bot_look(&chat.id)
+                        .filter(|_| bot)
+                        .map_or_else(|| look.card_for(&chat.id, kids, bot), |l| l.0.to_owned());
+                    let kind = if searching {
+                        self.cards_kept.borrow().get(&chat.id).cloned().unwrap_or(picked)
+                    } else {
+                        let mut kept = self.cards_kept.borrow_mut();
+                        for r in std::iter::once(chat_row).chain(group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0)) {
+                            kept.insert(r.chat.id.clone(), picked.clone());
+                        }
+                        picked
+                    };
+                    plain_card = !baude_theme::skin::KINDS.contains(&kind.as_str()) || kind == "blob" && look.blob.is_none();
+                    if !plain_card {
+                        let ink = look.paper_of(&kind).map_or(theme.foreground, |p| hsla(p.ink));
+                        card = Some((kind, chat.id.clone(), ink, Vec::new()));
+                    }
+                }
+                if dressed && let Some((_, _, ink, els)) = card.as_mut() {
+                    let first = els.is_empty();
+                    // (in the card's own room, whatever its kind leaves; its tree's lines, measured from a plain row's
+                    // margins, moved back by them; the open one framed in gold, as GTK's .skin-card:selected)
+                    let gold = skin.gold();
+                    els.push(
+                        div()
+                            .relative()
+                            .when(!first, |el| el.pt(px(tree::SPACE)))
+                            .child(
+                                rowed(
+                                    div()
+                                        .id(id)
+                                        .h(px(height))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(4.))
+                                        .when(active, |el| el.bg(ink.opacity(0.12)).border_2().border_color(gold))
+                                        .hover(|s| s.bg(ink.opacity(0.06))),
+                                )
+                                .child(line),
+                            )
+                            .children(geometry.segments(height, ink.opacity(0.35)).into_iter().map(|seg| {
+                                seg.ml(px(-(tree::MARGIN + tree::PAD_H))).when(first, |s| s.mt(px(-tree::SPACE)))
+                            }))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+                rows = rows.child({
                     // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
                     // paints one: IceWM's navy selection; else the tokens' shade)
                     const SELECTED: &[&str] = &["selected"];
@@ -1687,6 +1762,10 @@ impl Shell {
                         .children(geometry.segments(height, line_colour))
                         .into_any_element()
                 });
+            }
+            // (the group's last card)
+            if let Some((kind, key, _, els)) = card.take() {
+                rows = rows.child(skin.card(&kind, &key, false, column().children(els)).mx(px(12.)));
             }
         }
         column()
@@ -1887,7 +1966,7 @@ impl Shell {
             .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.menu = None;
+                this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
                 // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
                 if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
                     this.area.drop = None;
@@ -1968,11 +2047,14 @@ impl Shell {
         }
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
+        // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz; the
+        // queued-asleep scene's too)
+        let asleep = self.scene_queued_asleep || queued_chat.as_ref().is_some_and(|c| self.chat_asleep(c, cx));
         let (chat_max, bubble, chat_v) = (metrics.chat_max, metrics.bubble, metrics.chat_v);
         // (no block yet to hang them under (its transcript still coming): drawn under the list instead)
         let queued_alone = (self.shown.is_empty() && !queued.is_empty()).then(|| {
             let chat = self.view.selected_chat.clone();
-            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
         }).flatten();
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
@@ -1986,7 +2068,7 @@ impl Shell {
                 return column()
                     .w_full()
                     .child(item)
-                    .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+                    .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
                     .into_any_element();
             }
             transcript_item(
@@ -2030,6 +2112,7 @@ impl Shell {
         let voice = !stopping && (!self.pending || self.voice_here()) && self.composer.read(cx).value().trim().is_empty()
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
+        let exhausted = self.context_exhausted();
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -2060,6 +2143,9 @@ impl Shell {
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
+                } else if exhausted {
+                    // (Context Exhausted: send off, as a button that can't be pressed)
+                    el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
                     let tip = say("composer.send", &[("key", send_key.as_str().into())]);
                     el.bg(theme.foreground.opacity(0.1))
@@ -2111,7 +2197,10 @@ impl Shell {
                 }
                 match glass.filter(|_| home) {
                     Some(glass) => el.border_color(hsla(glass.edge)).bg(hsla(glass.fill)),
-                    None => el.border_color(theme.input).bg(theme.list),
+                    // (GTK's .composer-box is a .card: Adwaita's card fill, edged with the rule, as every card is)
+                    None => el
+                        .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
+                        .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx)),
                 }
             })
             // (one line of text exactly the buttons' height, so line and buttons are centred on each other with the
@@ -2306,7 +2395,14 @@ impl Shell {
                     .pt(px(4.))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        c.when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip))).child(composer).children(at_list)
+                        // (the conversation more than its model's window holds: said over the box, in plain grey:
+                        // chatparts.Exhausted)
+                        c.when(exhausted, |c| {
+                            c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
+                        })
+                        .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))
+                        .child(composer)
+                        .children(at_list)
                     })
                     .child(status),
             );
@@ -2535,6 +2631,15 @@ pub(super) fn transcript_item(
                     .child(markdown("sender", said.trim(), window, cx)),
             )
         }
+        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours:
+        // composerview.start_prompt_view)
+        ChatBlock::StartPrompt(text) => div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_turns.started_with_prompt", &[])))
+            .child(markdown("start-prompt", text, window, cx))
+            .child(div().h(px(1.)).my(px(6.)).bg(theme.border)),
         ChatBlock::User(text) => row().justify_end().child(
             skin.dress(
                 div()
@@ -2868,6 +2973,7 @@ fn queued_turns(
     bubble: f32,
     chat_v: f32,
     shown: bool,
+    asleep: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -2931,6 +3037,16 @@ fn queued_turns(
             .items_end()
             .gap(px(6.))
             .child(buttons)
+            // (held for its subscription, disabled or used up: a muted zzz beside it, as an offline chat's cloud)
+            .when(asleep, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("queued-asleep-{}", turn.id)))
+                        .mb(px(pad))
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("chat_turns.queued_asleep", &[])).build(window, cx))
+                        .child(svg().path("baude/baude-sleeping-symbolic.svg").size(px(16.)).text_color(theme.muted_foreground)),
+                )
+            })
             .child(
                 div()
                     .max_w(relative(0.86))

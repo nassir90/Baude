@@ -48,6 +48,8 @@ pub struct HostState {
     /// The order supplied by the host is newest first.
     pub chats: Vec<Session>,
     pub inbox: Vec<InboxAsk>,
+    /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
+    pub inbox_listed: bool,
     pub ask_drafts: BTreeMap<String, Option<ChatDraft>>,
     pub chat_drafts: BTreeMap<String, Option<ChatDraft>>,
     pub queues: BTreeMap<String, Option<ChatQueue>>,
@@ -298,6 +300,7 @@ impl HostState {
                     }
                 }
                 self.inbox = frame.asks;
+                self.inbox_listed = true;
             }
             DesktopUpdate::InboxDropped { id } => {
                 self.ask_drafts.remove(&id);
@@ -336,6 +339,10 @@ impl HostState {
                 }
             }
             DesktopUpdate::QueueChanged(frame) => {
+                let ids: Vec<String> = frame.queue.turns.iter().map(|t| t.id.clone()).collect();
+                if let Some(t) = self.transcripts.get_mut(&frame.session) {
+                    t.unsay(&ids);
+                }
                 self.queues.insert(frame.session, Some(frame.queue));
             }
             DesktopUpdate::Attached(mut frame) => {
@@ -454,6 +461,19 @@ mod settle_tests {
         transcript.clear_live();
         assert!(transcript.live.is_empty() && transcript.settled == 0);
     }
+
+    #[test]
+    fn a_message_its_host_queued_is_no_longer_shown_as_said() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::json!({"type": "assistant"}));
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "a"}));
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "b"}));
+        transcript.settle();
+        transcript.unsay(&["a".into()]);
+        let uuids: Vec<_> = transcript.live.iter().map(|f| f.get("uuid").and_then(Value::as_str)).collect();
+        assert_eq!(uuids, [None, Some("b")]);
+        assert_eq!(transcript.settled, 1);
+    }
 }
 
 impl Transcript {
@@ -463,6 +483,32 @@ impl Transcript {
     /// A live frame come.
     pub fn push_live(&mut self, frame: Value) {
         self.live.push(std::sync::Arc::new(frame));
+    }
+
+    /// The messages this window showed as said (`_said`) that its host kept in the chat's queue instead (its
+    /// subscription out): dropped, as they're shown queued; the history reads its live frames again.
+    pub fn unsay(&mut self, queued: &[String]) {
+        let held = |f: &std::sync::Arc<Value>| {
+            f.get("type").and_then(Value::as_str) == Some("_said")
+                && f.get("uuid").and_then(Value::as_str).is_some_and(|u| queued.iter().any(|q| q == u))
+        };
+        if !self.live.iter().any(held) {
+            return;
+        }
+        let before = self.live.len();
+        let mut n = 0;
+        let settled = self.settled;
+        let mut gone_before_settled = 0;
+        self.live.retain(|f| {
+            let keep = !held(f);
+            if !keep && n < settled {
+                gone_before_settled += 1;
+            }
+            n += 1;
+            keep
+        });
+        debug_assert!(self.live.len() < before);
+        self.settled -= gone_before_settled;
     }
 
     /// Its live frames dropped, their room given back (a new attach's come from the start).

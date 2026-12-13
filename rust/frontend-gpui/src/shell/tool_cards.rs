@@ -46,6 +46,17 @@ pub(super) struct Asks {
     /// the calls asked to be moved and not answered yet (their Background greyed).
     pub background: bool,
     pub moving: BTreeSet<String>,
+    /// The Inbox's asks waiting on the person, the hosts whose Inbox has come, and the asks' views kept: an
+    /// ask_user call's ask shown under it (inboxview.AskInChat).
+    pub inbox: std::rc::Rc<InChat>,
+}
+
+/// What an ask_user or revise_ask call's card draws its ask from (Shell::chat_asks).
+#[derive(Default)]
+pub(super) struct InChat {
+    pub live: Vec<client_core::inbox::AskRef>,
+    pub listed: BTreeSet<String>,
+    pub views: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(String, String), gpui::Entity<super::inbox::AskInChat>>>>,
 }
 
 /// A folder on a host, as the trusted ones are kept.
@@ -194,6 +205,33 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     }
     let theme = cx.theme().clone();
     let m = c.metrics;
+    // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live in place of its line;
+    // once it's answered or gone from the Inbox, Answered under its line; till its host's Inbox has come, its line
+    // alone: toolcards.show_ask, inboxview.AskInChat)
+    let made = client_core::inboxask::ASKS_PERSON
+        .contains(&tool.name.as_str())
+        .then(|| tool.output.as_deref().and_then(client_core::inboxask::ask_made))
+        .flatten()
+        .and_then(|id| {
+            let chat = c.asks.chat.as_ref()?;
+            c.asks.inbox.listed.contains(&chat.host).then(|| (chat.host.clone(), id))
+        });
+    let live = made.as_ref().and_then(|(host, id)| c.asks.inbox.live.iter().find(|a| &a.host == host && &a.ask.id == id).cloned());
+    let ask_view = live.map(|ask| {
+        let key = (ask.host.clone(), ask.ask.id.clone());
+        let view = c
+            .asks
+            .inbox
+            .views
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| gpui::AppContext::new(cx, |_| super::inbox::AskInChat::new(c.shell.clone(), ask.clone())))
+            .clone();
+        // (drawn as it is now: its view's drawn with the window, no notify of its own)
+        view.update(cx, |v, _| v.ask = ask);
+        view
+    });
+    let answered_in_inbox = made.is_some() && ask_view.is_none();
     let interrupted = tool_view::interrupted(tool);
     // (a subagent's call: View, beside its Prompt where its Output was, opens its page in the side panel rather than
     // folding open what it said; its Output kept for an Error, or one the panel doesn't list: sidepanel.link_card)
@@ -315,7 +353,13 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .rounded(px(m.card))
         .map(|el| c.skin.dress(el, &c.skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])])))
         .when(tool.failed, |el| el.text_color(error))
-        .child(line)
+        .map(|el| match ask_view {
+            Some(view) => el.child(view),
+            None => el.child(line),
+        })
+        .when(answered_in_inbox, |el| {
+            el.child(div().pt(px(UNDER_LINE)).text_color(theme.muted_foreground).child(say("inbox.answered_in_chat", &[])))
+        })
         .when(input_open, |el| el.child(div().pt(px(UNDER_LINE)).child(input_view(tool, c, window, cx))))
         .when_some(output.filter(|_| output_open), |el, text| {
             el.child(div().pt(px(UNDER_LINE)).child(output_view(tool, text, c, window, cx)))
@@ -1373,6 +1417,22 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
 }
 
 /// The ask-question scene's call: claude's AskUserQuestion still running, its questions whole (GTK's scene's).
+/// The `ask-user:ID` scene's call: an ask_user whose result made the ask ID, which is shown under it while it waits.
+pub(super) fn ask_user_block(id: &str) -> history::ChatBlock {
+    history::ChatBlock::Tool(ToolCall {
+        id: "scene-ask-user".into(),
+        name: "mcp__chat__ask_user".into(),
+        description: String::new(),
+        body: String::new(),
+        input: serde_json::json!({"title": "An ask", "body": "", "buttons": ["OK"]}),
+        output: Some(serde_json::json!({"ask": id, "status": "waiting"}).to_string()),
+        images: Vec::new(),
+        failed: false,
+        ended: true,
+        interrupted: false,
+    })
+}
+
 pub(super) fn question_block() -> history::ChatBlock {
     let input = serde_json::json!({"questions": [
         {"header": "Storage", "question": "Where should drafts be kept while you're writing them, given that some of them run long, may be picked up again on another machine later in the day, and shouldn't be lost if the app is closed or the machine restarts before they're sent?", "multiSelect": false, "options": [

@@ -271,6 +271,11 @@ impl Shell {
         }
     }
 
+    /// An ask as the chat shows it under the call that made it: its Inbox card (AskInChat's).
+    pub(super) fn ask_in_chat(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ask_card(ask, false, window, cx)
+    }
+
     /// An ask: its title and when, who asked, its body, its thread, its form and buttons, Dismiss, a box to write
     /// under it. full: on its own page; in the list, its title row opens it there.
     fn ask_card(&mut self, ask: &AskRef, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -615,4 +620,26 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox) -> client_core::inbox::Inb
     inbox.running.clear();
     inbox.empty = None;
     inbox
+}
+
+/// An ask drawn in the chat under the call that made it (inboxview.AskInChat): a view of its own, so the Inbox's card is
+/// drawn as the window lays out, wherever the chat's transcript is drawn from.
+pub(super) struct AskInChat {
+    shell: gpui::WeakEntity<Shell>,
+    pub ask: AskRef,
+}
+
+impl AskInChat {
+    pub(super) fn new(shell: gpui::WeakEntity<Shell>, ask: AskRef) -> Self {
+        Self { shell, ask }
+    }
+}
+
+impl gpui::Render for AskInChat {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ask = self.ask.clone();
+        self.shell
+            .update(cx, |shell, cx| shell.ask_in_chat(&ask, window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
 }

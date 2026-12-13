@@ -43,6 +43,8 @@ pub struct InboxPage {
     /// The opened ask's page: its title bar, then the ask at the width there is and its thread's history.
     page_title: gtk::Label,
     page_column: gtk::Box,
+    /// The opened ask's foot: its box to write in.
+    page_foot: gtk::Box,
     page_clamp: adw::Clamp,
     /// The ask opened, and what it was drawn from (drawn again only as that changes).
     open: RefCell<Option<HostItem>>,
@@ -82,6 +84,9 @@ impl InboxPage {
         margins(&page_column, 28, 18);
         let page_clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&page_column).build();
         page.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).hexpand(true).child(&page_clamp).css_classes(["inbox-page"]).build());
+        // (the box you write in stays at the page's foot, its ask scrolling over it: inboxview.AskPage)
+        let page_foot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(20).margin_end(20).margin_bottom(10).build();
+        page.append(&adw::Clamp::builder().maximum_size(INBOX_MAX).child(&page_foot).build());
         let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         root.add_named(&scroller, Some("list"));
         root.add_named(&page, Some("ask"));
@@ -91,6 +96,7 @@ impl InboxPage {
             list,
             page_title,
             page_column,
+            page_foot,
             page_clamp,
             open: RefCell::default(),
             open_drawn: RefCell::default(),
@@ -161,13 +167,15 @@ impl InboxPage {
         if !gone && self.open_drawn.borrow().as_ref() == Some(&ask) {
             return;
         }
-        while let Some(child) = self.page_column.first_child() {
-            self.page_column.remove(&child);
+        for holder in [&self.page_column, &self.page_foot] {
+            while let Some(child) = holder.first_child() {
+                holder.remove(&child);
+            }
         }
         self.page_title.set_label(&ask.title());
         if gone {
-            let banner = gtk::Label::builder().label(say("inbox.gone", &[])).xalign(0.0).css_classes(["dim-label"]).build();
-            self.page_column.append(&banner);
+            // (answered elsewhere, or by a Bot, while it was open: its buttons gone, as Python's banner says)
+            self.page_column.append(&adw::Banner::builder().title(say("inbox.gone", &[])).revealed(true).build());
         }
         self.page_column.append(&self.ask_card(shell, &ask, true));
         // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
@@ -329,12 +337,19 @@ impl InboxPage {
     /// full: on its own page; in the list, its title opens it there.
     fn ask_card(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef, full: bool) -> gtk::Widget {
         let card = column(8);
-        card.add_css_class("ask-card");
-        margins(&card, 16, 12);
+        // (on its own page: laid out on the page, not a card; in the list, a card)
+        if full {
+            card.add_css_class("ask-page");
+        } else {
+            card.add_css_class("ask-card");
+            margins(&card, 16, 12);
+        }
         let frame = gtk::Box::builder().css_classes(["card"]).build();
         // (on its Bot's card under a skin that puts asks on cards: themeskin.dress_ask)
         crate::skin::dress_ask(&frame, &crate::skin::ask_key(&ask.ask));
-        frame.append(&card);
+        if !full {
+            frame.append(&card);
+        }
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let title = gtk::Label::builder()
             .label(ask.title())
@@ -346,6 +361,8 @@ impl InboxPage {
         if ask.stopped() {
             title.add_css_class("dim-label");
         }
+        // (on its page its title is the bar's)
+        title.set_visible(!full);
         // (in the list: its title row opens it on a page of its own)
         if !full {
             head.set_cursor_from_name(Some("pointer"));
@@ -388,7 +405,7 @@ impl InboxPage {
         });
         card.append(&from);
         let Some(version) = ask.latest().cloned() else {
-            return frame.upcast();
+            return if full { card.upcast() } else { frame.upcast() };
         };
         // (its pictures drawn from where they're kept once fetched from its host; their alt text till then)
         let number = ask.ask.versions.len().max(1);
@@ -431,7 +448,7 @@ impl InboxPage {
             InboxAskStatus::Answered | InboxAskStatus::Withdrawn
         ) {
             card.append(&note);
-            return frame.upcast();
+            return if full { card.upcast() } else { frame.upcast() };
         }
         let fields: Vec<Field> = version.form.iter().map(Field::from_wire).collect();
         let id = ask.ask.id.clone();
@@ -548,8 +565,12 @@ impl InboxPage {
         });
         write.input.add_controller(keys);
         let write = write.root;
-        card.append(&write);
         card.append(&note);
+        if full {
+            self.page_foot.append(&write);
+            return card.upcast();
+        }
+        card.append(&write);
         frame.upcast()
     }
 

@@ -485,7 +485,10 @@ popover.pick-pop > contents { padding-bottom: 3px; }
 popover.pick-pop list.ref-list { padding-bottom: 0; margin-bottom: 0; }
 popover.pick-pop label.pick-count { margin: 0 6px; min-height: 0; }
 /* the chat's folder at its foot: its text alone, lit as the pointer's over it, a click to change it */
-button.chat-folder { padding: 0 4px; min-height: 0; background: none; }
+button.chat-folder { padding: 0 4px; min-height: 0; min-width: 0; background: none; }
 button.chat-folder:hover { background: alpha(currentColor, 0.08); color: @window_fg_color; }
 button.chat-folder > label { font-weight: normal; }
 button.chat-folder:not(:hover) { color: inherit; }
+/* the one host list (host_list.rs): one text size wherever it opens from (a caption's, of the window's size: not of
+   its opener's, which a filter's small button would shrink again) */
+.host-list, .host-list entry, .host-list label { font-size: 0.82rem; }

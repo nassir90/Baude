@@ -41,7 +41,6 @@ pub struct InboxPage {
     pub scroller: gtk::ScrolledWindow,
     list: gtk::Box,
     /// The opened ask's page: its title bar, then the ask at the width there is and its thread's history.
-    page: gtk::Box,
     page_title: gtk::Label,
     page_column: gtk::Box,
     page_clamp: adw::Clamp,
@@ -88,7 +87,6 @@ impl InboxPage {
             root,
             scroller,
             list,
-            page,
             page_title,
             page_column,
             page_clamp,

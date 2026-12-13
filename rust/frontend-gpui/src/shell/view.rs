@@ -661,6 +661,10 @@ impl Shell {
         } else {
             Some(menu)
         };
+        // (☰'s host list doesn't outlive ☰)
+        if self.menu != Some(Menu::Main) && self.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
+            self.area.drop = None;
+        }
         cx.notify();
     }
 
@@ -1330,7 +1334,7 @@ impl Shell {
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Hosts, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Hosts),
             ))
             .child(hang(
@@ -1348,7 +1352,7 @@ impl Shell {
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Groups, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
@@ -1386,7 +1390,7 @@ impl Shell {
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)),
                             )
                             .on_click(
-                                cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Host, cx)),
+                                cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Host, cx); if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } }),
                             ),
                         menu_for(Menu::Host),
                     )),
@@ -1697,52 +1701,37 @@ impl Shell {
                 }
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
-                let choices: Vec<(String, String)> = if menu == Menu::Groups {
+                // (the one host list: New session's host, the Hosts filter, the Groups filter)
+                let items: Vec<super::host_list::Item> = if menu == Menu::Groups {
                     self.frame
                         .all_groups
                         .iter()
-                        .map(|g| (g.clone(), g.clone()))
+                        .map(|g| super::host_list::Item { key: g.clone(), name: g.clone(), icon: "adwaita/folder-symbolic.svg".into() })
                         .collect()
                 } else {
                     let hosts = if menu == Menu::Host { &self.frame.new_hosts } else { &self.frame.hosts };
-                    hosts.iter().map(|h| (h.remote.clone(), h.name.clone())).collect()
+                    hosts
+                        .iter()
+                        .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: super::prefs_kit::icon_path(h.icon()) })
+                        .collect()
                 };
-                for (key, label) in choices {
-                    let picked = match menu {
-                        Menu::Host => self.host_for_new().as_ref() == Some(&key),
-                        Menu::Hosts => self.view.sidebar_hosts.contains(&key),
-                        _ => self.view.sidebar_groups.contains(&key),
-                    };
-                    entries = entries.child(
-                        menu_button(SharedString::from(key.clone()), label, picked).cursor_pointer().on_click(
-                            cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                let modifiers = event.modifiers();
-                                let additive =
-                                    modifiers.shift || modifiers.platform || modifiers.control;
-                                match menu {
-                                    Menu::Host => {
-                                        this.new_host = Some(key.clone());
-                                        this.menu = None;
-                                    }
-                                    Menu::Hosts => desktop::pick_filter(
-                                        &mut this.view.sidebar_hosts,
-                                        &key,
-                                        additive,
-                                    ),
-                                    _ => desktop::pick_filter(
-                                        &mut this.view.sidebar_groups,
-                                        &key,
-                                        additive,
-                                    ),
-                                }
-                                if !additive {
-                                    this.menu = None;
-                                }
-                                this.refresh(cx);
-                            }),
-                        ),
-                    );
-                }
+                let picked: Vec<String> = match menu {
+                    Menu::Host => self.host_for_new().into_iter().collect(),
+                    Menu::Hosts => self.view.sidebar_hosts.iter().cloned().collect(),
+                    _ => self.view.sidebar_groups.iter().cloned().collect(),
+                };
+                let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
+                    match menu {
+                        Menu::Host => this.new_host = Some(key),
+                        Menu::Hosts => desktop::pick_filter(&mut this.view.sidebar_hosts, &key, additive),
+                        _ => desktop::pick_filter(&mut this.view.sidebar_groups, &key, additive),
+                    }
+                    if !additive {
+                        this.menu = None;
+                    }
+                    this.refresh(cx);
+                });
+                entries = entries.child(self.host_list(match menu { Menu::Host => "new-host", Menu::Hosts => "hosts", _ => "groups" }, items, &picked, menu != Menu::Host, on_pick, cx));
                 if menu == Menu::Groups {
                     entries = entries
                         .child(div().my(px(4.)).h(px(1.)).bg(theme.border))
@@ -1879,8 +1868,13 @@ impl Shell {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.menu = None;
+                // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
+                if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
+                    this.area.drop = None;
+                }
+                this.host_list_closed(window, cx);
                 cx.notify();
             }))
             .child(entries)
@@ -2227,13 +2221,18 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
                     .child(
+                        // (hovered, a pill hugging its words: ~ a small round one)
                         div()
                             .id("chat-folder")
+                            .min_w_0()
                             .max_w_full()
                             .truncate()
+                            .px(px(6.))
+                            .rounded_full()
                             .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
+                            .hover(|s| s.text_color(theme.foreground).bg(theme.foreground.opacity(0.08)))
                             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[])).build(window, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.change_folder(window, cx)))
                             .child(cwd),

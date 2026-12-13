@@ -106,6 +106,11 @@ pub fn hosted_on(key: &str, name: String, endpoint: Endpoint, runtime: tokio::ru
     })
 }
 
+/// What a new terminal on the host by key runs on (☰ → Docker's and Kubernetes' shells, their argv set after).
+pub fn hosted_run(shell: &Shell, key: &str) -> Option<Run> {
+    hosted(shell, key, None)
+}
+
 fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
     let (address, name) = shell.network.read(|app| {
         let remote = app.hosts.remotes.get(key)?;

@@ -756,6 +756,14 @@ settings! {
     signal_tool_schemas: bool,
     /// The Tasks page's log wraps its lines.
     task_log_wrap: bool,
+    /// ☰ → Docker: the context shown last on this machine.
+    docker_context: String,
+    /// ☰ → Docker: an object inspected as "json" or "yaml".
+    docker_inspect: String,
+    /// ☰ → Docker's column filters: {page: {column title: [the values shown]}} (none: all).
+    docker_filters: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
+    /// ☰ → Kubernetes's and Docker's logs wrap their lines.
+    kube_log_wrap: bool,
 }
 
 /// One chat's Signal switches.

@@ -37,7 +37,10 @@ pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: boo
         .build();
     for item in items {
         let line = gtk::Box::builder().spacing(8).margin_top(4).margin_bottom(4).margin_start(4).margin_end(8).build();
-        line.append(&gtk::Image::from_icon_name(&item.icon));
+        // (a filter's values have none)
+        if !item.icon.is_empty() {
+            line.append(&gtk::Image::from_icon_name(&item.icon));
+        }
         line.append(&gtk::Label::builder().label(&item.name).xalign(0.0).hexpand(true).build());
         let row = gtk::ListBoxRow::builder().child(&line).build();
         list.append(&row);

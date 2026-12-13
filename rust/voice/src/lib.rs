@@ -55,6 +55,8 @@ pub enum Event {
     SpeechStarted,
     Status(String),
     Said(String),
+    /// The peer already heard these words. Display them without sending a chat turn.
+    Transcript(String),
     Caption(String),
     Partial(String),
     Failed(String),
@@ -221,6 +223,11 @@ struct Playback {
     audible: Arc<Mutex<Option<std::time::Instant>>>,
 }
 impl Playback {
+    fn realtime_onset(&self) {
+        self.clear();
+        // A manual stop mutes the current answer, never the next spoken turn.
+        self.muted.store(false, Ordering::SeqCst);
+    }
     fn interrupt(&self) {
         self.muted.store(true, Ordering::SeqCst);
         self.clear()

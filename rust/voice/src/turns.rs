@@ -6,6 +6,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 #[derive(Default)]
 pub(super) struct Turns {
+    delegated: std::collections::VecDeque<String>,
     text: String,
     deadline: Option<Instant>,
     decoding: usize,
@@ -58,16 +59,9 @@ fn grace(text: &str) -> Duration {
 }
 
 impl Turns {
-    fn start(&mut self, local: bool) {
+    fn start(&mut self) {
         // A slow local decoder can still be finishing the preceding segment.
-        // Codex can signal the same onset on both the media and control paths.
-        if local {
-            self.decoding += 1;
-        } else if let Some(deadline) = self.deadline.as_mut() {
-            // A noisy remote onset may never produce a transcript. Extend the
-            // hold until a delta arrives, without blocking the previous text forever.
-            *deadline = Instant::now() + Duration::from_millis(1500);
-        }
+        self.decoding += 1;
     }
     fn preview(&self, piece: &str) -> String {
         match (self.text.is_empty(), piece.trim()) {
@@ -98,6 +92,38 @@ impl Call {
         pending: bool,
         request: Option<&str>,
     ) -> Result<Event, TryRecvError> {
+        // V3 owns endpointing. Its captions must not enter the local
+        // recognizer's merge queue or hold up a native handoff.
+        if self.engine == Engine::Codex {
+            if !pending && let Some(text) = self.turns.delegated.pop_front() {
+                return Ok(Event::Said(text));
+            }
+            return match self.events.try_recv()? {
+                event @ (Event::SpeechStarted | Event::Partial(_)) => {
+                    self.turns
+                        .permission
+                        .get_or_insert_with(|| request.map(str::to_owned));
+                    Ok(event)
+                }
+                Event::Transcript(text) => {
+                    let original = self.turns.permission.take().flatten();
+                    if super::decision(&text).is_some()
+                        && original.is_some()
+                        && original.as_deref() == request
+                        && !pending
+                    {
+                        Ok(Event::Said(text))
+                    } else {
+                        Ok(Event::Transcript(text))
+                    }
+                }
+                Event::Said(text) if pending => {
+                    self.turns.delegated.push_back(text);
+                    Err(TryRecvError::Empty)
+                }
+                other => Ok(other),
+            };
+        }
         let event = self.events.try_recv();
         if matches!(
             &event,
@@ -109,7 +135,7 @@ impl Call {
         }
         match event {
             Ok(Event::SpeechStarted) => {
-                self.turns.start(self.engine != Engine::Codex);
+                self.turns.start();
                 Ok(Event::SpeechStarted)
             }
             Ok(Event::Partial(text)) => {
@@ -192,10 +218,10 @@ mod tests {
     fn joins_continuations_even_when_decoding_exceeds_grace() {
         let now = Instant::now();
         let mut t = Turns::default();
-        t.start(true);
+        t.start();
         t.finish("the voice mode is using a different", now);
         assert!(t.take(now + Duration::from_millis(650)).is_none());
-        t.start(true);
+        t.start();
         assert!(t.take(now + Duration::from_secs(3)).is_none());
         assert_eq!(
             t.preview(" model"),
@@ -212,8 +238,8 @@ mod tests {
     fn handles_overlapping_decodes_and_empty_segments() {
         let mut t = Turns::default();
         let now = Instant::now();
-        t.start(true);
-        t.start(true);
+        t.start();
+        t.start();
         t.finish("first", now);
         assert!(t.take(now + Duration::from_secs(1)).is_none());
         t.finish("", now);
@@ -223,17 +249,48 @@ mod tests {
         );
     }
     #[test]
-    fn codex_finals_merge_without_repeating_partial_words() {
-        let mut t = Turns::default();
-        let now = Instant::now();
-        t.start(false);
-        t.start(false);
-        t.finish("please open", now);
-        t.finish("the file", now + Duration::from_millis(120));
-        assert!(t.take(now + Duration::from_millis(280)).is_none());
-        assert_eq!(
-            t.take(now + Duration::from_millis(400)).as_deref(),
-            Some("please open the file")
+    fn realtime_captions_never_become_chat_sends() {
+        let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let (speak, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut call = Call {
+            engine: Engine::Codex,
+            input: super::super::picker::Input::Streaming,
+            speak,
+            events,
+            output: Default::default(),
+            turns: Default::default(),
+            narration: Default::default(),
+        };
+        tx.send(Event::Partial("How".into())).unwrap();
+        tx.send(Event::Transcript("How are you?".into())).unwrap();
+        assert!(matches!(call.try_event(false, None), Ok(Event::Partial(_))));
+        assert!(matches!(
+            call.try_event(false, None),
+            Ok(Event::Transcript(_))
+        ));
+        assert!(call.turns.deadline.is_none());
+        assert_eq!(call.turns.decoding, 0);
+        tx.send(Event::Said("check the branch".into())).unwrap();
+        assert!(matches!(
+            call.try_event(true, None),
+            Err(TryRecvError::Empty)
+        ));
+        assert!(
+            matches!(call.try_event(false, None), Ok(Event::Said(t)) if t == "check the branch")
         );
+        assert!(matches!(
+            call.try_event(false, None),
+            Err(TryRecvError::Empty)
+        ));
+        for current in [Some("new"), Some("old")] {
+            tx.send(Event::SpeechStarted).unwrap();
+            tx.send(Event::Transcript("approve request".into()))
+                .unwrap();
+            call.try_event(false, Some("old")).unwrap();
+            assert_eq!(
+                matches!(call.try_event(false, current), Ok(Event::Said(_))),
+                current == Some("old")
+            );
+        }
     }
 }

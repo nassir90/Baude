@@ -36,6 +36,12 @@ pub(super) struct MetaForm {
 }
 
 impl Shell {
+    /// The forms still open let go of (Meta rotated: they were the last conversation's); those done stay in their
+    /// calls' places.
+    pub(super) fn meta_forms_drop_open(&mut self) {
+        self.meta_forms.retain(|f| f.over.is_some());
+    }
+
     fn meta_form_at(&self, id: &str) -> Option<usize> {
         self.meta_forms.iter().position(|f| f.id == id)
     }

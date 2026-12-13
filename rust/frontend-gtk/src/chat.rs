@@ -983,10 +983,11 @@ fn inbox_reply_card(reply: &client_core::history::InboxReply) -> gtk::Box {
 /// or several if it says so) each with its description under it, and Other to type an answer of one's own. Answer
 /// sends {question: the label(s) picked, comma-joined} back in the call's input, once every question has one; Skip
 /// declines them all.
-fn question_form(ask: &client_core::wire::types::Ask, answer: AnswerAsk) -> gtk::Box {
+/// (input: the call's own, whole: the ask's on the wire is cut short)
+fn question_form(ask: &client_core::wire::types::Ask, input: &serde_json::Value, answer: AnswerAsk) -> gtk::Box {
     type Picks = Vec<(String, Vec<(String, gtk::CheckButton)>, gtk::CheckButton, gtk::Entry)>;
     let form = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).hexpand(true).build();
-    let input: serde_json::Value = serde_json::to_value(&ask.input).unwrap_or_default();
+    let input = input.clone();
     let picks: Rc<RefCell<Picks>> = Rc::default();
     let send = gtk::Button::builder().label(say("asks.answer", &[])).css_classes(["suggested-action"]).build();
     let answers = {
@@ -1012,7 +1013,8 @@ fn question_form(ask: &client_core::wire::types::Ask, answer: AnswerAsk) -> gtk:
         let (answers, send) = (Rc::clone(&answers), send.downgrade());
         Rc::new(move || {
             if let Some(send) = send.upgrade() {
-                send.set_sensitive(answers().values().all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
+                let answers = answers();
+                send.set_sensitive(!answers.is_empty() && answers.values().all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
             }
         })
     };
@@ -1722,9 +1724,9 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         card.add_css_class("asking");
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.set_margin_top(card_gap());
-        if name.rsplit("__").next() == Some("AskUserQuestion") {
+        if name == "AskUserQuestion" {
             // (claude's questions: answered in a form, sent back as the call's answers: toolcards.QuestionForm)
-            row.append(&question_form(&ask, answer));
+            row.append(&question_form(&ask, &tool.input, answer));
         } else {
             let what = gtk::Label::builder()
                 .label(say("asks.allow_tool", &[("tool", tool_label(name).as_str().into())]))

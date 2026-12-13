@@ -3009,7 +3009,10 @@ impl Shell {
                     tool.output = None;
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =
-                        serde_json::from_value(serde_json::json!({"request_id": "scene-q", "tool": "AskUserQuestion", "input": input})).unwrap();
+                        // (its input as its host sends it, cut short: options three deep come as "(list)")
+                        serde_json::from_value(serde_json::json!({"request_id": "scene-q", "tool": "AskUserQuestion", "input": {"questions": [
+                            {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": "(list)"},
+                            {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": "(list)"}]}})).unwrap();
                     shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
                 }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)

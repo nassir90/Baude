@@ -40,6 +40,7 @@ abstract class TasksMockups(private val theme: String) {
     private val out = File(System.getenv("TASKS_OUT")?.ifBlank { null } ?: "build/screenshots/tasks", theme)
 
     @Before fun up() {
+        dev.baude.android.HomeScroll.reset()
         freshCompose()
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))

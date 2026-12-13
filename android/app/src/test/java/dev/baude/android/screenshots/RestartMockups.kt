@@ -43,6 +43,7 @@ abstract class RestartMockups(private val theme: String) {
     private val out = File(System.getenv("RESTART_OUT")?.ifBlank { null } ?: "build/screenshots/restart", theme)
 
     @Before fun up() {
+        dev.baude.android.HomeScroll.reset()
         freshCompose()
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))

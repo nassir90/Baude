@@ -330,7 +330,7 @@
  },
  {
   "name": "frame",
-  "description": "Manage desktop windows. List first to discover ids. Open a new frame or split a frame with terminal, Emission browser tabs, Kubernetes or Docker. Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
+  "description": "Manage desktop windows and the panes inside them. List first: each window's id and title, and for a Baude window its panes (id, what it shows, whether it's open and current). Open a new frame, or split: a frame window with terminal, Emission browser tabs, Kubernetes or Docker; a Baude window's pane (pane: chat by default) with a terminal or browser to its right (horizontal) or below it (vertical), the window's other panes closed. Close a pane (pane: its id; the chat stays). Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -343,6 +343,7 @@
       "list",
       "open",
       "split",
+      "close",
       "focus",
       "minimize",
       "maximize",
@@ -352,6 +353,10 @@
     },
     "id": {
      "type": "integer"
+    },
+    "pane": {
+     "type": "string",
+     "description": "A pane of a Baude window, as list gives it: chat, browser, terminal-1, terminal-2"
     },
     "view": {
      "type": "string",

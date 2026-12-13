@@ -119,6 +119,30 @@ impl Shell {
         self.model_value()
             .is_some_and(|model| client_core::models::program(&model) == "codex")
     }
+    /// The box's Stop: a voice call's reply cancelled; else the open chat's turn interrupted, as GTK's send button
+    /// does while the chat works (its agent stops what it's doing; what's queued goes as the turn ends).
+    pub(super) fn stop_turn(&mut self, cx: &mut Context<Self>) {
+        if self.voice_here() {
+            return self.voice_cancel(cx);
+        }
+        // (a New session not started yet has no turn to stop)
+        let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        let Some(client) = self.network.client(&chat.host) else { return };
+        let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &ChatSetting::Interrupt).await });
+        cx.spawn(async move |weak, cx| {
+            let failed = match task.await {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = failed {
+                let _ = weak.update(cx, |this, cx| this.toast(why, cx));
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn voice_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(call) = self.voice.call.as_mut() {
             call.cancel();

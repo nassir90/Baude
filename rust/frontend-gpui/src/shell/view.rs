@@ -1948,10 +1948,47 @@ impl Shell {
         // (the chat's selection, as window points for its views to shade this frame)
         gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
         let keys = Rc::clone(&self.shown_keys);
+        // (the messages queued while the agent works: the list's last item, under the conversation and scrolled with
+        // it, measured again as they change)
+        let queued_chat = self.view.selected_chat.clone();
+        let mut queued = queued_chat.as_ref().map(|chat| self.network.read(|app| client_core::queue::queued(app, chat))).unwrap_or_default();
+        queued.extend(self.scene_queued.iter().cloned());
+        let seen_now: Vec<(String, String)> = queued.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
+        // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
+        // or go, its height no longer theirs)
+        let n = self.shown.len();
+        let was = self.queued_seen.borrow().0;
+        if self.queued_seen.borrow().1 != seen_now || (was != n && !seen_now.is_empty()) {
+            *self.queued_seen.borrow_mut() = (n, seen_now);
+            for last in [was, n] {
+                if last > 0 && last <= n {
+                    self.list.remeasure_items(last - 1..last);
+                }
+            }
+        }
+        let queued = Rc::new(queued);
+        let scene_queued = !self.scene_queued.is_empty();
+        let (chat_max, bubble, chat_v) = (metrics.chat_max, metrics.bubble, metrics.chat_v);
+        // (no block yet to hang them under (its transcript still coming): drawn under the list instead)
+        let queued_alone = (self.shown.is_empty() && !queued.is_empty()).then(|| {
+            let chat = self.view.selected_chat.clone();
+            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+        }).flatten();
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
+            // (the last block: the queued messages under it, scrolled with the chat, the chat's end padding under them)
+            if index + 1 == shown.len()
+                && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty())
+            {
+                let item = transcript_item(&item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx);
+                return column()
+                    .w_full()
+                    .child(item)
+                    .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+                    .into_any_element();
+            }
             transcript_item(
                 &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
             )
@@ -1960,95 +1997,6 @@ impl Shell {
         .min_h_0()
         .w_full()
         .pt(px(8.));
-        // (the messages queued while the agent works, under the conversation: grey, at the right as yours are; ✕, ↑
-        // and ⟳ beside one with the pointer on it: chatparts.QueuedTurn)
-        let queued_rows: Vec<AnyElement> = self
-            .view
-            .selected_chat
-            .clone()
-            .map(|chat| {
-                let mut turns = self.network.read(|app| client_core::queue::queued(app, &chat));
-                // (the queued:TEXT scene: a message queued, as the host would list it)
-                turns.extend(self.scene_queued.iter().cloned());
-                let shown = !self.scene_queued.is_empty();
-                turns
-                    .into_iter()
-                    .map(|turn| {
-                        let group = SharedString::from(format!("queued-{}", turn.id));
-                        let dim = theme.foreground.opacity(0.6);
-                        let (c1, c2, c3) = (chat.clone(), chat.clone(), chat.clone());
-                        let (i1, i2, i3, text) = (turn.id.clone(), turn.id.clone(), turn.id.clone(), turn.text.clone());
-                        row()
-                            .group(group.clone())
-                            .w_full()
-                            .justify_end()
-                            .items_end()
-                            .gap(px(6.))
-                            .child(
-                                row()
-                                    .gap(px(2.))
-                                    // (shown in the queued scene, as GTK's: the shot shows them)
-                                    .when(!shown, |r| r.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
-                                    .child(
-                                        flat(SharedString::from(format!("queued-drop-{i1}")))
-                                            .tooltip(say("chat_turns.queued_delete", &[]))
-                                            .child(tinted("adwaita/window-close-symbolic.svg", dim))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.queue_change(c1.clone(), super::QueueChange::Drop(i1.clone()), cx)
-                                            })),
-                                    )
-                                    .child(
-                                        flat(SharedString::from(format!("queued-send-{i2}")))
-                                            .tooltip(say("chat_turns.queued_send_now", &[]))
-                                            .child(div().font_weight(FontWeight::BOLD).text_color(dim).child("↑"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.queue_change(c2.clone(), super::QueueChange::SendNow(i2.clone()), cx)
-                                            })),
-                                    )
-                                    .child(
-                                        flat(SharedString::from(format!("queued-edit-{i3}")))
-                                            .tooltip(say("chat_turns.queued_edit", &[]))
-                                            .child(tinted("adwaita/view-refresh-symbolic.svg", dim))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                // (put back in the box, after what's typed there)
-                                                let typed = this.composer.read(cx).value().to_string();
-                                                let put = if typed.trim().is_empty() {
-                                                    text.clone()
-                                                } else {
-                                                    format!("{typed}\n\n{text}")
-                                                };
-                                                let composer = this.composer.clone();
-                                                composer.update(cx, |input, cx| input.set_value(put, window, cx));
-                                                this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .max_w(relative(0.86))
-                                    .text_size(px(item_metrics.body))
-                                    .rounded(px(metrics.bubble))
-                                    .bg(theme.foreground.opacity(0.07))
-                                    .text_color(theme.foreground.opacity(0.55))
-                                    .px(px(12.))
-                                    .py(px(8.))
-                                    .child(turn.text.clone()),
-                            )
-                    })
-                    // (each in the chat's column, as far from the one above as two sent messages are: C-20)
-                    .map(|queued| {
-                        div()
-                            .w_full()
-                            .flex()
-                            .justify_center()
-                            .px(px(item_metrics.chat_h))
-                            .py(px(item_metrics.message / 2.))
-                            .child(div().w_full().max_w(px(metrics.chat_max)).child(queued))
-                            .into_any_element()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let working = self
             .current()
             .is_some_and(|chat| chat.state == Some(SessionState::Working));
@@ -2099,7 +2047,7 @@ impl Shell {
                         .tooltip(|window, cx| {
                             gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| this.voice_cancel(cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx)))
                 } else if voice {
                     let active = self.voice_here();
                     let color = if active { theme.primary } else { theme.muted_foreground };
@@ -2338,6 +2286,7 @@ impl Shell {
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .child(transcript),
                     )
+                    .children(queued_alone)
                     .when(self.voice_here() && !self.voice.controls.preview.text().is_empty(), |el| {
                         el.child(row().w_full().justify_center().px(px(12.)).pb(px(8.)).child(
                             row().w_full().max_w(px(metrics.chat_max)).justify_end().child(
@@ -2346,10 +2295,6 @@ impl Shell {
                                     .opacity(0.55).child(self.voice.controls.preview.text().to_owned())
                             )
                         ))
-                    })
-                    .when(!queued_rows.is_empty(), |el| {
-                        // (the chat's end padding under the last of them: gap.chat-v under the bubble, as GTK's)
-                        el.child(column().w_full().pb(px((metrics.chat_v - metrics.message / 2.).max(0.))).children(queued_rows))
                     })
                     .into_any_element()
             })
@@ -2907,4 +2852,100 @@ fn fxhash(text: &str) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish()
+}
+
+
+/// The messages queued while the agent works (chatparts.QueuedTurn, GTK's chat::queued_turn): under the conversation,
+/// grey, at the right as yours are, their Markdown kept; ✕, ↑ and ⟳ beside one with the pointer on it, round buttons
+/// of one size, level with its last line.
+#[allow(clippy::too_many_arguments)]
+fn queued_turns(
+    chat: &client_core::state::HostItem,
+    turns: &[client_core::wire::types::QueuedMessage],
+    entity: &gpui::WeakEntity<Shell>,
+    m: Metrics,
+    chat_max: f32,
+    bubble: f32,
+    chat_v: f32,
+    shown: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let dim = theme.foreground.opacity(0.6);
+    // (.revert-turn's 24 px, round; level with the bubble's last line: its padding at its foot and half a line up,
+    // less half a button)
+    const BUTTON: f32 = 24.;
+    let pad = 8.;
+    let line = f32::from(window.line_height()) * m.body / 14.;
+    let lift = (pad + line / 2. - BUTTON / 2.).max(0.);
+    let button = |id: SharedString, tip: String| {
+        div()
+            .id(id)
+            .size(px(BUTTON))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    };
+    let icon = |path: &'static str| svg().path(path).size(px(12.)).text_color(dim);
+    let mut col = column().w_full().pb(px((chat_v - m.message / 2.).max(0.)));
+    for turn in turns {
+        let group = SharedString::from(format!("queued-{}", turn.id));
+        let (e1, e2, e3) = (entity.clone(), entity.clone(), entity.clone());
+        let (c1, c2, c3) = (chat.clone(), chat.clone(), chat.clone());
+        let (i1, i2, i3, text) = (turn.id.clone(), turn.id.clone(), turn.id.clone(), turn.text.clone());
+        let buttons = row()
+            .gap(px(2.))
+            .mb(px(lift))
+            // (shown in the queued scene, as GTK's: the shot shows them)
+            .when(!shown, |r| r.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+            .child(button(SharedString::from(format!("queued-drop-{i1}")), say("chat_turns.queued_delete", &[])).child(icon("adwaita/window-close-symbolic.svg")).on_click(move |_, _, cx| {
+                let _ = e1.update(cx, |this, cx| this.queue_change(c1.clone(), super::QueueChange::Drop(i1.clone()), cx));
+            }))
+            .child(
+                button(SharedString::from(format!("queued-send-{i2}")), say("chat_turns.queued_send_now", &[]))
+                    .child(div().font_weight(FontWeight::BOLD).text_size(px(13.)).text_color(dim).child("↑"))
+                    .on_click(move |_, _, cx| {
+                        let _ = e2.update(cx, |this, cx| this.queue_change(c2.clone(), super::QueueChange::SendNow(i2.clone()), cx));
+                    }),
+            )
+            .child(button(SharedString::from(format!("queued-edit-{i3}")), say("chat_turns.queued_edit", &[])).child(icon("adwaita/view-refresh-symbolic.svg")).on_click(move |_, window, cx| {
+                let _ = e3.update(cx, |this, cx| {
+                    // (put back in the box, after what's typed there)
+                    let typed = this.composer.read(cx).value().to_string();
+                    let put = if typed.trim().is_empty() { text.clone() } else { format!("{typed}\n\n{text}") };
+                    let composer = this.composer.clone();
+                    composer.update(cx, |input, cx| input.set_value(put, window, cx));
+                    this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
+                });
+            }));
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx);
+        let line_row = row()
+            .group(group)
+            .w_full()
+            .justify_end()
+            .items_end()
+            .gap(px(6.))
+            .child(buttons)
+            .child(
+                div()
+                    .max_w(relative(0.86))
+                    .text_size(px(m.body))
+                    .rounded(px(bubble))
+                    .bg(theme.foreground.opacity(0.07))
+                    .text_color(theme.foreground.opacity(0.55))
+                    .px(px(12.))
+                    .py(px(pad))
+                    .child(words),
+            );
+        // (each in the chat's column, as far from the one above as two sent messages are: C-20)
+        col = col.child(
+            div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
+        );
+    }
+    col.into_any_element()
 }

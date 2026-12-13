@@ -380,6 +380,8 @@ pub struct Shell {
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
     /// The last turn's end told its host as seen (the chat, the end's uuid): told once each (tell_seen).
     seen_told: RefCell<Option<(HostItem, String)>>,
+    /// The chat and model the context usage was last shown for: a model picked since asks it again.
+    usage_for: RefCell<Option<(Option<HostItem>, Option<String>)>>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
     parts: RefCell<Arc<Vec<Arc<ChatBlock>>>>,
     /// Recently parsed chats kept in memory so switching back needs zero re-parsing.
@@ -646,6 +648,7 @@ impl Shell {
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             seen_told: RefCell::default(),
+            usage_for: RefCell::default(),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
             parse_gen: Cell::new(0),
@@ -2083,6 +2086,17 @@ impl Shell {
             .and_then(|c| c.model.clone().flatten())
             .or_else(|| self.options.borrow().model.clone());
         let context = client_core::chat::context_shown(usage.as_ref(), model.as_deref());
+        // (another model picked: its window asked again, so Context Exhausted goes with a bigger one)
+        let usage_for = (item.clone(), model.clone());
+        if self.usage_for.borrow().as_ref().is_some_and(|was| was.0 == usage_for.0 && was.1 != usage_for.1) && !busy {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.ask_usage();
+                }
+            });
+        }
+        *self.usage_for.borrow_mut() = Some(usage_for);
         let exhausted = client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), busy);
         let path = chat
             .as_ref()
@@ -2751,11 +2765,21 @@ impl Shell {
                 Ok(Some((target, session, asked)))
             }
         });
+        // (/clear or /compact: the conversation's size changes with no turn of its own to say so: its usage asked again)
+        let resized = ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c));
         let (back, back_to) = (typed.clone(), source.clone());
         self.finish_or(
             task,
             move |shell, result: Option<(String, Session, ChatAsked)>| {
                 shell.pending.set(false);
+                if resized {
+                    let weak = Rc::downgrade(&shell);
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.ask_usage();
+                        }
+                    });
+                }
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
                 // (written meanwhile, in the box the send left empty: carried into the chat it started)

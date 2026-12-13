@@ -862,8 +862,13 @@ impl Shell {
                 session: item.id.clone(),
                 upto: upto.into(),
             };
+            let end = told.1.clone();
+            // (taken only if its answer says that end's seen: one it didn't take, upto short of it, told again)
             let said = tokio::spawn(async move {
-                client.call_or_error::<client_core::wire::types::Seen, client_core::wire::types::SeenSet>(&message).await.is_ok()
+                client
+                    .call_or_error::<client_core::wire::types::Seen, client_core::wire::types::SeenSet>(&message)
+                    .await
+                    .is_ok_and(|answer| answer.is_ok_and(|set| set.seen.flatten().is_some_and(|seen| seen.uuid == end)))
             })
             .await
             .unwrap_or(false);
@@ -950,6 +955,13 @@ impl Shell {
         // (scrolled to its end: seen, if the rest holds)
         let weak = Rc::downgrade(self);
         self.chat.follow.adjustment().connect_value_changed(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
+        // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_upper_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.tell_seen();
             }
@@ -1093,7 +1105,13 @@ impl Shell {
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
         self.tell_desktop();
-        self.tell_seen();
+        // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
         crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)

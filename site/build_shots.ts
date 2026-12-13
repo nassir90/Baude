@@ -478,6 +478,11 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
     }
     apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256 });
   }
+  // (a release without the apps' checksums (before they were written): the feed left as it was, not emptied)
+  if (apps.length === 0) {
+    console.log(`the apps of ${tag}: no packages with a .sha256 beside them; baude-apps.json left as it was`);
+    return 0;
+  }
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, "baude-apps.json"), `${JSON.stringify({ apps }, null, 1)}\n`, "utf8");
   console.log(`the apps of ${tag}: ${apps.length} packages -> ${folder}; the site's next build publishes them`);

@@ -91,12 +91,21 @@ thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     /// When someone last used a Baude window (a key, a click, the pointer).
     static USED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The version an automatic restart's been tried for: not tried again if it failed (Update still can).
+    static TRIED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// The program the Update restarts onto, if there's one.
 fn ready_program() -> Option<PathBuf> {
     FOUND.with_borrow(|f| match f {
         Found::Ready { program, .. } => Some(program.clone()),
+        _ => None,
+    })
+}
+
+fn ready_code() -> Option<u64> {
+    FOUND.with_borrow(|f| match f {
+        Found::Ready { code, .. } => Some(*code),
         _ => None,
     })
 }
@@ -131,6 +140,8 @@ pub(crate) fn start(shell: &Rc<Shell>) {
         return;
     }
     let _ = shell;
+    // (as if just used: a version found as it starts doesn't restart it under the person who opened it)
+    USED.set(Some(Instant::now()));
     look();
     glib::timeout_add_seconds_local(app_update::LOOK_EVERY_S as u32, || {
         look();
@@ -138,10 +149,12 @@ pub(crate) fn start(shell: &Rc<Shell>) {
     });
     glib::timeout_add_seconds_local(10, || {
         if let Some(shell) = crate::app::active_shell().or_else(|| crate::app::desktops().into_iter().next())
-            && ready_program().is_some()
+            && let Some(code) = ready_code()
+            && TRIED.get() != Some(code)
             && shell.settings.current().auto_update()
             && idle()
         {
+            TRIED.set(Some(code));
             restart_now(&shell);
         }
         glib::ControlFlow::Continue
@@ -150,7 +163,7 @@ pub(crate) fn start(shell: &Rc<Shell>) {
 
 /// Nobody's used a window for IDLE_S, and none has a dialog open.
 fn idle() -> bool {
-    let quiet = USED.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(app_update::IDLE_S));
+    let quiet = USED.get().is_some_and(|t| t.elapsed() >= Duration::from_secs(app_update::IDLE_S));
     quiet && crate::app::desktops().iter().all(|s| s.window.visible_dialog().is_none())
 }
 

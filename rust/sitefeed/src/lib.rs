@@ -143,7 +143,7 @@ pub fn unpack_zip(archive: &Path, dir: &Path) -> bool {
         let Some(rel) = entry.enclosed_name() else {
             continue;
         };
-        let out = dir.join(rel);
+        let out = dir.join(&rel);
         if entry.is_dir() {
             if std::fs::create_dir_all(&out).is_err() {
                 return false;
@@ -155,11 +155,34 @@ pub fn unpack_zip(archive: &Path, dir: &Path) -> bool {
         {
             return false;
         }
+        // (nothing written through a link: a file whose folders include one is refused)
+        if rel.ancestors().skip(1).any(|a| !a.as_os_str().is_empty() && dir.join(a).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())) {
+            return false;
+        }
         #[cfg(unix)]
         if entry.is_symlink() {
             use std::io::Read;
             let mut target = String::new();
-            if entry.read_to_string(&mut target).is_err() || std::os::unix::fs::symlink(&target, &out).is_err() {
+            if entry.read_to_string(&mut target).is_err() {
+                return false;
+            }
+            // (a link only to somewhere inside the package: not absolute, never above its own folder)
+            let target_path = Path::new(&target);
+            let base = rel.parent().unwrap_or(Path::new(""));
+            let mut depth: i64 = base.components().count() as i64;
+            for c in target_path.components() {
+                match c {
+                    std::path::Component::Normal(_) => depth += 1,
+                    std::path::Component::CurDir => {}
+                    std::path::Component::ParentDir => depth -= 1,
+                    _ => return false,
+                }
+                if depth < 0 {
+                    return false;
+                }
+            }
+            let _ = std::fs::remove_file(&out);
+            if std::os::unix::fs::symlink(&target, &out).is_err() {
                 return false;
             }
             continue;
@@ -173,7 +196,7 @@ pub fn unpack_zip(archive: &Path, dir: &Path) -> bool {
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o7777));
+            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o777));
         }
     }
     true

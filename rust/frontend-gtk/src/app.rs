@@ -2300,6 +2300,7 @@ impl Shell {
     pub fn open(self: &Rc<Self>, item: HostItem) {
         if self.view.borrow().selected_chat.as_ref() == Some(&item) {
             self.show_main("chat");
+            self.chat.input.grab_focus();
             return;
         }
         self.save_draft();

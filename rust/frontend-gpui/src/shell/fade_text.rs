@@ -15,6 +15,12 @@ const FADE_STEP: f32 = 4.;
 
 /// text in the inherited text style, faded at its end where it's cut; as narrow as anything (its least width nothing).
 pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
+    fade_text_found(text, None)
+}
+
+/// fade_text, what's searched for (found: the words and their tint) shaded where it is in it, as the sidebar's search
+/// shades chats' names (chatfind.shade_found, found.match).
+pub(super) fn fade_text_found(text: impl Into<SharedString>, found: Option<(String, gpui::Hsla)>) -> impl IntoElement {
     // (one line: a title with a new line in it drawn on one)
     let text: SharedString = text.into();
     let text: SharedString = if text.contains('\n') { text.replace('\n', " ").into() } else { text };
@@ -44,6 +50,16 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
             let rtl = right_to_left(&text);
             let x = if rtl { bounds.origin.x + width - line.width } else { bounds.origin.x };
             let origin = point(x, bounds.origin.y + (bounds.size.height - line_height) / 2.);
+            // (each match shaded behind its words, within the row)
+            if let Some((words, tint)) = &found {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for (start, end) in client_core::find::occurrences(&text, words) {
+                        let (from, to) = (line.x_for_index(start), line.x_for_index(end));
+                        let patch = Bounds::new(point(origin.x + from, origin.y), size(to - from, line_height));
+                        window.paint_quad(gpui::fill(patch, *tint).corner_radii(px(3.)));
+                    }
+                });
+            }
             if line.width <= width {
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
                 return;

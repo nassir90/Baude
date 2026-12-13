@@ -1455,6 +1455,9 @@ impl Shell {
             .gap(px(if dressed { 8. } else { 0. }));
         let folder_ink = skin.header_ink().filter(|_| dressed);
         let searching = !self.view.sidebar_query.trim().is_empty();
+        let found = searching.then(|| {
+            (self.view.sidebar_query.trim().to_owned(), frontend_gpui::theme::token_or("found.match", gpui::hsla(0.13, 1., 0.5, 0.3), cx))
+        });
         let mut first_header = true;
         for group in &self.frame.groups {
             let folded = self.view.folded_groups.contains(&group.key) && !searching;
@@ -1524,7 +1527,8 @@ impl Shell {
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
-                            .child(super::fade_text::fade_text(title.clone())),
+                            // (what's searched for shaded in its name, found.match's tint: chatfind.shade_found)
+                            .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
                     )
                     .when(chat_row.dead, |el| {
                         el.child(

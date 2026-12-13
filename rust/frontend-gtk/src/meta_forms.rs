@@ -88,7 +88,17 @@ pub fn open(shell: &Rc<Shell>, holder: &gtk::Box, id: &str, name: &str, values: 
 pub fn fill(shell: &Rc<Shell>, id: &str, given: &Values) -> Result<(String, Values), String> {
     let card = FORMS.with_borrow(|f| f.get(id).cloned()).ok_or_else(|| format!("No form {id:?} of yours: open_form gives a form's id."))?;
     if let Some(over) = card.over.borrow().as_ref() {
-        return Err(format!("That form is {over} already."));
+        return Err(format!("That form's done already ({over}): open_form brings up another."));
+    }
+    // (another host: what it offers and its home follow it, as picking one does, unless they're given too)
+    let moved = given.get("host").is_some_and(|h| card.values.borrow().get("host") != Some(h));
+    if moved {
+        let mut values = card.values.borrow_mut();
+        for k in ["agent", "folder"] {
+            if !given.contains_key(k) {
+                values.remove(k);
+            }
+        }
     }
     card.values.borrow_mut().extend(given.clone());
     let started = shell.network.read(|app| mf::start_values(&card.name, app, &card.values.borrow()));
@@ -101,7 +111,7 @@ pub fn fill(shell: &Rc<Shell>, id: &str, given: &Values) -> Result<(String, Valu
 impl FormCard {
     fn new(shell: &Rc<Shell>, name: &str, values: Values) -> Option<Rc<Self>> {
         let form = shell.network.read(|app| mf::form(name, app, &values))?;
-        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "meta-form"]).build();
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["meta-form"]).build();
         root.set_margin_bottom(6);
         let pad = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_top(10).margin_bottom(10).build();
         pad.append(&gtk::Label::builder().label(&form.heading).xalign(0.0).css_classes(["heading"]).build());

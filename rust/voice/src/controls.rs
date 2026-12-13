@@ -69,6 +69,10 @@ impl Preview {
     pub fn text(&self) -> &str {
         &self.shown
     }
+    /// What's been heard and not yet sent, whole (not as far as it's drawn yet), if there's any.
+    pub fn unsent(&self) -> Option<&str> {
+        (self.sent.is_none() && !self.target.trim().is_empty()).then_some(self.target.as_str())
+    }
 }
 
 #[derive(Default)]
@@ -132,6 +136,17 @@ mod tests {
         c.update(true, false);
         assert!(c.stopping);
     }
+    #[test]
+    fn unsent_words_are_the_whole_partial_till_sent() {
+        let mut p = Preview::default();
+        assert_eq!(p.unsent(), None);
+        p.partial("open the terminal".into());
+        p.tick();
+        assert_eq!(p.unsent(), Some("open the terminal"));
+        p.sent("open the terminal");
+        assert_eq!(p.unsent(), None);
+    }
+
     #[test]
     fn captions_replace_partial_words_and_disappear_on_ack() {
         let mut p = Preview::default();

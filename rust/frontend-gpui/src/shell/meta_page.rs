@@ -837,7 +837,6 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .px(px(metrics.chat_h))
-                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sel_tile = None))
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))

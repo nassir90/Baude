@@ -774,12 +774,22 @@ impl Shell {
                 .filter(|(k, _)| Some(*k) != open.as_ref() || !typed_kept)
                 .map(|(k, v)| (Some(k.clone()), v.to_string())),
         );
+        // (its chat wells: the window's own its session, the others split in beside it again, the active one active)
+        let wells = self
+            .wells_in(None)
+            .into_iter()
+            .map(|id| {
+                let (of, side) = self.well_place(id);
+                client_core::wells::WellState { id, session: self.well_chat(id).map(|c| c.id), of, side }
+            })
+            .collect();
         let window = restart::WindowState {
             cwd: self.cwd.clone().unwrap_or_default(),
-            session: self.view.selected_chat.as_ref().map(|c| c.id.clone()),
+            session: self.well_chat(super::wells::MAIN).map(|c| c.id),
             size,
             panel: self.view.side_panel_open,
-            ..Default::default()
+            wells,
+            active: if self.active_frame.is_none() { self.active_well() } else { super::wells::MAIN },
         };
         (window, drafts)
     }
@@ -3055,12 +3065,14 @@ thread_local! {
     static RESTORED: std::cell::RefCell<Option<restart::RestartState>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The last process's kept state taken (as the app starts, before its windows): the windows after the first.
-pub(super) fn take_restored() -> Vec<restart::WindowState> {
+/// The last process's kept state taken (as the app starts, before its windows): the first window's (its chat wells)
+/// and the windows after it.
+pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::WindowState>) {
     let state = restart::take();
+    let first = state.as_ref().and_then(|s| s.windows.first().cloned());
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
     RESTORED.with_borrow_mut(|r| *r = state);
-    others
+    (first, others)
 }
 
 fn restored() -> Option<restart::RestartState> {

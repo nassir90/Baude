@@ -20,6 +20,26 @@ impl Shell {
             Some(view) => view,
             None => {
                 // (what a terminal on a host runs on: its address, its name, this machine's as the terminals say it)
+                let runs=self.terminal_runs();
+                let view = cx.new(|cx| TermView::new(runs, "baude", cx));
+                cx.subscribe(&view, |this, _, event: &TermViewEvent, cx| match event {
+                    TermViewEvent::Changed => cx.notify(),
+                    TermViewEvent::Failed(why) => this.toast(why.clone(), cx),
+                })
+                .detach();
+                self.terminal = Some(view.clone());
+                view
+            }
+        };
+        let empty = view.read(cx).pane.read(cx).terms.is_empty();
+        let host = host.or_else(|| empty.then(|| self.host_for_new()).flatten());
+        let me = window.window_handle();
+        view.update(cx, |v, cx| v.open(host, me, cx));
+        cx.notify();
+    }
+}
+
+impl Shell{pub(super) fn terminal_runs(&self)->Runs{
                 let (network, runtime) = (self.network.clone(), self.runtime.handle().clone());
                 let runs: Runs = Rc::new(move |key, _| {
                     let (address, name) = network.read(|app| {
@@ -42,20 +62,5 @@ impl Shell {
                         attach: None,
                     }))
                 });
-                let view = cx.new(|cx| TermView::new(runs, "baude", cx));
-                cx.subscribe(&view, |this, _, event: &TermViewEvent, cx| match event {
-                    TermViewEvent::Changed => cx.notify(),
-                    TermViewEvent::Failed(why) => this.toast(why.clone(), cx),
-                })
-                .detach();
-                self.terminal = Some(view.clone());
-                view
-            }
-        };
-        let empty = view.read(cx).pane.read(cx).terms.is_empty();
-        let host = host.or_else(|| empty.then(|| self.host_for_new()).flatten());
-        let me = window.window_handle();
-        view.update(cx, |v, cx| v.open(host, me, cx));
-        cx.notify();
-    }
-}
+runs
+}}

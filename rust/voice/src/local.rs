@@ -72,8 +72,14 @@ pub(super) fn tts(voice: &str) -> Result<(OfflineTts, GenerationConfig)> {
         text_conditioner: path(TTS, "text_conditioner.onnx"),
         vocab_json: path(TTS, "vocab.json"),
         token_scores_json: path(TTS, "token_scores.json"),
-        voice_embedding_cache_capacity: 1,
+        voice_embedding_cache_capacity: 4,
     };
+    Ok((
+        OfflineTts::create(&cfg).context("Could not load Pocket TTS")?,
+        voice_prompt(voice)?,
+    ))
+}
+fn voice_prompt(voice: &str) -> Result<GenerationConfig> {
     let wave = Wave::read(&path("", &format!("{voice}.wav")).unwrap())
         .context("Missing voice sample. See Settings → Dependencies → Voice")?;
     let prompt = GenerationConfig {
@@ -82,10 +88,7 @@ pub(super) fn tts(voice: &str) -> Result<(OfflineTts, GenerationConfig)> {
         reference_sample_rate: wave.sample_rate(),
         ..Default::default()
     };
-    Ok((
-        OfflineTts::create(&cfg).context("Could not load Pocket TTS")?,
-        prompt,
-    ))
+    Ok(prompt)
 }
 fn recognize(model: &OfflineRecognizer, samples: &[f32]) -> String {
     let stream = model.create_stream();
@@ -156,16 +159,18 @@ pub async fn run(
                     if id != speaker.ticket() || errors.is_closed() {
                         continue;
                     }
-                    if let Err(e) = engine.speak(settings.voice, &text, |chunk| {
-                        speaker.push(id, chunk, 24000)
-                    }) {
+                    let voice = speaker.voice.lock().unwrap().unwrap_or(settings.voice);
+                    if let Err(e) =
+                        engine.speak(voice, &text, |chunk| speaker.push(id, chunk, 24000))
+                    {
                         let _ = errors.send(Event::Failed(format!("MLX speech: {e}")));
                         break;
                     }
                 }
                 return;
             }
-            let (model, config) = match tts(settings.voice) {
+            let mut voice = settings.voice;
+            let (model, mut config) = match tts(settings.voice) {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = errors.send(Event::Failed(e.to_string()));
@@ -176,6 +181,19 @@ pub async fn run(
             while let Some((id, text)) = speech_rx.blocking_recv() {
                 if id != speaker.ticket() || errors.is_closed() {
                     continue;
+                }
+                let next = speaker.voice.lock().unwrap().unwrap_or(settings.voice);
+                if voice != next {
+                    match voice_prompt(next) {
+                        Ok(prompt) => {
+                            config = prompt;
+                            voice = next;
+                        }
+                        Err(e) => {
+                            let _ = errors.send(Event::Failed(e.to_string()));
+                            return;
+                        }
+                    }
                 }
                 let sink = speaker.clone();
                 let _ = model.generate_with_config(
@@ -263,6 +281,7 @@ pub async fn run(
                 let _ = events.send(Event::SpeechStarted);
             }
             talking = detector.detected();
+            play.hearing.store(talking, Ordering::Relaxed);
             while !detector.is_empty() {
                 if fast {
                     live.send(streaming::Input::End)
@@ -465,6 +484,7 @@ async fn speak_over_reply_and_continue() {
     let (tx, events) = mpsc::unbounded_channel();
     let output = Playback::default();
     let mut call = Call {
+        input: picker::Input::Streaming,
         engine: Engine::Pocket,
         output: output.clone(),
         speak,

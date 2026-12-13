@@ -270,5 +270,56 @@
     }
    }
   }
+ },
+{
+ "name": "frame",
+ "description": "Manage desktop windows. List first to discover ids. Open a new frame or split a frame with terminal, Emission browser tabs, Kubernetes or Docker. Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
+ "inputSchema": {
+  "type": "object",
+  "required": [
+   "action"
+  ],
+  "properties": {
+   "action": {
+    "type": "string",
+    "enum": [
+     "list",
+     "open",
+     "split",
+     "focus",
+     "minimize",
+     "maximize",
+     "restore",
+     "resize"
+    ]
+   },
+   "id": {
+    "type": "integer"
+   },
+   "view": {
+    "type": "string",
+    "enum": [
+     "terminal",
+     "browser",
+     "kubernetes",
+     "docker",
+     "chat"
+    ]
+   },
+   "direction": {
+    "type": "string",
+    "enum": [
+     "horizontal",
+     "vertical"
+    ]
+   },
+   "width": {
+    "type": "integer"
+   },
+   "height": {
+    "type": "integer"
+   }
+  }
  }
+}
 ]

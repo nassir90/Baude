@@ -88,19 +88,7 @@ pub struct Term {
 const MODIFIER_KEYS: [&str; 8] = ["Shift", "Control", "Alt", "Meta", "Super", "Hyper", "Caps_Lock", "ISO_"];
 
 pub fn glow_tokens() -> GlowTokens {
-    let number = |path: &str| {
-        baude_theme::css_template(&format!("{{{path}}}"))
-            .ok()
-            .and_then(|v| v.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<f64>().ok())
-    };
-    let d = GlowTokens::default();
-    GlowTokens {
-        fade_in: number("pointer.glow-in").unwrap_or(d.fade_in),
-        fade_out: number("pointer.glow-out").unwrap_or(d.fade_out),
-        hold: number("pointer.glow-hold").unwrap_or(d.hold),
-        reach: number("pointer.glow-reach").unwrap_or(d.reach),
-        strength: number("pointer.glow-strength").unwrap_or(d.strength),
-    }
+    GlowTokens::default()
 }
 
 /// Copy and paste (and, on the pane, a new tab and closing one) as iTerm2 and Terminal.app have them: ⌘ on a Mac,
@@ -490,8 +478,9 @@ impl Term {
         if let Some(bot) = bot {
             *self.bot.borrow_mut() = Some(bot.clone());
             self.bot_at.set(Some(Instant::now()));
-            self.glow_on(None);
         }
+        // Tool calls may omit bot identity. Typing in the terminal never calls touched.
+        self.glow_on(None);
     }
 
     pub fn glow_on(self: &Rc<Self>, hold: Option<f64>) {

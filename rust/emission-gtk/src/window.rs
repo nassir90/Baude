@@ -65,6 +65,7 @@ struct Waiting {
 pub struct Window {
     pub window: adw::ApplicationWindow,
     chrome: Rc<Chrome>,
+    toolbar: adw::ToolbarView,
     view: adw::TabView,
     body: gtk::Box,
     banner: adw::Banner,
@@ -170,6 +171,7 @@ impl Window {
         let me = Rc::new(Self {
             window,
             chrome,
+            toolbar: frame,
             view,
             body,
             banner,
@@ -243,6 +245,28 @@ impl Window {
     /// Let go of by its host (idle, out of sight): as it'd go itself.
     pub fn let_go(self: &Rc<Self>) {
         self.leave();
+    }
+
+    /// Preview the same activity effect as a tool, without sending page input.
+    pub fn preview_activity(&self) {
+        if let Some(tab) = self.current() {
+            tab.web.show_activity();
+        }
+    }
+
+    /// Hand off the live controls to a frame's shared header. Keep the page in place.
+    pub fn take_frame_header(&self) -> gtk::Overlay {
+        let c = &self.chrome;
+        self.toolbar.remove(&c.head);
+        self.toolbar.remove(&c.strip);
+        c.bar.set_title_widget(None::<&gtk::Widget>);
+        let center = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        center.set_hexpand(true);
+        center.append(&c.entry);
+        c.strip.set_hexpand(true);
+        center.append(&c.strip);
+        c.bar.set_title_widget(Some(&center));
+        c.head.clone()
     }
 
     /// Its pages and their bar, taken out of its own window (never shown, hosted) for the app hosting it to show.

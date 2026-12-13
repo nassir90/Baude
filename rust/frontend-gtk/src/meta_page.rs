@@ -35,7 +35,13 @@ pub struct MetaPage {
     actions: gtk::Box,
     /// What a tool showed (show): a setting's row, chats to open.
     shown: gtk::Box,
-    input: gtk::TextView,
+    pub(crate) input: gtk::TextView,
+    pub(crate) mic: gtk::Button,
+    pub(crate) below: gtk::Box,
+    pub(crate) echo:gtk::Label,
+    pub(crate) statusbar:gtk::Box,
+    pub(crate) caption:gtk::Label,
+    pub(crate) answers:RefCell<Vec<String>>,
     note: gtk::Label,
     link: Link,
     journal: Journal,
@@ -72,8 +78,8 @@ impl MetaPage {
             .child(&transcript.list)
             .build();
         root.append(&scroller);
-        let below = column(6);
-        margins(&below, 16, 8);
+        let below = column(0);
+        margins(&below, 12, 4);
         let shown = column(4);
         let actions = column(2);
         below.append(&shown);
@@ -81,6 +87,38 @@ impl MetaPage {
         let note = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["error", "caption"]).visible(false).build();
         below.append(&note);
         let write = crate::markdown_input::message_box(&say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())]));
+        let echo=gtk::Label::builder().visible(false).xalign(0.).single_line_mode(true).ellipsize(gtk::pango::EllipsizeMode::End).selectable(true).build();
+        below.append(&echo);
+        let caption=gtk::Label::builder().visible(false).xalign(1.).css_classes(["user-bubble","unacked"]).ellipsize(gtk::pango::EllipsizeMode::Start).build();
+        below.append(&caption);
+        let wrench=gtk::Image::builder().icon_name("baude-meta-symbolic").halign(gtk::Align::Start).margin_start(12).tooltip_text("Meta shell").css_classes(["dim-label"]).build();
+        write.overlay.add_overlay(&wrench);
+        write.input.set_left_margin(38);
+        write.input.set_right_margin(82);
+        let plus=gtk::Button::builder().icon_name("list-add-symbolic").css_classes(["flat"]).tooltip_text("Add local file paths").build();
+        let buffer=write.input.buffer();
+        plus.connect_clicked(move|button|{
+            let window=button.root().and_downcast::<gtk::Window>();
+            let buffer=buffer.clone();
+            gtk::FileDialog::builder().modal(true).build().open_multiple(window.as_ref(),gtk::gio::Cancellable::NONE,move|files|{
+                if let Ok(files)=files{
+                    for file in files.iter::<gtk::gio::File>().flatten(){
+                        if let Some(path)=file.path(){buffer.insert_at_cursor(&format!("{path:?} "));}
+                    }
+                }
+            });
+        });
+        let mic=gtk::Button::builder().icon_name("audio-input-microphone-symbolic").tooltip_text("Talk to Meta").css_classes(["composer-send","voice-idle"]).margin_end(write.send.margin_end()).margin_bottom(write.send.margin_bottom()).valign(gtk::Align::End).build();
+        write.actions.prepend(&plus);
+        write.actions.append(&mic);
+        write.send.set_visible(false);
+        let (talk,send)=(mic.downgrade(),write.send.downgrade());
+        write.input.buffer().connect_changed(move|b|{
+            if let (Some(talk),Some(send))=(talk.upgrade(),send.upgrade()){
+                talk.set_visible(b.char_count()==0);
+                send.set_visible(b.char_count()!=0);
+            }
+        });
         below.append(&write.root);
         // (its status bar, as a chat's under its box)
         let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -94,8 +132,8 @@ impl MetaPage {
         }
         below.append(&statusbar);
         root.append(&below);
-        Rc::new(Self {
-            root,
+        let page=Rc::new(Self {
+            root,below,mic,echo,statusbar,caption,answers:RefCell::default(),
             transcript,
             scroller,
             stick: Cell::new(true),
@@ -119,7 +157,8 @@ impl MetaPage {
             context_bar,
             context_count,
         })
-        .wired(write.send)
+        .wired(write.send);
+        page
     }
 
     fn wired(self: Rc<Self>, send: gtk::Button) -> Rc<Self> {
@@ -152,7 +191,7 @@ impl MetaPage {
         let weak = Rc::downgrade(shell);
         glib::timeout_add_local(client_core::dots::STEP, move || {
             let (Some(me), Some(shell)) = (me.upgrade(), weak.upgrade()) else { return glib::ControlFlow::Break };
-            if me.root.is_mapped() {
+            if me.below.is_mapped() {
                 me.draw_dots(&shell);
             }
             glib::ControlFlow::Continue
@@ -200,6 +239,9 @@ impl MetaPage {
     }
 
     /// text asked of Meta, as if typed and sent (the meta:TEXT scene).
+    pub(crate) fn ready_for_voice(&self)->bool {
+        !self.starting.get() && !self.resuming.get() && self.input.buffer().char_count()==0
+    }
     pub fn ask(self: &Rc<Self>, text: &str) {
         self.input.buffer().set_text(text);
         self.send();
@@ -284,7 +326,7 @@ impl MetaPage {
     fn resume(self: &Rc<Self>, shell: &Rc<Shell>) {
         // (only the window that answers Meta's tools, once its page is looked at: not every window at its start)
         // (not while a new conversation's starting: it's the one, not the last)
-        if self.link.chat.borrow().is_some() || self.resuming.get() || self.starting.get() || !self.root.is_mapped() || !answers(self) {
+        if self.link.chat.borrow().is_some() || self.resuming.get() || self.starting.get() || !self.below.is_mapped() || !answers(self) {
             return;
         }
         let (Some(last), Some(host)) = (shell.settings.current().meta_chats.and_then(|c| c.last().cloned()), shell.here()) else {
@@ -360,6 +402,10 @@ impl MetaPage {
         } else if let Some(said) = self.first_said.borrow().clone() {
             blocks.insert(0, Arc::new(ChatBlock::User(said)));
         }
+        let replies:Vec<_>=blocks.iter().filter_map(|b|if let ChatBlock::Reply(s)=b.as_ref(){Some(s.clone())}else{None}).collect();
+        self.echo.set_visible(!self.statusbar.is_visible() && replies.last().is_some_and(|v|!v.is_empty()));
+        self.echo.set_text(replies.last().map(String::as_str).unwrap_or_default());
+        self.answers.replace(replies);
         self.transcript.sync(&blocks, false, &self.stick, &self.scroller);
     }
 
@@ -471,6 +517,10 @@ impl GtkEnv {
 }
 
 impl meta::Env for GtkEnv {
+    fn frame(&self,args:&serde_json::Value)->Result<String,String>{
+        let shell=self.0.upgrade().ok_or("Window closed")?;
+        crate::frames::command(&shell,args)
+    }
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
         let shell = self.0.upgrade().ok_or("the window's gone")?;
         shell.settings.update(|s| change(s)).map_err(|e| e.to_string())

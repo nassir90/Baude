@@ -21,7 +21,7 @@ mod xtest;
 pub use window::{Decor, Window};
 /// A Bot's browser kept off everyone's screen (macOS: before GTK starts).
 #[cfg(all(feature = "gtk", target_os = "macos"))]
-pub use web::stay_offscreen;
+pub use web::{stay_offscreen,snapshot_window,float_above};
 
 /// What a window's opened for: its first address, its profile (by name), whether it's a Bot's (for its tools: out of
 /// sight, gone when idle), and its size.

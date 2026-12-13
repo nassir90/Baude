@@ -191,9 +191,7 @@ impl Terminals {
                 match pending.check(term.as_ref() as &dyn Screen) {
                     Some(reply) => call.answer(&reply),
                     None => {
-                        if term.bot.borrow().is_some() {
-                            term.glow_on(None);
-                        }
+                        term.glow_on(None);
                         still.push((pending, term, call));
                     }
                 }

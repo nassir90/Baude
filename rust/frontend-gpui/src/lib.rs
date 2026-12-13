@@ -28,3 +28,6 @@ pub mod term_view;
 pub fn log_to_stderr() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).try_init();
 }
+
+#[cfg(feature="gpui")]
+pub mod emission;

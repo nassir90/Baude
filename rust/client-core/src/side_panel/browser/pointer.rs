@@ -50,17 +50,7 @@ struct PointerGroup {
     idle: Option<TokenNum>,
     fade: Option<TokenNum>,
     appear: Option<TokenNum>,
-    #[serde(rename = "glow-in")]
-    glow_in: Option<TokenNum>,
-    #[serde(rename = "glow-out")]
-    glow_out: Option<TokenNum>,
-    #[serde(rename = "glow-hold")]
-    glow_hold: Option<TokenNum>,
     behind: Option<TokenNum>,
-    #[serde(rename = "glow-reach")]
-    glow_reach: Option<TokenNum>,
-    #[serde(rename = "glow-strength")]
-    glow_strength: Option<TokenNum>,
     #[serde(default)]
     arrow: BTreeMap<String, TokenPoint>,
     #[serde(rename = "arrow-shadow")]
@@ -141,6 +131,7 @@ pub fn tokens() -> &'static Tokens {
                 (16.1, 14.9),
             ];
         }
+        let edge=crate::glow::GlowTokens::default();
         Tokens {
             glide: (
                 n(&group.glide_shortest, 0.16),
@@ -152,12 +143,12 @@ pub fn tokens() -> &'static Tokens {
             idle: n(&group.idle, 6.),
             fade: n(&group.fade, 0.35),
             appear: n(&group.appear, 0.15),
-            glow_in: n(&group.glow_in, 0.35),
-            glow_out: n(&group.glow_out, 0.8),
-            glow_hold: n(&group.glow_hold, 0.5),
+            glow_in: edge.fade_in,
+            glow_out: edge.fade_out,
+            glow_hold: edge.hold,
             behind: n(&group.behind, 6.) as usize,
-            glow_reach: n(&group.glow_reach, 40.),
-            glow_strength: n(&group.glow_strength, 0.72),
+            glow_reach: edge.reach,
+            glow_strength: edge.strength,
             arrow,
             arrow_shadow: group
                 .arrow_shadow

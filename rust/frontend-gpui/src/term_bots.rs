@@ -210,9 +210,7 @@ impl Bots {
                                 Some(reply) => call.answer(&reply),
                                 None => {
                                     term.update(cx, |t, cx| {
-                                        if t.bot.is_some() {
-                                            t.glow_on(None, cx);
-                                        }
+                                        t.glow_on(None, cx);
                                     });
                                     this.pending.push((pending, term, call));
                                 }

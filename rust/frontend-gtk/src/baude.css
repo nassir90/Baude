@@ -37,12 +37,11 @@ tabbar.tab-agent-glow tab.needs-attention > indicator { opacity: 0; }
 .tile.tile-focus { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }
 paned.tile-split > separator { background: none; min-width: 0; min-height: 0; }
 /* Meta shell's drawer (metashell.py): a rule over it, and a bar along its top while Meta works */
-.meta-shell-prompt { color: @accent_color; font-weight: 700; }
 progressbar.meta-shell-bar > trough, progressbar.meta-shell-bar > trough > progress { min-height: 2px; }
 progressbar.meta-shell-bar > trough { background: none; border: none; }
 tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
 /* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
-.baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }
+.baude-inside, .frame-well { background-color: @baude_inside; border: 1px solid @baude_rule; }
 /* no focus ring: not on what's clicked, nor on what the keys move to, nor round a box being typed in. The theme's is on
    what has the focus or, these others, on a part of it. */
 :focus:focus-visible, expander-widget:focus:focus-visible > box > title,
@@ -462,10 +461,10 @@ headerbar .title.baude-title { padding-left: 0; padding-right: 0; font-weight: i
 .lightbox button:not(.osd):hover { background-color: alpha(white, 0.18); }
 
 .composer-actions button.composer-send.voice-idle image { color: alpha(@view_fg_color, 0.68); }
-.composer-actions button.composer-send.voice-listening image { color: @accent_color; }
-.composer-actions button.composer-send.voice-listening { background: alpha(@accent_bg_color, 0.14); }
-.composer-actions button.composer-send.voice-stop { background: alpha(@destructive_bg_color, 0.14); }
-.composer-actions button.composer-send.voice-stop image { color: @destructive_color; }
+.composer-actions button.composer-send.voice-listening image, .voice-badge.voice-listening { color: @accent_color; }
+.composer-actions button.composer-send.voice-listening, .voice-badge.voice-listening { background: alpha(@accent_bg_color, 0.14); }
+.composer-actions button.composer-send.voice-stop, .voice-badge.voice-stop { background: alpha(@destructive_bg_color, 0.14); }
+.composer-actions button.composer-send.voice-stop image, .voice-badge.voice-stop { color: @destructive_color; }
 
 /* an ask's coloured buttons (inboxview.css, the accent palette's colours: accent.*), white on them, dark on yellow */
 button.ask-tint.ask-blue { background-color: {accent.blue}; color: white; }
@@ -492,3 +491,12 @@ button.chat-folder:not(:hover) { color: inherit; }
 /* the one host list (host_list.rs): one text size wherever it opens from (a caption's, of the window's size: not of
    its opener's, which a filter's small button would shrink again) */
 .host-list, .host-list entry, .host-list label { font-size: 0.82rem; }
+.voice-surface { background-color: @window_bg_color; background-image: linear-gradient(@card_bg_color, @card_bg_color); }
+.voice-surface, .voice-badge { border-radius: 6px; box-shadow: none; }
+.voice-badge { padding: 3px; }
+.voice-widget { background: transparent; }
+/* The gutter between outlined wells doubles as the resize target. */
+.frame-grid, paned.frame-split { background: @baude_frame; }
+paned.frame-split > separator { min-width: {gap.inside}; min-height: {gap.inside}; padding: 0; margin: 0; background: @baude_frame; border: none; box-shadow: none; }
+.frame-grip { transition: background-color 100ms ease; border-radius: 3px; }
+.frame-grip:hover, .frame-grip.linked, paned.frame-split > separator:hover { background: alpha(@accent_color, 0.5); }

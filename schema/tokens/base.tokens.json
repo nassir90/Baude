@@ -314,6 +314,14 @@
       "$value": {"value": 350, "unit": "ms"}
     }
   },
+  "vignette": {
+    "$description": "Activity at the edge of a browser or terminal while an agent uses it, in a frame or a standalone window.",
+    "reach": {"$type": "dimension", "$value": {"value": 18, "unit": "px"}},
+    "strength": {"$type": "number", "$value": 0.30},
+    "fade-in": {"$type": "duration", "$value": {"value": 0.16, "unit": "s"}},
+    "hold": {"$type": "duration", "$value": {"value": 0.32, "unit": "s"}},
+    "fade-out": {"$type": "duration", "$value": {"value": 0.38, "unit": "s"}}
+  },
   "pointer": {
     "$description": "The Bot's pointer, drawn over its page (emissionpointer.BotPointer's; Baude's browser pane, Emission's window and the phone's draw it), and the glow round the page's edges while the Bot's at its tools. Sizes in the page's points.",
     "$extensions": {"dev.baude.android": "double"},
@@ -341,28 +349,16 @@
       "$type": "duration",
       "$value": {"value": 0.15, "unit": "s"}
     },
-    "glow-in": {"$description": "The glow fading in.", "$type": "duration", "$value": {"value": 0.35, "unit": "s"}},
-    "glow-out": {"$description": "And out.", "$type": "duration", "$value": {"value": 0.8, "unit": "s"}},
-    "glow-hold": {
-      "$description": "The glow held on this long after the pointer last moved.",
-      "$type": "duration",
-      "$value": {"value": 0.5, "unit": "s"}
-    },
+    "glow-in": {"$value": "{vignette.fade-in}"},
+    "glow-out": {"$value": "{vignette.fade-out}"},
+    "glow-hold": {"$value": "{vignette.hold}"},
     "behind": {
       "$description": "More than this many steps waiting: it glides quicker, so it isn't left behind.",
       "$type": "number",
       "$value": 6
     },
-    "glow-reach": {
-      "$description": "How far in from the page's edges the glow reaches.",
-      "$type": "dimension",
-      "$value": {"value": 40, "unit": "px"}
-    },
-    "glow-strength": {
-      "$description": "How strong the glow is at the page's edge itself, 0 to 1.",
-      "$type": "number",
-      "$value": 0.72
-    },
+    "glow-reach": {"$value": "{vignette.reach}"},
+    "glow-strength": {"$value": "{vignette.strength}"},
     "arrow": {
       "$type": "dimension",
       "$description": "The pointer's outline, its points in turn, its tip at 0, 0.",

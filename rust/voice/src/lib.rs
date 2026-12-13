@@ -49,6 +49,7 @@ type Events = UnboundedSender<Event>;
 pub struct Call {
     narration: narration::Narration,
     pub engine: Engine,
+    input: picker::Input,
     turns: turns::Turns,
     speak: UnboundedSender<(u64, String)>,
     events: UnboundedReceiver<Event>,
@@ -105,11 +106,35 @@ impl Call {
         Ok(Self {
             narration: Default::default(),
             engine,
+            input: settings.input,
             turns: Default::default(),
             speak,
             events,
             output,
         })
+    }
+    /// Reuse a warm recognizer and synthesizer only after a finalized local
+    /// routing command. Never carry a remote conversation or permission over.
+    pub fn handoff(
+        previous: Option<Self>,
+        runtime: &tokio::runtime::Handle,
+        settings: picker::Settings,
+    ) -> Result<Self> {
+        if let Some(mut call) = previous
+            && call.engine != Engine::Codex
+            && call.engine == settings.output
+            && call.input == settings.input
+            && call.events.is_empty()
+            && !call.hearing()
+        {
+            local::check(settings)?;
+            call.cancel();
+            call.turns = Default::default();
+            *call.output.voice.lock().unwrap() = Some(settings.voice);
+            call.resume();
+            return Ok(call);
+        }
+        Self::start(runtime, settings)
     }
     pub fn say(&self, text: String) {
         let ticket = self.output.ticket();
@@ -123,6 +148,9 @@ impl Call {
         {
             self.say(part);
         }
+    }
+    pub fn hearing(&self) -> bool {
+        self.output.hearing.load(Ordering::Relaxed)
     }
     pub fn speaking(&self) -> bool {
         if self.engine != Engine::Codex {
@@ -152,6 +180,8 @@ impl Drop for Call {
 }
 #[derive(Default, Clone)]
 struct Playback {
+    voice: Arc<Mutex<Option<&'static str>>>,
+    hearing: Arc<std::sync::atomic::AtomicBool>,
     buffer: Arc<Mutex<VecDeque<f32>>>,
     epoch: Arc<AtomicU64>,
     muted: Arc<std::sync::atomic::AtomicBool>,

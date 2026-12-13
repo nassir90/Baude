@@ -28,6 +28,7 @@ pub struct TerminalView {
     pub root: gtk::Box,
     hosts: Rc<Hosts>,
     body: gtk::Box,
+    handle: gtk::WindowHandle,
     host_label: gtk::Label,
     pub pane: Rc<Pane>,
     window: glib::WeakRef<adw::ApplicationWindow>,
@@ -111,7 +112,7 @@ pub fn hosted_run(shell: &Shell, key: &str) -> Option<Run> {
     hosted(shell, key, None)
 }
 
-fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
+pub(crate) fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
     let (address, name) = shell.network.read(|app| {
         let remote = app.hosts.remotes.get(key)?;
         let name = if remote.mine() {
@@ -126,7 +127,7 @@ fn hosted(shell: &Shell, key: &str, attach: Option<String>) -> Option<Run> {
 }
 
 /// The host a new terminal goes on: the one picked in the window's host dropdown, else this machine's.
-fn picked_host(shell: &Shell) -> Option<String> {
+pub(crate) fn picked_host(shell: &Shell) -> Option<String> {
     shell.sidebar.new_host().or_else(|| shell.here())
 }
 
@@ -163,7 +164,8 @@ impl TerminalView {
         let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(say("images.close", &[])).build();
         close.add_css_class("circular");
         bar.append(&close);
-        root.append(&gtk::WindowHandle::builder().child(&bar).build());
+        let handle = gtk::WindowHandle::builder().child(&bar).build();
+        root.append(&handle);
         let made = Rc::clone(&hosts);
         let pane = Pane::new(
             move || {
@@ -179,6 +181,7 @@ impl TerminalView {
         let view = Rc::new(Self {
             root,
             body,
+            handle,
             host_label,
             pane,
             hosts,
@@ -259,6 +262,16 @@ impl TerminalView {
 
     fn show_host(&self) {
         self.host_label.set_label(&self.pane.host_shown());
+    }
+
+    /// In a split the frame owns the header and the shared edges.
+    pub(crate) fn take_frame_header(&self) -> gtk::WindowHandle {
+        self.root.remove(&self.handle);
+        self.body.set_margin_start(0);
+        self.body.set_margin_end(0);
+        self.body.set_margin_bottom(0);
+        self.body.add_css_class("frame-surface");
+        self.handle.clone()
     }
 
     /// Shown (or, out, its window brought up) on a terminal of yours on host (the one picked, if none).

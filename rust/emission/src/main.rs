@@ -17,8 +17,7 @@ compile_error!(
      WebKitGTK on GTK 3, and GTK 4 won't start in a process that has GTK 3 in it"
 );
 
-#[cfg(feature = "gpui")]
-mod gpui;
+
 #[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
 mod gtk;
 
@@ -189,7 +188,10 @@ fn main() -> ExitCode {
         #[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
         "gtk" => gtk::run(launch),
         #[cfg(feature = "gpui")]
-        "gpui" => gpui::run(launch),
+        "gpui" => frontend_gpui::emission::run(frontend_gpui::emission::Launch {
+            profile:launch.profile, url:launch.url, size:launch.size, theme:launch.theme,
+            dark:launch.dark, agent:launch.agent, snapshot:launch.snapshot,
+        }),
         other => {
             eprintln!(
                 "Emission wasn't built with the {other} frontend here (cargo build --features {other})"

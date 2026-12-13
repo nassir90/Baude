@@ -54,6 +54,7 @@ mod main_menu;
 mod fixes_page;
 mod terminal_view;
 mod meta_page;
+mod meta_forms;
 mod frames;
 mod model_palette;
 mod markdown_input;
@@ -552,6 +553,8 @@ struct Shell {
     continuing: Option<HostItem>,
     /// The chat's sign-in card's state (chat_login.rs).
     login: chat_login::Login,
+    /// Meta's forms (open_form), open and done (meta_forms.rs).
+    meta_forms: Vec<meta_forms::MetaForm>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
     cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
@@ -916,6 +919,7 @@ impl Shell {
             scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
             scene_end_lines: launch.scene.iter().any(|s| s == "end-lines"),
             continuing: None,
+            meta_forms: Vec::new(),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
             usage_for: None,

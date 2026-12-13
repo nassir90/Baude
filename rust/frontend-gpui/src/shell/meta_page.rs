@@ -181,6 +181,26 @@ impl meta::Env for GpuiEnv {
         });
     }
 
+    fn open_form(&self, id: &str, name: &str, values: &client_core::meta_forms::Values) -> Result<(), String> {
+        let (shell, id, name, values) = (self.shell.clone(), id.to_owned(), name.to_owned(), values.clone());
+        self.cx
+            .update(|cx| {
+                let window = shell.upgrade()?.read(cx).window;
+                window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_open(&id, &name, &values, window, cx))).ok()?.ok()
+            })
+            .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
+    }
+
+    fn fill_form(&self, id: &str, values: &client_core::meta_forms::Values) -> Result<(String, client_core::meta_forms::Values), String> {
+        let (shell, id, values) = (self.shell.clone(), id.to_owned(), values.clone());
+        self.cx
+            .update(|cx| {
+                let window = shell.upgrade()?.read(cx).window;
+                window.update(cx, |_, window, cx| shell.update(cx, |this, cx| this.meta_form_fill(&id, &values, window, cx))).ok()?.ok()
+            })
+            .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
+    }
+
     fn show(&self, what: &str, items: &[HostItem]) {
         let shown = if let Some(name) = what.strip_prefix("setting:") {
             Shown::Setting(meta::setting_title(name).unwrap_or_else(|| name.to_owned()))
@@ -677,6 +697,8 @@ impl Shell {
                 .when_some(self.meta.note.clone(), |el, note| {
                     el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
                 })
+                // (the forms Meta brought up and still open, pinned over its box: meta_forms.rs)
+                .children(self.meta_forms_pinned(cx))
                 .when(self.voice.drawer_frame.is_none(), |el| el.child(self.meta_composer(cx)))
                 .child(status))
             .into_any_element()

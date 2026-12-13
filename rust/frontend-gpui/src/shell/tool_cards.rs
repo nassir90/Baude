@@ -360,6 +360,9 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             Some(view) => el.child(view),
             None => el.child(line),
         })
+        // (Meta's open_form: the form it brought up, in its place here once it's done (pinned over Meta's box till
+        // then): metachat.form_slot)
+        .children(super::meta_forms::slot(tool, c.shell, cx))
         .when(answered_in_inbox, |el| {
             el.child(div().pt(px(UNDER_LINE)).text_color(theme.muted_foreground).child(say("inbox.answered_in_chat", &[])))
         })

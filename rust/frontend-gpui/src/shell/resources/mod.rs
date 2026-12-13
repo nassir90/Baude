@@ -705,10 +705,12 @@ impl Shell {
     /// A bar picker's list (its id's) closing on a click outside it.
     pub(in crate::shell) fn res_list_out(&self, w: Which, id: &'static str, cx: &Context<Self>) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
         let entity = cx.entity().downgrade();
-        move |_, _, cx| {
+        move |_, window, cx| {
             let _ = entity.update(cx, |this, cx| {
                 if this.res_view_list_open(w) {
                     this.res_close_view_lists(w);
+                    // (typing goes back to the box, unless the click itself puts the focus somewhere: it's after this)
+                    this.host_list_closed(window, cx);
                     if let Some(f) = this.res_mut(w) {
                         f.lists_closed_at = Some((id, Instant::now()));
                     }

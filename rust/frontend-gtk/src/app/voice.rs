@@ -305,6 +305,12 @@ impl Shell {
         {
             return false;
         }
+        // (its models not installed: said where to install them, in the box's own page, not started to fail quietly)
+        let wanted = Settings::load(if meta { client_core::voice_route::preference(None, true, false) } else { self.voice_preference(false) });
+        if let Err(why) = baude_voice::models_ready(wanted) {
+            if meta { self.meta.noted(why.to_string()) } else { self.noted(why.to_string()) }
+            return true;
+        }
         let buffer = input.buffer();
         let draft = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
         v.dictation_owner.replace(owner);
@@ -339,7 +345,11 @@ impl Shell {
                 || (!meta && (shell.view.borrow().selected_chat != *voice.dictation_owner.borrow()
                     || shell.chat.attached.get_visible() || !shell.voice_allowed(&voice.dictation_owner.borrow())))
             {
-                Some(Ok(SpaceAction::Draft(String::new())))
+                // (stopped by focus or a window going: what's been heard so far kept in the box, never dropped; but
+                // not when the box is another chat's now (its own draft and typing stay as they are))
+                let moved = !meta && shell.view.borrow().selected_chat != *voice.dictation_owner.borrow();
+                let heard = d.rendered();
+                Some(Ok(SpaceAction::Draft(if moved || !heard.starts_with(current.as_str()) { String::new() } else { heard.to_owned() })))
             } else if pending && d.recording() && d.receiving() {
                 return glib::ControlFlow::Continue;
             } else {
@@ -597,6 +607,26 @@ impl Shell {
         use crate::model_palette;
         let (menu, search, list, none) = model_palette::widgets();
         let meta = self.chat.voice.meta.get();
+        // (the local models its voices need not installed: said at its top, and where to install them, as terminal,
+        // Kubernetes and Docker say what they need)
+        if let Err(why) = baude_voice::models_ready(self.chat.voice.settings.get())
+            && let Some(content) = menu.child().and_downcast::<gtk::Box>()
+        {
+            let row = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_bottom(4).build();
+            row.append(&gtk::Label::builder().label(why.to_string()).xalign(0.0).wrap(true).css_classes(["caption"]).build());
+            let open = gtk::Button::builder().label(say("deps.title", &[])).halign(gtk::Align::Start).css_classes(["flat"]).build();
+            let (weak, pop) = (Rc::downgrade(self), menu.downgrade());
+            open.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
+                if let Some(shell) = weak.upgrade() {
+                    crate::settings::open(&shell, Some("dependencies"));
+                }
+            });
+            row.append(&open);
+            content.prepend(&row);
+        }
         let button = if meta {
             &self.meta.mic
         } else if self.chat.work_mic.is_visible() {

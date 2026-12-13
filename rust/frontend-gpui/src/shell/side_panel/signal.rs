@@ -960,12 +960,20 @@ fn paragraph(
                         gpui::point(p.x + px(1.), top),
                         gpui::size(px(logo_px), px(logo_px)),
                     );
+                    // (a pull request's or an issue's logo in the colour of where it stands (signal.pr-*), the rest the
+                    // text's: widgets.REF_ICON_TINTS)
+                    let tint = match *icon {
+                        "pr_open" => frontend_gpui::theme::token("signal.pr-open", cx),
+                        "pr_merged" => frontend_gpui::theme::token("signal.pr-merged", cx),
+                        "pr_closed" | "issue_closed" => frontend_gpui::theme::token("signal.pr-closed", cx),
+                        _ => None,
+                    };
                     let _ = window.paint_svg(
                         bounds,
                         link_icon(icon).into(),
                         None,
                         gpui::TransformationMatrix::unit(),
-                        ink,
+                        tint.unwrap_or(ink),
                         cx,
                     );
                 }

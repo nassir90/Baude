@@ -936,8 +936,8 @@ fn ask_for(tool: &ToolCall) -> Option<(client_core::wire::types::Ask, AnswerAsk)
 }
 
 thread_local! {
-    /// Calls whose input was opened because they were asked about (folded again once answered).
-    static OPENED_TO_ASK: RefCell<HashSet<(String, bool)>> = RefCell::default();
+    /// Calls asked about (by id): whether their input was opened for it (folded again once answered).
+    static OPENED_TO_ASK: RefCell<std::collections::HashMap<String, bool>> = RefCell::default();
     /// Drawing what a tool or the web wrote: only web links, no file or app links (untrusted_markdown).
     static UNTRUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1705,13 +1705,21 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     // (asked about it: what it would run opened, to judge it; folded again once it's answered, unless you opened it:
     // toolcards' opened_to_ask)
     let key = (tool.id.clone(), false);
-    let asking = name != "AskUserQuestion" && ask_for(tool).is_some();
-    OPENED_TO_ASK.with(|opened| {
-        let mut opened = opened.borrow_mut();
-        if asking && !disclosed.borrow().contains(&key) {
-            disclosed.borrow_mut().insert(key.clone());
-            opened.insert(key.clone());
-        } else if !asking && opened.remove(&key) {
+    let asking = name != "AskUserQuestion" && !client_core::tool_view::input_redundant(tool) && ask_for(tool).is_some();
+    OPENED_TO_ASK.with(|asked| {
+        let mut asked = asked.borrow_mut();
+        if asking {
+            // (opened once, as it's asked: closed again by you, it stays closed)
+            if !asked.contains_key(&tool.id) {
+                let ours = !disclosed.borrow().contains(&key);
+                if ours {
+                    disclosed.borrow_mut().insert(key.clone());
+                }
+                asked.insert(tool.id.clone(), ours);
+            }
+        } else if let Some(ours) = asked.remove(&tool.id)
+            && ours
+        {
             disclosed.borrow_mut().remove(&key);
         }
     });

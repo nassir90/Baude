@@ -275,6 +275,12 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
     args
 }
 
+/// The windows to open again after the first (it came back from the arguments the restart started it with): a
+/// process's every window kept, not only the one the restart was done from.
+pub fn others(state: &RestartState) -> &[WindowState] {
+    state.windows.get(1..).unwrap_or_default()
+}
+
 /// Drafts by chat, as kept.
 pub fn drafts(state: &RestartState) -> BTreeMap<Option<HostItem>, String> {
     state.drafts.iter().cloned().collect()
@@ -436,4 +442,14 @@ mod rebuilt_tests {
         w.gave_up(Some((t1, 50)));
         assert!(!w.seen(Some((t1, 50))), "gave up on this build");
     }
+}
+
+#[test]
+fn every_window_after_the_first_is_opened_again() {
+    let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false };
+    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![] };
+    let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
+    assert_eq!(rest, ["/b", "/c"]);
+    assert!(others(&RestartState::default()).is_empty());
+    assert_eq!(window_args(&window("/a")), ["--cwd", "/a", "--size", "800x600"]);
 }

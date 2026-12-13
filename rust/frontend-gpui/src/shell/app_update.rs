@@ -82,10 +82,8 @@ impl Shell {
                     // (a restart that goes doesn't come back here; one that didn't take left this loop looking on)
                     cx.update(|cx| {
                         let shells: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).collect();
-                        // (one window only: a restart puts back the one window it's done from, so with more open it's
-                        // left to Update, not done unattended and losing the others)
-                        let [shell] = shells.as_slice() else { return };
-                        let shell = shell.clone();
+                        // (every window put back by the restart: restart_onto)
+                        let Some(shell) = shells.first().cloned() else { return };
                         if !shell.read(cx).area.settings.auto_update() {
                             return;
                         }

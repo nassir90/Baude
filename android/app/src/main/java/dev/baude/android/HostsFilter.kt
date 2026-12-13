@@ -42,7 +42,8 @@ object HostPicks {
 }
 
 /** A Settings page's Hosts filter at its top (the desktop's hostfilter.HostsFilter, BaudeInternal#318): the hosts shown
- * (All hosts, or their names), a menu of All hosts and a tick for each host (ticking leaves it open); kept under key.
+ * (All hosts, or their names), the one host list to pick them (a tap: that host alone; a long-press adds one, the list
+ * kept open; none picked, all of them); kept under key.
  * The hosts shown, for the page to draw a section for each. */
 @Composable
 fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean = false,
@@ -64,13 +65,13 @@ fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean
                 style = if (bare) Type.caption else Type.body, color = if (bare) c.dim else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 200.dp).clip(RoundedCornerShape(6.dp)).clickable { open = true }
                     .padding(horizontal = 8.dp, vertical = 8.dp))
-            Popover(open, { open = false }, ticks = Ticks.START) {
-                MenuChoice(allWord, picks?.contains("all") == true) {
-                    pick(if (picks?.contains("all") == true) emptySet() else setOf("all"))
-                }
-                for (h in all) MenuChoice(label(h), h in shown) {
-                    val now = (if (picks?.contains("all") == true) all.toSet() else shown.toSet()).let { if (h in it) it - h else it + h }
-                    pick(if (now.containsAll(all)) setOf("all") else now)
+            Popover(open, { open = false }) {
+                // (the one host list: a tap shows that host alone, a long-press adds one; none picked, all of them)
+                val lit = if (picks?.contains("all") == true || picks == null && every) emptySet() else shown.toSet()
+                HostList(all.map { if (label(it) == Mesh.label(it)) hostItem(it) else HostItem(it, label(it)) }, lit, several = true) { h, more ->
+                    val next = pickHost(lit, h, more)
+                    pick(if (next.isEmpty() || next.containsAll(all)) setOf("all") else next)
+                    if (!more) open = false
                 }
             }
         }

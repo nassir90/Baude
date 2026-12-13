@@ -66,7 +66,7 @@ private fun FamilyRow(label: String, hosts: Hosts, enabled: Boolean, go: () -> U
             Box(Modifier.size(Popups.row).clickable { list = true }, contentAlignment = Alignment.Center) {
                 Icon(Adwaita.PanDown, label, tint = c.fg, modifier = Modifier.size(16.dp.icon))
             }
-            Popover(list, { list = false }, ticks = Ticks.END) {
+            Popover(list, { list = false }) {
                 HostChoices(newSessionHosts().filter { it != "phone" && takes(it, hosts.op) }, hosts.active) { id ->
                     list = false
                     pick(id)

@@ -769,7 +769,6 @@ impl Shell {
         shell.window.connect_map(move |_| {
             if input.is_mapped() { input.grab_focus(); }
         });
-        shell.wire_voice();
         let escape=gtk::EventControllerKey::new();
         escape.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak=Rc::downgrade(&shell);
@@ -787,6 +786,7 @@ impl Shell {
             glib::Propagation::Proceed
         });
         shell.window.add_controller(escape);
+        shell.wire_voice();
         clicked(&shell.chat.send, &shell, |shell| {
             if shell.voice_here() && (shell.chat.voice.stopping() || shell.is_busy()) {
                 shell.cancel_voice_reply();
@@ -1658,8 +1658,9 @@ impl Shell {
         };
         let choices = ModelChoices::new(&listed);
         let shown = choices.shown(options.model.as_deref());
-        let model = shown.as_ref().map(|m| m.value.as_str())
-            .or_else(|| listing.as_ref()?.model.as_ref()?.as_deref());
+        let model = options.model.as_deref()
+            .or_else(|| listing.as_ref()?.model.as_ref()?.as_deref())
+            .or_else(|| shown.as_ref().map(|m| m.value.as_str()));
         self.chat.voice.codex.set(model.is_some_and(|m| client_core::models::program(m) == "codex"));
         let mut models = choices.models.clone();
         if let Some(shown) = shown
@@ -2823,8 +2824,9 @@ impl Shell {
                     let Some(client) = shell.network.client(&item.host) else { return };
                     if what == "edit" {
                         let typed = shell.draft();
-                        let put = if typed.trim().is_empty() { text.clone() } else { format!("{typed}\n\n{text}") };
+                        let put = shell.chat.voice.restore_queued(&typed, &text);
                         shell.chat.input.buffer().set_text(&put);
+                        shell.chat.input.buffer().place_cursor(&shell.chat.input.buffer().end_iter());
                         shell.chat.input.grab_focus();
                     }
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
@@ -4634,6 +4636,7 @@ fn chat_pane() -> ChatPane {
         dots.upcast_ref::<gtk::Widget>(),
         host.upcast_ref(),
         folder.upcast_ref(),
+        voice.connection.upcast_ref(),
         tasks.upcast_ref(),
         cost.upcast_ref(),
         context_box.upcast_ref(),

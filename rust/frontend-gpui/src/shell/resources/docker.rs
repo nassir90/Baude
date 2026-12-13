@@ -70,8 +70,9 @@ pub(in crate::shell) struct DockerView {
     find: Entity<InputState>,
     focus: FocusHandle,
     scene: Option<SceneAsk>,
-    /// The timer runs while it's open.
+    /// The timer runs while it's open; its epoch, bumped as it's stopped or started (an older loop then ends).
     ticking: bool,
+    tick_epoch: u64,
 }
 
 impl Shell {
@@ -124,6 +125,7 @@ impl Shell {
                 focus: cx.focus_handle(),
                 scene: None,
                 ticking: false,
+                tick_epoch: 0,
             }));
         }
         let name = self.docker_host_name(&key);
@@ -156,6 +158,7 @@ impl Shell {
     fn close_terms(&mut self, terms: Vec<Entity<frontend_gpui::term::Terminal>>, cx: &mut Context<Self>) {
         for t in terms {
             t.update(cx, |t, cx| t.close(cx));
+            frontend_gpui::term_bots::bots(cx).update(cx, |b, _| b.remove(&t));
         }
     }
 
@@ -176,12 +179,14 @@ impl Shell {
             return;
         }
         d.ticking = true;
+        d.tick_epoch += 1;
+        let epoch = d.tick_epoch;
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
                 let Ok(go) = weak.update(cx, |this, cx| {
                     let Some(d) = this.docker.as_ref() else { return false };
-                    if !d.ticking {
+                    if !d.ticking || d.tick_epoch != epoch {
                         return false;
                     }
                     if !d.frame.loading && !d.faulted {
@@ -216,6 +221,8 @@ impl Shell {
         let Some(d) = self.docker.as_mut() else { return };
         let terms = d.frame.dock.close_all();
         d.ticking = false;
+        d.tick_epoch += 1;
+        d.generation += 1;
         d.context_open = false;
         d.row_menu = None;
         d.host = None;
@@ -237,7 +244,7 @@ impl Shell {
             }
         } else if d.frame.dock.is_open() {
             let at = d.frame.dock.picked;
-            self.docker_close_tab(at, cx);
+            self.docker_close_tab(at, window, cx);
         } else if d.frame.details.is_some() {
             d.frame.hide_details();
         } else {
@@ -246,11 +253,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn docker_close_tab(&mut self, at: usize, cx: &mut Context<Self>) {
+    /// A dock tab closed (a shell's terminal closed and let go of); the view keeps the focus (Esc still reaches it).
+    fn docker_close_tab(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.docker.as_mut() else { return };
+        let focus = d.focus.clone();
         if let Some(Tab { kind: Kind::Shell { term }, .. }) = d.frame.dock.close(at) {
-            term.update(cx, |t, cx| t.close(cx));
+            self.close_terms(vec![term], cx);
         }
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -263,9 +273,11 @@ impl Shell {
         let name = d.host_name.clone();
         d.frame.reading(false, false, &say("kube.connecting", &[("context", name.as_str().into())]));
         let asked_host = host.clone();
+        d.generation += 1;
+        let seq = d.generation;
         self.call_host::<_, DockerReply>(&host, resources::docker_contexts(), cx, move |this, reply, cx| {
             let Some(d) = this.docker.as_mut() else { return };
-            if d.host.as_deref() != Some(asked_host.as_str()) {
+            if d.host.as_deref() != Some(asked_host.as_str()) || d.generation != seq {
                 return;
             }
             match reply {
@@ -299,7 +311,9 @@ impl Shell {
         }
         let last = if d.host == here { saved } else { d.host.as_ref().and_then(|h| d.last_context.get(h).cloned()) };
         let current = contexts.iter().find(|c| c.current == Some(true)).map(|c| c.name.clone());
-        let Some(want) = resources::docker_pick_context(&names, asked.as_deref(), last.as_deref(), current.as_deref()) else { return };
+        let Some(want) = resources::docker_pick_context(&names, asked.as_deref(), last.as_deref(), current.as_deref()) else {
+            return d.frame.read();
+        };
         d.contexts = names;
         // (a scene's page, once the pages are known)
         if let Some(page) = d.scene.as_mut().and_then(|s| s.page.take()) {
@@ -467,6 +481,10 @@ impl Shell {
             return cx.notify();
         }
         let mut logs = Logs::new(wrap);
+        // (its own follow's lines only: a log closed and opened again has the same key, and the old one's still queued)
+        static FOLLOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let follow = FOLLOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        logs.follow_id = follow;
         logs.state = say("kube.following", &[]);
         // (the follow runs on the runtime; its lines come here; aborted as the tab closes)
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<String, (i64, String)>>();
@@ -519,6 +537,9 @@ impl Shell {
                         let Some(d) = this.docker.as_mut() else { return true };
                         let Some(at) = d.frame.dock.find(&k) else { return true };
                         let Kind::Logs(l) = &mut d.frame.dock.tabs[at].kind else { return true };
+                        if l.follow_id != follow {
+                            return true;
+                        }
                         let done = match item {
                             Ok(text) => {
                                 l.text(&text);
@@ -552,7 +573,7 @@ impl Shell {
 
     /// A shell in a running container in the dock (a terminal a Bot can find, read and type in), the command its host
     /// gave for it (docker exec -it: bash if it has it, else sh), run there.
-    fn docker_shell(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn docker_shell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.docker.as_ref() else { return };
         let Some(row) = d.rows.get(id).cloned() else { return };
         let Some(argv) = row.shell.clone().filter(|a| !a.is_empty()) else { return };
@@ -572,7 +593,7 @@ impl Shell {
             tip: format!("{context} · {}", row.name),
             kind: Kind::Shell { term },
         });
-        let _ = self.window.update(cx, |_, window, cx| window.focus(&focus, cx));
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -1069,9 +1090,9 @@ impl Shell {
                         )
                         .child(
                             row_button(SharedString::from(format!("shell-{id}")), "adwaita/utilities-terminal-symbolic.svg", say("kube.shell", &[]), has_shell, &th).on_click(
-                                move |_, _, cx| {
+                                move |_, window, cx| {
                                     cx.stop_propagation();
-                                    let _ = e2.update(cx, |this, cx| this.docker_shell(&i2, cx));
+                                    let _ = e2.update(cx, |this, cx| this.docker_shell(&i2, window, cx));
                                 },
                             ),
                         )
@@ -1237,9 +1258,9 @@ impl Shell {
                             .hover(|s| s.bg(theme.foreground.opacity(0.1)))
                             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.close", &[])).build(window, cx))
                             .child(svg().path("adwaita/window-close-symbolic.svg").size(px(12.)).text_color(theme.foreground))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.docker_close_tab(i, cx);
+                                this.docker_close_tab(i, window, cx);
                             })),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1248,7 +1269,7 @@ impl Shell {
                         }
                         cx.notify();
                     }))
-                    .on_mouse_up(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.docker_close_tab(i, cx))),
+                    .on_mouse_up(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.docker_close_tab(i, window, cx))),
             );
         }
         let tab = d.frame.dock.tabs.get(picked)?;

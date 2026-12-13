@@ -36,22 +36,24 @@ pub(in crate::shell) struct Logs {
     /// The find box open, and the line its last match jumped to.
     pub finding: bool,
     pub found_at: Option<usize>,
-    /// The follow, stopped as the tab closes.
+    /// The follow, stopped as the tab closes; its number (lines of another follow aren't its).
     pub stop: Option<tokio::task::AbortHandle>,
+    pub follow_id: u64,
 }
 
 impl Logs {
     pub fn new(wrap: bool) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Self { lines: Default::default(), partial: String::new(), list, state: String::new(), wrap, finding: false, found_at: None, stop: None }
+        Self { lines: Default::default(), partial: String::new(), list, state: String::new(), wrap, finding: false, found_at: None, stop: None, follow_id: 0 }
     }
 
     /// Lines come in: added at the end; the oldest go past LOG_LINES (a tenth at a time).
     pub fn text(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\n");
         let mut whole = std::mem::take(&mut self.partial);
-        whole.push_str(&text);
+        whole.push_str(text);
+        // (after joining: a \r\n split between two pieces)
+        let whole = whole.replace("\r\n", "\n");
         let mut parts: Vec<&str> = whole.split('\n').collect();
         let rest = parts.pop().unwrap_or_default().to_owned();
         let lines = std::rc::Rc::make_mut(&mut self.lines);
@@ -65,6 +67,10 @@ impl Logs {
             lines.drain(..cut);
             self.list.splice(0..cut, 0);
             self.found_at = self.found_at.and_then(|f| f.checked_sub(cut));
+        }
+        // (kept at the newest while following: the list's tail mode holds it there once it's at the end)
+        if self.following() {
+            self.list.scroll_to_end();
         }
     }
 

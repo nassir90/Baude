@@ -128,6 +128,8 @@ impl Render for Shell {
         self.usage_follow_model(cx);
         // (a Continue pressed: done once the chat's host lists it as carried on)
         self.follow_end_lines();
+        // (the sign-in card's: a finished one let go of, its code's box made)
+        self.login_follow(window, cx);
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
             let composer = self.composer.clone();
@@ -2157,6 +2159,7 @@ impl Shell {
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
         let exhausted = self.context_exhausted();
+        let login_card = self.login_card(cx);
         let end_lines: Vec<AnyElement> = match self.view.selected_chat.clone() {
             Some(item) => {
                 let continuing = self.continuing.as_ref() == Some(&item);
@@ -2494,6 +2497,8 @@ impl Shell {
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
                     // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
                     .children(end_lines)
+                    // (the chat's sign-in: its host says it isn't signed in, or this window's sign-in going on)
+                    .children(login_card)
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:

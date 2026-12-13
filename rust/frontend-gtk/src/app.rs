@@ -2889,13 +2889,20 @@ impl Shell {
                 match self.selection_host().filter(|h| !self.is_here(h)) {
                     Some(host) => self.noted(say("sign_in.signs_out_there", &[("host", self.host_name(&host).into())])),
                     None => {
-                        let out = std::process::Command::new("claude").args(["auth", "logout"]).output();
-                        let said = match out {
-                            Ok(o) if o.status.success() => say("chat_notes.signed_out", &[]),
-                            Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
-                            Err(why) => why.to_string(),
-                        };
-                        self.noted(said);
+                        // (off the window's thread: claude takes a moment)
+                        let weak = Rc::downgrade(self);
+                        glib::spawn_future_local(async move {
+                            let out = gio::spawn_blocking(|| std::process::Command::new("claude").args(["auth", "logout"]).output()).await;
+                            let said = match out {
+                                Ok(Ok(o)) if o.status.success() => say("chat_notes.signed_out", &[]),
+                                Ok(Ok(o)) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
+                                Ok(Err(why)) => why.to_string(),
+                                Err(_) => say("sign_in.failed", &[]),
+                            };
+                            if let Some(shell) = weak.upgrade() {
+                                shell.noted(said);
+                            }
+                        });
                     }
                 }
                 return;

@@ -18,6 +18,9 @@ pub struct Running {
     card: SignInCard,
     /// The page opened in this machine's browser already (once).
     opened: bool,
+    /// A turn had failed for want of signing in as it started: Send again once it's done (not for a /login asked
+    /// for ahead).
+    retry: bool,
 }
 
 pub struct LoginCard {
@@ -118,8 +121,12 @@ impl LoginCard {
     pub fn start(self: &Rc<Self>, shell: &Rc<Shell>, args: Vec<String>) {
         let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
         let Some(address) = shell.network.read(|app| app.hosts.remotes.get(&item.host).map(|r| r.address.clone())) else { return };
+        let retry = shell
+            .network
+            .read(|app| chat_login::login_of(app, &item))
+            .is_some_and(|l| l.state == client_core::wire::types::ChatLoginState::Needed);
         *self.running.borrow_mut() =
-            Some(Running { item: item.clone(), sign_in: None, card: SignInCard::code("sign_in.signing_in"), opened: false });
+            Some(Running { item: item.clone(), sign_in: None, card: SignInCard::code("sign_in.signing_in"), opened: false, retry });
         self.code.set_text("");
         self.refresh(shell);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -225,9 +232,19 @@ impl LoginCard {
     /// The card as it is now for the open chat: this window's own sign-in for it, else its host's say, else hidden.
     pub fn refresh(self: &Rc<Self>, shell: &Rc<Shell>) {
         let item = shell.view.borrow().selected_chat.clone();
-        let own = self.running.borrow().as_ref().filter(|r| Some(&r.item) == item.as_ref()).map(|r| r.card.clone());
-        if let Some(card) = own {
-            return self.draw(&card, card.cancel, card.done);
+        // (one of this window's that's over, for a chat no longer open: let go of, its host's say from then on)
+        let over_elsewhere = self.running.borrow().as_ref().is_some_and(|r| r.sign_in.is_none() && Some(&r.item) != item.as_ref());
+        if over_elsewhere {
+            self.running.borrow_mut().take();
+        }
+        let own = self
+            .running
+            .borrow()
+            .as_ref()
+            .filter(|r| Some(&r.item) == item.as_ref())
+            .map(|r| (r.card.clone(), r.retry));
+        if let Some((card, retry)) = own {
+            return self.draw(&card, card.cancel, card.done && retry);
         }
         let hosted = item.as_ref().and_then(|item| {
             let login = shell.network.read(|app| chat_login::login_of(app, item))?;

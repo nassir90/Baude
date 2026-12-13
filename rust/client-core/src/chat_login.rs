@@ -56,6 +56,8 @@ impl ChatSignIn {
         let message = Login { op: Default::default(), req: None, trace: None, args: Some(args), session: Some(session) };
         let mut replies = client.stream(&message).await.map_err(|e| e.to_string())?;
         let task = tokio::spawn(async move {
+            // (its last words: why it failed, when its end doesn't say (a nonzero exit))
+            let mut last = String::new();
             loop {
                 let Ok(frame) = replies.recv().await else {
                     let _ = heard.send(Heard::End(Err(say("host_status.connection_dropped", &[]))));
@@ -64,6 +66,9 @@ impl ChatSignIn {
                 match frame.op.as_str() {
                     "login_said" => {
                         if let Ok(said) = frame.decode::<LoginSaid>() {
+                            if !said.line.trim().is_empty() {
+                                last = said.line.trim().to_owned();
+                            }
                             let _ = heard.send(Heard::Line(said.line));
                         }
                     }
@@ -72,7 +77,7 @@ impl ChatSignIn {
                         let code = end.as_ref().and_then(|e| e.code.clone().flatten()).and_then(|c| c.as_i64());
                         let got = match (code, end) {
                             (Some(0), Some(end)) => Ok(end.who.flatten()),
-                            (_, Some(end)) => Err(end.why.unwrap_or_else(|| say("sign_in.failed", &[]))),
+                            (_, Some(end)) => Err(end.why.or((!last.is_empty()).then(|| last.clone())).unwrap_or_else(|| say("sign_in.failed", &[]))),
                             (_, None) => Err(say("sign_in.failed", &[])),
                         };
                         let _ = heard.send(Heard::End(got));

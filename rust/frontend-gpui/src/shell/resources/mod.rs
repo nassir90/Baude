@@ -142,6 +142,8 @@ pub(in crate::shell) struct Frame {
     pub dock: dock::Dock,
     /// A row's ⋮ open.
     pub row_menu: Option<String>,
+    /// The filter box to be emptied as it's next drawn (asked where the window can't be had: a reply, a link's click).
+    pub clear_filter: bool,
     pub filter: Entity<InputState>,
     pub find: Entity<InputState>,
     pub focus: FocusHandle,
@@ -191,6 +193,7 @@ impl Frame {
             details: None,
             dock: dock::Dock::default(),
             row_menu: None,
+            clear_filter: false,
             filter,
             find,
             focus,
@@ -779,6 +782,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = cx.theme().clone();
+        if let Some(f) = self.res_mut(w)
+            && std::mem::take(&mut f.clear_filter)
+        {
+            let filter = f.filter.clone();
+            filter.update(cx, |s, cx| s.set_value("", window, cx));
+            self.res_refilter(w, cx);
+        }
         let bar = self.res_bar(w, title, host, pickers, cx);
         let side = self.res_side(w, cx);
         let body = match own {
@@ -1437,10 +1447,11 @@ impl Shell {
             Kind::Shell { term, names, at, state } => {
                 let status = term.as_ref().and_then(|t| t.read(cx).status);
                 let on: Rc<dyn Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>)> = Rc::new(move |this, at, window, cx| {
+                    let Some(now) = this.res(w).map(|f| f.dock.picked) else { return };
                     if let Some(Tab { kind: Kind::Shell { at: a, .. }, .. }) = this.res_mut(w).and_then(|f| f.dock.current()) {
                         *a = at;
                     }
-                    this.res_shell_pick(w, picked, window, cx);
+                    this.res_shell_pick(w, now, window, cx);
                 });
                 let words = status.map(|code| say(if w == Which::Docker { "docker.exited" } else { "kube.kubectl_exited" }, &[("code", i64::from(code).into())])).or_else(|| (!state.is_empty()).then(|| state.clone()));
                 (
@@ -1468,10 +1479,11 @@ impl Shell {
                 let (mark, mark_at) = (theme.warning.opacity(0.3), theme.warning.opacity(0.6));
                 let mono = theme.mono_font_family.clone();
                 let on: Rc<dyn Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>)> = Rc::new(move |this, at, _, cx| {
+                    let Some(now) = this.res(w).map(|f| f.dock.picked) else { return };
                     if let Some(Tab { kind: Kind::Logs(l), .. }) = this.res_mut(w).and_then(|f| f.dock.current()) {
                         l.container = at;
                     }
-                    this.res_log_pick(w, picked, cx);
+                    this.res_log_pick(w, now, cx);
                 });
                 let pick = picker("res-log-pick", &logs.containers, logs.container, cx, on);
                 let previous = logs.can_previous.then(|| {
@@ -1488,10 +1500,11 @@ impl Shell {
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("kube.previous_tip", &[])).build(window, cx))
                         .child(say("kube.previous", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(now) = this.res(w).map(|f| f.dock.picked) else { return };
                             if let Some(Tab { kind: Kind::Logs(l), .. }) = this.res_mut(w).and_then(|f| f.dock.current()) {
                                 l.previous = !l.previous;
                             }
-                            this.res_log_pick(w, picked, cx);
+                            this.res_log_pick(w, now, cx);
                         }))
                 });
                 let controls = div()
@@ -1592,7 +1605,7 @@ fn linked_text(w: Which, text: &str, lang: &str, dark: bool, links: &[Link], the
     for (n, line) in text.split('\n').enumerate() {
         let end = start + line.len();
         // (the colours of the spans in this line, made relative to it)
-        let mut highlights: Vec<(Range<usize>, gpui::HighlightStyle)> = spans
+        let highlights: Vec<(Range<usize>, gpui::HighlightStyle)> = spans
             .iter()
             .filter(|(a, z, _)| *z > start && *a < end)
             .map(|(a, z, [r, g, b])| {
@@ -1614,21 +1627,28 @@ fn linked_text(w: Which, text: &str, lang: &str, dark: bool, links: &[Link], the
         let styled = if ranges.is_empty() {
             StyledText::new(if line.is_empty() { " ".to_owned() } else { line.to_owned() }).with_highlights(highlights)
         } else {
-            for r in &ranges {
-                highlights.push((r.clone(), gpui::HighlightStyle { underline: Some(gpui::UnderlineStyle { thickness: px(1.), color: None, wavy: false }), ..Default::default() }));
-            }
-            highlights.sort_by_key(|(r, _)| r.start);
-            // (overlapping colours and underlines: gpui wants them apart, so the underlines win where they meet)
+            // (gpui wants highlights apart: each colour cut around the links, a link keeping the colour it's in and
+            // underlined)
+            let underline = Some(gpui::UnderlineStyle { thickness: px(1.), color: None, wavy: false });
             let mut apart: Vec<(Range<usize>, gpui::HighlightStyle)> = Vec::new();
-            for (r, s) in highlights {
-                if let Some((last, _)) = apart.last_mut()
-                    && last.end > r.start
-                {
-                    last.end = r.start;
+            for (r, s) in &highlights {
+                let mut from = r.start;
+                for l in ranges.iter().filter(|l| l.start < r.end && l.end > r.start) {
+                    if l.start > from {
+                        apart.push((from..l.start, *s));
+                    }
+                    from = from.max(l.end);
                 }
-                apart.push((r, s));
+                if from < r.end {
+                    apart.push((from..r.end, *s));
+                }
+            }
+            for l in &ranges {
+                let color = highlights.iter().find(|(r, _)| r.start <= l.start && l.start < r.end).and_then(|(_, s)| s.color);
+                apart.push((l.clone(), gpui::HighlightStyle { color, underline, ..Default::default() }));
             }
             apart.retain(|(r, _)| r.start < r.end);
+            apart.sort_by_key(|(r, _)| r.start);
             StyledText::new(line.to_owned()).with_highlights(apart)
         };
         let row = if ranges.is_empty() {

@@ -197,6 +197,8 @@ impl Dock {
                     if let Some(stop) = l.stop.take() {
                         stop.abort();
                     }
+                    // (what its follow still had queued isn't its any more: it says it was removed)
+                    l.follow_id = 0;
                     l.state = said.to_owned();
                 }
                 Kind::Shell { term, state, .. } => {

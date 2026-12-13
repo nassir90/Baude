@@ -84,6 +84,8 @@ pub(in crate::shell) struct KubeView {
     watch: Option<tokio::task::AbortHandle>,
     watch_fails: u32,
     contexts_follow: Option<tokio::task::AbortHandle>,
+    /// Which contexts follow is the live one (an aborted one's queued answers aren't its).
+    contexts_seq: u64,
     pub open_list: Option<KubeList>,
     scene: Option<KubeScene>,
 }
@@ -129,6 +131,7 @@ impl Shell {
                 watch: None,
                 watch_fails: 0,
                 contexts_follow: None,
+                contexts_seq: 0,
                 open_list: None,
                 scene: None,
             }));
@@ -158,6 +161,7 @@ impl Shell {
             if let Some(f) = k.contexts_follow.take() {
                 f.abort();
             }
+            k.contexts_seq += 1;
             k.generation += 1;
             k.open_list = None;
             k.host = None;
@@ -234,8 +238,8 @@ impl Shell {
             return k.frame.say(say("kube.no_context", &[("where", place.into())]));
         }
         // (the one shown was removed: no other is picked for you)
-        if asked.is_none() && k.removed.is_some() {
-            return;
+        if asked.is_none() && let Some(gone) = k.removed.clone() {
+            return k.frame.say(say("kube.removed_status", &[("context", gone.as_str().into())]));
         }
         let last = if here { last_ctx.map(|c| (c, last_server.unwrap_or_default())) } else { k.host.as_ref().and_then(|h| k.last_context.get(h).cloned()) };
         // (the context shown, if there is one and it's still there: kept)
@@ -278,10 +282,13 @@ impl Shell {
     /// The host's kubeconfig followed while the view's open (tools add and delete clusters as they go): its host sends
     /// the contexts each time they change. The connection dropped: followed again in a while.
     fn kube_watch_contexts(&mut self, cx: &mut Context<Self>) {
-        let Some(host) = self.kube.as_ref().and_then(|k| k.host.clone()) else { return };
+        let Some(k) = self.kube.as_mut() else { return };
+        let Some(host) = k.host.clone() else { return };
+        k.contexts_seq += 1;
+        let seq = k.contexts_seq;
         let h = host.clone();
         let handle = self.res_follow(&host, kube_view::follow_contexts(), cx, move |this, item, cx| {
-            if this.kube.as_ref().is_none_or(|k| k.host.as_deref() != Some(h.as_str())) {
+            if this.kube.as_ref().is_none_or(|k| k.host.as_deref() != Some(h.as_str()) || k.contexts_seq != seq) {
                 return false;
             }
             match item {
@@ -500,7 +507,10 @@ impl Shell {
     /// The page's objects read (switch: another kind or context, so the table fades till they're in).
     fn kube_load(&mut self, quiet: bool, switch: bool, cx: &mut Context<Self>) {
         let Some(k) = self.kube.as_mut() else { return };
-        let (Some(context), Some(page), Some(host)) = (k.context.clone(), k.page.clone(), k.host.clone()) else { return };
+        let (Some(context), Some(page), Some(host)) = (k.context.clone(), k.page.clone(), k.host.clone()) else {
+            k.frame.pending = None;
+            return;
+        };
         k.generation += 1;
         k.watch_fails = 0;
         let seq = k.generation;
@@ -515,6 +525,7 @@ impl Shell {
             match reply {
                 Err(e) => {
                     if let Some(k) = this.kube.as_mut() {
+                        k.frame.pending = None;
                         k.frame.show_error(&context, &e, "", "", "");
                     }
                 }
@@ -526,6 +537,10 @@ impl Shell {
 
     fn kube_listed(&mut self, context: &str, mut page: KubePage, seq: u64, r: KubeReply, cx: &mut Context<Self>) {
         let Some(k) = self.kube.as_mut() else { return };
+        // (not read: an object asked to be picked once it's in isn't picked by a later read)
+        if r.missing.is_some() || r.removed == Some(true) || r.fault.is_some() || r.error.as_ref().is_some_and(|e| !e.is_empty()) {
+            k.frame.pending = None;
+        }
         if let Some(dep) = &r.missing {
             return k.frame.show_missing(dep);
         }
@@ -575,8 +590,14 @@ impl Shell {
             let owner = id.rsplit('/').next().unwrap_or(&id).to_owned();
             let context = k.context.clone().unwrap_or_default();
             k.frame.set_note(&say("kube.owner_missing", &[("owner", owner.as_str().into()), ("kind", page.title.to_lowercase().as_str().into()), ("context", context.as_str().into())]), &q);
-        } else if !missed && pending.is_some() && let Some(id) = k.frame.selected() {
-            self.kube_select(&id, false, cx);
+        } else if let Some(id) = k.frame.selected() {
+            // (the one selected: its YAML read again if it changed (its version), gone with it if it's gone)
+            if !k.rows.contains_key(&id) {
+                k.frame.hide_details();
+                k.inspected = None;
+            } else if pending.is_some() || k.frame.details.is_some() {
+                self.kube_select(&id, pending.is_none(), cx);
+            }
         }
         // (a scene's ask, once its rows are in)
         let then = self.kube.as_mut().and_then(|k| k.scene.as_mut().and_then(|s| s.then.take()));
@@ -738,9 +759,10 @@ impl Shell {
         let (Some(kind), Some(name)) = (row.owner_kind.clone().filter(|x| !x.is_empty()), row.owner_name.clone().filter(|n| !n.is_empty())) else { return };
         let ns = row.namespace.clone().unwrap_or_default();
         k.frame.say(say("kube.finding", &[("kind", kind.as_str().into()), ("name", name.as_str().into())]));
-        let (context, server, seq, host) = (k.context.clone().unwrap_or_default(), k.server.clone(), k.generation, k.host.clone().unwrap_or_default());
+        let (context, server, host) = (k.context.clone().unwrap_or_default(), k.server.clone(), k.host.clone().unwrap_or_default());
+        let h = host.clone();
         self.call_host::<_, KubeReply>(&host, kube_view::owner(&context, &server, &kind, &name, &ns), cx, move |this, reply, cx| {
-            if this.kube.as_ref().is_none_or(|k| k.generation != seq || k.context.as_deref() != Some(context.as_str())) {
+            if this.kube.as_ref().is_none_or(|k| k.host.as_deref() != Some(h.as_str()) || k.context.as_deref() != Some(context.as_str())) {
                 return;
             }
             match reply {
@@ -769,11 +791,8 @@ impl Shell {
             shown.push(ns.to_owned());
             self.kube_show_namespaces(Some(shown), cx);
         }
-        let filter = self.kube.as_ref().map(|k| k.frame.filter.clone());
-        if let Some(filter) = filter {
-            let _ = self.window.update(cx, |_, window, cx| filter.update(cx, |s, cx| s.set_value("", window, cx)));
-        }
         if let Some(k) = self.kube.as_mut() {
+            k.frame.clear_filter = true;
             k.frame.pending = Some(kube_view::row_id(if namespaced { ns } else { "" }, name));
         }
         self.kube_pick_page(&page_key(&page), cx);
@@ -941,10 +960,9 @@ impl Shell {
         let Some(id) = tab.key.rsplit('\u{1}').next().map(str::to_owned) else { return };
         let title = tab.tip.clone();
         let Kind::Shell { term, names, at: picked, state } = &mut tab.kind else { return };
+        let (Some(name), Some(row)) = (names.get(*picked).cloned(), k.rows.get(&id).cloned()) else { return };
         let old = term.take();
         state.clear();
-        let Some(name) = names.get(*picked).cloned() else { return };
-        let Some(row) = k.rows.get(&id).cloned() else { return };
         let ns = row.namespace.clone().unwrap_or_default();
         self.res_close_terms(old.into_iter().collect(), cx);
         let argv = kube_view::shell_argv(&context, &server, &ns, &row.name, &name);

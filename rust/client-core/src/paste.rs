@@ -89,7 +89,8 @@ fn marked(html: &str, cocoa: bool) -> String {
     static TAG: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r#"(?is)<(/?)(b|span|p)(\s[^>]*)?>"#).expect("a regex"));
     let mut out = String::with_capacity(html.len());
-    let mut open: Vec<(&str, &'static str)> = Vec::new();
+    // (each span or b open: its kind, and what closes what it was put as ("" : itself))
+    let mut open: Vec<(&'static str, String)> = Vec::new();
     let mut last = 0;
     for m in TAG.captures_iter(html) {
         let whole = m.get(0).expect("a match");
@@ -106,29 +107,26 @@ fn marked(html: &str, cocoa: bool) -> String {
             }
             continue;
         }
+        let kind: &'static str = if name == "b" { "b" } else { "span" };
         if closing {
-            let at = open.iter().rposition(|(n, _)| *n == name.as_str() || (name == "span" && *n == "span") || (name == "b" && *n == "b"));
-            match at.map(|i| open.remove(i)) {
-                Some((_, "")) | None => out.push_str(whole.as_str()),
-                Some((_, put)) => out.push_str(&format!("</{put}>")),
+            match open.iter().rposition(|(k, _)| *k == kind).map(|i| open.remove(i)) {
+                Some((_, close)) if !close.is_empty() => out.push_str(&close),
+                _ => out.push_str(whole.as_str()),
             }
             continue;
         }
         let unbold = style.contains("font-weight:normal") || style.contains("font-weight:400");
         let bold = style.contains("font-weight:700") || style.contains("font-weight:bold");
         let italic = style.contains("font-style:italic");
-        let put: &'static str = match name.as_str() {
-            "b" if unbold => "span",
-            "span" if bold => "strong",
-            "span" if italic => "em",
-            _ => "",
+        let (put, close) = match kind {
+            "b" if unbold => ("<span>".to_owned(), "</span>".to_owned()),
+            "span" if bold && italic => ("<strong><em>".to_owned(), "</em></strong>".to_owned()),
+            "span" if bold => ("<strong>".to_owned(), "</strong>".to_owned()),
+            "span" if italic => ("<em>".to_owned(), "</em>".to_owned()),
+            _ => (whole.as_str().to_owned(), String::new()),
         };
-        if put.is_empty() {
-            out.push_str(whole.as_str());
-        } else {
-            out.push_str(&format!("<{put}>"));
-        }
-        open.push((if name == "b" { "b" } else { "span" }, put));
+        out.push_str(&put);
+        open.push((kind, close));
     }
     out.push_str(&html[last..]);
     out
@@ -203,6 +201,12 @@ mod tests {
     fn a_tables_empty_cells_keep_their_place_and_a_table_alone_is_plain() {
         assert_eq!(html_to_markdown("<table><tr><td>a</td><td>b</td></tr></table>"), None);
         assert!(html_to_markdown("<b>T</b><table><tr><th>a</th><th>b</th></tr><tr><td></td><td>x</td></tr></table>").unwrap().contains('x'));
+    }
+
+    #[test]
+    fn a_docs_span_both_bold_and_italic_keeps_both() {
+        let html = "<ul><li><span style=\"font-weight:700;font-style:italic\">x</span></li></ul>";
+        assert_eq!(html_to_markdown(html).unwrap(), "- ***x***");
     }
 
     #[test]

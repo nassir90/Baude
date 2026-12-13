@@ -1411,7 +1411,11 @@ impl Shell {
                         })),
                     )
                     .child(hang(
-                        flat("new-host")
+                        {
+                            // (a right-click: Activate or Deactivate another machine's host, and Add Host…: sessionsidebar.host_menu)
+                            let (shell, network, key, runtime) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new(), self.runtime.clone());
+                            use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
+                            div().id("new-host-menu").child(flat("new-host")
                             .tooltip(say("sidebar.host_picker_tip", &[]))
                             .child(
                                 row()
@@ -1421,7 +1425,31 @@ impl Shell {
                             )
                             .on_click(
                                 cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Host, cx); if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } }),
-                            ),
+                            )).context_menu(move |menu, _, _| {
+                                let other = key.clone().and_then(|key| {
+                                    network.read(|app| app.hosts.remotes.get(&key).filter(|r| !r.is_local()).map(|r| (key.clone(), r.deactivated, r.label().unwrap_or(&r.key).to_owned())))
+                                });
+                                let menu = match other {
+                                    Some((key, deactivated, name)) => {
+                                        let (shell, network, runtime) = (shell.clone(), network.clone(), runtime.clone());
+                                        menu.item(PopupMenuItem::new(say(if deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[])).on_click(move |_, _, cx| {
+                                            // (as it is when it's picked; activating starts its connection: inside the runtime)
+                                            let deactivated = network.read(|app| app.hosts.remotes.get(&key).map(|r| r.deactivated)).unwrap_or(deactivated);
+                                            let _inside = runtime.enter();
+                                            network.deactivate(&key, !deactivated);
+                                            let said = if deactivated { "hosts.now_activated" } else { "hosts.now_deactivated" };
+                                            let _ = shell.update(cx, |this, cx| this.toast(say(said, &[("host", name.as_str().into())]), cx));
+                                        }))
+                                        .separator()
+                                    }
+                                    None => menu,
+                                };
+                                let shell = shell.clone();
+                                menu.item(PopupMenuItem::new(say("sidebar.add_host", &[])).on_click(move |_, window, cx| {
+                                    let _ = shell.update(cx, |this, cx| this.ask_add_host(window, cx));
+                                }))
+                            })
+                        },
                         menu_for(Menu::Host),
                     )),
             )

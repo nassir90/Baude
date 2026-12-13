@@ -156,6 +156,8 @@ pub enum Overlay {
         bot: bool,
         name: Entity<InputState>,
     },
+    /// Add Host…: another machine's host by where ssh goes (windowremote.ask_add_host), its entry.
+    AddHost { name: Entity<InputState> },
     /// Move to Group's New Group…: the chat put in it, if one's given; the entry.
     NewGroup {
         chat: Option<String>,

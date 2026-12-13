@@ -565,6 +565,7 @@ impl DockerView {
         let focus = Rc::downgrade(&logs);
         self.frame.dock.add(Tab {
             key,
+            context: context.clone(),
             icon: "baude-logs-symbolic",
             title: format!("{} · {context}", row.name),
             tip: format!("{context} · {}", row.name),
@@ -603,6 +604,7 @@ impl DockerView {
         let (stop, focus) = (Rc::clone(&term), Rc::downgrade(&term));
         self.frame.dock.add(Tab {
             key: format!("shell\u{1}{}", crate::terminal::next_id()),
+            context: context.clone(),
             icon: "utilities-terminal-symbolic",
             title: title.clone(),
             tip: format!("{context} · {}", row.name),

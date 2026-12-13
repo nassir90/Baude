@@ -590,6 +590,15 @@ impl Frame {
         *self.pending.borrow_mut() = id;
     }
 
+    /// Another cluster or host: its rows, its note and an object waiting to be picked let go of.
+    pub fn clear(&self) {
+        *self.note.borrow_mut() = None;
+        *self.pending.borrow_mut() = None;
+        if let Some(t) = self.table.borrow().as_ref() {
+            t.store.remove_all();
+        }
+    }
+
     /// The object asked to be picked once the rows are in, if one is.
     pub fn pick_pending(&self) -> Option<String> {
         self.pending.borrow().clone()
@@ -700,6 +709,7 @@ impl Frame {
 
     /// Another host: nothing of the last one's kept.
     pub fn forget(&self) {
+        self.clear();
         self.dock.close_all();
         self.hide_details();
         if let Some(t) = self.table.borrow().as_ref() {

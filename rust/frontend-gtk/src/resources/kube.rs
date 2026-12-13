@@ -285,7 +285,12 @@ impl KubeView {
                 return;
             }
             view.state.borrow_mut().fresh = !quiet;
-            view.load(quiet, false);
+            let connected = view.state.borrow().context.is_some() && view.state.borrow().page.is_some();
+            if connected {
+                view.load(quiet, false);
+            } else if !quiet {
+                view.read_contexts(None);
+            }
         }));
         let weak = Rc::downgrade(self);
         *hooks.try_again.borrow_mut() = Some(Rc::new(move |()| {
@@ -637,8 +642,13 @@ impl KubeView {
             s.sections.clear();
             s.generation += 1;
             s.rows.clear();
+            s.home_key = None;
+            s.home_history.clear();
         }
         self.frame.hide_details();
+        self.frame.clear();
+        // (its logs' and shells' tabs: what they ran is stopped, and they say so)
+        self.frame.dock.gone(&name, &say("kube.removed_state", &[]));
         for dd in [&self.context_dd, &self.removed_dd] {
             self.syncing.set(true);
             dd.set_selected(gtk::INVALID_LIST_POSITION);
@@ -669,8 +679,10 @@ impl KubeView {
             s.ns_shown = shown.clone();
             s.ns_by_context.insert(key.clone(), shown);
             s.generation += 1;
+            s.watch_fails = 0;
             (server, key, s.generation)
         };
+        self.frame.clear();
         let names: Vec<String> = self.state.borrow().contexts.iter().map(|c| c.name.clone()).collect();
         self.set_pickers(&names, Some(name));
         self.sync_namespaces();
@@ -903,6 +915,7 @@ impl KubeView {
             let mut s = self.state.borrow_mut();
             let (Some(context), Some(page)) = (s.context.clone(), s.page.clone()) else { return };
             s.generation += 1;
+            s.watch_fails = 0;
             (context, s.server.clone(), page, s.generation)
         };
         self.stop_watch();
@@ -1066,6 +1079,10 @@ impl KubeView {
             let reply = tokio_call::<_, KubeReply>(client, kube_view::summary(&context, &server, namespaces, since, fresh)).await;
             let Some(view) = weak.upgrade() else { return };
             if view.state.borrow().generation != seq {
+                // (Refresh's read-now isn't lost with a dropped answer)
+                if fresh {
+                    view.state.borrow_mut().fresh = true;
+                }
                 return;
             }
             let r = match reply {
@@ -1119,12 +1136,13 @@ impl KubeView {
         self.state.borrow_mut().inspected = Some((id.to_owned(), version));
         self.frame.details.root.set_opacity(0.5);
         let (context, server) = self.current();
+        let host = self.state.borrow().host.clone();
         let client = self.client();
         let (weak, id) = (Rc::downgrade(self), id.to_owned());
         glib::spawn_future_local(async move {
             let reply = tokio_call::<_, KubeReply>(client, kube_view::yaml(&context, &server, &page, &ns, &row.name)).await;
             let Some(view) = weak.upgrade() else { return };
-            if view.state.borrow().inspected.as_ref().map(|(i, _)| i.as_str()) != Some(id.as_str()) || view.current().0 != context {
+            if view.state.borrow().inspected.as_ref().map(|(i, _)| i.as_str()) != Some(id.as_str()) || view.current().0 != context || view.state.borrow().host != host {
                 return;
             }
             let r = match reply {
@@ -1175,12 +1193,13 @@ impl KubeView {
         let ns = row.namespace.clone().unwrap_or_default();
         self.frame.say(&say("kube.finding", &[("kind", kind.as_str().into()), ("name", name.as_str().into())]));
         let (context, server) = self.current();
+        let seq = self.state.borrow().generation;
         let client = self.client();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let reply = tokio_call::<_, KubeReply>(client, kube_view::owner(&context, &server, &kind, &name, &ns)).await;
             let Some(view) = weak.upgrade() else { return };
-            if view.current().0 != context {
+            if view.state.borrow().generation != seq || view.current().0 != context {
                 return;
             }
             match reply {
@@ -1336,10 +1355,15 @@ impl KubeView {
         logs.controls.insert_child_after(&previous, Some(&container));
         let running: Rc<RefCell<Option<tokio::task::AbortHandle>>> = Rc::new(RefCell::new(None));
         let start = {
-            let (logs, running, weak, cs, container, previous) = (Rc::downgrade(&logs), Rc::clone(&running), Rc::downgrade(self), cs.clone(), container.clone(), previous.clone());
+            let (logs, running, weak, cs, container, previous) = (Rc::downgrade(&logs), Rc::clone(&running), Rc::downgrade(self), cs.clone(), container.downgrade(), previous.downgrade());
+            let started = Rc::new(Cell::new(0u64));
             let (context, server, ns, pod) = (context.clone(), server.clone(), ns.clone(), row.name.clone());
             Rc::new(move || {
-                let (Some(logs), Some(view)) = (logs.upgrade(), weak.upgrade()) else { return };
+                let (Some(logs), Some(view), Some(container), Some(previous)) = (logs.upgrade(), weak.upgrade(), container.upgrade(), previous.upgrade()) else { return };
+                // (what the stream before it still had queued isn't shown in this one)
+                started.set(started.get() + 1);
+                let mine = started.get();
+                let current = Rc::clone(&started);
                 if let Some(old) = running.borrow_mut().take() {
                     old.abort();
                 }
@@ -1350,6 +1374,9 @@ impl KubeView {
                 let reader = Rc::downgrade(&logs);
                 let handle = super::follow(view.client(), kube_view::logs(&context, &server, &ns, &pod, name, earlier), move |item| {
                     let Some(logs) = reader.upgrade() else { return false };
+                    if current.get() != mine {
+                        return false;
+                    }
                     match item {
                         Ok(frame) if frame.op == "kube_text" => {
                             if let Ok(t) = frame.decode::<KubeText>() {
@@ -1389,20 +1416,32 @@ impl KubeView {
                 *running.borrow_mut() = Some(handle);
             })
         };
-        let s = Rc::clone(&start);
-        container.connect_selected_notify(move |_| s());
-        let s = Rc::clone(&start);
-        previous.connect_toggled(move |_| s());
+        let s = Rc::downgrade(&start);
+        container.connect_selected_notify(move |_| {
+            if let Some(s) = s.upgrade() {
+                s();
+            }
+        });
+        let s = Rc::downgrade(&start);
+        previous.connect_toggled(move |_| {
+            if let Some(s) = s.upgrade() {
+                s();
+            }
+        });
         start();
+        // (the tab keeps it: the controls only point at it)
+        let keep = Rc::clone(&start);
         let focus = Rc::downgrade(&logs);
         self.frame.dock.add(Tab {
             key,
+            context: context.clone(),
             icon: "baude-logs-symbolic",
             title: format!("{} · {ns}", row.name),
             tip: format!("{context} · {ns} · {}", row.name),
             controls: logs.controls.clone(),
             body: logs.code.root.clone().upcast(),
             stop: Box::new(move || {
+                let _ = &keep;
                 if let Some(h) = running.borrow_mut().take() {
                     h.abort();
                 }
@@ -1439,10 +1478,10 @@ impl KubeView {
         let term: Rc<RefCell<Option<Rc<crate::terminal::Term>>>> = Rc::new(RefCell::new(None));
         let title = format!("{} · {ns} · {context}", row.name);
         let start = {
-            let (term, slot, state, container, names, weak_shell) = (Rc::clone(&term), slot.clone(), state.clone(), container.clone(), names.clone(), Rc::downgrade(&shell));
+            let (term, slot, state, container, names, weak_shell) = (Rc::clone(&term), slot.clone(), state.clone(), container.downgrade(), names.clone(), Rc::downgrade(&shell));
             let (context, server, ns, pod, title) = (context.clone(), server.clone(), ns.clone(), row.name.clone(), title.clone());
             Rc::new(move || {
-                let Some(shell) = weak_shell.upgrade() else { return };
+                let (Some(shell), Some(container)) = (weak_shell.upgrade(), container.upgrade()) else { return };
                 if let Some(old) = term.borrow_mut().take() {
                     old.closing.set(true);
                     old.stop();
@@ -1466,18 +1505,24 @@ impl KubeView {
                 *term.borrow_mut() = Some(t);
             })
         };
-        let s = Rc::clone(&start);
-        container.connect_selected_notify(move |_| s());
+        let s = Rc::downgrade(&start);
+        container.connect_selected_notify(move |_| {
+            if let Some(s) = s.upgrade() {
+                s();
+            }
+        });
         start();
-        let (stop, focus) = (Rc::clone(&term), Rc::clone(&term));
+        let (stop, focus, keep) = (Rc::clone(&term), Rc::clone(&term), Rc::clone(&start));
         self.frame.dock.add(Tab {
             key: format!("shell\u{1}{}", crate::terminal::next_id()),
+            context: context.clone(),
             icon: "utilities-terminal-symbolic",
             title: format!("{} · {ns}", row.name),
             tip: title,
             controls,
             body: slot.upcast(),
             stop: Box::new(move || {
+                let _ = &keep;
                 if let Some(t) = stop.borrow_mut().take() {
                     t.closing.set(true);
                     t.stop();
@@ -1509,18 +1554,19 @@ impl KubeView {
         dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         let weak = Rc::downgrade(self);
         let name = row.name.clone();
+        let host = self.state.borrow().host.clone();
         dialog.connect_response(None, move |_, response| {
             let Some(view) = weak.upgrade() else { return };
-            if response != "delete" || view.current() != (context.clone(), server.clone()) {
+            if response != "delete" || view.current() != (context.clone(), server.clone()) || view.state.borrow().host != host {
                 return;
             }
             view.frame.set_note(&say(if force { "kube.force_deleting" } else { "kube.deleting" }, &[("name", name.as_str().into())]));
             let client = view.client();
-            let (weak, context, server, ns, name) = (Rc::downgrade(&view), context.clone(), server.clone(), ns.clone(), name.clone());
+            let (weak, context, server, ns, name, host) = (Rc::downgrade(&view), context.clone(), server.clone(), ns.clone(), name.clone(), host.clone());
             glib::spawn_future_local(async move {
                 let reply = tokio_call::<_, KubeReply>(client, kube_view::delete(&context, &server, &ns, &name, force)).await;
                 let Some(view) = weak.upgrade() else { return };
-                if view.current().0 != context {
+                if view.current().0 != context || view.state.borrow().host != host {
                     return;
                 }
                 match reply {

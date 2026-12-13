@@ -937,27 +937,43 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
 }
 
 /// What the window keeps across a restart: its folder, chat, size, side panel; every chat's draft.
+/// Every Baude window as it is (the one restarting from first, the others after it: restart::others), and every
+/// window's drafts, what's typed in each box now among them.
 fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
-    let buffer = shell.chat.input.buffer();
-    let typed = buffer
-        .text(&buffer.start_iter(), &buffer.end_iter(), true)
-        .to_string();
-    let selected = shell.view.borrow().selected_chat.clone();
-    let mut drafts = shell.drafts.borrow().clone();
-    if typed.is_empty() {
-        drafts.remove(&selected);
-    } else {
-        drafts.insert(selected.clone(), typed);
+    let mut shells = vec![Rc::clone(shell)];
+    shells.extend(crate::app::desktops().into_iter().filter(|s| !Rc::ptr_eq(s, shell) && s.window.is_visible()));
+    // (drafts are by chat: each window's kept ones, then what's typed in each box now over them (the restarting
+    // window's last, so it wins); an empty box drops its chat's draft only if no box has words for that chat)
+    let mut drafts = std::collections::BTreeMap::new();
+    for s in &shells {
+        drafts.extend(s.drafts.borrow().clone());
     }
-    restart::RestartState {
-        windows: vec![restart::WindowState {
-            cwd: shell.cwd.borrow().display().to_string(),
+    let typed: Vec<_> = shells
+        .iter()
+        .map(|s| {
+            let buffer = s.chat.input.buffer();
+            (s.view.borrow().selected_chat.clone(), buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string())
+        })
+        .collect();
+    for (selected, _) in typed.iter().filter(|(_, t)| t.is_empty()) {
+        if !typed.iter().any(|(other, t)| other == selected && !t.is_empty()) {
+            drafts.remove(selected);
+        }
+    }
+    for (selected, text) in typed.iter().rev().filter(|(_, t)| !t.is_empty()) {
+        drafts.insert(selected.clone(), text.clone());
+    }
+    let mut windows = Vec::new();
+    for s in &shells {
+        let selected = s.view.borrow().selected_chat.clone();
+        windows.push(restart::WindowState {
+            cwd: s.cwd.borrow().display().to_string(),
             session: selected.map(|item| item.id),
-            size: Some((shell.window.width(), shell.window.height())),
-            panel: shell.panel.root.is_visible(),
-        }],
-        drafts: drafts.into_iter().collect(),
+            size: Some((s.window.width(), s.window.height())),
+            panel: s.panel.root.is_visible(),
+        });
     }
+    restart::RestartState { windows, drafts: drafts.into_iter().collect() }
 }
 
 /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back as it was, drafts too.
@@ -985,9 +1001,30 @@ pub fn restart_onto(shell: &Rc<Shell>, program: Option<&std::path::Path>) {
 }
 
 /// A restart's drafts put back (the window itself came back from its arguments).
+/// (and the restart's other windows opened again, each as it was, with the drafts too)
 fn restored(shell: &Rc<Shell>) {
     let Some(state) = restart::take() else { return };
-    *shell.drafts.borrow_mut() = restart::drafts(&state);
+    let drafts = restart::drafts(&state);
+    put_back_drafts(shell, &drafts);
+    // (once the first window's made: not inside its own making)
+    let others = restart::others(&state).to_vec();
+    if others.is_empty() {
+        return;
+    }
+    let app = shell.window.application().and_downcast::<adw::Application>();
+    glib::idle_add_local_once(move || {
+        let Some(app) = app else { return };
+        for window in &others {
+            if let Some(s) = crate::app::reopen_window(&app, window) {
+                put_back_drafts(&s, &drafts);
+            }
+        }
+    });
+}
+
+/// A window's drafts as a restart kept them, the open chat's shown in its box.
+fn put_back_drafts(shell: &Rc<Shell>, drafts: &std::collections::BTreeMap<Option<HostItem>, String>) {
+    *shell.drafts.borrow_mut() = drafts.clone();
     let selected = shell.view.borrow().selected_chat.clone();
     // (not typing: its host's draft, if it has one, is newer)
     let text = shell.drafts.borrow().get(&selected).cloned();

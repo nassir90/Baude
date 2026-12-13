@@ -23,7 +23,6 @@ use super::{Shell, area::Overlay, prefs_kit as kit, prefs_kit::Look, view::row};
 
 /// A row's logo and face: this many px.
 const ICON_PX: f32 = 18.;
-/// A row's height (.ref-list's rows: a fixed height, so long lists scroll smoothly).
 /// A row's height: as compact as pre-Sayonara's PickList (its 3 px above and below a line), GTK's ref-list rows'.
 const ROW_H: f32 = 24.;
 /// The @ list's rows at most (its foot still counts them all).

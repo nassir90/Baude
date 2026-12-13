@@ -283,7 +283,8 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
                 when (watch.status.value) {
                     "failed" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.couldntOpen, watch.why.value)
                     "stopped" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.stopped, Wording.BotBrowser.restartsOnOpen)
-                    "idle" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.notStarted, Wording.BotBrowser.notStartedTip)
+                    // (not started: says nothing, as on the desktop (#1061): it starts when an agent uses it)
+                    "idle" -> {}
                     else -> StatusPage(Adwaita.WebBrowser, if (here) Wording.BotBrowser.connecting else Wording.BotBrowser.noPages)
                 }
                 return@Box

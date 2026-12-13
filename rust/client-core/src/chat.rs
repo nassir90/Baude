@@ -757,6 +757,22 @@ pub fn cost_text(cost: Option<f64>, model: Option<&str>) -> String {
 /// The context bar as it's shown (chatparts.ContextUsage): its count, its fill and its tooltip. From get_context_usage's
 /// answer: "24k / 200k", the share used, "Context window usage: 12%" and what the tokens are; the window it says is
 /// remembered for its model. Before a session's said: the window its model last had, "— / 200k" (P286-1); else "—".
+/// Whether a chat's conversation is more than its model's window holds (chatparts.ContextUsage.over, Exhausted):
+/// "Context Exhausted" said over its box and its send button off, till a model with a bigger window's picked or the
+/// conversation's cleared. Not while a turn runs (its Stop stays), and never for Codex, which compacts the thread
+/// before its next turn (windowproc.show_context).
+pub fn context_exhausted(usage: Option<&ContextUsage>, model: Option<&str>, busy: bool) -> bool {
+    let Some(usage) = usage.filter(|_| !busy) else { return false };
+    if model.and_then(crate::account_picker::program_of) == Some("codex") {
+        return false;
+    }
+    let number = |n: &Option<Option<baude_wire::Integer>>| n.as_ref().and_then(Option::as_ref).and_then(baude_wire::Integer::as_i64);
+    match (number(&usage.total_tokens), number(&usage.max_tokens)) {
+        (Some(used), Some(total)) if total > 0 => used > total,
+        _ => false,
+    }
+}
+
 pub fn context_shown(usage: Option<&ContextUsage>, model: Option<&str>) -> (String, f64, String) {
     // (claude's own default, no model picked: "default", as models.said_window keys it)
     let model = Some(model.filter(|m| !m.is_empty()).unwrap_or("default"));

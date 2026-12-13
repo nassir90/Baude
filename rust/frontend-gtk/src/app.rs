@@ -233,6 +233,8 @@ pub struct ChatPane {
     pub transcript: chat::TranscriptView,
     /// The messages queued while the agent works, under the conversation (chat::queued_turn), and what they were
     /// last drawn for.
+    /// "Context Exhausted", over the box while the conversation's more than its model's window holds.
+    pub exhausted: gtk::Label,
     pub queued: gtk::Box,
     pub queued_for: RefCell<Vec<(String, String)>>,
     /// The box you write in (a scene's glass over it while the chat's empty).
@@ -378,6 +380,8 @@ pub struct Shell {
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
     /// The last turn's end told its host as seen (the chat, the end's uuid): told once each (tell_seen).
     seen_told: RefCell<Option<(HostItem, String)>>,
+    /// The chat and model the context usage was last shown for: a model picked since asks it again.
+    usage_for: RefCell<Option<(Option<HostItem>, Option<String>)>>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
     parts: RefCell<Arc<Vec<Arc<ChatBlock>>>>,
     /// Recently parsed chats kept in memory so switching back needs zero re-parsing.
@@ -644,6 +648,7 @@ impl Shell {
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
             seen_told: RefCell::default(),
+            usage_for: RefCell::default(),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
             parse_gen: Cell::new(0),
@@ -2081,6 +2086,18 @@ impl Shell {
             .and_then(|c| c.model.clone().flatten())
             .or_else(|| self.options.borrow().model.clone());
         let context = client_core::chat::context_shown(usage.as_ref(), model.as_deref());
+        // (another model picked: its window asked again, so Context Exhausted goes with a bigger one)
+        let usage_for = (item.clone(), model.clone());
+        if self.usage_for.borrow().as_ref().is_some_and(|was| was.0 == usage_for.0 && was.1 != usage_for.1) && !busy {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.ask_usage();
+                }
+            });
+        }
+        *self.usage_for.borrow_mut() = Some(usage_for);
+        let exhausted = client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), busy);
         let path = chat
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
@@ -2094,6 +2111,7 @@ impl Shell {
             &home,
             mine,
             (&context.0, context.1.to_bits(), &context.2),
+            exhausted,
             &commands,
             self.pending.get(),
         );
@@ -2115,7 +2133,8 @@ impl Shell {
         self.refresh_voice_button(busy);
         self.chat
             .send
-            .set_sensitive(self.chat.voice.active() || busy || (!self.pending.get() && host.is_some()));
+            .set_sensitive(self.chat.voice.active() || busy || (!self.pending.get() && host.is_some() && !exhausted));
+        self.chat.exhausted.set_visible(exhausted);
         let (count, fill, tip) = context;
         self.chat.context_count.set_text(&count);
         self.chat.context_bar.set_value(fill);
@@ -2651,6 +2670,10 @@ impl Shell {
         if (text.trim().is_empty() && !attached) || self.pending.get() {
             return;
         }
+        // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
+        if self.chat.exhausted.is_visible() && !text.trim_start().starts_with('/') {
+            return;
+        }
         let source = self.view.borrow().selected_chat.clone();
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
@@ -2742,11 +2765,21 @@ impl Shell {
                 Ok(Some((target, session, asked)))
             }
         });
+        // (/clear or /compact: the conversation's size changes with no turn of its own to say so: its usage asked again)
+        let resized = ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c));
         let (back, back_to) = (typed.clone(), source.clone());
         self.finish_or(
             task,
             move |shell, result: Option<(String, Session, ChatAsked)>| {
                 shell.pending.set(false);
+                if resized {
+                    let weak = Rc::downgrade(&shell);
+                    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.ask_usage();
+                        }
+                    });
+                }
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
                 // (written meanwhile, in the box the send left empty: carried into the chat it started)
@@ -3439,6 +3472,11 @@ impl Shell {
                 shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
+            }
+            // (exhausted: the chat as its conversation outgrows its model's window: Context Exhausted over the box)
+            if shell.scene.iter().any(|s| s == "exhausted") && !shell.chat.exhausted.is_visible() {
+                shell.chat.exhausted.set_visible(true);
+                shell.chat.send.set_sensitive(false);
             }
             // (md:TEXT: a reply drawn into the chat as it is, \n a new line, for a shot of how Markdown's drawn)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("md:")).filter(|_| !md_drawn) {
@@ -4173,6 +4211,20 @@ fn chat_pane() -> ChatPane {
         .build();
     let attached = crate::attachments::strip();
     composer_column.append(&attached);
+    // (the conversation more than its model's window holds: said over the box, in plain grey, its send off:
+    // chatparts.Exhausted)
+    let exhausted = gtk::Label::builder()
+        .label(say("context_usage.exhausted", &[]))
+        .xalign(0.0)
+        .wrap(true)
+        .max_width_chars(1)
+        .hexpand(true)
+        .margin_start(10)
+        .margin_end(10)
+        .visible(false)
+        .css_classes(["dim-label"])
+        .build();
+    composer_column.append(&exhausted);
     composer_column.append(&composer);
     root.append(&composer_column);
 
@@ -4226,6 +4278,7 @@ fn chat_pane() -> ChatPane {
     ChatPane {
         voice,
         root,
+        exhausted,
         queued,
         queued_for: RefCell::default(),
         composer,

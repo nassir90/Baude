@@ -2125,7 +2125,10 @@ impl Shell {
                 }
                 match glass.filter(|_| home) {
                     Some(glass) => el.border_color(hsla(glass.edge)).bg(hsla(glass.fill)),
-                    None => el.border_color(theme.input).bg(theme.list),
+                    // (GTK's .composer-box is a .card: Adwaita's card fill, edged with the rule, as every card is)
+                    None => el
+                        .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
+                        .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx)),
                 }
             })
             // (one line of text exactly the buttons' height, so line and buttons are centred on each other with the

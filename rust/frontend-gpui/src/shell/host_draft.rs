@@ -94,8 +94,7 @@ impl Shell {
         let text = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
         let mut io = Effects {
             text,
-            // (a scene's typing isn't the owner's: never saved over the real chat's draft, nor its draft put in)
-            hosted: !self.scene_still && self.network.client(&item.host).is_some(),
+            hosted: !self.scene_no_draft && self.network.client(&item.host).is_some(),
             put: None,
             saves: Vec::new(),
             timers: Vec::new(),

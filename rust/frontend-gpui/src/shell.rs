@@ -408,6 +408,8 @@ struct Shell {
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
     scene_still: bool,
+    /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
+    scene_no_draft: bool,
     /// The Shared page: the Shared notebook from the host that keeps it, the latest look for it, and its host now.
     shared: Option<Entity<docs_pane::DocsPane>>,
     shared_looking: u32,
@@ -729,6 +731,7 @@ impl Shell {
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
+            scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
             shared_looking: 0,
             shared_target: None,
@@ -1903,11 +1906,13 @@ impl Shell {
 
     /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own (~ home), moved to as the foot's
     /// folder moves it; not one that isn't a folder here.
-    fn cd(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// False if it couldn't (said why), the box's text kept.
+    fn cd(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
         if !self.may_move_folder(cx) {
-            return;
+            return false;
         }
-        let expanded = match path.strip_prefix('~') {
+        // (~ and ~/…: home; ~name isn't expanded, a folder of that name)
+        let expanded = match path.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/')) {
             Some(rest) => client_core::terminal::pty::home().join(rest.trim_start_matches('/')),
             None => std::path::PathBuf::from(path),
         };
@@ -1919,10 +1924,12 @@ impl Shell {
         let target = std::path::Path::new(&from).join(expanded);
         let Some(target) = target.canonicalize().ok().filter(|t| t.is_dir()) else {
             self.failure = Some(say("chat_notes.not_a_folder", &[("path", target.to_string_lossy().as_ref().into())]));
-            return cx.notify();
+            cx.notify();
+            return false;
         };
         let item = self.view.selected_chat.clone();
         self.move_to_folder(item, target.to_string_lossy().into_owned(), cx);
+        true
     }
 
     /// The chat (none: the New session) moved to cwd: a New session's is where it starts; a chat's on this machine moves
@@ -2089,6 +2096,10 @@ impl Shell {
         // (Baude's own commands, handled here and never sent: /new and /clear a fresh session, /cd another folder)
         match client_core::slash::local(&text) {
             Some(client_core::slash::Local::New) => {
+                // (a start already under way: left typed, nothing switched)
+                if self.pending {
+                    return;
+                }
                 let composer = self.composer.clone();
                 composer.update(cx, |input, cx| input.set_value("", window, cx));
                 // (on the chat's own host, in its folder: windowproc's new_session_on)
@@ -2099,9 +2110,12 @@ impl Shell {
                 return self.start(cwd, None, cx);
             }
             Some(client_core::slash::Local::Cd(path)) => {
-                let composer = self.composer.clone();
-                composer.update(cx, |input, cx| input.set_value("", window, cx));
-                return self.cd(&path, cx);
+                // (emptied only once it's moved: refused, what was typed stays)
+                if self.cd(&path, cx) {
+                    let composer = self.composer.clone();
+                    composer.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                return;
             }
             None => {}
         }

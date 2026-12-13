@@ -610,7 +610,10 @@ impl Shell {
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
             let caret = input.cursor();
-            input.replace_range(list.at..caret.max(list.at), put, window, cx);
+            // (a space already after the word: kept as the one, not doubled)
+            let end = caret.max(list.at);
+            let end = if input.value()[end..].starts_with(' ') { end + 1 } else { end };
+            input.replace_range(list.at..end, put, window, cx);
         });
         cx.notify();
     }

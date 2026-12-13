@@ -27,6 +27,8 @@ thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
     /// When someone last used a Baude window (a key, a click, the pointer).
     static USED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The version an automatic restart last went for: not gone for again by itself if that didn't take (Update can).
+    static TRIED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Someone used a window (an automatic restart waits on a minute without).
@@ -42,6 +44,14 @@ fn ready_program() -> Option<PathBuf> {
     })
 }
 
+/// The version ready to restart onto, if there's one.
+fn ready_code() -> Option<u64> {
+    FOUND.with_borrow(|f| match f {
+        Found::Ready { code, .. } => Some(*code),
+        _ => None,
+    })
+}
+
 /// Nobody's used a window for IDLE_S.
 fn quiet() -> bool {
     USED.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(app_update::IDLE_S))
@@ -53,6 +63,8 @@ impl Shell {
         if WATCHING.replace(true) || !client_core::prefs::updates_allowed() {
             return;
         }
+        // (its start counted as use: one found as it opens doesn't restart it at once)
+        used();
         let app: &mut gpui::App = cx;
         app.spawn(async move |cx| {
             loop {
@@ -61,15 +73,18 @@ impl Shell {
                 let _ = cx.update(|cx| cx.refresh_windows());
                 for _ in 0..app_update::LOOK_EVERY_S / 10 {
                     cx.background_executor().timer(Duration::from_secs(10)).await;
-                    if ready_program().is_none() || !quiet() {
+                    // (one an automatic restart's gone for already and that didn't take: left to Update)
+                    let Some(code) = ready_code().filter(|c| TRIED.get() != Some(*c)) else { continue };
+                    if !quiet() {
                         continue;
                     }
                     // (Settings → Auto update on, and no window with a dialog open: the first window restarts onto it)
-                    let restarted = cx.update(|cx| {
+                    // (a restart that goes doesn't come back here; one that didn't take left this loop looking on)
+                    cx.update(|cx| {
                         let shells: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).collect();
-                        let Some(shell) = shells.first().cloned() else { return false };
+                        let Some(shell) = shells.first().cloned() else { return };
                         if !shell.read(cx).area.settings.auto_update() {
-                            return false;
+                            return;
                         }
                         let dialogs = shells.iter().any(|s| {
                             let handle = s.read(cx).window;
@@ -77,14 +92,12 @@ impl Shell {
                                 || s.read(cx).has_overlay()
                         });
                         if dialogs {
-                            return false;
+                            return;
                         }
+                        TRIED.set(Some(code));
                         let handle = shell.read(cx).window;
-                        handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.restart_onto(ready_program(), window, cx))).is_ok()
+                        let _ = handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.restart_onto(ready_program(), window, cx)));
                     });
-                    if restarted {
-                        return;
-                    }
                 }
             }
         })

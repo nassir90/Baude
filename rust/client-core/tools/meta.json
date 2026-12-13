@@ -316,7 +316,7 @@
  },
  {
   "name": "voice",
-  "description": "Control the current desktop voice call when the user asks. List available bots, transfer the call to another bot (switch), open and talk to the Meta shell (meta), or hang up (end). Use this for natural requests to talk to someone else. Only the current call owner can act. To switch to Meta, use action meta without a target.",
+  "description": "Control the current desktop voice call when the user asks. Hand the call to any chat or Bot (switch, target: its name, title, or id or the start of one; no list needed first), to the Meta shell (meta, no target), back to whoever handed it to you (back, no target), or hang up (end). list gives the Bots and the chats last used, if a name doesn't match. Only the current call owner can act.",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -329,17 +329,18 @@
      "enum": [
       "list",
       "switch",
+      "back",
       "meta",
       "end"
      ]
     },
     "target": {
      "type": "string",
-     "description": "For switch, the bot name or exact session id from list."
+     "description": "For switch: the chat or Bot, by its name, title, or id (or its first 6+ characters)."
     },
     "host": {
      "type": "string",
-     "description": "Host id from list to disambiguate bots with the same name."
+     "description": "Only chats on this host (its id), if two share a name."
     }
    }
   }

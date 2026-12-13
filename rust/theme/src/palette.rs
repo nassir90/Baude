@@ -256,7 +256,7 @@ fn colors(
         .filter(|(path, token)| {
             token.kind == Some("color")
                 // (and the tints drawn in code, light and dark: find's, an edit's lines)
-                && ["libadwaita.", "baude.", "found.", "diff.", "kube."].iter().any(|group| path.starts_with(group))
+                && ["libadwaita.", "baude.", "found.", "diff.", "kube.", "schema."].iter().any(|group| path.starts_with(group))
         })
         .map(|(path, token)| {
             let made = token

@@ -5,6 +5,7 @@
 //! picked dock tab, then what's beside the table, then the view. The view (docker.rs) fills it and acts on its hooks.
 
 pub mod code_view;
+pub mod databases;
 pub mod dock;
 pub mod docker;
 pub mod kube;

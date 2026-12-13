@@ -174,6 +174,10 @@ impl Shell {
                 self.meta_form_finish(id, say("hosts.looking_for_baude", &[("dest", dest.as_str().into())]));
             }
             Ok(Submit::NewGroup(group)) => {
+                if self.area.file.is_none() {
+                    self.meta_forms[at].problem = Some("settings.json isn't open here".to_owned());
+                    return cx.notify();
+                }
                 if let Some(file) = self.area.file.as_ref() {
                     let g = group.clone();
                     let _ = file.update(|s| {
@@ -198,28 +202,40 @@ impl Shell {
                 let (fid, name, window) = (id.to_owned(), self.res_host_name(&host), self.window);
                 cx.spawn(async move |weak, cx| {
                     let started = task.await;
-                    let _ = weak.update(cx, |this, cx| {
-                        let Some(at) = this.meta_form_at(&fid) else { return };
-                        this.meta_forms[at].busy = false;
-                        match started {
-                            Ok(Ok(session)) => {
-                                if let (Some(group), Some(file)) = (group, this.area.file.as_ref()) {
-                                    let sid = session.id.clone();
-                                    let _ = file.update(|s| {
-                                        s.chat_groups.get_or_insert_with(Default::default).insert(sid.clone(), group.clone());
-                                    });
-                                    this.area.settings = file.current();
+                    let opened = weak
+                        .update(cx, |this, cx| {
+                            let at = this.meta_form_at(&fid)?;
+                            this.meta_forms[at].busy = false;
+                            let got = match started {
+                                Ok(Ok(session)) => {
+                                    if let (Some(group), Some(file)) = (group, this.area.file.as_ref()) {
+                                        let sid = session.id.clone();
+                                        let _ = file.update(|s| {
+                                            s.chat_groups.get_or_insert_with(Default::default).insert(sid.clone(), group.clone());
+                                        });
+                                        this.area.settings = file.current();
+                                    }
+                                    this.meta_form_finish(&fid, say("meta.form_started", &[("host", name.as_str().into())]));
+                                    Some(HostItem { host: host.clone(), id: session.id })
                                 }
-                                this.meta_form_finish(&fid, say("meta.form_started", &[("host", name.as_str().into())]));
-                                let item = HostItem { host: host.clone(), id: session.id };
-                                let entity = cx.entity();
-                                let _ = window.update(cx, |_, window, cx| entity.update(cx, |this, cx| this.open_chat(item, window, cx)));
-                            }
-                            Ok(Err(why)) => this.meta_forms[at].problem = Some(why.to_string()),
-                            Err(why) => this.meta_forms[at].problem = Some(why.to_string()),
-                        }
-                        cx.notify();
-                    });
+                                Ok(Err(why)) => {
+                                    this.meta_forms[at].problem = Some(why.to_string());
+                                    None
+                                }
+                                Err(why) => {
+                                    this.meta_forms[at].problem = Some(why.to_string());
+                                    None
+                                }
+                            };
+                            cx.notify();
+                            got
+                        })
+                        .ok()
+                        .flatten();
+                    // (the chat it started opened, once the window's let go of: not from inside that update)
+                    if let Some(item) = opened {
+                        let _ = window.update(cx, |_, window, cx| weak.update(cx, |this, cx| this.open_chat(item, window, cx)));
+                    }
                 })
                 .detach();
             }
@@ -234,6 +250,8 @@ impl Shell {
             self.meta_forms[at].over = Some(said);
             self.meta_forms[at].problem = None;
         }
+        // (its call's card holds it now: Meta's conversation measured again)
+        self.meta.list().remeasure();
     }
 
     /// The forms still open, pinned over Meta's box.
@@ -300,6 +318,12 @@ impl Shell {
                     .child(div().flex_1().min_w_0().child(control)),
             );
         }
+        // (its button off only for what's still wrong: a refused submit's said, and it may be tried again)
+        let wrong = !over && {
+            let settings = &self.area.settings;
+            self.network.read(|app| mf::check(&f.name, app, settings, &f.values)).is_some()
+        };
+        let busy = f.busy;
         let (sid, cid) = (id.to_owned(), id.to_owned());
         let buttons = (!over).then(|| {
             div()
@@ -310,6 +334,7 @@ impl Shell {
                     Button::new(gpui::SharedString::from(format!("form-{id}-cancel")))
                         .small()
                         .label(say("common.cancel", &[]))
+                        .map(|b| gpui_kit::Disableable::disabled(b, busy))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.meta_form_finish(&cid, say("meta.form_cancelled", &[]));
                             cx.notify();
@@ -321,7 +346,7 @@ impl Shell {
                         .small()
                         .label(form.verb.clone())
                         .loading(f.busy)
-                        .map(|b| gpui_kit::Disableable::disabled(b, f.problem.is_some() || f.busy))
+                        .map(|b| gpui_kit::Disableable::disabled(b, wrong || busy))
                         .on_click(cx.listener(move |this, _, _, cx| this.meta_form_submit(&sid, cx))),
                 )
         });
@@ -375,7 +400,8 @@ impl gpui::Render for FormSlot {
 }
 
 thread_local! {
-    static SLOTS: std::cell::RefCell<std::collections::HashMap<String, Entity<FormSlot>>> = std::cell::RefCell::default();
+    /// By window (its Shell's) and form.
+    static SLOTS: std::cell::RefCell<std::collections::HashMap<(gpui::EntityId, String), Entity<FormSlot>>> = std::cell::RefCell::default();
 }
 
 /// The open_form call's form (its output: "Form <id> …"), for its card: its place once it's done.
@@ -385,6 +411,6 @@ pub(super) fn slot(tool: &client_core::history::ToolCall, shell: &gpui::WeakEnti
     }
     let id = tool.output.as_deref()?.strip_prefix("Form ")?.split_whitespace().next()?.to_owned();
     Some(SLOTS.with_borrow_mut(|s| {
-        s.entry(id.clone()).or_insert_with(|| cx.new(|_| FormSlot { shell: shell.clone(), id })).clone()
+        s.entry((shell.entity_id(), id.clone())).or_insert_with(|| cx.new(|_| FormSlot { shell: shell.clone(), id })).clone()
     }))
 }

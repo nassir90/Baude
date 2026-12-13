@@ -2820,6 +2820,14 @@ impl Shell {
                 }
                 self.show_aside(super::Aside::Meta, cx)
             }
+            // (meta-form:NAME: Meta's page with that form up, pinned over its box)
+            "meta-form" => {
+                let name = arg.unwrap_or_else(|| "add_host".into());
+                if let Err(why) = self.meta_form_open("scene", &name, &Default::default(), window, cx) {
+                    self.toast(why, cx);
+                }
+                self.show_aside(super::Aside::Meta, cx)
+            }
             "meta-changelog" => {
                 self.meta.shown = super::meta_page::Shown::Changelog;
                 self.show_aside(super::Aside::Meta, cx)

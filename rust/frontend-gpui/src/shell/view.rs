@@ -983,6 +983,31 @@ impl Shell {
         } else {
             (l + 8., r + 8.)
         };
+        // (glided to there, eased (owner, 2026-12-13: maximising, it jumped from centred over what's between the ends to
+        // centred over the window): a step each frame till it's there; the first measured bar taken as it is)
+        let (title_left, title_right) = {
+            let (now, width) = (std::time::Instant::now(), self.header_width.get());
+            let (l, r) = match self.title_glide.get() {
+                Some((cl, cr, was, at)) if was > 0. => {
+                    let k = 1. - (-(now - at).as_secs_f32() * 16.).exp();
+                    (cl + (title_left - cl) * k, cr + (title_right - cr) * k)
+                }
+                _ => (title_left, title_right),
+            };
+            let there = (l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5;
+            let (l, r) = if there { (title_left, title_right) } else { (l, r) };
+            self.title_glide.set(Some((l, r, width, now)));
+            if !there && !self.title_gliding.replace(true) {
+                let gliding = self.title_gliding.clone();
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                    gliding.set(false);
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            (l, r)
+        };
         // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
         let left = row()

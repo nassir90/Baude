@@ -536,6 +536,10 @@ struct Shell {
     header_left: std::rc::Rc<std::cell::Cell<f32>>,
     header_right: std::rc::Rc<std::cell::Cell<f32>>,
     header_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The title's insets as last drawn (left, right), the bar's width then and when: it glides to where it's centred
+    /// (the window maximised, resized), never jumps; and whether a step's waiting to be drawn.
+    title_glide: std::cell::Cell<Option<(f32, f32, f32, std::time::Instant)>>,
+    title_gliding: std::rc::Rc<std::cell::Cell<bool>>,
     /// What each block drawn keeps its views by (rekey).
     shown_keys: Rc<Vec<usize>>,
     /// A right-click → New session being written: the chat it's under (its grey row's), and the title it last had.
@@ -912,6 +916,8 @@ impl Shell {
             header_left: std::rc::Rc::default(),
             header_right: std::rc::Rc::default(),
             header_width: std::rc::Rc::default(),
+            title_glide: std::cell::Cell::new(None),
+            title_gliding: std::rc::Rc::default(),
             shown_keys: Rc::default(),
             pending_parent: None,
             // (pending:ID, a scene: a New session under the local chat ID, grey where it'll be)

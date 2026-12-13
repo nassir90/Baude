@@ -130,6 +130,15 @@ impl Render for Shell {
         self.follow_end_lines();
         // (the sign-in card's: a finished one let go of, its code's box made)
         self.login_follow(window, cx);
+        // (a view moved out of another window: over this one, its title saying it)
+        if let Some((kind, host)) = self.view_out.take() {
+            let name = self.res_host_name(&host);
+            window.set_window_title(&format!("Baude · {kind} · {name}"));
+            match kind.as_str() {
+                "docker" => self.open_docker(Some(host), None, window, cx),
+                _ => self.open_kube(Some(host), None, window, cx),
+            }
+        }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
             let composer = self.composer.clone();

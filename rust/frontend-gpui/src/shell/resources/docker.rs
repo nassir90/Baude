@@ -35,7 +35,7 @@ pub(in crate::shell) struct SceneAsk {
 pub(in crate::shell) struct DockerView {
     pub frame: Frame,
     /// The host it's on (its key), and its name.
-    host: Option<String>,
+    pub(in crate::shell) host: Option<String>,
     host_name: String,
     contexts: Vec<String>,
     context: Option<String>,

@@ -55,7 +55,7 @@ pub(in crate::shell) struct KubeScene {
 
 pub(in crate::shell) struct KubeView {
     pub frame: Frame,
-    host: Option<String>,
+    pub(in crate::shell) host: Option<String>,
     host_name: String,
     contexts: Vec<KubeContext>,
     context: Option<String>,

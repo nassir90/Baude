@@ -78,7 +78,9 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     private var offer: String? = null
     private var sent = false
     @Volatile private var stopped = false
-    private var spoken = chat.lines.size // (the chat's lines said so far: only replies from now on are)
+    // (the chat's replies said, or there before the call began, by what they are: lines read again, earlier lines
+    // read in front of them or the chat read anew don't say them again, and nothing new is skipped)
+    private val spoken = HashSet<String>().apply { chat.lines.filter { it.kind == "bot" }.forEach { add(key(it)) } }
     private var asked = 0 // (its permission asks as last heard: a new one's announced)
     private var req = REQ + 1
 
@@ -108,23 +110,29 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         id?.let { conn?.send(Msg.VoiceSpeak(req = req++, call = it, stop = true).json()) }
         conn?.stop()
         conn = null
-        web?.evaluateJavascript("stop()", null)
-        web?.destroy()
+        val w = web
         web = null
         Voice.ended(this)
+        w?.evaluateJavascript("stop()", null)
+        // (its microphone let go first, then taken off the screen and destroyed)
+        Mesh.later(300) {
+            (w?.parent as? android.view.ViewGroup)?.removeView(w)
+            w?.destroy()
+        }
     }
 
     /** The chat's lines and asks looked at (each time they change): replies since said, a new ask announced. */
     fun follow() {
         if (stopped || id == null) return
-        while (spoken < chat.lines.size) {
-            val line = chat.lines[spoken++]
-            if (line.kind == "bot") say(Voice.prose(line.text))
+        for (line in chat.lines.toList()) {
+            if (line.kind == "bot" && spoken.add(key(line))) say(Voice.prose(line.text))
         }
         val asks = chat.asks.size
-        if (asks > asked && asks == 1) say(Wording.Voice.permission)
+        if (asks > 0 && asked == 0) say(Wording.Voice.permission)
         asked = asks
     }
+
+    private fun key(line: Line) = line.uuid?.let { "$it\u0001${line.text.hashCode()}" } ?: line.text
 
     private fun say(text: String) {
         val call = id ?: return
@@ -167,7 +175,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     private fun event(e: Msg.VoiceEvent) {
         val text = e.text.orEmpty()
         when (e.kind) {
-            "call" -> { id = e.call; asked = chat.asks.size }
+            "call" -> { id = e.call; asked = 0; follow() }
             "sdp" -> web?.evaluateJavascript("answer(${JSONObject.quote(text)})", null)
             "status" -> state = text
             "partial" -> heard = text
@@ -185,11 +193,14 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
             if (stopped) return@post
             offer = sdp
             conn = Mesh.watch(hostId, ::heard) { c ->
-                if (stopped || sent || c.state != "up") return@watch
+                if (stopped) return@watch
+                // (its connection lost: the host's ended the call with it)
+                if (sent && c.state != "up") return@watch this@VoiceCall.failed(Wording.HostStatus.connectionDropped)
+                if (sent || c.state != "up") return@watch
                 sent = true
                 c.send(Msg.VoiceCall(req = REQ, sdp = sdp).json())
             }
-            if (conn == null) failed(Wording.Voice.noHost(host = Mesh.label(hostId)))
+            if (conn == null) this@VoiceCall.failed(Wording.Voice.noHost(host = Mesh.label(hostId)))
         }
 
         @JavascriptInterface
@@ -205,10 +216,10 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         /** The call's page: the microphone into a peer with an oai-events channel; its offer made once its candidates
          * are gathered (3 s at most); the voice's track played, muted while you talk and till a reply's to be said. */
         private val PAGE = """<!doctype html><html><body><script>
-let pc, dc; const audio = new Audio(); audio.autoplay = true; audio.muted = true;
+let pc, dc, mic; const audio = new Audio(); audio.autoplay = true; audio.muted = true;
 async function start() {
   try {
-    const mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}});
+    mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}});
     pc = new RTCPeerConnection();
     mic.getTracks().forEach(t => pc.addTrack(t, mic));
     pc.ontrack = e => { audio.srcObject = e.streams[0]; };
@@ -226,7 +237,7 @@ async function start() {
 }
 function answer(sdp) { pc.setRemoteDescription({type: "answer", sdp: sdp}); }
 function speaking(on) { audio.muted = !on; if (on) audio.play().catch(() => {}); }
-function stop() { try { pc && pc.close(); } catch (x) {} }
+function stop() { try { mic && mic.getTracks().forEach(t => t.stop()); pc && pc.close(); } catch (x) {} }
 start();
 </script></body></html>"""
     }
@@ -272,11 +283,20 @@ fun VoiceButton(chat: Chat) {
             }
         }
     }
-    if (call != null) {
-        // (its page attached, unseen: media in a detached WebView isn't reliable)
-        call.view()?.let { w -> androidx.compose.ui.viewinterop.AndroidView({ w }, androidx.compose.ui.Modifier.size(1.dp)) }
+}
+
+/** The app's (over every screen): a voice call's page, attached and unseen (media in a detached WebView isn't
+ * reliable), and its chat followed (replies said) whichever screen is up. */
+@androidx.compose.runtime.Composable
+fun VoiceHost() {
+    val call = Voice.call ?: return
+    androidx.compose.runtime.key(call) {
+        call.view()?.let { w ->
+            androidx.compose.ui.viewinterop.AndroidView({ (w.parent as? android.view.ViewGroup)?.removeView(w); w },
+                androidx.compose.ui.Modifier.size(1.dp))
+        }
         androidx.compose.runtime.LaunchedEffect(call) {
-            androidx.compose.runtime.snapshotFlow { chat.lines.size to chat.asks.size }.collect { call.follow() }
+            androidx.compose.runtime.snapshotFlow { call.chat.lines.toList() to call.chat.asks.size }.collect { call.follow() }
         }
     }
 }

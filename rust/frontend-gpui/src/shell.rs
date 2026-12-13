@@ -397,6 +397,8 @@ struct Shell {
     opened_to_ask: std::collections::HashMap<String, bool>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
+    /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell).
+    seen_told: std::collections::HashSet<(HostItem, String)>,
     /// The menu a press outside it just closed, and when: its own button's click that follows (the same press) isn't
     /// taken for opening it again (GTK's closes_on_its_button, BaudeInternal#662: it flickered off and back on).
     menu_closed: Option<(Menu, std::time::Instant)>,
@@ -650,7 +652,12 @@ impl Shell {
             cx.notify();
         })
         .detach();
-        cx.observe_window_activation(window, |this, window, _| this.window_active = window.is_window_active()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
+            // (come to the front: what's open looked at now, its dot cleared)
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&search, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.view.sidebar_query = input.read(cx).value().to_string();
@@ -717,6 +724,7 @@ impl Shell {
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
             focus_box: false,
+            seen_told: Default::default(),
             menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
@@ -2645,3 +2653,39 @@ fn capture_native(window:&Window,path:&std::path::Path)->Option<()>{
     let view=unsafe{&*raw.ns_view.as_ptr().cast::<objc2_app_kit::NSView>()};
     client_core::frame::snapshot_window(&*view.window()?,path)
 }
+
+impl Shell {
+    /// The open chat told seen to its host (the wire's seen, as the phone does: its blue unread dot cleared everywhere)
+    /// once you're looking at its end: this window in front, the chat the page shown, scrolled to its newest. Told once
+    /// a chat and end; a refusal forgotten, so the next look tells it again (client_core::desktop::seen_to_tell).
+    fn tell_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        if !self.window_active || self.view.inbox_open || self.aside.is_some() || !self.area.overlays.is_empty() {
+            return;
+        }
+        // (at its end, or all of it in sight)
+        if self.list.is_scrolled_to_end() == Some(false) {
+            return;
+        }
+        let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
+        let key = (item.clone(), end);
+        if !self.seen_told.insert(key.clone()) {
+            return;
+        }
+        let Some(client) = self.network.client(&item.host) else {
+            self.seen_told.remove(&key);
+            return;
+        };
+        let message = client_core::wire::types::Seen { op: client_core::wire::types::SeenOp::Value, req: None, trace: None, session: item.id.clone(), upto: upto.into() };
+        let task = self.runtime.spawn(async move { client.call_or_error::<_, client_core::wire::types::SeenSet>(&message).await });
+        cx.spawn(async move |weak, cx| {
+            if !matches!(task.await, Ok(Ok(_))) {
+                let _ = weak.update(cx, |this, _| {
+                    this.seen_told.remove(&key);
+                });
+            }
+        })
+        .detach();
+    }
+}
+

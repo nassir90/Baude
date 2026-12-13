@@ -513,6 +513,9 @@ struct Shell {
     restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
     active_frame: Option<u64>,
     drawing_inactive: bool,
+    /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
+    sidebar_width: f32,
+    sidebar_drag: Option<(f32, f32)>,
     /// Words a call heard and hadn't sent when it was hung up: put in that call's chat's box as the window's next
     /// drawn (in whichever well shows it), after anything typed.
     put_in_box: Option<(Option<HostItem>, String)>,
@@ -894,6 +897,8 @@ impl Shell {
             restored_ids: BTreeMap::new(),
             active_frame: None,
             drawing_inactive: false,
+            sidebar_width: view::SIDEBAR_WIDTH,
+            sidebar_drag: None,
             put_in_box: None,
             chat_focus: cx.focus_handle(),
             scene_drag: launch.scene.iter().find_map(|s| {

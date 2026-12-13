@@ -653,7 +653,7 @@ impl Shell {
         // (Settings → Full-width text: Meta's column as wide as its page, as the chat's is)
         let mut metrics = metrics;
         if self.area.settings.full_width() {
-            let left = if self.sidebar { super::view::SIDEBAR_WIDTH } else { 0. };
+            let left = if self.sidebar { self.sidebar_width } else { 0. };
             let right = match self.panel_width_now() {
                 w if w > 0. => w,
                 _ => 8.,

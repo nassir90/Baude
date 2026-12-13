@@ -623,7 +623,9 @@ impl DocsPane {
         let body = 15. * 1.05;
         let fg = theme.foreground;
         let grey = gpui::hsla(0., 0., 0.54, 1.);
-        let accent: Hsla = rgba(0x1c71d8ff).into();
+        // (links in the accent's words, light or dark, the picked one's: diaryeditor's accent_text_rgba)
+        let accent: Hsla = frontend_gpui::theme::accent_text(cx);
+        let quote = frontend_gpui::theme::number_or("markdown.quote-opacity", 0.85, cx);
         let removed = diff_bg("removed", 0.16);
         let added = diff_bg("added", 0.22);
         // (markup off the caret's line, and what's never shown, left out; the rest styled)
@@ -702,9 +704,9 @@ impl DocsPane {
                     background_color: Some(rgba(0x4f8a7c24).into()),
                     ..Default::default()
                 },
+                // (a list's number as its bullets are: bold, in the words' colour)
                 Look::Number => HighlightStyle {
                     font_weight: Some(FontWeight::BOLD),
-                    color: Some(grey),
                     ..Default::default()
                 },
                 Look::Markup if caret_line => HighlightStyle {
@@ -814,12 +816,13 @@ impl DocsPane {
                     .flex()
                     .flex_row()
                     .child(div().w(px(3.)).bg(fg.opacity(0.25)))
-                    .child(div().pl(px(10.)).text_color(fg.opacity(0.6)).child(text_el)),
+                    .child(div().pl(px(10.)).text_color(fg.opacity(quote)).child(text_el)),
             ),
             LineKind::Code { .. } => el
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(size * 0.9))
-                .bg(gpui::hsla(0., 0., 0.5, 0.10))
+                // (on the words' colour at .07, as Python's page editor drew a ``` block)
+                .bg(fg.opacity(0.07))
                 .px(px(12.))
                 .child(text_el),
             LineKind::Rule if !shown.is_empty() || text.trim().is_empty() => el.child(text_el),

@@ -454,7 +454,7 @@ fn paint_patches(
             Patch::Chip(ChipKind::Remote) => (fg, 0.08),
             Patch::Chip(_) => (primary, 0.14),
             Patch::Pill(state) => (
-                text::pr_color(state.as_deref()).map_or(fg, hex),
+                text::pr_color(state.as_deref()).map_or(frontend_gpui::theme::accent_text(cx), hex),
                 if matches!(state.as_deref(), None | Some("closed")) {
                     0.09
                 } else {
@@ -467,7 +467,7 @@ fn paint_patches(
         if let Patch::Pill(state) = patch {
             let s = h * 0.72;
             let logo = Bounds::new(point(a.x + px(4.), top + (h - s) / 2.), size(s, s));
-            let c = text::pr_color(state.as_deref()).map_or(fg, hex);
+            let c = text::pr_color(state.as_deref()).map_or(frontend_gpui::theme::accent_text(cx), hex);
             let _ = window.paint_svg(
                 logo,
                 "links/merge.svg".into(),

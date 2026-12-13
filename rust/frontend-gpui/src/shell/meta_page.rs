@@ -314,6 +314,7 @@ impl Shell {
                 &self.area.settings, app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
             ))
         });
+        if text.is_empty() && chat.is_some() { return; }
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
             return cx.notify();

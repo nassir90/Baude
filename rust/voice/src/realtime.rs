@@ -243,7 +243,9 @@ pub async fn run(
     play: Playback,
     mut commands: Commands,
     events: Events,
+    history: impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync,
 ) -> Result<()> {
+    let history = std::sync::LazyLock::new(history);
     // The standalone voice harness also enters here without a desktop main.
     init_tls();
     // A stalled negotiation needs new ICE credentials, sockets and a new
@@ -261,6 +263,7 @@ pub async fn run(
             events.clone(),
             retry,
             deadline,
+            &history,
         )
         .await?
         {
@@ -278,6 +281,10 @@ async fn attempt(
     events: Events,
     retry: bool,
     deadline: tokio::time::Instant,
+    history: &std::sync::LazyLock<
+        Vec<(&'static str, String)>,
+        impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync,
+    >,
 ) -> Result<Exit> {
     let started = Instant::now();
     let debug = std::env::var_os("BAUDE_VOICE_DEBUG").is_some();
@@ -589,12 +596,18 @@ async fn attempt(
                             .as_str()
                             .context("Missing Codex thread")?
                             .into();
+                        let mut items = vec![json!({"role":"developer","text":"You are speaking in Baude. The active chat or Meta has a voice tool to list bots, transfer the call to another bot or the Meta shell, and end the call. Bots and Meta can also control Baude windows and panes with the frame tool. Delegate requests for these actions to the active agent immediately, even when phrased indirectly. Do not claim an action happened before its result. Answer ordinary conversation directly. Prior messages are chat history for context. Do not speak or act on them until the user speaks."})];
+                        for (role, text) in history.iter() {
+                            if matches!(*role, "user" | "assistant") {
+                                items.push(json!({"role":role, "text":text}));
+                            }
+                        }
                         write(&mut input, json!({
                             "id":4, "method":"thread/realtime/start",
                             "params":{
                                 "threadId":thread, "version":"v3", "outputModality":"audio",
                                 "includeStartupContext":false, "clientManagedHandoffs":true,
-                                "initialItems":[{"role":"developer","text":"You are speaking in Baude. The active bot or Meta has a voice tool to list bots, transfer the call to another bot or the Meta shell, and end the call. Its frame tool controls Baude windows and panes. Delegate requests for these actions to the active agent immediately, even when phrased indirectly. Do not claim an action happened before its result. Answer ordinary conversation directly."}],
+                                "initialItems":items,
                                 "transport":{"type":"webrtc","sdp":sdp}
                             }
                         })).await?;
@@ -649,7 +662,7 @@ async fn cancelled_start_never_opens_codex() {
     let (events, receiver) = mpsc::unbounded_channel();
     drop(receiver);
     let playback = Playback::default();
-    run(frames, playback.clone(), commands, events)
+    run(frames, playback.clone(), commands, events, Vec::new)
         .await
         .unwrap();
     assert_eq!(*playback.connection.lock().unwrap(), Connection::Microphone);
@@ -718,7 +731,12 @@ async fn subscription() {
     let play = Playback::default();
     let output = play.clone();
     let (tts, config) = super::local::tts("alba").unwrap();
-    let task = tokio::spawn(run(rx, play, cmd, tx));
+    let task = tokio::spawn(run(rx, play, cmd, tx, || {
+        vec![
+            ("user", "My project is called Emerald Harbor.".into()),
+            ("assistant", "I will remember the project name.".into()),
+        ]
+    }));
     let mut call = Call {
         engine: Engine::Codex,
         input: picker::Input::Streaming,
@@ -743,6 +761,12 @@ async fn subscription() {
         panic!("call ended before connecting");
     }
     for (prompt, delegated, expected, number) in [
+        (
+            "What is the name of my project?",
+            false,
+            "emerald",
+            "harbor",
+        ),
         ("What is two plus two?", false, "four", "4"),
         ("And if you add three to that?", false, "seven", "7"),
         (

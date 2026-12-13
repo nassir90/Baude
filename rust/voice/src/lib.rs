@@ -73,6 +73,13 @@ pub struct Call {
 }
 impl Call {
     pub fn start(runtime: &tokio::runtime::Handle, settings: picker::Settings) -> Result<Self> {
+        Self::start_with_history(runtime, settings, Vec::new)
+    }
+    fn start_with_history(
+        runtime: &tokio::runtime::Handle,
+        settings: picker::Settings,
+        history: impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync + 'static,
+    ) -> Result<Self> {
         let engine = settings.output;
         let (tx, events) = mpsc::unbounded_channel();
         let (speak, rx) = mpsc::unbounded_channel();
@@ -111,7 +118,9 @@ impl Call {
                                 )
                                 .await
                             }
-                            Engine::Codex => realtime::run(frames, sink, rx, tx.clone()).await,
+                            Engine::Codex => {
+                                realtime::run(frames, sink, rx, tx.clone(), history).await
+                            }
                         }
                     })
                 })();
@@ -135,6 +144,7 @@ impl Call {
         previous: Option<Self>,
         runtime: &tokio::runtime::Handle,
         settings: picker::Settings,
+        history: impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync + 'static,
     ) -> Result<Self> {
         if let Some(mut call) = previous
             && call.engine != Engine::Codex
@@ -150,7 +160,7 @@ impl Call {
             call.resume();
             return Ok(call);
         }
-        Self::start(runtime, settings)
+        Self::start_with_history(runtime, settings, history)
     }
     pub fn say(&self, text: String) {
         let ticket = self.output.ticket();
@@ -162,6 +172,9 @@ impl Call {
         self.narration.join(text)
     }
     pub fn reply(&mut self, text: &str, settled: bool) {
+        if settled && self.turns.journal.already_spoken(text) {
+            return;
+        }
         if (settled || self.engine != Engine::Codex)
             && let Some(part) = self.narration.next(text, settled, self.output.ticket())
         {

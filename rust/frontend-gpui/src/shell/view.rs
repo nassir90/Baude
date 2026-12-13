@@ -2342,6 +2342,7 @@ impl Shell {
         let cwd = self
             .current()
             .and_then(|chat| chat.cwd.clone().flatten())
+            .or_else(|| self.new_folder_elsewhere())
             .or(self.cwd.clone())
             .unwrap_or_default();
         let cwd = desktop::pretty_path(&cwd, self.home.as_deref());

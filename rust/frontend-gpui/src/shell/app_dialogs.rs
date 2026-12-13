@@ -60,6 +60,7 @@ impl Shell {
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
                 Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
+                Overlay::HostFolder { .. } => self.host_folder_view(i, look, cx),
             };
             // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
             let top = i + 1 == self.area.overlays.len();
@@ -2051,6 +2052,7 @@ impl Shell {
                 let typed = name.read(cx).value().to_string();
                 self.row_entry_answered(i, &typed, cx);
             }
+            Overlay::HostFolder { .. } => self.host_folder_open(i, cx),
             Overlay::Alert { choices, .. } => {
                 if let Some(answer) = choices
                     .iter()
@@ -2835,6 +2837,12 @@ impl Shell {
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),
+            // (Open a folder on <host>, for the open chat's host as if it were another's)
+            "host-folder" => {
+                if let Some(host) = self.view.selected_chat.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new()) {
+                    self.ask_host_folder(host, window, cx);
+                }
+            }
             // (the host menu's Add Host… dialog open)
             "add-host" => self.ask_add_host(window, cx),
             "capture" => {

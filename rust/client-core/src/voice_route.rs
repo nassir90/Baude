@@ -21,11 +21,20 @@ fn normalized(s: &str) -> String {
         .replace("localisation", "localization")
 }
 
-fn target(s: &str) -> Option<&str> {
+fn command(s: &str) -> &str {
     let s = s
         .strip_prefix("ok ")
         .or_else(|| s.strip_prefix("okay "))
         .unwrap_or(s);
+    let s = s
+        .strip_prefix("can you ")
+        .or_else(|| s.strip_prefix("could you "))
+        .unwrap_or(s);
+    let s = s.strip_prefix("please ").unwrap_or(s);
+    s.strip_suffix(" please").unwrap_or(s)
+}
+
+fn target(s: &str) -> Option<&str> {
     if matches!(
         s,
         "thats all for now" | "end voice" | "stop listening" | "end audio"
@@ -36,6 +45,10 @@ fn target(s: &str) -> Option<&str> {
         "let me talk to ",
         "let me speak to ",
         "switch voice to ",
+        "switch me to ",
+        "switch me over to ",
+        "switch over to ",
+        "switch to ",
         "connect me to ",
     ]
     .iter()
@@ -59,10 +72,11 @@ fn matches_bot(label: &str, name: &str) -> bool {
 
 pub fn route(app: &AppState, text: &str) -> Option<Route> {
     let s = normalized(text);
-    let name = target(&s)?;
+    let s = command(&s);
+    let name = target(s)?;
     match name {
         "" => return Some(Route::End),
-        "meta" => return Some(Route::Meta),
+        "meta" | "meta shell" | "metashell" => return Some(Route::Meta),
         _ => {}
     }
     let mut found = None;
@@ -84,6 +98,11 @@ pub fn route(app: &AppState, text: &str) -> Option<Route> {
                 id: c.id.clone(),
             });
         }
+    }
+    // "Switch to dark mode" and similar instructions belong to the agent.
+    // Only claim a general switch command for a known voice destination.
+    if found.is_none() && (s.starts_with("switch to ") || s.starts_with("switch over to ")) {
+        return None;
     }
     Some(
         found
@@ -127,8 +146,59 @@ fn addressed_commands() {
         ("Do not stop listening", None),
         ("Explain let me talk to Meta", None),
     ] {
-        assert_eq!(target(&normalized(s)), expected);
+        assert_eq!(target(command(&normalized(s))), expected);
     }
+}
+
+#[test]
+fn spoken_switches_reach_bots_and_meta_only_when_addressed() {
+    use crate::hosts::{FoundBy, Remote};
+    use crate::wire::types::{BotListing, Session, Where};
+    let mut app = AppState::default();
+    let mut host = Remote::new(0, "local".into(), Where::default(), FoundBy::Local);
+    host.chats.push(Session {
+        id: "slicer".into(),
+        bot: Some(Some(BotListing {
+            name: "Stack Slicer (Kube One)".into(),
+            since: None,
+            picture: None,
+        })),
+        ..Default::default()
+    });
+    app.hosts.remotes.insert("local".into(), host);
+    for text in [
+        "Switch me to the Stack Slicer bot.",
+        "Okay, can you please switch me over to Stack Slicer?",
+        "Switch to Stack Slicer, please.",
+    ] {
+        assert_eq!(
+            route(&app, text),
+            Some(Route::Bot(HostItem {
+                host: "local".into(),
+                id: "slicer".into(),
+            }))
+        );
+    }
+    for text in [
+        "Switch me to Meta",
+        "Switch to the Meta shell.",
+        "Could you switch over to Metashell please?",
+        "Let me talk to Meta shell.",
+    ] {
+        assert_eq!(route(&app, text), Some(Route::Meta));
+    }
+    for text in [
+        "Switch to dark mode",
+        "Don't switch me to Meta",
+        "What happens if I say switch me to Stack Slicer?",
+        "Switch to the Meta shell and open a terminal",
+    ] {
+        assert_eq!(route(&app, text), None);
+    }
+    assert!(matches!(
+        route(&app, "Switch me to Missing Bot"),
+        Some(Route::Unknown(_))
+    ));
 }
 
 // The UI thread owns all voice sessions in a desktop process. Only the most

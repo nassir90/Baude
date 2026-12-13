@@ -1139,8 +1139,11 @@ impl Shell {
         if aside == super::Aside::Meta {
             return div().flex().flex_1().min_h_0().min_w_0().child(self.meta_view(metrics, window, cx));
         }
+        if aside == super::Aside::Fixes {
+            return div().flex().flex_1().min_h_0().min_w_0().child(self.fixes_view(window, cx));
+        }
         let (icon_path, title) = match aside {
-            super::Aside::Meta => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
+            super::Aside::Meta | super::Aside::Fixes => ("baude/baude-meta-symbolic.svg", say("meta_settings.title", &[])),
             super::Aside::Shared => ("adwaita/text-x-generic-symbolic.svg", say("shared_docs.title", &[])),
         };
         div().flex().flex_1().min_h_0().child(

@@ -146,7 +146,7 @@ fn is_svg(data: &[u8]) -> bool {
 }
 
 /// What gpui's to read the bytes as (Files' pictures can be any of the kinds it reads, not only what tools send).
-fn format_of(data: &[u8]) -> gpui::ImageFormat {
+pub(super) fn format_of(data: &[u8]) -> gpui::ImageFormat {
     if is_svg(data) {
         return gpui::ImageFormat::Svg;
     }

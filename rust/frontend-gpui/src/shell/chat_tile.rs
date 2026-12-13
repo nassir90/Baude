@@ -53,6 +53,8 @@ pub(super) struct ChatTile {
 }
 
 struct Held {
+    /// Held by its attach till that's done: a detach waits on it, so it never goes first and leaves the attach behind.
+    gate: Arc<tokio::sync::Mutex<()>>,
     chat: HostItem,
     client: client_core::connection::Client,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -61,8 +63,9 @@ struct Held {
 impl Drop for Held {
     fn drop(&mut self) {
         if super::held_attach(&self.chat, -1) == 0 {
-            let (client, id) = (self.client.clone(), self.chat.id.clone());
+            let (client, id, gate) = (self.client.clone(), self.chat.id.clone(), Arc::clone(&self.gate));
             self.runtime.spawn(async move {
+                let _done = gate.lock().await;
                 let _ = client.detach_chat(&id).await;
             });
         }
@@ -157,12 +160,17 @@ impl Shell {
             return self.tile_noted(n, &chat, say("chat_tile.host_away", &[("host", chat.host.as_str().into())]));
         };
         super::held_attach(&chat, 1);
-        let held = Held { chat: chat.clone(), client: client.clone(), runtime: self.runtime.clone() };
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let Ok(attaching) = Arc::clone(&gate).try_lock_owned() else { return };
+        let held = Held { gate, chat: chat.clone(), client: client.clone(), runtime: self.runtime.clone() };
         if let Some(t) = self.tile_mut(n) {
             t.held = Some(held);
         }
         let id = chat.id.clone();
-        let task = self.runtime.spawn(async move { client.attach_chat(&id, true).await.map_err(|e| e.to_string()) });
+        let task = self.runtime.spawn(async move {
+            let _attaching = attaching;
+            client.attach_chat(&id, true).await.map_err(|e| e.to_string())
+        });
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(e)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
@@ -183,6 +191,15 @@ impl Shell {
 
     /// Every pane's conversation drawn again as its transcript has grown.
     pub(super) fn refresh_tiles(&mut self, cx: &mut Context<Self>) {
+        // (one whose host was away when it was made or picked: attached once the host's back)
+        let waiting: Vec<usize> =
+            self.tiles.iter().filter(|t| t.held.is_none() && self.network.client(&t.chat.host).is_some()).map(|t| t.n).collect();
+        for n in waiting {
+            if let Some(t) = self.tile_mut(n) {
+                t.note = None;
+            }
+            self.tile_attach(n, cx);
+        }
         let mut changed = false;
         for t in &mut self.tiles {
             let chat = &t.chat;

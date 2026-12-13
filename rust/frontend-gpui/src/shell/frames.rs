@@ -513,7 +513,9 @@ impl Shell {
                             let handle = w.window_handle();
                             if let Some(shell) = frame.owner.upgrade() {
                                 cx.observe(&shell, move |this, shell, cx| {
+                                    // (its chat panes drawn from the Baude window's state: drawn again as it changes)
                                     if this.before_meta.is_some()
+                                        || this.panes.iter().any(|p| matches!(p, Pane::Chat(_)))
                                         || shell.read(cx).voice.drawer_frame == Some(handle)
                                     {
                                         cx.notify();

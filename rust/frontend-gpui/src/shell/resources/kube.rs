@@ -1136,10 +1136,13 @@ impl Shell {
             super::popup(self.host_list("kube-namespaces", items, &shown, true, on_pick, cx), &theme, 260.).into_any_element()
         });
         let k = self.kube.as_ref()?;
-        let toggle = |which: KubeList| {
+        let toggle = |which: KubeList, id: &'static str| {
             let entity = cx.entity().downgrade();
             move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
                 let _ = entity.update(cx, |this, cx| {
+                    if this.res_list_just_closed(Which::Kube, id) {
+                        return;
+                    }
                     let open = this.kube.as_ref().is_some_and(|k| k.open_list != Some(which));
                     if open {
                         this.list_opened(&say("kube.filter", &[]), window, cx);
@@ -1154,14 +1157,14 @@ impl Shell {
         let mut pickers = Vec::new();
         if !names.is_empty() {
             let words = k.context.clone().unwrap_or_else(|| say("kube.context_tip", &[]));
-            pickers.push(super::bar_picker("kube-context", words, say("kube.context_tip", &[]), context_list, &theme, toggle(KubeList::Context)));
+            pickers.push(super::bar_picker("kube-context", words, say("kube.context_tip", &[]), context_list, &theme, toggle(KubeList::Context, "kube-context"), self.res_list_out(Which::Kube, "kube-context", cx)));
         }
         if k.context.is_some() {
             let tip = match &k.ns_shown {
                 Some(n) if n.len() > 2 => n.join(", "),
                 _ => say("kube.namespaces_tip", &[]),
             };
-            pickers.push(super::bar_picker("kube-namespaces", kube_view::ns_summary(k.ns_shown.as_deref()), tip, ns_list, &theme, toggle(KubeList::Namespaces)));
+            pickers.push(super::bar_picker("kube-namespaces", kube_view::ns_summary(k.ns_shown.as_deref()), tip, ns_list, &theme, toggle(KubeList::Namespaces, "kube-namespaces"), self.res_list_out(Which::Kube, "kube-namespaces", cx)));
         }
         // (the context shown went from the kubeconfig: that it was removed, and the contexts to pick another from)
         let own = matches!(k.frame.body, Body::Own("removed")).then(|| {
@@ -1174,7 +1177,7 @@ impl Shell {
                 .gap(px(12.))
                 .child(svg().path("adwaita/network-server-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
                 .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(say("kube.removed", &[])))
-                .child(super::bar_picker("kube-removed-pick", say("kube.context_tip", &[]), say("kube.context_tip", &[]), removed_list, &theme, toggle(KubeList::Removed)))
+                .child(super::bar_picker("kube-removed-pick", say("kube.context_tip", &[]), say("kube.context_tip", &[]), removed_list, &theme, toggle(KubeList::Removed, "kube-removed-pick"), self.res_list_out(Which::Kube, "kube-removed-pick", cx)))
                 .into_any_element()
         });
         let home = matches!(k.frame.body, Body::Own("home"));

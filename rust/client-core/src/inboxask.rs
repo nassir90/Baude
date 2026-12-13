@@ -509,6 +509,18 @@ pub fn ask_made(output: &str) -> Option<String> {
     got.ask.filter(|id| !id.is_empty())
 }
 
+/// Every host's asks waiting on the person (waiting, or stopped), as the Inbox has them: what a chat finds the asks
+/// its calls made among, once for all of them.
+pub fn live_asks(app: &AppState) -> Vec<AskRef> {
+    let none = Default::default();
+    let filters = crate::inbox::Filters {
+        query: "",
+        bots: &none,
+        hosts: &none,
+    };
+    crate::inbox::inbox(app, &filters, crate::rt::now()).asks
+}
+
 /// A host's ask while it waits on the person (waiting, or stopped), as the Inbox has it: what a chat shows under the
 /// call that made it (AskInChat.find).
 pub fn live_ask(app: &AppState, host: &str, id: &str) -> Option<AskRef> {

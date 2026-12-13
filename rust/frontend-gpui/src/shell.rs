@@ -442,6 +442,8 @@ struct Shell {
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
+    /// Each sidebar chat's skin card as last picked while not searching (GTK's STATE.kept): a search keeps them.
+    cards_kept: std::cell::RefCell<std::collections::HashMap<String, String>>,
     scene_still: bool,
     /// An at: scene's typing (a render's, not the owner's): never saved over the real chat's draft, nor its draft put in.
     scene_no_draft: bool,
@@ -539,6 +541,10 @@ struct Shell {
     scene_lightbox: bool,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
+    /// The "exhausted" scene: Context Exhausted over the box whatever the chat's usage.
+    scene_exhausted: bool,
+    /// The chat and model the context usage was last shown for: another model picked asks it again.
+    usage_for: Option<(Option<HostItem>, Option<String>)>,
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
@@ -799,6 +805,7 @@ impl Shell {
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
+            cards_kept: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
             scene_no_draft: launch.scene.iter().any(|s| s.starts_with("at:")),
             shared: None,
@@ -894,6 +901,8 @@ impl Shell {
             lightbox: None,
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
+            scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
+            usage_for: None,
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),
@@ -2249,6 +2258,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether the open chat's conversation is more than its model's window holds (client_core's, as GTK's): "Context
+    /// Exhausted" over the box, its send off and Enter sending only a /command (/clear, /compact: the ways out).
+    pub(super) fn context_exhausted(&self) -> bool {
+        if self.scene_exhausted {
+            return true;
+        }
+        let chat = self.current();
+        let usage = chat.and_then(|c| c.context.clone().flatten());
+        let model = chat.and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), self.chat_busy())
+    }
+
+    /// The open chat's context usage asked of its agent again, after `after` (a model picked, the conversation
+    /// cleared or compacted: nothing else says its size changed, so Context Exhausted would stick).
+    pub(super) fn ask_usage_after(&mut self, after: std::time::Duration, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = weak.update(cx, |this, _| {
+                // (another chat opened meanwhile: not asked)
+                if this.view.selected_chat.as_ref() != Some(&item) {
+                    return;
+                }
+                let Some(client) = this.network.client(&item.host) else { return };
+                let id = item.id.clone();
+                this.runtime.spawn(async move {
+                    let _ = client.control(&id, &client_core::chat::ControlRequest::GetContextUsage).await;
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Another model picked for the open chat (none running): its window asked again, so Context Exhausted goes
+    /// with a bigger one.
+    pub(super) fn usage_follow_model(&mut self, cx: &mut Context<Self>) {
+        let item = self.view.selected_chat.clone();
+        let model = self.current().and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        let now = (item, model);
+        if self.usage_for.as_ref().is_some_and(|was| was.0 == now.0 && was.1 != now.1) && !self.chat_busy() {
+            self.ask_usage_after(std::time::Duration::from_millis(800), cx);
+        }
+        if self.usage_for.as_ref() != Some(&now) {
+            self.usage_for = Some(now);
+        }
+    }
+
     fn chat_busy(&self) -> bool {
         self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
     }
@@ -2297,6 +2353,10 @@ impl Shell {
             None => {}
         }
         if self.pending {
+            return;
+        }
+        // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
+        if self.context_exhausted() && !text.trim_start().starts_with('/') {
             return;
         }
         let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
@@ -2411,6 +2471,11 @@ impl Shell {
                 this.pending = false;
                 match result {
                     Ok(Ok(())) => {
+                        // (/clear or /compact taken: the conversation's size changes with no turn of its own to say
+                        // so: its usage asked again, so Context Exhausted goes)
+                        if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
+                            this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
+                        }
                         this.attachments_sent(&source, &sent_with);
                         let now = this.composer.read(cx).value();
                         if client_core::markdown_box::to_markdown(&now) == text.as_str() {

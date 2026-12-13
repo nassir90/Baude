@@ -96,8 +96,7 @@ pub fn visible(shell: &mut Shell, on: bool, cx: &mut Context<Shell>) {
 
 type Fields = Vec<(&'static str, Entity<InputState>)>;
 
-/// A small flat icon button's width in the panel's bar, with its gap; the bar's height.
-const ICON_W: f32 = 25.;
+/// The panel's bar's height.
 const BAR_H: f32 = 38.;
 
 /// One Browser page: its Pane, drawn.
@@ -549,21 +548,10 @@ impl Render for BrowserPane {
         )
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
-        // (the bar's spare room: as the composer's field takes its row's)
-        // (the bar's spare room, at least ADDRESS_PX: the page's width less the bar's buttons, set on the field itself,
-        // whose wrapper follows it: a row's flex alone leaves gpui-component's field as wide as its text)
-        let buttons = 4
-            + usize::from(self.pane.hosts.len() > 1)
-            + usize::from(!self.window_mode && has)
-            + usize::from(!self.window_mode);
-        let page_w = f32::from(self.picture.get().size.width);
-        let room = (!self.window_mode && page_w > 0.).then(|| {
-            (page_w + 6. - 12. - buttons as f32 * ICON_W - 2.).max(core::ADDRESS_PX as f32)
-        });
+        // (the bar's spare room, at least ADDRESS_PX: its wrapper flexes and the field fills it, as the composer's field
+        // takes its row's; a width reckoned from the icons' guessed size left a gap before them)
         let address = div().flex_1().min_w(px(core::ADDRESS_PX as f32)).child(
-            Input::new(&self.address)
-                .disabled(!drives)
-                .when_some(room, |el, w| el.w(px(w))),
+            Input::new(&self.address).disabled(!drives).w_full(),
         );
         let new = flat_icon(
             "b-new",
@@ -1062,7 +1050,6 @@ impl Render for BrowserPane {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .when(!self.window_mode, |el| el.pr(px(6.)))
                     .when(self.window_mode, |el| el.px(px(6.)).pb(px(6.)))
                     .child(inside),
             )

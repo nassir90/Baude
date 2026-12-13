@@ -381,7 +381,8 @@ fn composer(
         .py(px(3.))
         .rounded(px(metrics.composer))
         .border_1()
-        .border_color(theme.border)
+        // (GTK's .composer-box edge: the rule, as every box's)
+        .border_color(frontend_gpui::theme::token_or("baude.rule", theme.border, cx))
         .bg(if pill {
             theme.foreground.opacity(0.06)
         } else {

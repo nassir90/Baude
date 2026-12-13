@@ -324,6 +324,7 @@ impl Render for Shell {
         let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
+        let kube = self.kube_view(window, cx);
         let dismiss = self.menu.map(|_| {
             div()
                 .id("dismiss-menu")
@@ -400,6 +401,7 @@ impl Render for Shell {
             .children(dismiss)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             .children(docker)
+            .children(kube)
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))

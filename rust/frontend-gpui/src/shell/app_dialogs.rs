@@ -2075,6 +2075,7 @@ impl Shell {
             (AlertAction::Quit, "quit") => self.quit_all(true, cx),
             (AlertAction::Fixes { what }, "go") => self.fixes_act(what, cx),
             (AlertAction::DockerRemove { id, context, host }, "remove") => self.docker_remove(&id, &context, &host, cx),
+            (AlertAction::KubeDelete { name, namespace, context, server, host, force }, "delete") => self.kube_delete(&name, &namespace, &context, &server, &host, force, cx),
             (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
             (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
             _ => {}
@@ -2756,6 +2757,8 @@ impl Shell {
             }
             "inbox" => self.show_inbox(cx),
             // (docker[:<page>[,select|logs|logs:<name>|remove|filter:<n>]]: ☰ → Docker on this machine's host)
+            // (kube[:<context>[,<page resource>[,select|logs|delete|owner]]]: ☰ → Kubernetes on this machine's host)
+            "kube" => self.open_kube(None, Some(super::resources::kube::scene_ask(arg.as_deref())), window, cx),
             "docker" => self.open_docker(None, Some(super::resources::docker::scene_ask(arg.as_deref())), window, cx),
             // (the Inbox's first ask opened on its own page, once its asks are read)
             "inbox-ask" => {

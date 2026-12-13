@@ -185,6 +185,15 @@ pub struct AccountForm {
 
 #[derive(Clone, Debug)]
 pub enum AlertAction {
+    /// ☰ → Kubernetes' Delete or Force delete, asked first: the pod, and the cluster and host it was asked on.
+    KubeDelete {
+        name: String,
+        namespace: String,
+        context: String,
+        server: String,
+        host: String,
+        force: bool,
+    },
     /// ☰ → Docker's Remove…, asked first: the row, and the context and host it was asked on.
     DockerRemove {
         id: String,

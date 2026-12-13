@@ -337,6 +337,10 @@ impl MetaPage {
         if text.is_empty() { return; }
         // ("clear" or "/clear": a new conversation, as Rotate, never sent: its box's tip says so)
         if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+            // (a start going on: left typed, for once it's begun)
+            if self.starting.get() {
+                return;
+            }
             self.input.buffer().set_text("");
             return self.rotate();
         }
@@ -462,7 +466,8 @@ impl MetaPage {
             me.resuming.set(false);
             match attached {
                 // (a send meanwhile started one of its own: that's the one)
-                Ok(()) if me.link.chat.borrow().is_none() => *me.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
+                // (rotated meanwhile: the new conversation's, not the last one's)
+                Ok(()) if me.link.chat.borrow().is_none() && !me.fresh.get() => *me.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
                 Ok(()) => {}
                 // (gone, or not this host's: let go of, so the next message starts a new conversation)
                 Err(_) => {

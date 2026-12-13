@@ -658,12 +658,10 @@ impl TextElement {
         let visible_range_offset = &last_layout.visible_range_offset;
 
         if is_single_line {
-            let shaped_line = window.text_system().shape_line(
-                display_text.to_string().into(),
-                font_size,
-                &runs,
-                None,
-            );
+            // (Baude: a newline in a single-line input's text (pasted, or set from code) drawn as a space: gpui's
+            // shape_line panics on one. One byte for one, so the runs and the caret's offsets still line up)
+            let text: String = display_text.to_string().chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+            let shaped_line = window.text_system().shape_line(text.into(), font_size, &runs, None);
 
             return vec![LineLayout::new().lines(smallvec::smallvec![shaped_line])];
         }
@@ -674,10 +672,13 @@ impl TextElement {
                 .to_string()
                 .split("\n")
                 .map(|line| {
+                    // (Baude: each line its own run, its own length: the whole placeholder's runs don't add up to a
+                    // line's, which shape_line wants)
+                    let line_runs: Vec<TextRun> = runs.first().map(|r| TextRun { len: line.len(), ..r.clone() }).into_iter().filter(|r| r.len > 0).collect();
                     let shaped_line = window.text_system().shape_line(
                         line.to_string().into(),
                         font_size,
-                        &runs,
+                        &line_runs,
                         None,
                     );
                     LineLayout::new().lines(smallvec::smallvec![shaped_line])

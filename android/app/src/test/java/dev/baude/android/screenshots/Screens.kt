@@ -127,6 +127,17 @@ abstract class Screens(private val theme: String) {
 
     @Test fun home() = render("01-home") { HomeScreen() }
 
+    /** BaudeInternal#656: a one-line code block, wrap off: the line stops short of its corner (language, copy), never
+     * under it; a short one and a wrapped one beside it. */
+    @Test fun codeOneLine() = render("code-one-line") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(12.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+            dev.baude.android.CodeBlock("npx wrangler deploy --env production --config ./site/wrangler.toml --minify", "bash", wrap = false)
+            dev.baude.android.CodeBlock("ls -la", "bash", wrap = false)
+            dev.baude.android.CodeBlock("npx wrangler deploy --env production --config ./site/wrangler.toml --minify", "bash", wrap = true)
+        }
+    }
+
     // (a Bot's Browser page's tabs, the Bot at its tools in the first: that tab glowing inside its edge, #483)
     @Test fun browserPageAgentTab() = render("93y-browser-agent-tab") {
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()

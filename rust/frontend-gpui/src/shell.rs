@@ -397,6 +397,8 @@ struct Shell {
     opened_to_ask: std::collections::HashMap<String, bool>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
+    /// The queued messages last drawn (their ids and words): the list's last item measured again as they change.
+    queued_seen: std::cell::RefCell<Vec<(String, String)>>,
     /// The history's blocks shared (each made once), and as they're drawn: runs of calls folded (history::grouped).
     arcs: Vec<std::sync::Arc<client_core::history::ChatBlock>>,
     shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>,
@@ -712,6 +714,7 @@ impl Shell {
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
             focus_box: false,
+            queued_seen: Default::default(),
             aside: None,
             turn_watch: Default::default(),
             window_active: window.is_window_active(),

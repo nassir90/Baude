@@ -391,8 +391,10 @@ impl DatabasesView {
                 Some(Drag::Card(i, x, y)) => {
                     let mut s = view.state.borrow_mut();
                     let k = s.view.scale;
-                    s.cards[i].rect.x = x + dx / k;
-                    s.cards[i].rect.y = y + dy / k;
+                    if let Some(card) = s.cards.get_mut(i) {
+                        card.rect.x = x + dx / k;
+                        card.rect.y = y + dy / k;
+                    }
                     drop(s);
                     view.canvas.queue_draw();
                 }
@@ -493,6 +495,15 @@ impl DatabasesView {
             view.canvas.queue_draw();
         });
         self.canvas.add_controller(pinch);
+        // (a smaller view, the rows opened under it: still over the diagram)
+        let weak = Rc::downgrade(self);
+        self.canvas.connect_resize(move |_, w, h| {
+            if let Some(view) = weak.upgrade() {
+                let mut s = view.state.borrow_mut();
+                let rects = rects(&s.cards);
+                s.view.constrain(&rects, f64::from(w), f64::from(h));
+            }
+        });
     }
 
     fn client(&self) -> Option<client_core::connection::Client> {
@@ -515,9 +526,14 @@ impl DatabasesView {
         let Some(shell) = self.shell.upgrade() else { return };
         let Some(key) = host.or_else(|| shell.sidebar.new_host()).or_else(|| shell.here()) else { return };
         if self.state.borrow().host.as_deref() != Some(key.as_str()) {
-            self.state.borrow_mut().generation += 1;
             self.host_label.set_label(&super::docker::host_name(&shell, &key));
-            *self.state.borrow_mut() = State { host: Some(key), namespace: "public".into(), ..State::default() };
+            // (the reads' numbers carried on: a late answer from the last host's never taken for this one's)
+            let (generation, rows_generation) = {
+                let s = self.state.borrow();
+                (s.generation + 1, s.rows_generation + 1)
+            };
+            *self.state.borrow_mut() = State { host: Some(key), namespace: "public".into(), generation, rows_generation, ..State::default() };
+            self.canvas.set_opacity(1.);
             self.rows_box.set_visible(false);
             self.canvas.queue_draw();
         }
@@ -606,10 +622,12 @@ impl DatabasesView {
             let Some(container) = s.server.and_then(|i| s.servers.get(i)).map(|sv| sv.container.clone()) else { return };
             s.database = Some(database.to_owned());
             s.generation += 1;
+            s.rows_generation += 1;
             (None::<()>, container, s.generation)
         };
         let _ = client;
         self.canvas.set_opacity(0.4);
+        self.rows_box.set_visible(false);
         self.say(&say("databases.reading", &[("database", database.into())]));
         let client = self.client();
         let (weak, database) = (Rc::downgrade(self), database.to_owned());
@@ -689,6 +707,7 @@ impl DatabasesView {
             s.cards = cards;
             s.links = links;
             s.selected = None;
+            s.drag = None;
             s.head_h = head_h;
             s.row_h = row_h;
             s.summary = summary.clone();
@@ -698,12 +717,15 @@ impl DatabasesView {
         let q = self.find.text().to_string();
         self.find_changed(&q);
         // (fitted once it's laid out)
-        let weak = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
-            if let Some(view) = weak.upgrade() {
-                view.zoom(0);
-            }
-        });
+        // (fitted once it's laid out; with something being found, its first match is shown instead)
+        if q.trim().is_empty() {
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(view) = weak.upgrade() {
+                    view.zoom(0);
+                }
+            });
+        }
     }
 
     fn picked(self: &Rc<Self>, dd: &gtk::DropDown) {
@@ -806,6 +828,7 @@ impl DatabasesView {
         let mut s = self.state.borrow_mut();
         let rects = rects(&s.cards);
         let (card, head) = (rects[i], s.head_h);
+        s.wheel = None;
         s.view.focus(&rects, w, h, card, head);
         drop(s);
         self.canvas.queue_draw();

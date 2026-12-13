@@ -103,14 +103,15 @@ pub fn layout(sizes: &[(f64, f64)], links: &[(usize, usize)], gap: f64) -> Vec<(
         if rank[start].is_some() {
             continue;
         }
-        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, parents[start].iter().copied().collect())];
+        // (each node's parents taken in order, as Python's walk takes them: the same edge cut in a cycle)
+        let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, parents[start].iter().rev().copied().collect())];
         let mut onpath = std::collections::BTreeSet::from([start]);
         while let Some((node, pending)) = stack.last_mut() {
             let node = *node;
             if let Some(next) = pending.pop() {
                 if rank[next].is_none() && !onpath.contains(&next) {
                     onpath.insert(next);
-                    stack.push((next, parents[next].iter().copied().collect()));
+                    stack.push((next, parents[next].iter().rev().copied().collect()));
                 }
                 continue;
             }

@@ -8,6 +8,16 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
+/// Desktop HTTP enables aws-lc-rs while WebRTC's DTLS enables ring. With
+/// both linked, Rustls cannot infer a default for its certificate verifiers.
+/// Keep an existing process policy, including one installed concurrently.
+pub fn init_tls() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    }
+}
+
 mod controls;
 mod dictation;
 pub use controls::{Controls, Preview};

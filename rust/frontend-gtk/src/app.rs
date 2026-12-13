@@ -249,6 +249,7 @@ pub struct ChatPane {
     pub scroller: gtk::ScrolledWindow,
     pub input: gtk::TextView,
     pub send: gtk::Button,
+    pub work_mic: gtk::Button,
     /// The box's +: attach images, PDFs or files (attachments).
     pub attach: gtk::Button,
     /// What's attached, as chips over the box (attachments::strip).
@@ -776,7 +777,7 @@ impl Shell {
         });
         shell.window.add_controller(escape);
         clicked(&shell.chat.send, &shell, |shell| {
-            if shell.voice_here() && shell.chat.voice.stopping() {
+            if shell.voice_here() && (shell.chat.voice.stopping() || shell.is_busy()) {
                 shell.cancel_voice_reply();
             } else if !shell.voice_here() && shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
@@ -4274,7 +4275,7 @@ fn chat_pane() -> ChatPane {
         .top_margin(COMPOSER_PAD)
         .bottom_margin(COMPOSER_PAD)
         .left_margin(COMPOSER_PAD)
-        .right_margin(COMPOSER_INSET + COMPOSER_BUTTON + COMPOSER_PAD)
+        .right_margin(COMPOSER_INSET + 2 * COMPOSER_BUTTON + 4 + COMPOSER_PAD)
         .accepts_tab(false)
         .css_classes(["zoomable"])
         .build();
@@ -4336,6 +4337,18 @@ fn chat_pane() -> ChatPane {
         .build();
     set_send_button(&send, false);
     actions.append(&attach);
+    let work_mic = gtk::Button::builder().visible(false)
+        .icon_name("audio-input-microphone-symbolic")
+        .css_classes(["composer-send", "voice-idle"]).build();
+    // Reserve room for the visible overlay buttons on the final line.
+    let weak_input = input.downgrade();
+    work_mic.connect_visible_notify(move |mic| {
+        if let Some(input) = weak_input.upgrade() {
+            let count = if mic.get_visible() { 3 } else { 2 };
+            input.set_right_margin(COMPOSER_INSET + COMPOSER_PAD + count * COMPOSER_BUTTON + (count - 1) * 4);
+        }
+    });
+    actions.append(&work_mic);
     actions.append(&send);
     composer.add_overlay(&actions);
     let composer_column = gtk::Box::builder()
@@ -4426,6 +4439,7 @@ fn chat_pane() -> ChatPane {
         scroller,
         input,
         send,
+        work_mic,
         attach,
         attached,
         status,

@@ -25,6 +25,7 @@ pub(super) struct Voice {
     settings: Cell<Settings>,
     id: Cell<u64>,
     session: RefCell<Option<SessionVoice>>,
+    dictation: RefCell<Option<baude_voice::Dictation>>,
 }
 
 fn preference() -> std::io::Result<PathBuf> {
@@ -55,6 +56,7 @@ impl Voice {
             settings: Cell::new(Settings::load(preference())),
             id: Cell::new(0),
             session: RefCell::default(),
+            dictation: RefCell::default(),
         }
     }
 
@@ -109,6 +111,24 @@ impl Shell {
         let send = &self.chat.send;
         let v = &self.chat.voice;
         let here = self.voice_here();
+        let mic = &self.chat.work_mic;
+        mic.set_visible(busy);
+        mic.set_sensitive(!self.pending.get() && v.dictation.borrow().is_none());
+        mic.set_tooltip_text(Some(if here {
+            "Turn microphone off"
+        } else {
+            "Start voice · Hold to choose · Hold Space in an empty draft to dictate"
+        }));
+        mic.remove_css_class(if here {
+            "voice-idle"
+        } else {
+            "voice-listening"
+        });
+        mic.add_css_class(if here {
+            "voice-listening"
+        } else {
+            "voice-idle"
+        });
         send.set_opacity(1.);
         for class in [
             "voice-listening",
@@ -118,7 +138,7 @@ impl Shell {
         ] {
             send.remove_css_class(class)
         }
-        if here && v.stopping() {
+        if here && (v.stopping() || busy) {
             set_send_button(send, true);
             send.add_css_class("voice-stop");
         } else if (!here && busy) || !self.voice_button() {
@@ -198,7 +218,118 @@ impl Shell {
         self.refresh_voice_button(false);
     }
 
+    fn hold_space(self: &Rc<Self>) -> bool {
+        let v = &self.chat.voice;
+        if v.dictation.borrow().is_some() {
+            return true;
+        }
+        let owner = self.view.borrow().selected_chat.clone();
+        if v.active()
+            || self.pending.get()
+            || !self.is_busy()
+            || !self.voice_button()
+            || !self.voice_allowed(&owner)
+        {
+            return false;
+        }
+        let input = Settings::load(self.voice_preference(false)).input;
+        match baude_voice::Dictation::press(input) {
+            Ok(d) => *v.dictation.borrow_mut() = Some(d),
+            Err(e) => {
+                self.noted(e.to_string());
+                return true;
+            }
+        }
+        self.refresh_voice_button(self.is_busy());
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(32), move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let voice = &shell.chat.voice;
+            let mut slot = voice.dictation.borrow_mut();
+            let Some(d) = slot.as_mut() else {
+                return glib::ControlFlow::Break;
+            };
+            let done = if voice.active()
+                || shell.view.borrow().selected_chat != owner
+                || !shell.window.is_active()
+                || !shell.chat.input.has_focus()
+                || !shell.voice_button()
+                || !shell.voice_allowed(&owner)
+            {
+                Some(Ok(String::new()))
+            } else {
+                d.poll()
+            };
+            let Some(result) = done else {
+                shell.show_preview(&d.preview);
+                return glib::ControlFlow::Continue;
+            };
+            slot.take();
+            drop(slot);
+            shell.show_preview("");
+            match result {
+                Ok(text) if !text.is_empty() => shell.chat.input.buffer().set_text(&text),
+                Err(e) => shell.noted(e),
+                _ => {}
+            }
+            shell.refresh_voice_button(shell.is_busy());
+            glib::ControlFlow::Break
+        });
+        true
+    }
+
     pub(super) fn wire_voice(self: &Rc<Self>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gdk::Key::Escape && shell.chat.voice.dictation.borrow_mut().take().is_some() {
+                shell.show_preview("");
+                shell.refresh_voice_button(shell.is_busy());
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::space
+                && !state.intersects(gtk::accelerator_get_default_mod_mask())
+                && shell.hold_space()
+            {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(self);
+        keys.connect_key_released(move |_, key, _, _| {
+            if key == gdk::Key::space
+                && let Some(shell) = weak.upgrade()
+                && let Some(d) = shell.chat.voice.dictation.borrow_mut().as_mut()
+            {
+                d.release();
+            }
+        });
+        self.chat.input.add_controller(keys);
+        let weak = Rc::downgrade(self);
+        self.chat.work_mic.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.toggle_voice()
+            }
+        });
+        let hold = gtk::GestureLongPress::new();
+        hold.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        hold.connect_pressed(move |g, _, _| {
+            if let Some(shell) = weak.upgrade()
+                && !shell.chat.voice.active()
+            {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                shell.open_voice_picker();
+            }
+        });
+        self.chat.work_mic.add_controller(hold);
+
         let weak = Rc::downgrade(self);
         self.meta.mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
@@ -269,6 +400,8 @@ impl Shell {
         let meta = self.chat.voice.meta.get();
         let button = if meta {
             &self.meta.mic
+        } else if self.chat.work_mic.is_visible() {
+            &self.chat.work_mic
         } else {
             &self.chat.send
         };
@@ -364,6 +497,7 @@ impl Shell {
     }
     fn begin_voice(self: &Rc<Self>, previous: Option<Call>) {
         let voice = &self.chat.voice;
+        if voice.dictation.borrow().is_some() {return;}
         let owner = if voice.meta.get() {
             self.meta.chat()
         } else {
@@ -375,7 +509,7 @@ impl Shell {
         voice
             .settings
             .set(Settings::load(self.voice_preference(false)));
-        let call = match Call::handoff(
+        let mut call = match Call::handoff(
             previous,
             &tokio::runtime::Handle::current(),
             voice.selected(),
@@ -389,6 +523,14 @@ impl Shell {
         let id = voice.id.get() + 1;
         voice.id.set(id);
         let history = self.history.borrow();
+        if !voice.meta.get() && history.0 == owner
+            && let Some(prefix) = history.1.blocks[history.1.settled()..].iter().find_map(|block| match block {
+                ChatBlock::Reply(text) => Some(text),
+                _ => None,
+            })
+        {
+            call.join_reply(prefix);
+        }
         let bot = owner.clone().filter(|_| {
             !voice.meta.get()
                 && self
@@ -421,7 +563,7 @@ impl Shell {
         voice.active.set(true);
         drop(history);
         self.float_voice();
-        self.refresh_voice_button(false);
+        self.refresh_voice_button(self.is_busy());
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(25), move || {
             let Some(shell) = weak.upgrade() else {
@@ -494,6 +636,7 @@ impl Shell {
         });
         loop {
             match s.call.try_event(self.pending.get(), s.request.as_deref()) {
+                Ok(Event::Status(msg)) if msg.starts_with("No microphone") => self.noted(msg),
                 Ok(Event::Failed(e)) => return Err(e),
                 Ok(Event::SpeechStarted | Event::Status(_) | Event::Caption(_)) => {}
                 Ok(Event::Partial(text)) => voice.controls.borrow_mut().preview.partial(text),
@@ -1006,6 +1149,7 @@ impl Shell {
         let wait = !self.meta.ready_for_voice() || working;
         loop {
             match s.call.try_event(false, None) {
+                Ok(Event::Status(msg)) if msg.starts_with("No microphone") => self.noted(msg),
                 Ok(Event::Failed(e)) => return Err(e),
                 Ok(Event::Partial(text)) => v.controls.borrow_mut().preview.partial(text),
                 Ok(Event::Said(text)) => {

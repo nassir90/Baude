@@ -434,9 +434,20 @@ impl Render for Shell {
             .key_context("BaudeShell")
             // (a mouse press or a key in this window: its own page state read by what it does)
             .capture_any_mouse_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
+            .capture_key_up(cx.listener(|this,ev:&gpui::KeyUpEvent,_,cx|{
+                if ev.keystroke.key=="space" && let Some(d)=this.voice.dictation.as_mut(){d.release();cx.stop_propagation();}
+            }))
             .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
                 super::side_panel::signal::enter(cx.entity_id());
                 let key=&ev.keystroke;
+                if key.key=="escape" && this.voice.dictation.take().is_some(){
+                    this.voice.controls.preview.clear();window.prevent_default();cx.stop_propagation();cx.notify();return
+                }
+                if key.key=="space" && key.modifiers==gpui::Modifiers::default()
+                    && gpui::Focusable::focus_handle(this.composer.read(cx),cx).is_focused(window)
+                    && (this.voice.dictation.is_some() || (!ev.is_held && this.hold_space(window,cx))) {
+                    window.prevent_default();cx.stop_propagation();return
+                }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
                 if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
                 if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && this.voice.drawer && this.voice.drawer_frame.is_none()) {
@@ -2108,7 +2119,7 @@ impl Shell {
         );
         // (the box's send button, GTK's .composer-send: a button's 28 px square, filled as a plain button is; while
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
-        let stopping = if self.voice_here() {self.voice.controls.stopping} else {working || self.scene_busy};
+        let stopping = working || if self.voice_here() {self.voice.controls.stopping} else {self.scene_busy};
         let voice = !stopping && (!self.pending || self.voice_here()) && self.composer.read(cx).value().trim().is_empty()
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
@@ -2212,8 +2223,19 @@ impl Shell {
                         .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
                 ),
             )
-            .child(row().gap(px(4.)).child(attach).child(
-                div().relative().child(send).when(self.voice.menu && !self.voice.pick_meta && voice, |el| {
+            .child(row().gap(px(4.)).child(attach).when(working,|el|{
+                let active=self.voice_here();
+                let color=if active {theme.primary} else {theme.muted_foreground};
+                el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
+                    .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
+                    .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
+                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space in an empty draft to dictate"}).build(w,cx))
+                    .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
+                    .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                    .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                    .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx))))
+            }).child(
+                div().relative().child(send).when(self.voice.menu && !self.voice.pick_meta && (voice || working), |el| {
                     el.child(div().absolute().bottom(px(button_side)).right_0().child(
                         deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
                             .child(self.voice_picker(cx))).with_priority(2)
@@ -2376,7 +2398,7 @@ impl Shell {
                             .child(transcript),
                     )
                     .children(queued_alone)
-                    .when(self.voice_here() && !self.voice.controls.preview.text().is_empty(), |el| {
+                    .when((self.voice_here() || self.voice.dictation.is_some()) && !self.voice.controls.preview.text().is_empty(), |el| {
                         el.child(row().w_full().justify_center().px(px(12.)).pb(px(8.)).child(
                             row().w_full().max_w(px(metrics.chat_max)).justify_end().child(
                                 div().max_w(relative(0.86)).rounded(px(metrics.bubble))

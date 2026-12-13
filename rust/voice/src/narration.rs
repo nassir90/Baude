@@ -4,13 +4,31 @@ use super::prose;
 /// blocks (even their indices may change), so track text instead of indices.
 #[derive(Default)]
 pub(super) struct Narration {
+    joined: Option<String>,
     spoken: String,
     generation: Option<u64>,
     last_len: usize,
 }
 
 impl Narration {
+    pub fn join(&mut self, current: &str) {
+        self.joined = Some(current.to_owned());
+    }
     pub fn next(&mut self, text: &str, settled: bool, generation: u64) -> Option<String> {
+        // Joining a running reply must not read its existing prefix aloud.
+        let text = if let Some(prefix) = self.joined.as_deref() {
+            match text.strip_prefix(prefix) {
+                Some(tail) => tail,
+                None => {
+                    if settled {
+                        *self = Self::default();
+                    }
+                    return None;
+                }
+            }
+        } else {
+            text
+        };
         if !settled && self.last_len == text.len() {
             return None;
         }
@@ -51,6 +69,19 @@ impl Narration {
 mod tests {
     use super::*;
     const FIRST: &str = "I found the slow part of the speech recognition pipeline.";
+    #[test]
+    fn joining_a_reply_skips_prior_text_and_resets() {
+        let mut n = Narration::default();
+        n.join(FIRST);
+        assert_eq!(n.next(FIRST, false, 0), None);
+        assert_eq!(
+            n.next(&format!("{FIRST} Next."), true, 0).as_deref(),
+            Some("Next.")
+        );
+        n.join("partial");
+        assert_eq!(n.next("rewritten final", true, 0), None);
+        assert_eq!(n.next("New.", true, 0).as_deref(), Some("New."));
+    }
     #[test]
     fn streams_once_and_skips_code() {
         let mut n = Narration::default();

@@ -358,6 +358,8 @@ pub struct Shell {
     pub window: adw::ApplicationWindow,
     /// This window's number, never another's (a closed window's state, kept by it, isn't taken for a new one's).
     pub serial: usize,
+    /// The window's own frame: its chat area the first of its tiles, split beside as any frame's (frames.rs).
+    pub(crate) main_frame: Rc<crate::frames::Frame>,
     /// The theme given at launch (--theme), over Settings', if one was: a new window opened from this one has it too.
     pub theme_given: Option<PathBuf>,
     /// The window's content in an overlay: a theme's scene goes under it (scene.rs).
@@ -563,6 +565,8 @@ impl Shell {
             control_box.append(widget);
         }
         header.pack_end(&control_box);
+        // (split the window, as a frame splits: a terminal, browser, Kubernetes or Docker beside the chat: frames.rs)
+        header.pack_end(&crate::frames::split_menu());
 
         // the chat and the main area
         let chat = chat_pane();
@@ -587,12 +591,16 @@ impl Shell {
             .vexpand(true)
             .build();
         main_column.append(&main_stack);
+        let frame_headers = crate::frames::headers();
 
         let panel = SidePanel::new();
         panel.root.set_visible(launch.panel);
+        // (the main column the first pane of the window's tiles: split beside, as any frame's, by its header's menu
+        // or Meta: frames::main_frame)
+        let main_frame = crate::frames::main_frame(&window, &frame_headers, main_column.upcast_ref());
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
-            .start_child(&main_column)
+            .start_child(&main_frame.body())
             .end_child(&panel.root)
             .resize_start_child(true)
             .resize_end_child(false)
@@ -615,7 +623,6 @@ impl Shell {
             .build();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
-        let frame_headers = crate::frames::headers();
         frame_headers.add_named(&header, Some("chat"));
         crate::frames::track(&main_column, &frame_headers, &header);
         toolbar.add_top_bar(&frame_headers);
@@ -629,6 +636,7 @@ impl Shell {
         window.set_content(Some(&host));
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
+            main_frame,
             new_child: RefCell::default(),
             host_accounts: RefCell::default(),
             account_moved: RefCell::default(),
@@ -3797,6 +3805,14 @@ impl Shell {
             // (login:needed, login:page: the chat's sign-in card as its host asks for it, or at its page)
             if let Some(which) = shell.scene.iter().find_map(|s| s.strip_prefix("login:")) {
                 shell.chat.login_card.scene(which);
+            }
+            // (split-main:VIEW:SIDE: the window split as Meta's window tool splits it, VIEW beside the chat at SIDE)
+            if let Some(spec) = shell.scene.iter().find_map(|s| s.strip_prefix("split-main:")).filter(|_| !md_drawn) {
+                md_drawn = true;
+                let (view, side) = spec.split_once(':').unwrap_or((spec, "right"));
+                if let Err(e) = crate::frames::command(&shell, &serde_json::json!({"action": "split", "view": view, "side": side})) {
+                    eprintln!("baude: split-main: {e}");
+                }
             }
             // (host-folder: Open a folder on <host>, for the open chat's host as if it were another's)
             if shell.scene.iter().any(|s| s == "host-folder")

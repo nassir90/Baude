@@ -319,18 +319,34 @@
   "description": "Control the current desktop voice call when the user asks. List available bots, transfer the call to another bot (switch), open and talk to the Meta shell (meta), or hang up (end). Use this for natural requests to talk to someone else. Only the current call owner can act. To switch to Meta, use action meta without a target.",
   "inputSchema": {
    "type": "object",
-   "required": ["action"],
+   "required": [
+    "action"
+   ],
    "additionalProperties": false,
    "properties": {
-    "action": {"type": "string", "enum": ["list", "switch", "meta", "end"]},
-    "target": {"type": "string", "description": "For switch, the bot name or exact session id from list."},
-    "host": {"type": "string", "description": "Host id from list to disambiguate bots with the same name."}
+    "action": {
+     "type": "string",
+     "enum": [
+      "list",
+      "switch",
+      "meta",
+      "end"
+     ]
+    },
+    "target": {
+     "type": "string",
+     "description": "For switch, the bot name or exact session id from list."
+    },
+    "host": {
+     "type": "string",
+     "description": "Host id from list to disambiguate bots with the same name."
+    }
    }
   }
  },
  {
   "name": "frame",
-  "description": "Manage desktop windows and the panes inside them. List first: each window's id and title, and for a Baude window its panes (id, what it shows, whether it's open and current). Open a new frame, or split: a frame window with terminal, Emission browser tabs, Kubernetes or Docker; a Baude window's pane (pane: chat by default) with a terminal or browser to its right (horizontal) or below it (vertical), the window's other panes closed. Close a pane (pane: its id; the chat stays). Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
+  "description": "Manage desktop windows and the panes inside them: a Baude window and a frame alike. List first: each window's id and title, and its panes (pane ids: chat, terminal-1, browser-1…). Split a window: a terminal, Emission browser, Kubernetes or Docker pane beside one of its panes (pane: chat by default in a Baude window), on the side asked (side: left, right, above, below), the other panes kept; asked for a layout (a terminal on the left and the chat on the right, four panes), split as many times as it takes. Close a pane (pane: its id; a Baude window's chat stays). Open a new frame window, focus, minimize, maximize, restore or resize windows. No id: the window you're asked in. Only act on explicit requests.",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -356,7 +372,7 @@
     },
     "pane": {
      "type": "string",
-     "description": "A pane of a Baude window, as list gives it: chat, browser, terminal-1, terminal-2"
+     "description": "A pane of the window, as list gives it: chat, terminal-1, browser-1…"
     },
     "view": {
      "type": "string",
@@ -373,13 +389,24 @@
      "enum": [
       "horizontal",
       "vertical"
-     ]
+     ],
+     "description": "Older: horizontal (right) or vertical (below); side says it better"
     },
     "width": {
      "type": "integer"
     },
     "height": {
      "type": "integer"
+    },
+    "side": {
+     "type": "string",
+     "enum": [
+      "left",
+      "right",
+      "above",
+      "below"
+     ],
+     "description": "Where the new pane goes beside pane"
     }
    }
   }

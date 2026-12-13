@@ -369,6 +369,18 @@ pub struct Inbox {
     pub empty: Option<String>,
 }
 
+/// After the ask at `was_at` in the list (`answered`) is answered: the next ask still waiting, as the Inbox is read
+/// NOW (asks: inbox's, fresh), never the one just answered nor one answered or stopped meanwhile (Python's AskPage
+/// moved on to a stale one). The first waiting from its place on, else the nearest before it; None: none's left.
+pub fn next_open(asks: &[AskRef], answered: &HostItem, was_at: usize) -> Option<HostItem> {
+    let open = |a: &&AskRef| a.ask.status == InboxAskStatus::Waiting && a.item() != *answered;
+    asks.iter()
+        .skip(was_at)
+        .find(open)
+        .or_else(|| asks.iter().take(was_at.min(asks.len())).rev().find(open))
+        .map(AskRef::item)
+}
+
 /// What the Inbox's search and filters ask for (ViewState's inbox_query, inbox_bots, inbox_hosts): none picked is
 /// every one.
 pub struct Filters<'a> {
@@ -783,4 +795,30 @@ pub enum PermissionAnswer {
     Skip,
     /// AskUserQuestion's questions answered: the call's input with its answers ({question: label(s)}) added.
     Answered(serde_json::Value),
+}
+
+#[cfg(test)]
+mod next_tests {
+    use super::*;
+
+    fn ask(id: &str, status: &str) -> AskRef {
+        let ask: InboxAsk = serde_json::from_value(serde_json::json!({
+            "id": id, "session": "s", "at": 1.0, "status": status, "versions": [], "comments": [],
+        }))
+        .unwrap();
+        AskRef { host: "h".into(), ask, asker: String::new(), host_label: String::new(), alive: true, bot_face: None }
+    }
+
+    #[test]
+    fn the_next_open_one_never_a_stale_one() {
+        let item = |id: &str| HostItem { host: "h".into(), id: id.into() };
+        // (b answered, the list read again: c, its next, answered meanwhile on another head; d's next)
+        let fresh = [ask("a", "waiting"), ask("b", "answered"), ask("c", "answered"), ask("d", "waiting")];
+        assert_eq!(next_open(&fresh, &item("b"), 1), Some(item("d")));
+        // (the last answered: the nearest before it)
+        let fresh = [ask("a", "waiting"), ask("b", "waiting"), ask("c", "waiting")];
+        assert_eq!(next_open(&fresh, &item("c"), 2), Some(item("b")));
+        // (the answered one still listed as waiting, its host not told yet: never it)
+        assert_eq!(next_open(&[ask("a", "waiting")], &item("a"), 0), None);
+    }
 }

@@ -3316,7 +3316,7 @@ impl Shell {
             if let Some(fraction) = scroll.filter(|_| !scrolled) {
                 // (the Inbox's page while it's shown, else the chat)
                 let adjustment = if shell.main_stack.visible_child_name().as_deref() == Some("inbox") {
-                    shell.inbox.root.vadjustment()
+                    shell.inbox.scroller.vadjustment()
                 } else {
                     shell.chat.scroller.vadjustment()
                 };

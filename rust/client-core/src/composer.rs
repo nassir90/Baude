@@ -100,3 +100,22 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
     let caret = caret + put.chars().count();
     Some((format!("{}{put}{}", &text[..byte], &text[byte..]), caret))
 }
+
+#[cfg(test)]
+mod continue_list_tests {
+    use super::continue_list;
+
+    #[test]
+    fn enter_on_an_item_starts_the_next_and_on_an_empty_one_ends_the_list() {
+        // (a bullet, as the box draws one while it's written, and as typed)
+        assert_eq!(continue_list("• milk", 6), Some(("• milk\n• ".into(), 9)));
+        assert_eq!(continue_list("- milk", 6), Some(("- milk\n- ".into(), 9)));
+        // (a number: the next; indented: the same indent)
+        assert_eq!(continue_list("  9. nine", 9), Some(("  9. nine\n  10. ".into(), 16)));
+        // (an empty item: its marker taken away, the caret where it was)
+        assert_eq!(continue_list("• milk\n• ", 9), Some(("• milk\n".into(), 7)));
+        // (not a list item, or inside code: a plain new line)
+        assert_eq!(continue_list("milk", 4), None);
+        assert_eq!(continue_list("```\n- not a list", 16), None);
+    }
+}

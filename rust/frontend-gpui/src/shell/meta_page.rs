@@ -47,14 +47,14 @@ pub(super) struct MetaPage {
     pub input: Entity<InputState>,
     list: ListState,
     /// The conversation as last drawn (the index taken off the first message: said_of).
-    blocks: Rc<Vec<Arc<ChatBlock>>>,
+    pub(super) blocks: Rc<Vec<Arc<ChatBlock>>>,
     /// What it was last drawn from (its transcript's size): read again only as it grows.
     drawn: u64,
     /// What it's cost, as its transcript last said.
     spent: Option<f64>,
     /// The last conversation being taken up again, or a start being answered: no second one meanwhile.
-    resuming: bool,
-    starting: bool,
+    pub(super) resuming: bool,
+    pub(super) starting: bool,
     /// A message sent while resuming: sent once it's done.
     send_after: bool,
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
@@ -138,6 +138,9 @@ struct GpuiEnv {
 }
 
 impl meta::Env for GpuiEnv {
+    fn frame(&self,args:&serde_json::Value)->Result<String,String>{
+        self.cx.update(|cx|super::frames::command(self.shell.clone(),args,cx))
+    }
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String> {
         let shell = self.shell.clone();
         let mut done: Result<(), String> = Err(say("meta_prompt.host_away", &[("host", "Baude".into())]));
@@ -260,7 +263,7 @@ impl Shell {
     }
 
     /// text said to Meta (sent from its box, or asked by the meta:TEXT scene).
-    fn meta_say(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn meta_say(&mut self, text: String, cx: &mut Context<Self>) {
         self.meta.note = None;
         self.meta.journal.next_turn();
         self.meta.shown = Shown::None;
@@ -339,7 +342,7 @@ impl Shell {
     /// The last conversation, if there's one and none's going here: taken up again (its host attached to with its
     /// tools, so they're this window's); only the window that answers Meta's tools, once its page is looked at.
     fn meta_resume(&mut self, cx: &mut Context<Self>) {
-        if self.meta.chat().is_some() || self.meta.resuming || self.meta.starting || self.aside != Some(super::Aside::Meta) || !self.meta_answers(cx) {
+        if self.meta.chat().is_some() || self.meta.resuming || self.meta.starting || (!self.voice.drawer && self.aside != Some(super::Aside::Meta)) || !self.meta_answers(cx) {
             return;
         }
         let (Some(last), Some(host)) =
@@ -601,7 +604,7 @@ impl Shell {
                             .when_some(self.meta.note.clone(), |el, note| {
                                 el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))
                             })
-                            .child(Input::new(&self.meta.input))
+                            .child(self.meta_composer(cx))
                             .child(status),
                     ),
             )
@@ -618,4 +621,48 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
         fut.as_mut().poll(cx)
     })
     .await
+}
+
+impl Shell{
+    pub(super) fn meta_composer(&self,cx:&mut Context<Self>)->AnyElement{
+        let active=self.voice.meta && self.voice.call.is_some();
+        let stop=active && self.voice.controls.stopping;
+        let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
+        let icon=if stop{"adwaita/media-playback-stop-symbolic.svg"}else{"adwaita/audio-input-microphone-symbolic.svg"};
+        let plus=div().id("meta-files").cursor_pointer().p(px(5.))
+            .child(super::prefs_kit::icon("adwaita/list-add-symbolic.svg",16.))
+            .on_click(cx.listener(|_,_,window,cx|{
+                let paths=cx.prompt_for_paths(gpui::PathPromptOptions{files:true,directories:false,multiple:true,prompt:None});
+                cx.spawn_in(window,async move |weak,cx|{
+                    if let Ok(Ok(Some(paths)))=paths.await {
+                        let _=weak.update_in(cx,|this,window,cx|{
+                            this.meta.input.update(cx,|input,cx|{
+                                let mut text=input.value().to_string();
+                                for path in paths {text.push_str(&format!(" {path:?} "));}
+                                input.set_value(text,window,cx);
+                            });
+                        });
+                    }
+                }).detach();
+            }));
+        let actions=row().items_center().child(plus)
+            .child(div().id("meta-mic").cursor_pointer().p(px(5.)).rounded(px(8.))
+                .bg(if stop{cx.theme().danger.opacity(0.22)}else if active{cx.theme().primary.opacity(0.14)}else{cx.theme().muted_foreground.opacity(0.14)})
+                .text_color(if stop{cx.theme().danger}else if active{cx.theme().primary}else{cx.theme().muted_foreground})
+                .opacity(if hearing{self.voice.controls.pulse()}else{1.})
+                .child(super::prefs_kit::icon(icon,18.))
+                .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(true,w,cx)))
+                .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
+                .relative().when(self.voice.menu && self.voice.pick_meta,|el|el.child(div().absolute().bottom(px(30.)).right_0().child(
+                    gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomRight).snap_to_window_with_margin(px(8.)).child(self.voice_picker(cx))).with_priority(2)
+                )))
+                .on_click(cx.listener(move|this,_,_,cx|{
+                    if this.voice.held{this.voice.held=false;return}
+                    if stop{this.voice_cancel(cx)}else if active{this.voice_click(cx)}else{this.start_voice(true,cx)}
+                 })));
+        Input::new(&self.meta.input)
+            .prefix(super::prefs_kit::icon("baude/baude-meta-symbolic.svg",16.))
+            .suffix(actions).into_any_element()
+    }
 }

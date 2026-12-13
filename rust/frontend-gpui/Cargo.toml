@@ -12,13 +12,14 @@ identifier = "ie.mpts.baude.gpui"
 formats = ["app"]
 
 [features]
-gpui = ["dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]
+gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-foundation","dep:objc2-web-kit","dep:objc2-app-kit","dep:block2","dep:gtk3","dep:x11-dl","dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]
 runtime-shaders = ["gpui", "gpui_platform/runtime_shaders"]
 # --snapshot PATH: the window's own frame read back into a PNG (gpui's render_to_image, behind its test-support),
 # for drawing pages to compare where there's no screen capture. Only for checking builds.
 snapshot = ["gpui", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
+raw-window-handle = { version = "0.6", optional = true }
 baude-voice = { path = "../voice", optional = true }
 alacritty_terminal = { version = "0.26", optional = true }
 smallvec = { version = "1", optional = true }
@@ -43,8 +44,15 @@ allsorts = { version = "0.17", default-features = false, features = ["flate2_rus
 fontdb = { version = "0.23", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
+objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep"] }
+block2 = { version = "0.6", optional = true }
 core-foundation = { version = "0.10", optional = true }
 core-foundation-sys = { version = "0.8", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = { version = "2", optional = true }
+gtk3 = { package = "gtk", version = "0.18", optional = true }
 x11rb = { version = "0.13", optional = true }

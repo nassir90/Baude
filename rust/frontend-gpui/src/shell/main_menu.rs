@@ -285,6 +285,11 @@ impl Shell {
             );
             return;
         }
+        if matches!(action,Action::Docker|Action::Kubernetes){
+            let view=if action==Action::Docker{"docker"}else{"kubernetes"};
+            if let Err(e)=self.open_frame(view,host,window,cx){self.toast(e,cx)}
+            return;
+        }
         if action == Action::Terminal {
             return self.open_terminal(host, window, cx);
         }

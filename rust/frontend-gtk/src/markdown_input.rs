@@ -360,6 +360,8 @@ const COMPOSER_PAD: i32 = 10;
 /// A message box (composerview.Composer): its text, styled as it's typed (dress), and its send button by the text's
 /// last line. A side question's, and an Inbox ask's reply.
 pub struct MessageBox {
+    pub overlay: gtk::Overlay,
+    pub actions: gtk::Box,
     pub root: gtk::Box,
     pub input: gtk::TextView,
     pub send: gtk::Button,
@@ -427,5 +429,5 @@ pub fn message_box(tip: &str) -> MessageBox {
     });
     root.add_controller(click);
     dress(&input);
-    MessageBox { root, input, send }
+    MessageBox { root, input, send, overlay:text,actions }
 }

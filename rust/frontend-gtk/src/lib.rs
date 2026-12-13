@@ -3,6 +3,10 @@
 
 #[cfg(feature = "gtk")]
 mod app;
+#[cfg(feature="gtk")]
+mod frames;
+#[cfg(feature="gtk")]
+mod frame_grid;
 #[cfg(feature = "gtk")]
 mod attachments;
 #[cfg(all(feature = "gtk", target_os = "macos"))]

@@ -152,6 +152,7 @@ mod tests {
         let (speak, _) = tokio::sync::mpsc::unbounded_channel();
         let mut call = Call {
             engine: Engine::Pocket,
+            input: super::super::picker::Input::Streaming,
             speak,
             events,
             output: Default::default(),

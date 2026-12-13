@@ -31,6 +31,11 @@ pub fn register_view(action: Action, open: ViewOpener) {
 }
 
 fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
+    if matches!(action,Action::Docker|Action::Kubernetes) {
+        let kind=if action==Action::Docker{"docker"}else{"kubernetes"};
+        if let Err(e)=crate::frames::open(shell,kind,host){crate::dialogs::toast(&shell.window,&e)}
+        return;
+    }
     let found = VIEWS.with(|v| {
         v.borrow()
             .iter()

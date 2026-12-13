@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-/// The tokens it's drawn by (pointer.glow-*): read by the frontend from schema/tokens.
+/// The tokens it's drawn by (vignette.*): read by the frontend from schema/tokens.
 #[derive(Clone, Copy, Debug)]
 pub struct GlowTokens {
     pub fade_in: f64,
@@ -18,13 +18,28 @@ pub struct GlowTokens {
 
 impl Default for GlowTokens {
     fn default() -> Self {
-        Self {
-            fade_in: 0.35,
-            fade_out: 0.8,
-            hold: 0.5,
-            reach: 40.0,
-            strength: 0.72,
-        }
+        static DESIGN: std::sync::OnceLock<GlowTokens> = std::sync::OnceLock::new();
+        *DESIGN.get_or_init(|| {
+            let doc: serde_json::Value = baude_wire::tokens::DOCUMENTS
+                .iter()
+                .find(|(name, _)| *name == "base.tokens.json")
+                .and_then(|(_, text)| serde_json::from_str(text).ok())
+                .expect("base design tokens");
+            let value = |key: &str| {
+                let token = &doc["vignette"][key]["$value"];
+                token
+                    .as_f64()
+                    .or_else(|| token["value"].as_f64())
+                    .expect("numeric vignette token")
+            };
+            Self {
+                fade_in: value("fade-in"),
+                fade_out: value("fade-out"),
+                hold: value("hold"),
+                reach: value("reach"),
+                strength: value("strength"),
+            }
+        })
     }
 }
 
@@ -137,7 +152,7 @@ mod tests {
         let t = GlowTokens::default();
         let frame = glow_frame(&t, 200, 120, (1.0, 0.0, 0.0), 1.0);
         let at = |x: usize, y: usize| frame[(y * 200 + x) * 4 + 3];
-        assert_eq!(at(0, 60), (0.72f64 * 255.0).round() as u8);
+        assert_eq!(at(0, 60), (t.strength * 255.0).round() as u8);
         assert_eq!(at(100, 60), 0);
         assert!(at(0, 0) > at(0, 60));
     }

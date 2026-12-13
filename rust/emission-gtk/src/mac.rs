@@ -1480,6 +1480,14 @@ define_class!(
             challenge: &NSURLAuthenticationChallenge,
             done: &Block<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
         ) {
+            // Some WebKit releases forward these selectors through a proxy.
+            // objc2 debug sends require concrete methods, so defer to WebKit there.
+            let object: &AnyObject = challenge;
+            if cfg!(debug_assertions) && (!object.class().responds_to(sel!(protectionSpace))
+                || !object.class().responds_to(sel!(previousFailureCount))) {
+                done.call((NSURLSessionAuthChallengeDisposition::PerformDefaultHandling, std::ptr::null_mut()));
+                return;
+            }
             let space = unsafe { challenge.protectionSpace() };
             let method = unsafe { space.authenticationMethod() }.to_string();
             let page = page_of(view);
@@ -1760,6 +1768,14 @@ fn take(event: &NSEvent) -> bool {
     match kind {
         NSEventType::KeyDown | NSEventType::KeyUp | NSEventType::FlagsChanged => take_key(event, kind),
         NSEventType::LeftMouseDown => {
+            // Native WebKit clicks bypass GTK event controllers. Notify only the
+            // containing frame, without consuming the click or stealing focus.
+            if let Some(win) = event.window(mtm())
+                && let Some(page) = page_at(&win, event.locationInWindow())
+            {
+                let _ = gtk::prelude::WidgetExt::activate_action(&page.place, "pane.select", None);
+                return false;
+            }
             // (a click outside every page: the keys GTK's again)
             if let Some(win) = event.window(mtm())
                 && page_at(&win, event.locationInWindow()).is_none()
@@ -2033,4 +2049,16 @@ pub fn out_unseen(root: &gtk::Root) {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGWindowLevelForKey(key: i32) -> i32;
+}
+
+/// GTK paintables omit the native WebKit subview. Capture only this application's window.
+pub fn snapshot_window(root: &gtk::Root, path: &std::path::Path) -> Option<()> {
+    client_core::frame::snapshot_window(&*native_window(root)?,path)
+}
+
+/// Floating controls should remain reachable when their owner is minimized.
+pub fn float_above(root:&gtk::Root) {
+    if let Some(win)=native_window(root) {
+        unsafe { let _:()=msg_send![&*win,setLevel:3isize]; }
+    }
 }

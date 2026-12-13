@@ -125,11 +125,18 @@ pub async fn run(
     let interrupt = play.clone();
     let onset = events.clone();
     data.on_message(Box::new(move |message| {
-        if let Ok(value) = serde_json::from_slice::<Value>(&message.data)
-            && value["type"] == "input_audio_buffer.speech_started"
-        {
-            interrupt.interrupt();
-            let _ = onset.send(Event::SpeechStarted);
+        if let Ok(value) = serde_json::from_slice::<Value>(&message.data) {
+            match value["type"].as_str() {
+                Some("input_audio_buffer.speech_started") => {
+                    interrupt.hearing.store(true, Ordering::Relaxed);
+                    interrupt.interrupt();
+                    let _ = onset.send(Event::SpeechStarted);
+                }
+                Some("input_audio_buffer.speech_stopped") => {
+                    interrupt.hearing.store(false, Ordering::Relaxed)
+                }
+                _ => {}
+            }
         }
         Box::pin(async {})
     }));
@@ -210,6 +217,7 @@ pub async fn run(
                            playback.interrupt();
                            let _=events.send(Event::SpeechStarted);
                        }
+                       if detector.is_some() {playback.hearing.store(local_onset.talking,Ordering::Relaxed);}
                        let mut bytes = [0u8;4000];
                        let n = encoder.encode_float(&frame,&mut bytes)?;
                        track.write_sample(&Sample {
@@ -252,6 +260,7 @@ pub async fn run(
                         if let Some(text) = p["text"].as_str() {
                             let event = if p["role"] == "user" {
                                 if partial.is_empty() {playback.interrupt()}
+                                playback.hearing.store(false,Ordering::Relaxed);
                                 partial.clear();
                                 Event::Said(text.trim().into())
                             } else {

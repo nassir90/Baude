@@ -98,6 +98,22 @@ pub trait Web {
     /// code run as an async function's body in the page (page: its own world; else Emission's, where PAGE_JS's em
     /// is): what it returned, as JSON text, or why it failed.
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>>;
+
+    /// All engines dispatch evaluation immediately. The effect owns its own
+    /// fade and must never hold up a tool waiting for a script result.
+    fn show_activity(&self) {
+        static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let script = SCRIPT.get_or_init(|| {
+            let v = crate::glow::GlowTokens::default();
+            let stops = (0..=v.reach.ceil() as usize)
+                .map(|d| format!("rgba(55,155,255,{:.4}) {d}px", crate::glow::glow_at(&v, d as f64)))
+                .collect::<Vec<_>>().join(",");
+            let tokens = serde_json::json!({"stops":stops,
+                "fadeIn":v.fade_in*1000., "hold":v.hold*1000., "fadeOut":v.fade_out*1000.});
+            include_str!("activity.js").replace("__VIGNETTE__", &tokens.to_string())
+        });
+        drop(self.run_js(script.clone(), false));
+    }
     /// code run in a frame from another site, by its path from the top: engines that can.
     fn run_js_in_frame(
         &self,
@@ -396,6 +412,7 @@ impl<B: Browser + 'static> Control<B> {
         let (id, t) = self.find_tab(msg)?;
         if !msg.from_pane {
             self.kept.borrow_mut().acted = Some(id.clone());
+            t.show_activity();
         }
         Ok((id, t))
     }
@@ -692,6 +709,11 @@ impl<B: Browser + 'static> Control<B> {
                 }
                 self.win.sleep(Duration::from_millis(100)).await;
             }
+        }
+        // Navigation replaces the document that received the initial pulse.
+        if !msg.from_pane && t.alive() {
+            self.kept.borrow_mut().acted = Some(id.to_owned());
+            t.show_activity();
         }
         let mut reply = self.tab_reply(id, t);
         extra(&mut reply);

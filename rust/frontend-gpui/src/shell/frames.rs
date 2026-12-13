@@ -1,0 +1,819 @@
+//! Native frame windows keep each pane alive independently of chat selection.
+use super::{
+    Shell,
+    view::{column, row},
+};
+use client_core::frame::Cuts;
+use frontend_gpui::{
+    emission::{EmissionView, Selected},
+    term_view::TermView,
+};
+use gpui::{
+    AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds,
+    WindowOptions, div, px, size,
+};
+use gpui_kit::{ActiveTheme, Root};
+use serde_json::Value;
+use std::cell::RefCell;
+
+thread_local! {static FRAMES:RefCell<Vec<(u64,WeakEntity<Frame>)>>=const{RefCell::new(Vec::new())};}
+#[derive(Clone)]
+struct Divider(usize);
+struct DragHandle;
+impl Render for DragHandle {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+const GUTTER: f32 = 6.;
+
+// Only the one-pixel rule is visible. Its parent owns the full drag target.
+fn divider_rule(row: bool) -> gpui::Div {
+    if row {
+        div().w_full().h(px(1.))
+    } else {
+        div().h_full().w(px(1.))
+    }
+}
+struct Frame {
+    shares: Vec<f32>,
+    owner: WeakEntity<Shell>,
+    host: String,
+    vertical: bool,
+    panes: Vec<Pane>,
+    active: usize,
+    interacted: bool,
+}
+enum Pane {
+    Browser(Entity<EmissionView>),
+    Terminal(Entity<TermView>),
+    Resources(Entity<Resources>),
+}
+struct Resources {
+    client: Option<client_core::connection::Client>,
+    runtime: std::sync::Arc<tokio::runtime::Runtime>,
+    docker: bool,
+    page: &'static str,
+    version: u64,
+    lines: Vec<String>,
+}
+impl Resources {
+    fn fetch(&mut self, page: &'static str, cx: &mut Context<Self>) {
+        self.version += 1;
+        self.page = page;
+        let version = self.version;
+        self.lines = vec!["Loading…".into()];
+        let query = self.runtime.spawn(client_core::frame::resources(
+            self.client.clone(),
+            self.docker,
+            page,
+        ));
+        cx.spawn(async move |weak, cx| {
+            let data = query.await.unwrap_or_else(|e| Err(e.to_string()));
+            let _ = weak.update(cx, |this, cx| {
+                if this.version != version {
+                    return;
+                }
+                this.lines = match data {
+                    Err(e) => vec![e],
+                    Ok(v) => {
+                        let mut lines = vec![
+                            v["columns"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|c| c["title"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("    "),
+                        ];
+                        for r in v["rows"].as_array().into_iter().flatten() {
+                            lines.push(
+                                r["cells"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("    "),
+                            )
+                        }
+                        if lines.len() == 1 {
+                            lines.push("No resources".into())
+                        }
+                        lines
+                    }
+                };
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+impl Render for Resources {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        column().size_full().p(px(10.)).child(
+            column()
+                .id("resources")
+                .flex_1()
+                .overflow_scroll()
+                .children(
+                    self.lines
+                        .iter()
+                        .map(|line| div().p(px(6.)).whitespace_nowrap().child(line.clone())),
+                ),
+        )
+    }
+}
+impl Frame {
+    fn add(
+        &mut self,
+        kind: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let shell = self.owner.upgrade().ok_or("Baude window closed")?;
+        match kind {
+            "browser" => {
+                let index = self.panes.len();
+                let browser = EmissionView::hosted(
+                    format!(
+                        "Frame {} · {}",
+                        window.window_handle().window_id().as_u64(),
+                        index + 1
+                    ),
+                    None,
+                    window,
+                    cx,
+                )?;
+                cx.subscribe(&browser, move |this, _, _: &Selected, cx| {
+                    this.active = index;
+                    this.interacted = true;
+                    cx.notify()
+                })
+                .detach();
+                self.panes.push(Pane::Browser(browser));
+            }
+            "terminal" => {
+                let shell = shell.read(cx);
+                let runs = shell.terminal_runs();
+                let t = cx.new(|cx| TermView::new(runs, "baude", cx));
+                t.update(cx, |v, cx| {
+                    v.embedded = true;
+                    v.open(Some(self.host.clone()), window.window_handle(), cx)
+                });
+                self.panes.push(Pane::Terminal(t))
+            }
+            "docker" | "kubernetes" => {
+                let docker = kind == "docker";
+                let client = shell.read(cx).network.client(&self.host);
+                let runtime = shell.read(cx).runtime.clone();
+                let page = client_core::frame::pages(docker)[0];
+                let r = cx.new(|cx| {
+                    let mut r = Resources {
+                        client,
+                        runtime,
+                        docker,
+                        page,
+                        version: 0,
+                        lines: Vec::new(),
+                    };
+                    r.fetch(page, cx);
+                    r
+                });
+                cx.observe(&r, |_, _, cx| cx.notify()).detach();
+                self.panes.push(Pane::Resources(r))
+            }
+            _ => return Err("Use a separate window for this view".into()),
+        }
+        let n = self.panes.len() as f32;
+        for fraction in &mut self.shares {
+            *fraction *= (n - 1.) / n;
+        }
+        self.shares.push(1. / n);
+        if kind != "browser" {
+            self.active = self.panes.len() - 1;
+        }
+        cx.notify();
+        Ok(())
+    }
+}
+impl Render for Frame {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
+        for (kind, label) in [
+            ("terminal", "+ Terminal"),
+            ("browser", "+ Browser"),
+            ("docker", "+ Docker"),
+            ("kubernetes", "+ Kubernetes"),
+        ] {
+            bar = bar.child(
+                div()
+                    .id(kind)
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let _ = this.add(kind, w, cx);
+                    })),
+            );
+        }
+        match self.panes.get(self.active) {
+            Some(Pane::Browser(_)) if !self.interacted => {}
+            Some(Pane::Browser(browser)) => {
+                bar = row()
+                    .items_center()
+                    .child(div().flex_1().min_w_0().child(browser.clone()))
+                    .child(
+                        div()
+                            .id("split-browser")
+                            .px(px(8.))
+                            .cursor_pointer()
+                            .child("+ Terminal")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let _ = this.add("terminal", w, cx);
+                            })),
+                    );
+            }
+            Some(Pane::Terminal(t)) => {
+                let terminal = t.clone();
+                bar = bar
+                    .child(div().flex_1())
+                    .child(format!("Terminal {}", self.active + 1))
+                    .child(
+                        div()
+                            .id("new-terminal-tab")
+                            .cursor_pointer()
+                            .child("+ Tab")
+                            .on_click(move |_, _, cx| terminal.update(cx, |v, cx| v.tab(None, cx))),
+                    );
+            }
+            Some(Pane::Resources(r)) => {
+                bar = bar.child(div().flex_1());
+                for &page in client_core::frame::pages(r.read(cx).docker) {
+                    let resource = r.clone();
+                    bar = bar.child(
+                        div()
+                            .id(page)
+                            .cursor_pointer()
+                            .text_color(if page == r.read(cx).page {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().foreground
+                            })
+                            .child(page)
+                            .on_click(move |_, _, cx| {
+                                resource.update(cx, |v, cx| v.fetch(page, cx))
+                            }),
+                    );
+                }
+            }
+            None => {}
+        }
+        let mut panes = if self.vertical { column() } else { row() };
+
+        for (index, p) in self.panes.iter().enumerate() {
+            if index > 0 {
+                let group = gpui::SharedString::from(format!("divider-{index}"));
+                let grip = div()
+                    .id(("divider", index))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .group(group.clone());
+                let grip = if self.vertical {
+                    grip.h(px(GUTTER)).w_full().cursor_row_resize()
+                } else {
+                    grip.w(px(GUTTER)).h_full().cursor_col_resize()
+                };
+                let accent = cx.theme().primary;
+                panes = panes.child(
+                    grip.child(
+                        divider_rule(self.vertical)
+                            .group_hover(group, move |s| s.bg(accent.opacity(0.75))),
+                    )
+                    .on_drag(Divider(index), |_, _, _, cx| cx.new(|_| DragHandle)),
+                );
+            }
+            let view = match p {
+                Pane::Browser(b) => div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(b.read(cx).page())
+                    .into_any_element(),
+                Pane::Terminal(t) => t.clone().into_any_element(),
+                Pane::Resources(r) => r.clone().into_any_element(),
+            };
+            panes = panes.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .flex_grow(self.shares[index])
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .id(("frame-pane", index))
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().list)
+                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        if this.active != index || !this.interacted {
+                            this.interacted = true;
+                            this.active = index;
+                            cx.notify()
+                        }
+                    }))
+                    .child(view),
+            );
+        }
+        column()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(bar)
+            .child(
+                panes
+                    .id("frame-body")
+                    .flex_1()
+                    .min_h_0()
+                    .mx(px(GUTTER))
+                    .mb(px(GUTTER))
+                    .on_drag_move(
+                        cx.listener(|this, e: &gpui::DragMoveEvent<Divider>, _, cx| {
+                            let Some(&Divider(i)) = e.dragged_item().downcast_ref::<Divider>()
+                            else {
+                                return;
+                            };
+                            if i == 0 || i >= this.shares.len() {
+                                return;
+                            }
+                            let (p, total) = if this.vertical {
+                                (e.event.position.y - e.bounds.origin.y, e.bounds.size.height)
+                            } else {
+                                (e.event.position.x - e.bounds.origin.x, e.bounds.size.width)
+                            };
+                            let usable = (f32::from(total)
+                                - GUTTER * (this.shares.len() - 1) as f32)
+                                .max(1.);
+                            let offset = this.shares[..i - 1].iter().sum::<f32>();
+                            let pair = this.shares[i - 1] + this.shares[i];
+                            let min = (120. / usable).min(pair / 2.);
+                            let left = ((f32::from(p) - GUTTER * (i as f32 - 0.5)) / usable
+                                - offset)
+                                .clamp(min, pair - min);
+                            this.shares[i - 1] = left;
+                            this.shares[i] = pair - left;
+                            cx.notify();
+                        }),
+                    ),
+            )
+    }
+}
+impl Shell {
+    pub(super) fn open_frame(
+        &mut self,
+        kind: &str,
+        host: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match kind {
+            "chat" => {
+                self.on_new_window(&super::main_menu::NewWindow, window, cx);
+                return Ok(());
+            }
+            "quad" => return self.toggle_quad(None, window, cx),
+            "browser" | "docker" | "kubernetes" | "terminal" => {}
+            _ => return Err("Unknown frame view".into()),
+        }
+        let host = host
+            .or_else(|| self.host_for_new())
+            .or_else(|| self.frame.local.clone())
+            .ok_or("Choose a host first")?;
+        let owner = cx.entity().downgrade();
+        let kind = kind.to_owned();
+        let bounds = Bounds::centered(None, size(px(940.), px(640.)), cx);
+        cx.spawn(async move |weak, cx| {
+            let result = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    move |w, cx| {
+                        let id = w.window_handle().window_id().as_u64();
+                        w.set_window_title(&format!("Baude · {kind} · {host}"));
+                        let frame = cx.new(|cx| {
+                            let mut frame = Frame {
+                                owner,
+                                host,
+                                vertical: false,
+                                shares: vec![],
+                                panes: vec![],
+                                active: 0,
+                                interacted: false,
+                            };
+                            let _ = frame.add(&kind, w, cx);
+                            cx.on_release(move |_, _| {
+                                FRAMES.with_borrow_mut(|fs| fs.retain(|(n, _)| *n != id))
+                            })
+                            .detach();
+                            frame
+                        });
+                        FRAMES.with_borrow_mut(|fs| fs.push((id, frame.downgrade())));
+                        cx.new(|cx| Root::new(frame, w, cx))
+                    },
+                )
+                .await;
+            if let Err(e) = result {
+                let _ = weak.update(cx, |this, cx| this.toast(e.to_string(), cx));
+            }
+        })
+        .detach();
+        Ok(())
+    }
+    pub(super) fn frame_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut menu = column()
+            .p(px(12.))
+            .gap(px(5.))
+            .w(px(250.))
+            .rounded_lg()
+            .bg(cx.theme().popover)
+            .child("New Frame");
+        for (kind, title) in [
+            ("chat", "Baude"),
+            ("quad", "Toggle chat, browser and two terminals"),
+            ("terminal", "Multiplex"),
+            ("browser", "Emission"),
+            ("kubernetes", "Kubernetes"),
+            ("docker", "Docker"),
+        ] {
+            let color = cx.theme().primary.opacity(0.13);
+            menu = menu.child(
+                div()
+                    .id(kind)
+                    .p(px(7.))
+                    .hover(move |s| s.bg(color))
+                    .cursor_pointer()
+                    .child(title)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.pick_frame = false;
+                        if let Err(e) = this.open_frame(kind, None, w, cx) {
+                            this.toast(e, cx)
+                        }
+                        cx.notify()
+                    })),
+            );
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.3))
+            .child(menu.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.pick_frame = false;
+                cx.notify()
+            })))
+            .into_any_element()
+    }
+}
+
+pub(super) fn command(
+    owner: WeakEntity<Shell>,
+    args: &Value,
+    cx: &mut gpui::App,
+) -> Result<String, String> {
+    let action = args["action"].as_str().ok_or("Missing action")?;
+    let view = args["view"].as_str().unwrap_or("chat");
+    if action == "list" {
+        let mut rows = vec![];
+        for h in cx.windows() {
+            if let Ok(title) = h.update(cx, |_, w, _| w.window_title()) {
+                rows.push(serde_json::json!({"id":h.window_id().as_u64(),"title":title}));
+            }
+        }
+        return Ok(Value::Array(rows).to_string());
+    }
+    let h = if action == "open" {
+        owner.upgrade().ok_or("Window closed")?.read(cx).window
+    } else {
+        let id = args["id"].as_u64().ok_or("Specify a frame id from list")?;
+        cx.windows()
+            .into_iter()
+            .find(|h| h.window_id().as_u64() == id)
+            .ok_or("No such window")?
+    };
+    h.update(cx, |_, w, cx| -> Result<String, String> {
+        match action {
+            "open" => owner
+                .update(cx, |s, cx| s.open_frame(view, None, w, cx))
+                .map_err(|e| e.to_string())??,
+            "focus" => w.activate_window(),
+            "minimize" => w.minimize_window(),
+            "maximize" | "restore" => {
+                if w.is_maximized() != (action == "maximize") {
+                    w.zoom_window()
+                }
+                w.activate_window()
+            }
+            "resize" => {
+                let dimension = |k: &str| {
+                    args[k]
+                        .as_u64()
+                        .filter(|n| (240..=8192).contains(n))
+                        .map(|n| px(n as f32))
+                        .ok_or("Specify width and height in 240..8192")
+                };
+                w.resize(size(dimension("width")?, dimension("height")?));
+            }
+            "split" => {
+                let f = FRAMES
+                    .with_borrow(|fs| {
+                        fs.iter()
+                            .find(|(id, _)| *id == h.window_id().as_u64())
+                            .map(|(_, f)| f.clone())
+                    })
+                    .ok_or("Choose a content frame")?;
+                f.update(cx, |f, cx| {
+                    f.add(view, w, cx)?;
+                    f.vertical = args["direction"] == "vertical";
+                    Ok::<_, String>(())
+                })
+                .map_err(|e| e.to_string())??;
+            }
+            _ => return Err("Unknown action".into()),
+        }
+        Ok(format!("{action} requested"))
+    })
+    .map_err(|e| e.to_string())?
+}
+
+pub(super) struct Quad {
+    pub active: usize,
+    browser: Entity<EmissionView>,
+    terminals: [Entity<TermView>; 2],
+    cuts: Cuts,
+    hovered: Option<usize>,
+    _selection: gpui::Subscription,
+    preview: bool,
+    started: std::time::Instant,
+}
+#[derive(Clone)]
+struct Segment(usize, Cuts, bool);
+impl Quad {
+    fn dimensions(window: &Window) -> (i32, i32) {
+        let size = window.viewport_size();
+        (
+            (f32::from(size.width) - 2. * GUTTER) as i32,
+            (f32::from(size.height) - frontend_gpui::header::HEIGHT - 2. * GUTTER) as i32,
+        )
+    }
+    pub fn chat_width(&self, window: &Window) -> f32 {
+        let (w, h) = Self::dimensions(window);
+        self.cuts.pixels(w, h, GUTTER as i32)[0] as f32
+    }
+}
+impl Shell {
+    pub(super) fn toggle_quad(
+        &mut self,
+        scene: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.quad.take().is_some() {
+            cx.notify();
+            return Ok(());
+        }
+        let host = self
+            .frame
+            .local
+            .clone()
+            .or_else(|| self.host_for_new())
+            .ok_or("Choose a connected host first")?;
+        let profile = if scene.is_some() {
+            "GPUI frame preview".to_owned()
+        } else {
+            format!("Frame {} · 1", window.window_handle().window_id().as_u64())
+        };
+        let browser = EmissionView::hosted(
+            profile,
+            scene.map(|_| "https://openai.com/".into()),
+            window,
+            cx,
+        )?;
+        let selection = cx.subscribe(&browser, |this, _, _: &Selected, cx| {
+            if let Some(q) = &mut this.quad {
+                q.active = 1;
+                cx.notify()
+            }
+        });
+        let terminals = std::array::from_fn(|_| {
+            let runs = self.terminal_runs();
+            cx.new(|cx| {
+                let mut term = TermView::new(runs, "baude", cx);
+                term.embedded = true;
+                term.open(Some(host.clone()), window.window_handle(), cx);
+                term
+            })
+        });
+        self.quad = Some(Quad {
+            active: match scene {
+                Some("quad-browser") => 1,
+                Some("quad-terminal") => 2,
+                _ => 0,
+            },
+            browser,
+            terminals,
+            cuts: Cuts([0.5; 4]),
+            hovered: None,
+            _selection: selection,
+            preview: scene == Some("quad-activity"),
+            started: std::time::Instant::now(),
+        });
+        cx.notify();
+        Ok(())
+    }
+    pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let q = self.quad.as_ref()?;
+        match q.active {
+            0 => None,
+            1 => Some(q.browser.clone().into_any_element()),
+            index => {
+                let terminal = q.terminals[index - 2].clone();
+                let host = terminal
+                    .read(cx)
+                    .pane
+                    .read(cx)
+                    .current()
+                    .map(|t| t.read(cx).host_label())
+                    .unwrap_or_default();
+                Some(
+                    frontend_gpui::header::Header::new()
+                        .start("Terminal")
+                        .start(div().text_color(cx.theme().muted_foreground).child(host))
+                        .end(
+                            div()
+                                .id("new-quad-tab")
+                                .cursor_pointer()
+                                .p(px(8.))
+                                .child(super::prefs_kit::icon("adwaita/tab-new-symbolic.svg", 16.))
+                                .on_click(move |_, _, cx| {
+                                    terminal.update(cx, |v, cx| v.tab(None, cx))
+                                }),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+    pub(super) fn quad_view(
+        &self,
+        chat: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let q = self.quad.as_ref().unwrap();
+        let (w, h) = Quad::dimensions(window);
+        let browser = q.browser.read(cx);
+        browser.visible(
+            !self.pick_frame
+                && self.menu.is_none()
+                && !self
+                    .terminal
+                    .as_ref()
+                    .is_some_and(|t| t.read(cx).over_window()),
+        );
+        if q.preview && q.started.elapsed().as_secs() >= 3 {
+            browser.preview_activity();
+            let term = q.terminals[0].read(cx).pane.read(cx).current();
+            if let Some(t) = term {
+                t.update(cx, |term, cx| term.glow_on(None, cx));
+            }
+        }
+        let mut tiles = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .m(px(GUTTER))
+            .overflow_hidden();
+        let page = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(q.browser.read(cx).page())
+            .into_any_element();
+        for (i, child) in [
+            chat,
+            page,
+            q.terminals[0].clone().into_any_element(),
+            q.terminals[1].clone().into_any_element(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let [x, y, width, height] = q.cuts.rect(i, w, h, GUTTER as i32);
+            tiles = tiles.child(
+                div()
+                    .id(("quad-pane", i))
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px(y as f32))
+                    .w(px(width as f32))
+                    .h(px(height as f32))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().list)
+                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        if let Some(q) = &mut this.quad
+                            && q.active != i
+                        {
+                            q.active = i;
+                            cx.notify()
+                        }
+                    }))
+                    .child(child),
+            );
+        }
+        for i in 0..4 {
+            let [x, y, width, height] = q.cuts.rect(i + 4, w, h, GUTTER as i32);
+            let lit = q.hovered == Some(i)
+                || (q.hovered == Some(i ^ 1) && q.cuts.linked(i) && !window.modifiers().shift);
+            let accent = cx.theme().primary.opacity(0.75);
+            let grip = div()
+                .id(("quad-resize", i))
+                .absolute()
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .w(px(width as f32))
+                .h(px(height as f32))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(divider_rule(i >= 2).bg(if lit {
+                    accent
+                } else {
+                    gpui::transparent_black()
+                }))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let Some(q) = this.quad.as_mut() else { return };
+                    if *over || q.hovered == Some(i) {
+                        q.hovered = over.then_some(i);
+                        cx.notify();
+                    }
+                }))
+                .on_drag(
+                    Segment(i, q.cuts, window.modifiers().shift),
+                    |_, _, _, cx| cx.new(|_| DragHandle),
+                );
+            tiles = tiles.child(if i < 2 {
+                grip.cursor_col_resize()
+            } else {
+                grip.cursor_row_resize()
+            });
+        }
+        tiles
+            .id("quad-grid")
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.quad.as_ref().is_some_and(|q| q.hovered.is_some()) {
+                    cx.notify();
+                }
+            }))
+            .on_drag_move(
+                cx.listener(|this, e: &gpui::DragMoveEvent<Segment>, _, cx| {
+                    let Some(&Segment(i, initial, shift)) =
+                        e.dragged_item().downcast_ref::<Segment>()
+                    else {
+                        return;
+                    };
+                    let Some(q) = this.quad.as_mut() else { return };
+                    let (origin, size) = (e.bounds.origin, e.bounds.size);
+                    let [w, h] = [f32::from(size.width) as i32, f32::from(size.height) as i32];
+                    let (p, n) = if i < 2 {
+                        (e.event.position.x - origin.x, w)
+                    } else {
+                        (e.event.position.y - origin.y, h)
+                    };
+                    let at = initial.pixels(w, h, GUTTER as i32)[i];
+                    q.cuts = initial.moved(
+                        i,
+                        (f32::from(p) - GUTTER / 2.) as f64 - at as f64,
+                        n - GUTTER as i32,
+                        shift || e.event.modifiers.shift,
+                    );
+                    cx.notify()
+                }),
+            )
+            .into_any_element()
+    }
+}

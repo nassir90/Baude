@@ -483,4 +483,4 @@ button.ask-tint:active { background-image: image(alpha(black, 0.12)); }
 /* the @ and / lists over the box (widgets.PickList): their count close under the last row, the frame's foot thin */
 popover.pick-pop > contents { padding-bottom: 3px; }
 popover.pick-pop list.ref-list { padding-bottom: 0; margin-bottom: 0; }
-popover.pick-pop label.caption { margin: 0 6px; min-height: 0; }
+popover.pick-pop label.pick-count { margin: 0 6px; min-height: 0; }

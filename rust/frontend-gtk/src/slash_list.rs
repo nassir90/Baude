@@ -62,7 +62,7 @@ pub fn attach(shell: &Rc<Shell>, view: &gtk::TextView) {
         .max_content_height(360)
         .width_request(520)
         .build();
-    let count = gtk::Label::builder().xalign(1.0).css_classes(["dim-label", "caption"]).build();
+    let count = gtk::Label::builder().xalign(1.0).css_classes(["dim-label", "caption", "pick-count"]).build();
     // (its count close under the list: no tall sliver at its foot)
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&scroll);

@@ -858,7 +858,21 @@ impl Shell{
     fn meta_hint(&mut self, drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
         let spoken = self.caption(true);
         let prompt = if !spoken.is_empty() { spoken } else if drawer { self.meta.pending.text() } else { "" };
-        let prompt = prompt.to_owned();
+        let mut prompt = prompt.to_owned();
+        // (what was sent, dim in the shell's box till Meta's answered, its working dots after it: still ··· before its
+        // turn's begun; as GTK's sync_hint)
+        if spoken.is_empty() && !prompt.is_empty() {
+            let chat = self.meta.chat();
+            let dots = self.network.read(|app| self.meta.dots.borrow_mut().read(app, chat.as_ref()));
+            self.tick_dots(dots, cx);
+            let shown = match dots {
+                client_core::dots::Dots::None => "···".to_owned(),
+                client_core::dots::Dots::Asking => "●".to_owned(),
+                client_core::dots::Dots::Working(n) => "•".repeat(usize::from(n.clamp(1, 3))),
+                client_core::dots::Dots::Quiet(_) => "•••".to_owned(),
+            };
+            prompt = format!("{prompt}  {shown}");
+        }
         let clear = std::mem::take(&mut self.meta.input_clear);
         if clear || prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
@@ -987,10 +1001,8 @@ impl Shell{
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line: as
             // GTK's Meta box)
             // (the box's Enter action caught before its own, which makes a new line: bindings run before key listeners)
-            .child(div().flex_1().min_w_0().capture_action(cx.listener(|this, action: &gpui_kit::input::Enter, window, cx| {
-                if action.secondary {
-                    return;
-                }
+            // (⌘↵ sends too, as the chat's box: it did nothing here)
+            .child(div().flex_1().min_w_0().capture_action(cx.listener(|this, _: &gpui_kit::input::Enter, window, cx| {
                 // (an input method composing: its Enter commits the text; nothing sent, no new line)
                 if !this.meta.input.read(cx).is_composing() {
                     this.meta_send(window, cx);

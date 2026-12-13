@@ -9,7 +9,7 @@ use gpui::{
     ClickEvent, Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     div, prelude::FluentBuilder, px, svg,
 };
-use gpui_kit::{ActiveTheme, Sizable, input::Input};
+use gpui_kit::{ActiveTheme, input::Input};
 
 use super::Shell;
 
@@ -61,7 +61,7 @@ impl Shell {
             .flex_col()
             .gap(px(2.))
             .text_size(px(TEXT))
-            .child(div().pb(px(4.)).child(Input::new(&self.host_search).small()));
+            .child(div().pb(px(4.)).child(Input::new(&self.host_search)));
         for item in items.into_iter().filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query)) {
             let on = picked.contains(&item.key);
             let (pick, key) = (on_pick.clone(), item.key.clone());

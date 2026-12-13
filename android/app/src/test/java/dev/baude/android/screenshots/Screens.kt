@@ -1516,6 +1516,22 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
 
+    // (BaudeInternal#648: a sub-Bot (Release QA, a Bot Juniper made) under its Bot: its picture small before its name)
+    @Test fun homeSubBot() {
+        fixtures()
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(
+            Msg.Session(id = "j", title = "Juniper", cwd = "/home/dev/garden", updated = now - 30, said = now - 30, created = now - 6000,
+                state = "idle", model = "opus", mode = "default", bot = Msg.BotListing(name = "Juniper")),
+            Msg.Session(id = "q", title = "Release QA", cwd = "/home/dev/garden", updated = now - 40, said = now - 40, created = now - 3000,
+                state = "idle", model = "opus", mode = "default", spawnedBy = "j", bot = Msg.BotListing(name = "Release QA")),
+            Msg.Session(id = "j1", title = "Summarise yesterday's logs", cwd = "/home/dev/garden", spawnedBy = "j", updated = now - 50,
+                said = now - 50, created = now - 110, state = "idle"))
+        Mesh.pictures["h1/j/null"] = Pictures.portrait(0xFFFFFFFF.toInt(), 0xFFC68B59.toInt(), 0xFF8DE6B1.toInt(), 0xFF5A3A22.toInt())
+        Mesh.pictures["h1/q/null"] = Pictures.identicon(7, 0xFF4B7BEC.toInt())
+        render("01-home-sub-bot") { HomeScreen() }
+    }
+
     // (BaudeInternal#455: Home's Bot cards under Christmas's skin (its cards and papers; the textures and scene left
     // out), each Bot on its own paper, trim and ornament)
     @Test @Config(qualifiers = "+h2100dp") fun christmasBots() {

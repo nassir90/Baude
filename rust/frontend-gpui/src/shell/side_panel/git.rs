@@ -677,10 +677,12 @@ fn list_page(
     let repo = view.is_repo();
     let fetching = view.fetching;
     let every = view.every;
+    // (in from the panel's sides as every page's cards are: widgets::inset)
+    let end = widgets::inset_end(cx);
     let head = row()
         .gap(px(6.))
         .pl(px(10.))
-        .pr(px(8.))
+        .pr(px(end))
         .pt(px(8.))
         .child(
             div()
@@ -730,7 +732,7 @@ fn list_page(
     let view = &state.view;
     let info = view.info();
     if !info.is_empty() {
-        let mut lines = column().pl(px(12.)).pr(px(10.));
+        let mut lines = column().pl(px(12.)).pr(px(end));
         for (i, l) in info.iter().enumerate() {
             lines = lines.child(rich_text(format!("git-info-{i}").into(), l, None, theme));
         }
@@ -741,7 +743,7 @@ fn list_page(
         page = page.child(
             row()
                 .pl(px(12.))
-                .pr(px(10.))
+                .pr(px(end))
                 .gap(px(6.))
                 .child(div().flex_1().child(say("autofix.title", &[])))
                 .child(
@@ -770,7 +772,7 @@ fn list_page(
         // (each row one line or two, as its title wraps in the text's width, about)
         let line_h = f32::from(window.line_height());
         let font = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
-        let width = (state.width - 16. - gutter - core::ROW_GAP - 10.).max(80.);
+        let width = (state.width - 16. - gutter - core::ROW_GAP - 2. - end).max(80.);
         let row_h = |p: &Pull| {
             let lines = if p.title.chars().count() as f32 * font * 0.5 > width {
                 2.
@@ -801,7 +803,7 @@ fn list_page(
                     .items_start()
                     .gap(px(core::ROW_GAP))
                     .pl(px(2.))
-                    .pr(px(8.))
+                    .pr(px(end))
                     .py(px(2.))
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.foreground.opacity(0.05)))
@@ -844,7 +846,8 @@ fn picker(
     let (name, more, tip) = state.view.picker();
     let button = div()
         .id("git-picker")
-        .mx(px(10.))
+        .ml(px(10.))
+        .mr(px(widgets::inset_end(cx)))
         .px(px(10.))
         .h(px(34.))
         .rounded(px(6.))
@@ -1081,7 +1084,7 @@ fn log(
             .flex_row()
             .gap(px(core::ROW_GAP))
             .pl(px(2.))
-            .pr(px(8.))
+            .pr(px(widgets::inset_end(cx)))
             .cursor_pointer()
             .when(lit, |el| el.bg(theme.primary.opacity(0.14)))
             .when(is_found, |el| {

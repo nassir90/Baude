@@ -41,9 +41,7 @@ pub fn render(
     let theme = cx.theme().clone();
     let artifacts =
         lists::with(shell, cx, |chat, _, _| chat.work.artifacts.list.clone()).unwrap_or_default();
-    let mut card = widgets::boxed_list(skin, metrics, &theme)
-        .mr(px(6.))
-        .overflow_hidden();
+    let mut card = widgets::boxed_list(skin, metrics, &theme).overflow_hidden();
     if artifacts.is_empty() {
         card = card.child(lists::empty(say("side_panel.no_artifacts", &[]), &theme));
     }
@@ -117,10 +115,7 @@ pub fn render(
         .copied
         .is_some_and(|at| at.elapsed().as_secs_f32() < 2.);
     let _ = window;
-    column()
-        .relative()
-        .size_full()
-        .p(px(10.))
+    widgets::inset(column().relative().size_full(), cx)
         .child(card)
         .children(copied.then(|| {
             div()

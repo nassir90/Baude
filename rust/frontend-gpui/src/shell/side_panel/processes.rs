@@ -311,8 +311,8 @@ pub fn render(
         (live, done, folded.due, chat.procs_finished, full)
     });
     let Some((live, done, due, open, full)) = drawn else {
-        return widgets::boxed_list(skin, metrics, &theme)
-            .child(lists::empty(say("side_panel.no_processes", &[]), &theme))
+        return widgets::inset(column(), cx)
+            .child(widgets::boxed_list(skin, metrics, &theme).child(lists::empty(say("side_panel.no_processes", &[]), &theme)))
             .into_any_element();
     };
     if unread {
@@ -325,7 +325,6 @@ pub fn render(
     }
     let card = |rows: Vec<AnyElement>, empty: bool| {
         widgets::boxed_list(skin, metrics, &theme)
-            .mr(px(6.))
             .overflow_hidden()
             .when(empty, |el| {
                 el.child(lists::empty(say("side_panel.no_processes", &[]), &theme))
@@ -347,7 +346,7 @@ pub fn render(
                 700.,
             );
         }
-        let mut page = column().gap(px(8.)).p(px(10.));
+        let mut page = widgets::inset(column().gap(px(8.)), cx);
         if !live.is_empty() || done.is_empty() {
             let rows = rows_of(&live, true, metrics, cx);
             page = page.child(card(rows, live.is_empty() && done.is_empty()));

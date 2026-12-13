@@ -1731,7 +1731,7 @@ impl Shell {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(say("status_bar.folder_tip", &[]).into()),
+            prompt: Some(say("sidebar.open_folder_tip", &[]).into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };

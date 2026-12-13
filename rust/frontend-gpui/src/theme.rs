@@ -206,3 +206,27 @@ fn fixed(tree: &serde_json::Value, path: &str) -> Option<Hsla> {
 pub fn token_or(path: &str, fallback: Hsla, cx: &App) -> Hsla {
     token(path, cx).unwrap_or(fallback)
 }
+
+/// A design token's number by its path (`markdown.quote-opacity`): a plain number's, or a dimension's px.
+pub fn number(path: &str, cx: &App) -> Option<f32> {
+    let mut node = &cx.try_global::<Tokens>()?.tree;
+    for part in path.split('.') {
+        node = node.get(part)?;
+    }
+    let value = node.get("$value")?;
+    value.get("value").unwrap_or(value).as_f64().map(|v| v as f32)
+}
+
+/// number, or fallback.
+pub fn number_or(path: &str, fallback: f32, cx: &App) -> f32 {
+    number(path, cx).unwrap_or(fallback)
+}
+
+/// The accent as words are drawn in it (libadwaita's accent_color, Python's accent_text_rgba): the picked accent
+/// (theme.primary), darker on light, lighter on dark, so it reads on either.
+pub fn accent_text(cx: &App) -> Hsla {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    let mut c = theme.primary;
+    c.l = if theme.mode.is_dark() { c.l.max(0.7) } else { c.l.min(0.48) };
+    c
+}

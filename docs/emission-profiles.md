@@ -2,6 +2,12 @@
 
 **Profile** chooses whose browser state is in use. **Exit Node** chooses where that browser makes network connections. Changing an exit node leaves the profile and tabs in place.
 
+## Handoff
+
+The product goal is to let people choose a profile and an exit node independently, use their existing browser profiles without installing an extension, and keep browsing responsive across devices.
+
+The sections below describe the current branch. Remote profiles use live streaming. The current Chrome and Firefox importer accepts password CSV files. Direct profile import and local rendering of remote profiles remain open work.
+
 ## Open a profile
 
 - On the desktop, open Baude’s Browser menu and choose a host. The local choice opens native Emission. A remote choice opens a window onto that host’s live Default profile. The server button changes profile owner.

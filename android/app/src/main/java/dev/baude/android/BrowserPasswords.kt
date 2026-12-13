@@ -16,7 +16,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Private to the browser process and this profile. No passwords in the host protocol. */
+/** The browser process manages this profile’s vault locally. The host protocol carries no passwords. */
 internal class BrowserPasswords(private val ctx: Context, profile: String) {
     private val alias = "dev.baude.Emission.$profile"
     private val file = AtomicFile(File(ctx.noBackupFilesDir, "$alias.vault"))

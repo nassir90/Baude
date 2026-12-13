@@ -1,5 +1,5 @@
-//! User-selected CSV exports only. The profile's encrypted vault never travels
-//! through the host, page IPC or bot tools. Filling requires a native UI action.
+//! Imports user-selected password CSV files into the profile's encrypted vault.
+//! The native UI handles filling. Host, page IPC and bot APIs do not expose the vault.
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, OsRng, rand_core::RngCore},

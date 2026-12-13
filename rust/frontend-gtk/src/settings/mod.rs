@@ -7,7 +7,7 @@ pub(crate) mod access;
 mod deps;
 mod hosts_filter;
 mod subscriptions;
-mod telemetry;
+pub mod telemetry;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 

@@ -1658,8 +1658,9 @@ impl Shell {
         };
         let choices = ModelChoices::new(&listed);
         let shown = choices.shown(options.model.as_deref());
-        let model = shown.as_ref().map(|m| m.value.as_str())
-            .or_else(|| listing.as_ref()?.model.as_ref()?.as_deref());
+        let model = options.model.as_deref()
+            .or_else(|| listing.as_ref()?.model.as_ref()?.as_deref())
+            .or_else(|| shown.as_ref().map(|m| m.value.as_str()));
         self.chat.voice.codex.set(model.is_some_and(|m| client_core::models::program(m) == "codex"));
         let mut models = choices.models.clone();
         if let Some(shown) = shown
@@ -4634,6 +4635,7 @@ fn chat_pane() -> ChatPane {
         dots.upcast_ref::<gtk::Widget>(),
         host.upcast_ref(),
         folder.upcast_ref(),
+        voice.connection.upcast_ref(),
         tasks.upcast_ref(),
         cost.upcast_ref(),
         context_box.upcast_ref(),

@@ -2425,6 +2425,11 @@ impl Shell {
                     )
                 },
             )
+            .when_some(self.voice.call.as_ref().filter(|_| self.voice_here()).and_then(|call| call.connection()).or(self.voice.scene_connection), |el, state| {
+                el.child(div().flex_shrink_0()
+                    .when(state == baude_voice::Connection::NoAudio, |s| s.text_color(theme.danger))
+                    .child(state.label()))
+            })
             .when_some(self.failure.clone(), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })

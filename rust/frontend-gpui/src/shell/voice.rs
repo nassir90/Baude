@@ -45,6 +45,7 @@ pub(super) struct Voice {
     pub menu: bool,
     pub call: Option<Call>,
     pub(super) shown_caption: String,
+    pub(super) scene_connection: Option<baude_voice::Connection>,
     pub(super) dictating_meta: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
     owner: Option<HostItem>,
@@ -174,7 +175,8 @@ impl Shell {
     }
 
     pub(super) fn receiving(&self, meta: bool) -> bool {
-        (self.voice.dictating_meta == meta && self.voice.dictation.as_ref().is_some_and(|d| d.receiving()))
+        (!meta && self.voice.scene_connection.is_some_and(|s| s.online()))
+            || (self.voice.dictating_meta == meta && self.voice.dictation.as_ref().is_some_and(|d| d.receiving()))
             || (self.voice.meta == meta && (meta || self.voice_here())
                 && self.voice.call.as_ref().is_some_and(Call::receiving))
     }
@@ -483,15 +485,18 @@ impl Shell {
                     matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
                 }),
                 chat.and_then(|c| c.model.as_ref()?.as_deref())
-                    .is_some_and(|m| client_core::models::program(m) == "codex"),
+                    .map(|m| client_core::models::program(m) == "codex"),
                 chat.is_some_and(|c| c.archived == Some(true)),
             )
         });
-        if self.voice.call.as_ref().is_some_and(|call| {
-            !call
-                .engine
-                .available(if here { self.voice_codex() } else { codex })
-        }) || archived
+        if self.voice.call.as_ref().is_some_and(|call| call.engine == Engine::Codex)
+            && codex == Some(false) {
+            self.failure = Some("Codex Realtime stopped because the chat changed models.".into());
+            self.voice.stop();
+            cx.notify();
+            return;
+        }
+        if archived
             || (!here && self.voice.owner.is_none())
             || self.voice.owner.as_ref().is_some_and(|owner| {
                 client_core::main_menu::read_only(&self.area.settings, &owner.id)
@@ -505,6 +510,7 @@ impl Shell {
             let event = match call.try_event(self.pending, self.voice.ask.as_deref()) {
                 Ok(e) => e,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    self.failure = Some("Voice disconnected. Restart voice to reconnect.".into());
                     self.voice.stop();
                     cx.notify();
                     return;

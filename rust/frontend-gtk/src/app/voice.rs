@@ -20,6 +20,7 @@ pub(super) struct Voice {
     pub meta: Cell<bool>,
     pub hold: crate::review_bar::HoldHint,
     pub bubble: gtk::Label,
+    pub connection: gtk::Label,
     pub codex: Cell<bool>,
     controls: RefCell<Controls>,
     active: Cell<bool>,
@@ -49,6 +50,8 @@ impl Voice {
             floating: RefCell::default(),
             meta: Cell::new(false),
             bubble,
+            connection: gtk::Label::builder().visible(false)
+                .ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build(),
             codex: Cell::new(false),
             controls: RefCell::default(),
             active: Cell::new(false),
@@ -107,6 +110,23 @@ impl Shell {
     }
     pub(super) fn voice_button(&self) -> bool {
         self.chat.input.buffer().char_count() == 0 && !self.chat.attached.get_visible()
+    }
+
+    fn show_connection(&self, state: Option<baude_voice::Connection>) {
+        let label = &self.chat.voice.connection;
+        if let Some(state) = state {
+            let text = state.label();
+            if label.text().as_str() != text {
+                label.set_text(text);
+                label.set_tooltip_text(Some(text));
+                if state == baude_voice::Connection::NoAudio {
+                    label.add_css_class("warning");
+                } else {
+                    label.remove_css_class("warning");
+                }
+            }
+        }
+        label.set_visible(state.is_some());
     }
 
     pub(super) fn refresh_voice_button(&self, busy: bool) {
@@ -222,7 +242,9 @@ impl Shell {
             return;
         }
         v.active.set(true);
-        v.receiving.set(true);
+        let connection = baude_voice::Connection::scene(state);
+        self.show_connection(connection);
+        v.receiving.set(connection.is_none_or(|s| s.online()));
         let mut controls = v.controls.borrow_mut();
         controls.start();
         controls.update(matches!(state, "reply" | "cancel"), false);
@@ -573,6 +595,7 @@ impl Shell {
     }
 
     fn stop_voice(&self) {
+        self.show_connection(None);
         self.chat.voice.session.borrow_mut().take();
         self.chat.voice.meta.set(false);
         self.meta.caption.set_visible(false);
@@ -666,6 +689,7 @@ impl Shell {
             });
         }
         let start_now = !voice.meta.get() && owner.is_none() && call.engine == Engine::Codex;
+        self.show_connection(call.connection());
         voice.session.replace(Some(SessionVoice {
             background: None,
             active: client_core::voice_route::Active::claim(bot),
@@ -705,6 +729,7 @@ impl Shell {
             if let Err(e) = shell.voice_tick(id) {
                 shell.stop_voice();
                 if !e.is_empty() {
+                    crate::dialogs::toast(&shell.window, &e);
                     shell.noted(e)
                 }
                 return glib::ControlFlow::Break;
@@ -730,19 +755,21 @@ impl Shell {
             drop(session);
             return self.meta_tick();
         }
+        self.show_connection(s.call.connection().filter(|_| same));
         let (working, codex) = self.network.read(|app| {
             let chat = item.as_ref().and_then(|i| app.session(i));
             (
                 chat.is_some_and(busy),
                 chat.and_then(|c| c.model.as_ref()?.as_deref())
-                    .is_some_and(|m| client_core::models::program(m) == "codex"),
+                    .map(|m| client_core::models::program(m) == "codex"),
             )
         });
-        if !s
-            .call
-            .engine
-            .available(if same { voice.codex.get() } else { codex })
-            || (!same && item.is_none())
+        // The new session's model can be absent until the first host update.
+        // An unknown model must not tear down a call started on Codex.
+        if s.call.engine == Engine::Codex && codex == Some(false) && !(same && voice.codex.get()) {
+            return Err("Codex Realtime stopped because the chat changed models.".into());
+        }
+        if (!same && item.is_none())
             || !self.voice_allowed(&item)
         {
             return Err(String::new());
@@ -766,7 +793,10 @@ impl Shell {
         });
         loop {
             match s.call.try_event(self.pending.get(), s.request.as_deref()) {
-                Ok(Event::Status(msg)) if msg.starts_with("No microphone") => self.noted(msg),
+                Ok(Event::Status(msg)) if msg.starts_with("No microphone") => {
+                    crate::dialogs::toast(&self.window, &msg);
+                    self.noted(msg);
+                }
                 Ok(Event::Failed(e)) => return Err(e),
                 Ok(Event::SpeechStarted | Event::Status(_) | Event::Caption(_)) => {}
                 Ok(Event::Partial(text)) => voice.controls.borrow_mut().preview.partial(text),

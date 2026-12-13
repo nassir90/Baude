@@ -968,6 +968,7 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
+        shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
             let gesture = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state))?;

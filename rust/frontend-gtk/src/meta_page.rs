@@ -258,7 +258,10 @@ impl MetaPage {
                 }
                 LinkOut::Call { host, conn, id, tool, args } => {
                     let settings = env.settings();
+                    // (what it changes recorded as this call's: its card's Keep and Undo take them together)
+                    me.journal.calling(Some(meta::call_key(&tool, &args)));
                     let result = meta::call(&me.journal, &env, &network, &settings, &tool, args).await;
+                    me.journal.calling(None);
                     let _ = meta::send_line(&network, &host, conn, &meta::result_line(&id, &result)).await;
                     me.draw_actions(&env);
                 }
@@ -501,42 +504,126 @@ impl MetaPage {
         }
     }
 
-    /// The actions Meta's tools made, newest last, each with Undo (or Redo, undone).
+    /// Over the box, while changes Meta made in the left bar aren't kept: how many, Keep and Undo (metatools'
+    /// changes bar). Each call's own are on its card (call_controls).
     fn draw_actions(self: &Rc<Self>, env: &GtkEnv) {
         while let Some(child) = self.actions.first_child() {
             self.actions.remove(&child);
         }
-        for action in self.journal.actions() {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let label = gtk::Label::builder()
-                .label(say("meta_actions.by_meta", &[("action", action.label.as_str().into())]))
+        let unkept = self.journal.unkept();
+        if unkept.is_empty() {
+            return;
+        }
+        let line = gtk::Box::builder().spacing(8).css_classes(["changes-bar"]).build();
+        line.append(
+            &gtk::Label::builder()
+                .label(say("meta.changes", &[("n", client_core::copy::Arg::Number(unkept.len() as f64))]))
                 .xalign(0.0)
                 .hexpand(true)
-                .wrap(true)
-                .css_classes(if action.undone { vec!["dim-label", "caption"] } else { vec!["caption"] })
-                .build();
-            line.append(&label);
-            let (word, tool) = if action.undone { (say("common.redo", &[]), "redo") } else { (say("common.undo", &[]), "undo") };
-            let button = gtk::Button::builder().label(word).css_classes(["flat"]).build();
-            let (me, id, shell) = (Rc::downgrade(self), action.id.clone(), env.0.clone());
-            button.connect_clicked(move |_| {
-                let (Some(me), Some(shell)) = (me.upgrade(), shell.upgrade()) else { return };
-                let (id, network) = (id.clone(), shell.network.clone());
-                let env = GtkEnv(Rc::downgrade(&shell));
-                glib::spawn_future_local(async move {
-                    let settings = env.settings();
-                    let result = meta::call(&me.journal, &env, &network, &settings, tool, serde_json::json!({"action": id})).await;
-                    if result.is_error {
-                        me.noted(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
-                    }
-                    me.draw_actions(&env);
-                });
-            });
-            line.append(&button);
-            self.actions.append(&line);
-        }
+                .css_classes(["caption"])
+                .build(),
+        );
+        let ids: Vec<String> = unkept.iter().map(|a| a.id.clone()).collect();
+        let keep = gtk::Button::builder().label(say("meta.keep", &[])).css_classes(["flat"]).build();
+        let (me, envw, kept) = (Rc::downgrade(self), env.0.clone(), ids.clone());
+        keep.connect_clicked(move |_| {
+            if let (Some(me), Some(shell)) = (me.upgrade(), envw.upgrade()) {
+                me.journal.keep(&kept);
+                me.draw_actions(&GtkEnv(Rc::downgrade(&shell)));
+            }
+        });
+        let undo = gtk::Button::builder().label(say("common.undo", &[])).css_classes(["flat"]).build();
+        let (me, envw) = (Rc::downgrade(self), env.0.clone());
+        undo.connect_clicked(move |_| {
+            if let (Some(me), Some(shell)) = (me.upgrade(), envw.upgrade()) {
+                me.undo_many(&shell, ids.clone(), true, None);
+            }
+        });
+        line.append(&keep);
+        line.append(&undo);
+        self.actions.append(&line);
+    }
+
+    /// Those actions undone (or done again), newest first, as Meta's undo and redo do; then drawn again (and done: a
+    /// card's own controls drawn again).
+    fn undo_many(self: &Rc<Self>, shell: &Rc<Shell>, ids: Vec<String>, undo: bool, done: Option<Rc<dyn Fn()>>) {
+        let (me, network, env) = (Rc::clone(self), shell.network.clone(), GtkEnv(Rc::downgrade(shell)));
+        glib::spawn_future_local(async move {
+            let settings = env.settings();
+            let tool = if undo { "undo" } else { "redo" };
+            for id in ids.iter().rev() {
+                let result = meta::call(&me.journal, &env, &network, &settings, tool, serde_json::json!({"action": id})).await;
+                if result.is_error {
+                    me.noted(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
+                    break;
+                }
+            }
+            me.draw_actions(&env);
+            if let Some(done) = done {
+                done();
+            }
+        });
     }
 }
+
+/// A Meta call's card's Keep and Undo (Redo, once undone), for what it changed, together (metacards.batch_controls):
+/// None for a call that changed nothing, or not Meta's.
+pub(crate) fn call_controls(shell: &Rc<Shell>, name: &str, input: &serde_json::Value) -> Option<gtk::Box> {
+    let key = meta::call_key(name, input);
+    if shell.meta.journal.batch(&key).is_empty() {
+        return None;
+    }
+    let holder = gtk::Box::builder().spacing(2).valign(gtk::Align::Center).build();
+    fill_controls(shell, &holder, key);
+    Some(holder)
+}
+
+fn fill_controls(shell: &Rc<Shell>, holder: &gtk::Box, key: String) {
+    while let Some(child) = holder.first_child() {
+        holder.remove(&child);
+    }
+    let batch = shell.meta.journal.batch(&key);
+    let done: Vec<String> = batch.iter().filter(|a| !a.undone).map(|a| a.id.clone()).collect();
+    let all: Vec<String> = batch.iter().map(|a| a.id.clone()).collect();
+    holder.set_tooltip_text(Some(&batch.iter().map(|a| a.label.clone()).collect::<Vec<_>>().join("\n")));
+    let button = |icon: &str, tip: String| {
+        gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["flat", "meta-batch"]).build()
+    };
+    let again: Rc<dyn Fn()> = {
+        let (weak, holder, key) = (Rc::downgrade(shell), holder.downgrade(), key.clone());
+        Rc::new(move || {
+            if let (Some(shell), Some(holder)) = (weak.upgrade(), holder.upgrade()) {
+                fill_controls(&shell, &holder, key.clone());
+            }
+        })
+    };
+    if batch.iter().any(|a| !a.undone && !a.kept) {
+        let keep = button("object-select-symbolic", say("meta.keep", &[]));
+        let (weak, ids, again) = (Rc::downgrade(shell), done.clone(), Rc::clone(&again));
+        keep.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.meta.journal.keep(&ids);
+                shell.meta.draw_actions(&GtkEnv(Rc::downgrade(&shell)));
+                again();
+            }
+        });
+        holder.append(&keep);
+    }
+    let (icon, tip, undo, ids) = if done.is_empty() {
+        ("edit-redo-symbolic", say("common.redo", &[]), false, all)
+    } else {
+        ("edit-undo-symbolic", say("common.undo", &[]), true, done)
+    };
+    let b = button(icon, tip);
+    let weak = Rc::downgrade(shell);
+    b.connect_clicked(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            shell.meta.undo_many(&shell, ids.clone(), undo, Some(Rc::clone(&again)));
+        }
+    });
+    holder.append(&b);
+}
+
 
 thread_local! {
     /// Each window's Meta page, by its window.

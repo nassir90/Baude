@@ -441,6 +441,10 @@ pub struct Action {
     pub label: String,
     pub turn: u64,
     pub undone: bool,
+    /// The call that made it (call_key): its card's Keep and Undo take its actions together.
+    pub call: Option<String>,
+    /// Kept: its change accepted, no longer waiting in the changes bar.
+    pub kept: bool,
     change: Change,
 }
 
@@ -449,6 +453,26 @@ pub struct Action {
 pub struct Journal {
     actions: RefCell<Vec<Action>>,
     turn: RefCell<u64>,
+    /// The call being answered now (call_key): what its actions are recorded as made by.
+    calling: RefCell<Option<String>>,
+}
+
+/// What a tool call is known by, from the app's side and its card's alike: its tool (without the server's prefix)
+/// and its arguments, as JSON with its keys in order.
+pub fn call_key(tool: &str, args: &Value) -> String {
+    fn sorted(v: &Value) -> Value {
+        match v {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&map[k]))).collect())
+            }
+            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    // (keys in order however they came: the app's copy and the transcript's may list them otherwise)
+    format!("{}:{}", tool.rsplit("__").next().unwrap_or(tool), sorted(args))
 }
 
 impl Journal {
@@ -462,10 +486,33 @@ impl Journal {
         self.actions.borrow().clone()
     }
 
+    /// The call answered now (its call_key), or none once it's answered.
+    pub fn calling(&self, key: Option<String>) {
+        *self.calling.borrow_mut() = key;
+    }
+
+    /// The actions a call made (its call_key), oldest first.
+    pub fn batch(&self, key: &str) -> Vec<Action> {
+        self.actions.borrow().iter().filter(|a| a.call.as_deref() == Some(key)).cloned().collect()
+    }
+
+    /// Changes done and not kept yet: what the changes bar counts.
+    pub fn unkept(&self) -> Vec<Action> {
+        self.actions.borrow().iter().filter(|a| !a.undone && !a.kept).cloned().collect()
+    }
+
+    /// Those actions kept: out of the changes bar.
+    pub fn keep(&self, ids: &[String]) {
+        for a in self.actions.borrow_mut().iter_mut().filter(|a| ids.contains(&a.id)) {
+            a.kept = true;
+        }
+    }
+
     fn record(&self, label: String, change: Change) -> String {
         let mut actions = self.actions.borrow_mut();
         let id = format!("a{}", actions.len() + 1);
-        actions.push(Action { id: id.clone(), label, turn: *self.turn.borrow(), undone: false, change });
+        let call = self.calling.borrow().clone();
+        actions.push(Action { id: id.clone(), label, turn: *self.turn.borrow(), undone: false, call, kept: false, change });
         id
     }
 }
@@ -908,6 +955,10 @@ mod tests {
     #[test]
     fn its_tools_are_listed() {
         let names: Vec<String> = tools().into_iter().map(|t| t.name).collect();
+        assert_eq!(
+            call_key("mcp__app__rename_chat", &serde_json::json!({"title": "a", "chat": "b"})),
+            call_key("rename_chat", &serde_json::json!({"chat": "b", "title": "a"}))
+        );
         for want in ["frame","app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
             assert!(names.iter().any(|n| n == want), "{want}");
         }

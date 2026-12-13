@@ -547,6 +547,8 @@ struct Shell {
     scene_end_lines: bool,
     /// The chat whose Continue was pressed, till its host lists it as no longer cut short: "Continuing…".
     continuing: Option<HostItem>,
+    /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
+    cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
     usage_for: Option<(Option<HostItem>, Option<String>)>,
     failure: Option<String>,
@@ -908,6 +910,7 @@ impl Shell {
             scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
             scene_end_lines: launch.scene.iter().any(|s| s == "end-lines"),
             continuing: None,
+            cancelling: None,
             usage_for: None,
             failure: None,
             pending: false,
@@ -2332,6 +2335,13 @@ impl Shell {
         {
             self.continuing = None;
         }
+        // (the resume gone from its listing: its Cancel taken)
+        if self.cancelling.is_some()
+            && self.cancelling == self.view.selected_chat
+            && !self.end_lines().iter().any(|l| matches!(l, client_core::chat::EndLine::Resume(_)))
+        {
+            self.cancelling = None;
+        }
     }
 
     /// Continue on a chat a restart cut short: cut_short.message sent to it; Continuing… till it's carried on, the line
@@ -2343,14 +2353,19 @@ impl Shell {
         let (id, message) = (item.id.clone(), say("cut_short.message", &[]));
         let task = self.runtime.spawn(async move { client.send_chat(&id, &message).await.map(drop) });
         cx.spawn(async move |weak, cx| {
-            if !matches!(task.await, Ok(Ok(()))) {
-                let _ = weak.update(cx, |this, cx| {
-                    if this.continuing.as_ref() == Some(&item) {
-                        this.continuing = None;
-                    }
-                    cx.notify();
-                });
-            }
+            let why = match task.await {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error.to_string(),
+                Err(error) => error.to_string(),
+            };
+            // (it couldn't be sent: why said, the line back, its Continue to press again)
+            let _ = weak.update(cx, |this, cx| {
+                if this.continuing.as_ref() == Some(&item) {
+                    this.continuing = None;
+                }
+                this.failure = Some(why);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -2359,6 +2374,11 @@ impl Shell {
     /// refused, said.
     pub(super) fn cancel_resume(&mut self, item: HostItem, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&item.host) else { return };
+        if self.cancelling.as_ref() == Some(&item) {
+            return;
+        }
+        self.cancelling = Some(item.clone());
+        cx.notify();
         let message = client_core::wire::types::ResumeCancel {
             op: client_core::wire::types::ResumeCancelOp::Value,
             req: None,
@@ -2373,8 +2393,14 @@ impl Shell {
                 .and_then(|r| r.map(drop).map_err(|e| e.error.clone()))
         });
         cx.spawn(async move |weak, cx| {
+            // (refused: said, and Cancel back; taken: its line goes as its listing says so)
             if let Err(why) = task.await.unwrap_or_else(|e| Err(e.to_string())) {
-                let _ = weak.update(cx, |this, cx| this.toast(say("limit_resume.not_cancelled", &[("why", why.as_str().into())]), cx));
+                let _ = weak.update(cx, |this, cx| {
+                    if this.cancelling.as_ref() == Some(&item) {
+                        this.cancelling = None;
+                    }
+                    this.toast(say("limit_resume.not_cancelled", &[("why", why.as_str().into())]), cx)
+                });
             }
         })
         .detach();

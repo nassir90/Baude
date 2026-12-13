@@ -2146,6 +2146,7 @@ impl Shell {
         let end_lines: Vec<AnyElement> = match self.view.selected_chat.clone() {
             Some(item) => {
                 let continuing = self.continuing.as_ref() == Some(&item);
+                let cancelling = self.cancelling.as_ref() == Some(&item);
                 self.end_lines()
                     .into_iter()
                     .enumerate()
@@ -2174,6 +2175,7 @@ impl Shell {
                                     Button::new(("end-cancel", n))
                                         .small()
                                         .label(say("common.cancel", &[]))
+                                        .map(|b| gpui_kit::Disableable::disabled(b, cancelling))
                                         .on_click(cx.listener(move |this, _, _, cx| this.cancel_resume(item.clone(), cx))),
                                 )
                             }
@@ -2464,14 +2466,14 @@ impl Shell {
                     .w_full()
                     .px(px(10.))
                     .pt(px(4.))
+                    // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
+                    // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
+                    .children(end_lines)
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
-                        // resumes: baudewindow.show_cut, show_resume)
-                        c.children(end_lines)
                         // (the conversation more than its model's window holds: said over the box, in plain grey:
                         // chatparts.Exhausted)
-                        .when(exhausted, |c| {
+                        c.when(exhausted, |c| {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
                         .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))

@@ -32,6 +32,104 @@ fn matches_bot(label: &str, name: &str) -> bool {
             .is_some_and(|(short, _)| matches(short))
 }
 
+/// During Meta resume the id is known before attachment finishes.
+pub fn meta_target(
+    network: &crate::network::Network,
+    settings: &crate::state::Settings,
+    chat: Option<HostItem>,
+    resuming_on: Option<String>,
+) -> Option<HostItem> {
+    let item = chat.or_else(|| {
+        Some(HostItem {
+            host: resuming_on?,
+            id: settings.meta_chats.as_ref()?.last()?.clone(),
+        })
+    })?;
+    network
+        .read(|app| {
+            crate::meta_settings::compatible(
+                settings,
+                app.session(&item)
+                    .and_then(|c| c.model.as_ref()?.as_deref()),
+            )
+        })
+        .then_some(item)
+}
+
+/// Defer reading until Realtime starts. The destination transcript can arrive
+/// during negotiation. Never fall back to the foreground or previous chat.
+pub fn call_history(
+    network: crate::network::Network,
+    owner: Option<HostItem>,
+) -> impl FnOnce() -> Vec<(&'static str, String)> + Send {
+    move || {
+        let Some(owner) = owner else {
+            return Vec::new();
+        };
+        let transcript = network.read(|app| {
+            app.hosts
+                .remotes
+                .get(&owner.host)?
+                .transcripts
+                .get(&owner.id)
+                .cloned()
+        });
+        let Some(transcript) = transcript else {
+            return Vec::new();
+        };
+        let history = crate::history::ChatHistory::read(&transcript);
+        recent_messages(&history.blocks[..history.settled()])
+    }
+}
+
+fn recent_messages(blocks: &[crate::history::ChatBlock]) -> Vec<(&'static str, String)> {
+    use crate::history::ChatBlock;
+    // Leave room for the developer item within the V3 startup budget.
+    let mut remaining = 7000;
+    let mut messages = Vec::new();
+    for block in blocks.iter().rev() {
+        let (role, text) = match block {
+            ChatBlock::User(t) | ChatBlock::StartPrompt(t) => ("user", t),
+            ChatBlock::Reply(t) => ("assistant", t),
+            _ => continue,
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let start = text.ceil_char_boundary(text.len().saturating_sub(remaining.min(3500)));
+        let tail = &text[start..];
+        messages.push((role, tail.to_owned()));
+        remaining -= tail.len();
+        if remaining < 4 || messages.len() == 32 {
+            break;
+        }
+    }
+    messages.reverse();
+    messages
+}
+
+#[test]
+fn realtime_context_is_bounded_visible_dialogue_in_order() {
+    use crate::history::ChatBlock::*;
+    let messages = recent_messages(&[
+        User("old".into()),
+        Reply("🚀".repeat(2000)),
+        Thinking("private".into()),
+        User("question".into()),
+        Reply("answer".into()),
+    ]);
+    assert_eq!(messages[1].1.len(), 3500);
+    assert_eq!(
+        messages[2..],
+        [("user", "question".into()), ("assistant", "answer".into())]
+    );
+    assert!(messages.iter().all(|(_, text)| text != "private"));
+    let many = (0..100).map(|i| User(i.to_string())).collect::<Vec<_>>();
+    assert_eq!(recent_messages(&many).len(), 32);
+    assert_eq!(recent_messages(&many)[0].1, "68");
+}
+
 pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result<PathBuf> {
     let default = crate::network::default_home()?.with_file_name("voice-default");
     let file = if meta {
@@ -75,7 +173,7 @@ thread_local! {
 }
 
 #[derive(Debug)]
-pub struct Active(u64);
+pub struct Active(u64, Option<tokio::sync::mpsc::UnboundedReceiver<String>>);
 
 impl Active {
     pub fn claim(bot: Option<HostItem>) -> Self {
@@ -85,8 +183,52 @@ impl Active {
                 bot,
                 ..Default::default()
             };
-            Self(state.generation)
+            Self(state.generation, None)
         })
+    }
+
+    /// Bind once, including a new chat whose id only becomes known after
+    /// starting voice. Serialize writes so captions cannot overtake speech.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bind(
+        &mut self,
+        network: &crate::network::Network,
+        runtime: &tokio::runtime::Handle,
+        item: Option<&HostItem>,
+        meta: bool,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<(&'static str, String)>> {
+        if self.1.is_some() || !self.current() {
+            return None;
+        }
+        let item = item?;
+        let client = network.client(&item.host)?;
+        ACTIVE.with_borrow_mut(|state| {
+            if meta {
+                state.meta = Some(item.clone());
+            } else {
+                state.bot = Some(item.clone());
+            }
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(&'static str, String)>();
+        let (errors, receive) = tokio::sync::mpsc::unbounded_channel();
+        self.1 = Some(receive);
+        let id = item.id.clone();
+        runtime.spawn(async move {
+            if !meta && let Err(e) = client.attach_voice_tools(&id).await {
+                let _ = errors.send(format!("Voice tools unavailable: {e}"));
+            }
+            while let Some((role, text)) = rx.recv().await {
+                let msg = serde_json::json!({"type":"realtime_message","role":role,"text":text});
+                if let Err(e) = client.send_agent_msg(&id, &msg).await {
+                    let _ = errors.send(format!("Could not save voice transcript: {e}"));
+                }
+            }
+        });
+        Some(tx)
+    }
+
+    pub fn error(&mut self) -> Option<String> {
+        self.1.as_mut()?.try_recv().ok()
     }
 
     pub fn current(&self) -> bool {

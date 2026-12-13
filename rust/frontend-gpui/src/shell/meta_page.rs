@@ -315,6 +315,7 @@ impl Shell {
                 &self.area.settings, app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
             ))
         });
+        if text.is_empty() && chat.is_some() { return; }
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
             return cx.notify();
@@ -596,7 +597,8 @@ impl Shell {
                 w if w > 0. => w,
                 _ => 8.,
             };
-            metrics.chat_max = (f32::from(window.viewport_size().width) - left - right - 2.).max(200.);
+            let room = self.quad.as_ref().map(|q| q.chat_width(window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
+            metrics.chat_max = room.max(200.);
         }
         if self.voice.drawer_frame.is_none() {
             self.meta_hint(false, window, cx);
@@ -896,17 +898,24 @@ impl Shell{
             .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line: as
             // GTK's Meta box)
-            .child(div().flex_1().min_w_0().capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key != "enter" || this.meta.input.read(cx).is_composing() {
+            // (the box's Enter action caught before its own, which makes a new line: bindings run before key listeners)
+            .child(div().flex_1().min_w_0().capture_action(cx.listener(|this, action: &gpui_kit::input::Enter, window, cx| {
+                if action.secondary {
                     return;
                 }
-                if ev.keystroke.modifiers.shift {
-                    let input = this.meta.input.clone();
-                    input.update(cx, |i, cx| i.paste_text("\n", window, cx));
-                } else {
+                // (an input method composing: its Enter commits the text; nothing sent, no new line)
+                if !this.meta.input.read(cx).is_composing() {
                     this.meta_send(window, cx);
                 }
                 cx.stop_propagation();
+            }))
+            // (Shift+Enter has no binding of its own: a new line, by hand)
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift && !this.meta.input.read(cx).is_composing() {
+                    let input = this.meta.input.clone();
+                    input.update(cx, |i, cx| i.paste_text("\n", window, cx));
+                    cx.stop_propagation();
+                }
             })).child(
                 Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(4.))))
             .child(row().gap(px(4.)).child(plus).child(action))

@@ -78,11 +78,21 @@ impl MetaPage {
         let root = column(0);
         root.add_css_class("meta-page");
         let transcript = TranscriptView::new();
+        // (a selection across its paragraphs and messages shaded over it, as the chat's is: chat_select)
+        let conversation = column(0);
+        conversation.append(&transcript.list);
+        let marks = gtk::DrawingArea::builder().can_target(false).build();
+        let over = gtk::Overlay::builder().child(&conversation).build();
+        over.add_overlay(&marks);
+        over.set_measure_overlay(&marks, false);
+        let viewport = gtk::Viewport::builder().child(&over).scroll_to_focus(false).build();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
-            .child(&transcript.list)
+            .child(&viewport)
             .build();
+        transcript.attach_scroller(&scroller);
+        crate::chat_select::attach(&scroller, conversation.upcast_ref(), &marks);
         root.append(&scroller);
         let below = column(0);
         margins(&below, 12, 0);
@@ -281,8 +291,13 @@ impl MetaPage {
     /// What's typed sent to Meta: its chat started with it (and the app's index) the first time, else said to it.
     fn send(self: &Rc<Self>) {
         let text = crate::markdown_input::text(&self.input).trim().to_owned();
+        if text.is_empty() { return; }
+        self.send_text(text);
+    }
+
+    pub(crate) fn send_text(self: &Rc<Self>, text: String) {
         let Some(shell) = shell_of(self) else { return };
-        if text.is_empty() || self.starting.get() {
+        if self.starting.get() {
             return;
         }
         // (its last conversation still being taken up: sent to it once it is, the box keeping it meanwhile)
@@ -298,6 +313,7 @@ impl MetaPage {
                 &shell.settings.current(), app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
             ))
         });
+        if text.is_empty() && chat.is_some() { return; }
         let (me, network) = (Rc::clone(self), shell.network.clone());
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| shell.here()) else {
             return self.noted(say("meta_prompt.host_away", &[("host", "this machine".into())]));
@@ -315,7 +331,7 @@ impl MetaPage {
             None => None,
         };
         let sequence = self.pending.borrow_mut().begin(&text, self.answers.borrow().len());
-        self.input.buffer().set_text("");
+        if !text.is_empty() { self.input.buffer().set_text(""); }
         self.sync_hint();
         me.starting.set(start.is_some());
         if start.is_some() {
@@ -667,6 +683,11 @@ impl GtkEnv {
 }
 
 impl MetaPage {
+    /// Its column as Full-width text says, as the chat's is.
+    pub(crate) fn set_full_width(&self, full: bool) {
+        self.transcript.set_full_width(full);
+    }
+
     /// Where its forms go (a scene's, open_form's).
     pub(crate) fn forms_box(&self) -> gtk::Box {
         self.forms.clone()

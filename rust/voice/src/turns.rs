@@ -6,6 +6,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 #[derive(Default)]
 pub(super) struct Turns {
+    pub(super) journal: Journal,
     delegated: std::collections::VecDeque<String>,
     text: String,
     deadline: Option<Instant>,
@@ -13,6 +14,83 @@ pub(super) struct Turns {
     // Snapshot the pending permission when speech begins. A new request
     // appearing during the merge window cannot inherit an earlier "approve".
     permission: Option<Option<String>>,
+}
+
+// A handoff already enters the chat through normal submission. Either it
+// or the final transcript may arrive first. Hold only the transcript copy,
+// never the audio, and drain it when the user ends a call.
+#[derive(Default)]
+pub(super) struct Journal {
+    sink: Option<tokio::sync::mpsc::UnboundedSender<(&'static str, String)>>,
+    pending: Option<(Instant, String)>,
+    delegated: Option<String>,
+    spoken: std::collections::VecDeque<String>,
+}
+
+impl Journal {
+    fn flush(&mut self) {
+        if let Some((_, text)) = self.pending.take()
+            && let Some(sink) = &self.sink
+        {
+            let _ = sink.send(("user", text));
+        }
+    }
+
+    fn observe(&mut self, event: &Event) {
+        if self.sink.is_none() {
+            return;
+        }
+        let key = |s: &str| {
+            s.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        match event {
+            Event::Said(text) => {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(_, t)| key(t) == key(text))
+                {
+                    self.pending = None;
+                } else {
+                    self.delegated = Some(key(text));
+                }
+            }
+            Event::Transcript(text) if !text.trim().is_empty() => {
+                self.flush();
+                if self.delegated.take() != Some(key(text)) {
+                    self.pending = Some((Instant::now(), text.clone()));
+                }
+            }
+            Event::Caption(text) if !text.trim().is_empty() => {
+                self.flush();
+                self.delegated = None;
+                let text = text.trim().to_owned();
+                self.spoken.push_back(text.clone());
+                if self.spoken.len() > 32 {
+                    self.spoken.pop_front();
+                }
+                let _ = self.sink.as_ref().unwrap().send(("assistant", text));
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn already_spoken(&mut self, text: &str) -> bool {
+        if let Some(i) = self.spoken.iter().position(|t| t == text.trim()) {
+            self.spoken.remove(i);
+            return true;
+        }
+        false
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        self.flush();
+    }
 }
 
 fn grace(text: &str) -> Duration {
@@ -85,6 +163,12 @@ impl Turns {
 }
 
 impl Call {
+    pub fn record_to(&mut self, sink: tokio::sync::mpsc::UnboundedSender<(&'static str, String)>) {
+        if self.engine == Engine::Codex {
+            self.turns.journal.sink = Some(sink);
+        }
+    }
+
     /// Drain all available audio events before checking the merge deadline.
     /// A pending session creation or send must not lose the next utterance.
     pub fn try_event(
@@ -98,7 +182,17 @@ impl Call {
             if !pending && let Some(text) = self.turns.delegated.pop_front() {
                 return Ok(Event::Said(text));
             }
-            return match self.events.try_recv()? {
+            let journal = &mut self.turns.journal;
+            if journal
+                .pending
+                .as_ref()
+                .is_some_and(|(at, _)| at.elapsed() >= Duration::from_millis(400))
+            {
+                journal.flush();
+            }
+            let event = self.events.try_recv()?;
+            journal.observe(&event);
+            return match event {
                 event @ (Event::SpeechStarted | Event::Partial(_)) => {
                     self.turns
                         .permission
@@ -172,6 +266,38 @@ impl Call {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn journal_records_dialogue_once_and_does_not_replay_audio() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut journal = Journal::default();
+        journal.sink = Some(tx);
+        journal.observe(&Event::Partial("Hi".into()));
+        assert!(rx.try_recv().is_err());
+        journal.observe(&Event::Transcript("Hello".into()));
+        journal.observe(&Event::Caption(" Hi there!".into()));
+        assert_eq!(rx.try_recv().unwrap(), ("user", "Hello".into()));
+        assert_eq!(rx.try_recv().unwrap(), ("assistant", "Hi there!".into()));
+        assert!(journal.already_spoken("Hi there!"));
+        assert!(!journal.already_spoken("Hi there!"));
+        for native_first in [true, false] {
+            let mut events = [
+                Event::Said("Switch please".into()),
+                Event::Transcript("Switch, please.".into()),
+            ];
+            if !native_first {
+                events.reverse();
+            }
+            for event in events {
+                journal.observe(&event);
+            }
+            journal.flush();
+            assert!(rx.try_recv().is_err());
+        }
+        journal.observe(&Event::Transcript("Last words".into()));
+        drop(journal);
+        assert_eq!(rx.try_recv().unwrap(), ("user", "Last words".into()));
+    }
+
     #[test]
     fn pending_sends_hold_the_next_turn_and_permissions_never_transfer() {
         let (tx, events) = tokio::sync::mpsc::unbounded_channel();

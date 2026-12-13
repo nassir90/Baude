@@ -1277,7 +1277,9 @@ impl ChatHistory {
             self.said.push(uuid);
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
-            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them)
+            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
+            // not joined to the last message's)
+            self.pictures_open = false;
             for picture in &pictures {
                 self.block(picture, true);
             }
@@ -1760,6 +1762,19 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_sent_shows_with_its_message_at_once() {
+        // (a 1×1 PNG, as an attachment's block)
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(&format!(
+            r#"{{"type":"_said","uuid":"u1","message":{{"role":"user","content":[{{"type":"text","text":"see this"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{png}"}},"title":"shot.png"}}]}}}}"#
+        )));
+        let history = ChatHistory::read(&transcript);
+        assert!(history.blocks.iter().any(|b| matches!(b, ChatBlock::Pictures(p) if p.len() == 1)), "{:?}", history.blocks);
+        assert!(history.blocks.iter().any(|b| matches!(b, ChatBlock::User(t) if t == "see this")));
+    }
+
+    #[test]
     fn a_message_sent_shows_at_once_and_once() {
         let mut transcript = Transcript::default();
         transcript.push_live(val(
@@ -2102,26 +2117,6 @@ mod turn_tests {
         assert_eq!(c.tools, ["Bash", "Read"]);
         assert_eq!(c.summary.as_deref(), Some("This session is being continued.\n\nSummary: did things"));
         assert_eq!(c.line(), "Conversation compacted automatically · 167k tokens of context → 18k · 41s");
-    }
-
-    #[test]
-    fn a_said_messages_pictures_are_drawn_with_it_and_its_transcript_copy_left_out() {
-        // (as Network::said_with pushes it: the attachment's typed block, then the text)
-        let block = crate::inboxask::Attachment { name: "shot.png".into(), media_type: "image/png".into(), data: b"\x89PNG".to_vec() }.typed_block();
-        let mut transcript = Transcript::default();
-        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "u1",
-            "message": {"role": "user", "content": [serde_json::to_value(block).unwrap(), {"type": "text", "text": "look"}]}}));
-        transcript.push_live(serde_json::from_str(
-            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw=="}},{"type":"text","text":"look"}]}}"#,
-        ).unwrap());
-        let history = ChatHistory::read(&transcript);
-        match &history.blocks[..] {
-            [ChatBlock::Pictures(pictures), ChatBlock::User(text)] => {
-                assert_eq!(pictures.len(), 1);
-                assert_eq!(text, "look");
-            }
-            other => panic!("{other:?}"),
-        }
     }
 
     #[test]

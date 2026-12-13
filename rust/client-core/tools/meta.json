@@ -316,7 +316,7 @@
  },
  {
   "name": "voice",
-  "description": "Control the current desktop voice call when the user asks. List available bots, transfer the microphone and conversation to another bot (switch), open and talk to the Meta shell (meta), or hang up (end). Use this for natural requests to talk to someone else. Use frame for window layout. Only the active voice bot or Meta can act.",
+  "description": "Control the current desktop voice call when the user asks. List available bots, transfer the call to another bot (switch), open and talk to the Meta shell (meta), or hang up (end). Use this for natural requests to talk to someone else. Only the current call owner can act. To switch to Meta, use action meta without a target.",
   "inputSchema": {
    "type": "object",
    "required": ["action"],

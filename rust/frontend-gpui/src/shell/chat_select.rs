@@ -174,7 +174,8 @@ impl Shell {
             return;
         }
         let at = (self.block_ptr(ix), place);
-        match self.chat_sel.as_mut().filter(|s| ev.modifiers.shift && s.moved && !s.all) {
+        let (pane, chat) = (self.pane(), self.pane_chat());
+        match self.chat_sel.as_mut().filter(|s| ev.modifiers.shift && s.moved && !s.all && s.pane == pane && s.chat == chat) {
             Some(sel) => {
                 sel.head = at;
                 sel.pressed = true;

@@ -40,6 +40,7 @@ pub(super) struct Voice {
     pub(super) pick_meta: bool,
     pub(super) floating: bool,
     responding: bool,
+    started_meta: bool,
     queued_meta: Vec<String>,
     settings: Settings,
     account: Account,
@@ -79,6 +80,7 @@ impl Voice {
         self.meta = false;
         self.floating = false;
         self.responding = false;
+        self.started_meta = false;
         self.queued_meta.clear();
         self.owner = None;
         self.epoch += 1;
@@ -397,6 +399,10 @@ impl Shell {
             previous,
             self.runtime.handle(),
             self.voice.settings.effective(self.voice_codex()),
+            client_core::voice_route::call_history(self.network.clone(), if meta {
+                client_core::voice_route::meta_target(&self.network, &self.area.settings, self.meta.chat(),
+                    self.meta.resuming.then(|| self.frame.local.clone()).flatten())
+            } else { self.box_key() }),
         ) {
             Ok(c) => c,
             Err(error) => {
@@ -406,19 +412,7 @@ impl Shell {
             }
         };
         self.voice.owner = self.box_key();
-        let bot = self.voice.owner.clone().filter(|_| {
-            !meta
-                && self
-                    .current()
-                    .is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some))
-        });
-        if let Some(item) = bot.clone()
-            && let Some(client) = self.network.client(&item.host)
-        {
-            self.runtime.spawn(async move {
-                let _ = client.attach_frame_tools(&item.id).await;
-            });
-        }
+        let bot = self.voice.owner.clone().filter(|_| !meta);
         self.voice.active = Some(client_core::voice_route::Active::claim(bot));
         self.voice.cursor = if meta {
             self.meta.blocks.len()
@@ -506,6 +500,30 @@ impl Shell {
             return;
         }
         let meta = if self.voice.meta { self.meta.chat() } else { None };
+        if self.voice.call.as_ref().is_some_and(|call| call.engine == Engine::Codex) {
+            if self.voice.meta {
+                if self.meta.starting || self.meta.resuming { return; }
+                if client_core::voice_route::meta_target(&self.network, &self.area.settings, meta.clone(), None).is_none() {
+                    if self.voice.started_meta {
+                        self.voice.stop();
+                        self.toast("Could not start Meta voice chat", cx);
+                    } else {
+                        self.voice.started_meta = true;
+                        self.meta_say(String::new(), cx);
+                    }
+                    return;
+                }
+            } else if self.voice.waiting { return; }
+        }
+        let target = if self.voice.meta { meta.as_ref() } else { self.voice.owner.as_ref() };
+        if let Some(active) = self.voice.active.as_mut() {
+            if let Some(tx) = active.bind(&self.network, self.runtime.handle(), target, self.voice.meta)
+                && let Some(call) = self.voice.call.as_mut()
+            {
+                call.record_to(tx);
+            }
+            if let Some(error) = active.error() { self.toast(error, cx); }
+        }
         if let Some(route) = self.voice.active.as_ref().and_then(|a| a.take_route(meta)) {
             self.apply_voice_route(route, cx);
             return;

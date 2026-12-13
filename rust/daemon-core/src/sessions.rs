@@ -757,13 +757,13 @@ fn session_request(
                 // (none here for it, the host having restarted since it started: made again from what it keeps)
                 if !crate::apptools::has(server, session.session_id()) {
                     let mut names = session.meta.app_tools.clone();
-                    // The desktop serves only frame and voice for a bot. Keep
+                    // Bots get frame and voice tools. Regular calls get voice only. Keep
                     // the relay out of the persisted config and Meta's server.
-                    if names.is_empty() && session.meta.bot.is_some()
+                    if names.is_empty()
                         && crate::agenttools::supports_tools(session)
                         && server.allowed(conn, "shell", Some(session))
                     {
-                        names.push("frames".into());
+                        names.push(if session.meta.bot.is_some() { "frames" } else { "voice" }.into());
                         session.tools_changed = session.process.is_some();
                     }
                     crate::apptools::begin(server, conn, session.session_id(), &names);
@@ -772,7 +772,7 @@ fn session_request(
             }
             if writes && attach.answers != Some(false) {
                 session.answerers.insert(conn);
-            } else {
+            } else if !writes || attach.app_tools != Some(true) {
                 session.answerers.remove(&conn);
             }
             session.attached = true;
@@ -1149,8 +1149,8 @@ fn session_request(
                 Ok(result) => {
                     if was_bot != session.meta.bot.is_some() {
                         session.tools_changed = session.process.is_some() && crate::agenttools::supports_tools(session);
-                        if was_bot && session.meta.app_tools.is_empty() {
-                            crate::apptools::end(server, session.session_id());
+                        if session.meta.app_tools.is_empty() {
+                            crate::apptools::change_voice_scope(server, session.session_id(), !was_bot);
                         }
                     }
                     server.dirty = true;
@@ -1660,6 +1660,41 @@ fn input(
 ) -> Result<(), Failure> {
     let sid = session.session_id().to_owned();
     match value["type"].as_str() {
+        // A completed Realtime utterance is already answered by the audio
+        // model. Append it to both histories without starting a second turn.
+        Some("realtime_message") => {
+            if program(session.meta.model.as_deref()) != "codex" || !session.keeps_transcript()
+                || session.meta.ephemeral || session.meta.archived
+                || !server.allowed(conn, "shell", Some(session))
+                || !server.allowed(conn, "manage_write", Some(session))
+                || !session.viewers.contains_key(&conn)
+            {
+                return Err(invalid("Cannot record voice in this chat"));
+            }
+            let role = match value["role"].as_str() {
+                Some(role @ ("user" | "assistant")) => role,
+                _ => return Err(invalid("Invalid voice role")),
+            };
+            let text = value["text"].as_str().map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 65536)
+                .ok_or_else(|| invalid("Invalid voice text"))?;
+            ensure(server, session)?;
+            let uuid = new_id();
+            let message = json!({"role":role,"content":[{"type":"text","text":text}]});
+            crate::hostkept::keep(server, session, role, &message, Some(&uuid));
+            server.session_event(session, crate::server::claude(&sid,
+                &json!({"type":role,"uuid":uuid,"message":message})), true, None);
+            session.process.as_ref().unwrap().send(value.clone());
+            if role == "user" {
+                if std::mem::take(&mut session.meta.draft) && session.meta.prompt.as_deref().is_none_or(str::is_empty) {
+                    session.meta.prompt = Some(text.into());
+                }
+                reuse(session);
+                session.meta.said = Some(now());
+                session.save(&server.dir)?;
+                server.dirty = true;
+            }
+        }
         Some("user") => {
             let at_turn = session.busy;
             let given = id(&value["uuid"]).map(str::to_owned);

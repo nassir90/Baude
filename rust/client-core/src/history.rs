@@ -1117,8 +1117,11 @@ impl ChatHistory {
         }
         let id = row.uuid.clone();
         self.take_row(row, live);
+        // (where it was first taken: a copy of it later (a message shown as sent, then its transcript's) doesn't move it
+        // past what came between)
         if let Some(id) = id {
-            self.ends.insert(id, self.blocks.len());
+            let end = self.blocks.len();
+            self.ends.entry(id).or_insert(end);
         }
     }
 
@@ -1142,6 +1145,8 @@ impl ChatHistory {
         self.ends.retain(|_, end| *end <= to);
         self.retry_at = self.retry_at.filter(|&at| at < to);
         self.touched.retain(|&at| at < to);
+        // (a stop it dropped isn't the turn's going on)
+        self.stopped = false;
         self.rebuilds += 1;
     }
 

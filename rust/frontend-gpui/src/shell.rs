@@ -397,6 +397,8 @@ struct Shell {
     opened_to_ask: std::collections::HashMap<String, bool>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
+    /// The queued-asleep:TEXT scene: its queued messages shown as held for their subscription (their zzz).
+    scene_queued_asleep: bool,
     /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell); and when
     /// a telling last failed (the next tried a few seconds on, not every frame).
     seen_told: std::collections::HashMap<HostItem, String>,
@@ -728,6 +730,7 @@ impl Shell {
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
             focus_box: false,
+            scene_queued_asleep: launch.scene.iter().any(|s| s.starts_with("queued-asleep:")),
             seen_told: Default::default(),
             seen_failed: None,
             backgrounding: BTreeSet::new(),
@@ -805,7 +808,7 @@ impl Shell {
             scene_queued: launch
                 .scene
                 .iter()
-                .filter_map(|s| s.strip_prefix("queued:"))
+                .filter_map(|s| s.strip_prefix("queued:").or_else(|| s.strip_prefix("queued-asleep:")))
                 .enumerate()
                 .map(|(n, t)| {
                     let mut m = client_core::queue::message(&t.replace("\\n", "\n"));
@@ -2302,8 +2305,9 @@ impl Shell {
         }
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
+        // (its subscription disabled or used up: queued the same way, held by its host till it's back, a zzz beside it)
         if let Some(chat) = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty() && !attached)
-            && self.chat_busy()
+            && (self.chat_busy() || self.chat_asleep(&chat, cx))
         {
             self.draft_sent = Some(typed.to_string());
             let composer = self.composer.clone();
@@ -2389,11 +2393,15 @@ impl Shell {
             .unwrap_or_default();
         let sent_with: Vec<u64> =
             self.attachments.get(&source).map(|held| held.iter().map(|h| h.id).collect()).unwrap_or_default();
+        let held = self.chat_asleep(&chat, cx);
         let task = self.runtime.spawn(async move {
             let said = sent.trim().to_owned();
             let uuid = client.send_chat_with(&id, &said, &attachments).await?;
             // (shown at once, as the host tells this chat's other windows, till its transcript has it)
-            network.said(&host, &id, &uuid, &said);
+            // (held by its host for its subscription: listed in its queue, not shown as said)
+            if !held {
+                network.said(&host, &id, &uuid, &said);
+            }
             Ok::<(), client_core::connection::Error>(())
         });
         let window = self.window.clone();

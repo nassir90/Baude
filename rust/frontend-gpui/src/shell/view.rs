@@ -1976,11 +1976,14 @@ impl Shell {
         }
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
+        // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz; the
+        // queued-asleep scene's too)
+        let asleep = self.scene_queued_asleep || queued_chat.as_ref().is_some_and(|c| self.chat_asleep(c, cx));
         let (chat_max, bubble, chat_v) = (metrics.chat_max, metrics.bubble, metrics.chat_v);
         // (no block yet to hang them under (its transcript still coming): drawn under the list instead)
         let queued_alone = (self.shown.is_empty() && !queued.is_empty()).then(|| {
             let chat = self.view.selected_chat.clone();
-            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
         }).flatten();
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
@@ -1994,7 +1997,7 @@ impl Shell {
                 return column()
                     .w_full()
                     .child(item)
-                    .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+                    .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
                     .into_any_element();
             }
             transcript_item(
@@ -2876,6 +2879,7 @@ fn queued_turns(
     bubble: f32,
     chat_v: f32,
     shown: bool,
+    asleep: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -2939,6 +2943,16 @@ fn queued_turns(
             .items_end()
             .gap(px(6.))
             .child(buttons)
+            // (held for its subscription, disabled or used up: a muted zzz beside it, as an offline chat's cloud)
+            .when(asleep, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("queued-asleep-{}", turn.id)))
+                        .mb(px(pad))
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("chat_turns.queued_asleep", &[])).build(window, cx))
+                        .child(svg().path("baude/baude-sleeping-symbolic.svg").size(px(16.)).text_color(theme.muted_foreground)),
+                )
+            })
             .child(
                 div()
                     .max_w(relative(0.86))

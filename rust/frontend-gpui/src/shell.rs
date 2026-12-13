@@ -58,6 +58,7 @@ mod markdown_input;
 mod md_links;
 mod prefs_kit;
 mod palette;
+mod resources;
 mod row_menu;
 mod scene;
 mod scroll_probe;
@@ -528,6 +529,8 @@ struct Shell {
     fixes: fixes_page::FixesPage,
     /// ☰ → Terminal (terminal_view): its tabs, over the window or out in their own.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
+    /// ☰ → Docker, once it's been opened (resources::docker).
+    docker: Option<Box<resources::docker::DockerView>>,
     /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
     scene_terminal: Option<String>,
     /// The terminal-tab scene's count: tabs more than the first.
@@ -663,6 +666,7 @@ impl Shell {
             meta,
             fixes: Default::default(),
             terminal: None,
+            docker: None,
             scene_terminal: launch.scene.iter().find_map(|s| if s == "terminal" { Some(String::new()) } else { s.strip_prefix("terminal:").map(str::to_owned) }),
             scene_terminal_tabs: launch.scene.iter().filter(|s| *s == "terminal-tab").count(),
             network,

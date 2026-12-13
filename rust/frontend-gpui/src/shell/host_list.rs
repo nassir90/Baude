@@ -20,7 +20,7 @@ const TEXT: f32 = 13.;
 pub(super) struct Item {
     pub key: String,
     pub name: String,
-    pub icon: SharedString,
+    pub icon: Option<SharedString>,
 }
 
 /// What a pick does: its key, and whether it was added to the others (a filter's Shift/Ctrl/⌘: the list stays open).
@@ -29,7 +29,16 @@ pub(super) type OnPick = Rc<dyn Fn(&mut Shell, String, bool, &mut Window, &mut C
 impl Shell {
     /// A host list opened: its search emptied and typed into.
     pub(super) fn host_list_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.host_search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.list_opened(&client_core::copy::say("subscriptions.search_hosts", &[]), window, cx);
+    }
+
+    /// The list opened for something else than hosts (a column's values, Docker's contexts): its search's words.
+    pub(super) fn list_opened(&mut self, placeholder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = placeholder.to_owned();
+        self.host_search.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_placeholder(placeholder, window, cx);
+        });
         let focus = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
         window.focus(&focus, cx);
     }
@@ -68,7 +77,7 @@ impl Shell {
                     .cursor_pointer()
                     .when(on, |d| d.bg(theme.primary.opacity(0.18)))
                     .when(!on, |d| d.hover(|s| s.bg(theme.foreground.opacity(0.08))))
-                    .child(svg().path(item.icon).size(px(16.)).flex_shrink_0().text_color(theme.foreground))
+                    .children(item.icon.map(|icon| svg().path(icon).size(px(16.)).flex_shrink_0().text_color(theme.foreground)))
                     .child(div().flex_1().min_w_0().truncate().child(item.name))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         let m = ev.modifiers();

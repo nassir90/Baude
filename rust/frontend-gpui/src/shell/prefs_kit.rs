@@ -76,6 +76,8 @@ pub fn icon(path: impl Into<SharedString>, size: f32) -> gpui::Svg {
 pub fn icon_path(name: &str) -> SharedString {
     if name.starts_with("baude-model-") {
         format!("models/{name}.svg").into()
+    } else if name.starts_with("baude-kube-") {
+        format!("kube/{name}.svg").into()
     } else if name.starts_with("baude-") {
         format!("baude/{name}.svg").into()
     } else {

@@ -293,6 +293,9 @@ impl Shell {
         if action == Action::Terminal {
             return self.open_terminal(host, window, cx);
         }
+        if action == Action::Docker {
+            return self.open_docker(host, None, window, cx);
+        }
         self.toast(action.label(), cx);
     }
 
@@ -341,7 +344,7 @@ impl Shell {
             let items = self
                 .hosts_here()
                 .into_iter()
-                .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: kit::icon_path(h.icon()) })
+                .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: Some(kit::icon_path(h.icon())) })
                 .collect();
             let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, _, window: &mut Window, cx: &mut Context<Shell>| {
                 this.menu = None;

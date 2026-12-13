@@ -393,6 +393,10 @@ struct Shell {
     /// What's open in the chat's cards, by key: (a call's id, false) its input, (its id, true) its output; (a run's
     /// key, false) the run, (its key, true) that it was opened by itself once for a picture.
     disclosed: BTreeSet<(String, bool)>,
+    /// Calls asked about (by id): whether their input was opened for it (folded again once answered).
+    opened_to_ask: std::collections::HashMap<String, bool>,
+    /// A chat or New session just opened: the box given the cursor as it's next drawn.
+    focus_box: bool,
     /// The history's blocks shared (each made once), and as they're drawn: runs of calls folded (history::grouped).
     arcs: Vec<std::sync::Arc<client_core::history::ChatBlock>>,
     shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>,
@@ -706,6 +710,8 @@ impl Shell {
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
+            opened_to_ask: Default::default(),
+            focus_box: false,
             aside: None,
             turn_watch: Default::default(),
             window_active: window.is_window_active(),
@@ -1689,18 +1695,50 @@ impl Shell {
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
     fn open_asked_runs(&mut self) {
+        use client_core::tool_view;
         let asks = self.chat_asks();
-        if asks.list.is_empty() {
+        if asks.list.is_empty() && self.opened_to_ask.is_empty() {
             return;
         }
+        let mut asking = std::collections::HashSet::new();
+        // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
+        let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (ix, block) in self.shown.iter().enumerate() {
-            if let client_core::history::ChatBlock::Tools(run) = block.as_ref()
-                && run.calls().any(|t| {
-                    client_core::tool_view::ask_for(t, &asks.list).is_some()
-                        || client_core::tool_view::question_ask_for(t, &asks.list).is_some()
-                })
-                && self.disclosed.insert((client_core::tool_view::run_key(run), false))
-            {
+            // (a run's calls, its own fold opened for one that asks; or a call on its own)
+            let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
+                client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
+                client_core::history::ChatBlock::Tool(t) => (None, vec![t]),
+                _ => continue,
+            };
+            let mut changed = false;
+            for t in calls {
+                rows.insert(t.id.clone(), ix);
+                let permission = tool_view::ask_for(t, &asks.list).is_some();
+                if (permission || tool_view::question_ask_for(t, &asks.list).is_some())
+                    && let Some(key) = &run_key
+                {
+                    changed |= self.disclosed.insert((key.clone(), false));
+                }
+                // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
+                // folded again once it's answered unless you'd opened it: toolcards' opened_to_ask)
+                if permission && t.name != "AskUserQuestion" && !tool_view::input_redundant(t) {
+                    asking.insert(t.id.clone());
+                    if !self.opened_to_ask.contains_key(&t.id) {
+                        let ours = self.disclosed.insert((t.id.clone(), false));
+                        self.opened_to_ask.insert(t.id.clone(), ours);
+                        changed |= ours;
+                    }
+                }
+            }
+            if changed {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+        // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
+        let answered: Vec<(String, usize)> =
+            self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
+        for (id, ix) in answered {
+            if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
                 self.list.remeasure_items(ix..ix + 1);
             }
         }
@@ -1875,6 +1913,8 @@ impl Shell {
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        // (opened, the one open clicked again too: its box given the cursor, less travel before writing)
+        self.focus_box = true;
         // (another chat opened: a New session being written isn't shown grey any more)
         if self.pending_chat.as_ref() != Some(&chat) {
             self.pending_parent = None;
@@ -2087,7 +2127,12 @@ impl Shell {
                             this.pending_chat = Some(chat.clone());
                         }
                         this.voice.bind_new(&chat, voice_epoch);
+                        // (the launch's own new chat: the page an --open put up meanwhile (the Inbox, an aside) kept)
+                        let inbox = launch && this.view.inbox_open;
                         this.view.open_chat(chat.clone());
+                        this.view.inbox_open |= inbox;
+                        // (the new chat there: the cursor in its box)
+                        this.focus_box = true;
                         if !launch {
                             this.aside = None;
                         }

@@ -583,6 +583,9 @@ struct TranscriptRow {
     /// A turn's end (result): whether it failed, and what it said.
     #[serde(default, deserialize_with = "flag")]
     is_error: Option<bool>,
+    /// A _stderr's: Claude Code's own (said as its stderr), not another program's or the host's note.
+    #[serde(default, deserialize_with = "flag")]
+    claude: Option<bool>,
     #[serde(default, deserialize_with = "words")]
     result: Option<String>,
     /// An api_retry's: which attempt of how many, and the API's status, if it answered.
@@ -1082,9 +1085,11 @@ impl ChatHistory {
     fn take(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
         // (what the agent's program wrote to stderr, its host passing it on: a quiet line, windowdrafts' h_stderr)
+        // (Claude Code's own said as its stderr; another program's, and the host's own notes, as they are)
         if row.kind == "_stderr" {
             if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                self.blocks.push(ChatBlock::Note(Note { text: say("chat_notes.stderr", &[("text", text.into())]), git: None }));
+                let text = if row.claude == Some(true) { say("chat_notes.stderr", &[("text", text.into())]) } else { text.to_owned() };
+                self.blocks.push(ChatBlock::Note(Note { text, git: None }));
             }
             return;
         }
@@ -1897,11 +1902,13 @@ mod turn_tests {
     #[test]
     fn stderr_lines_are_quiet_notes() {
         let mut transcript = Transcript::default();
-        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"  warning: low disk  "}"#).unwrap());
-        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"   "}"#).unwrap());
+        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"  warning: low disk  ","claude":true}"#).unwrap());
+        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"   ","claude":true}"#).unwrap());
+        // (another program's, or the host's own note: as it is)
+        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"Codex: unexpected status 400","warn":true}"#).unwrap());
         let history = ChatHistory::read(&transcript);
         let notes: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n.text.as_str()), _ => None }).collect();
-        assert_eq!(notes, [say("chat_notes.stderr", &[("text", "warning: low disk".into())])]);
+        assert_eq!(notes, [say("chat_notes.stderr", &[("text", "warning: low disk".into())]).as_str(), "Codex: unexpected status 400"]);
     }
 
     #[test]

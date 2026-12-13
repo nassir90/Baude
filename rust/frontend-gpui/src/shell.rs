@@ -39,6 +39,7 @@ mod app_dialogs;
 mod area;
 mod attachments;
 mod capture;
+mod chat_login;
 mod chat_select;
 mod desktop_tell;
 mod fade_text;
@@ -549,6 +550,8 @@ struct Shell {
     scene_end_lines: bool,
     /// The chat whose Continue was pressed, till its host lists it as no longer cut short: "Continuing…".
     continuing: Option<HostItem>,
+    /// The chat's sign-in card's state (chat_login.rs).
+    login: chat_login::Login,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
     cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
@@ -913,6 +916,7 @@ impl Shell {
             scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
             scene_end_lines: launch.scene.iter().any(|s| s == "end-lines"),
             continuing: None,
+            login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
             usage_for: None,
             failure: None,
@@ -2492,7 +2496,18 @@ impl Shell {
                 return;
             }
             // (/login, /logout: sent on as before, till GPUI has the sign-in card GTK has: C-519)
-            Some(client_core::slash::Local::Login(_) | client_core::slash::Local::Logout) | None => {}
+            // (/login: claude auth login on the open chat's host, the card at its end; /logout: signed out here)
+            Some(client_core::slash::Local::Login(args)) => {
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                return self.login_start(args, cx);
+            }
+            Some(client_core::slash::Local::Logout) => {
+                let composer = self.composer.clone();
+                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                return self.logout(cx);
+            }
+            None => {}
         }
         if self.pending {
             return;

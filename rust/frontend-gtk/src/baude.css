@@ -484,3 +484,8 @@ button.ask-tint:active { background-image: image(alpha(black, 0.12)); }
 popover.pick-pop > contents { padding-bottom: 3px; }
 popover.pick-pop list.ref-list { padding-bottom: 0; margin-bottom: 0; }
 popover.pick-pop label.pick-count { margin: 0 6px; min-height: 0; }
+/* the chat's folder at its foot: its text alone, lit as the pointer's over it, a click to change it */
+button.chat-folder { padding: 0 4px; min-height: 0; background: none; }
+button.chat-folder:hover { background: alpha(currentColor, 0.08); color: @window_fg_color; }
+button.chat-folder > label { font-weight: normal; }
+button.chat-folder:not(:hover) { color: inherit; }

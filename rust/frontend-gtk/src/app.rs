@@ -247,6 +247,8 @@ pub struct ChatPane {
     /// What's attached, as chips over the box (attachments::strip).
     pub attached: gtk::Box,
     pub status: gtk::Label,
+    /// The folder's button at the foot (status is its label).
+    pub folder: gtk::Button,
     pub host: gtk::Label,
     pub cost: gtk::Label,
     pub context_bar: gtk::LevelBar,
@@ -723,20 +725,9 @@ impl Shell {
             shell.sidebar.root.upcast_ref(),
             &sidebar_btn,
         );
-        // (the folder at its foot: click to work in another, as ☰'s Open folder did)
-        {
-            let status = &shell.chat.status;
-            status.set_cursor_from_name(Some("pointer"));
-            status.set_tooltip_text(Some(&say("sidebar.open_folder_tip", &[])));
-            let click = gtk::GestureClick::new();
-            let weak = Rc::downgrade(&shell);
-            click.connect_released(move |_, _, _, _| {
-                if let Some(shell) = weak.upgrade() {
-                    shell.change_folder();
-                }
-            });
-            status.add_controller(click);
-        }
+        // (the folder at its foot, a button of just its text: lit as the pointer's over it, a click to work in
+        // another, as ☰'s Open folder did)
+        clicked(&shell.chat.folder, &shell, |shell| shell.change_folder());
         clicked(&shell.chat.tasks, &shell, |shell| {
             shell.panel.show_panel(shell, true, None);
         });
@@ -2169,9 +2160,10 @@ impl Shell {
 
     /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own, moved to as the foot's folder
     /// moves it; not one that isn't a folder here.
-    pub fn cd(self: &Rc<Self>, path: &str) {
+    /// Whether it went ahead (its folder found and the chat movable): else said why, nothing moved.
+    pub fn cd(self: &Rc<Self>, path: &str) -> bool {
         if !self.may_move_folder() {
-            return;
+            return false;
         }
         let expanded = match path.strip_prefix('~') {
             Some(rest) => client_core::terminal::pty::home().join(rest.trim_start_matches('/')),
@@ -2179,10 +2171,12 @@ impl Shell {
         };
         let target = self.cwd.borrow().join(expanded);
         let Ok(target) = target.canonicalize().map_err(|_| ()).and_then(|t| if t.is_dir() { Ok(t) } else { Err(()) }) else {
-            return self.noted(say("chat_notes.not_a_folder", &[("path", target.to_string_lossy().as_ref().into())]));
+            self.noted(say("chat_notes.not_a_folder", &[("path", target.to_string_lossy().as_ref().into())]));
+            return false;
         };
         let item = self.view.borrow().selected_chat.clone();
         self.move_folder(item, target);
+        true
     }
 
     /// Whether the open chat's folder may be moved now: not another machine's chat (or a New session on another
@@ -2492,9 +2486,12 @@ impl Shell {
                 let cwd = self.cwd.borrow().clone();
                 return self.new_chat(cwd);
             }
+            // (refused (another machine's chat, a turn running): what's typed stays in the box)
             Some(client_core::slash::Local::Cd(path)) => {
-                crate::host_draft::sent(self);
-                return self.cd(&path);
+                if self.cd(&path) {
+                    crate::host_draft::sent(self);
+                }
+                return;
             }
             None => {}
         }
@@ -3932,8 +3929,15 @@ fn chat_pane() -> ChatPane {
     let status = gtk::Label::builder()
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .hexpand(true)
         .build();
+    let folder = gtk::Button::builder()
+        .child(&status)
+        .halign(gtk::Align::Start)
+        .hexpand(true)
+        .tooltip_text(say("sidebar.open_folder_tip", &[]))
+        .css_classes(["flat", "chat-folder"])
+        .build();
+    folder.set_cursor_from_name(Some("pointer"));
     let tasks_label = gtk::Label::builder()
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .xalign(0.0)
@@ -3952,7 +3956,7 @@ fn chat_pane() -> ChatPane {
     for widget in [
         dots.upcast_ref::<gtk::Widget>(),
         host.upcast_ref(),
-        status.upcast_ref(),
+        folder.upcast_ref(),
         tasks.upcast_ref(),
         cost.upcast_ref(),
         context_box.upcast_ref(),
@@ -3974,6 +3978,7 @@ fn chat_pane() -> ChatPane {
         attach,
         attached,
         status,
+        folder,
         host,
         cost,
         context_bar,

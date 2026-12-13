@@ -123,7 +123,13 @@ impl MetaPage {
             link: Rc::default(),
             journal: Rc::default(),
             input,
-            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
+            // (as the chat's list: from its top, following its end as it grows (owner, 2026-12-13: it started at the
+            // bottom, unlike the chat))
+            list: {
+                let list = ListState::new(0, ListAlignment::Top, px(800.));
+                list.set_follow_mode(gpui::FollowMode::Tail);
+                list
+            },
             blocks: Rc::default(),
             drawn: u64::MAX,
             spent: None,
@@ -836,7 +842,8 @@ impl Shell {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .px(px(metrics.chat_h))
+                    // (its rows inset as the chat's are, each by its own margin (transcript_item): none again here,
+                    // or its sides were twice the chat's)
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))

@@ -1300,13 +1300,6 @@ impl Shell {
             self.window.present();
             self.meta_shell(true);
             self.meta.input.grab_focus();
-            // (handed over in a call: Meta's voice and dictation set up as the call's were, if it has none of its own,
-            // not left to be configured: owner, 2026-12-13)
-            if let Ok(meta_file) = client_core::voice_route::preference(None, true, true)
-                && !meta_file.is_file()
-            {
-                let _ = self.chat().voice.settings.get().save(Ok(meta_file));
-            }
             self.chat().voice.meta.set(true);
         }
         self.begin_voice(previous);
@@ -1319,7 +1312,17 @@ impl Shell {
         match route {
             Route::End => self.stop_voice(),
             Route::Bot(item) => self.switch_voice(Some(item)),
-            Route::Meta => self.switch_voice(None),
+            Route::Meta => {
+                // (handed over in a call: Meta's voice and dictation set up as the call's were, if it has none of its
+                // own, not left to be configured: owner, 2026-12-13)
+                if self.chat().voice.active()
+                    && let Ok(meta_file) = client_core::voice_route::preference(None, true, true)
+                    && !meta_file.is_file()
+                {
+                    let _ = self.chat().voice.settings.get().save(Ok(meta_file));
+                }
+                self.switch_voice(None)
+            }
         }
     }
     pub(super) fn widget_scene(self: &Rc<Self>, state: &str) {

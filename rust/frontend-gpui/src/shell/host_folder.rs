@@ -23,6 +23,10 @@ impl Shell {
     }
 
     pub(super) fn ask_host_folder(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        // (one at a time)
+        if self.area.overlays.iter().any(|o| matches!(o, Overlay::HostFolder { .. })) {
+            return;
+        }
         let item = self.view.selected_chat.clone();
         let home = self.network.read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone()).unwrap_or_else(|| "/".into());
         let start = match &item {
@@ -55,20 +59,27 @@ impl Shell {
         let (dir, part) = fb::listing_for(entry.read(cx).value().as_ref(), home);
         *asked += 1;
         let (n, host) = (*asked, host.clone());
+        let for_host = host.clone();
         let Some(client) = self.network.client(&host) else { return };
         let message = client_core::wire::types::ListDir { op: Default::default(), req: None, trace: None, path: Some(dir.clone()) };
         let task = self.runtime.spawn(async move { client.call_or_error::<_, client_core::wire::types::Dir>(&message).await.ok().and_then(Result::ok) });
         cx.spawn(async move |weak, cx| {
             let got = task.await.ok().flatten();
             let _ = weak.update(cx, |this, cx| {
-                let Some(Overlay::HostFolder { asked, dir: shown_dir, rows, .. }) = this.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
-                if *asked != n {
+                let Some(Overlay::HostFolder { host, asked, dir: shown_dir, rows, .. }) = this.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
+                // (an answer to an older listing, or to another dialog's, dropped)
+                if *asked != n || *host != for_host {
                     return;
                 }
-                let entries: Vec<(String, bool)> = got
-                    .map(|listed| listed.entries.iter().flatten().filter_map(|e| Some((e.name.clone()?, e.dir.unwrap_or(false)))).collect())
-                    .unwrap_or_default();
-                *rows = fb::shown(&dir, &part, &entries);
+                // (none: nothing listed, as GTK's)
+                *rows = match got {
+                    Some(listed) => {
+                        let entries: Vec<(String, bool)> =
+                            listed.entries.iter().flatten().filter_map(|e| Some((e.name.clone()?, e.dir.unwrap_or(false)))).collect();
+                        fb::shown(&dir, &part, &entries)
+                    }
+                    None => Vec::new(),
+                };
                 *shown_dir = dir;
                 cx.notify();
             });
@@ -122,17 +133,19 @@ impl Shell {
                     // (gone into: the path the folder's, a "/" to list what's in it)
                     .on_click(move |_, window, cx| {
                         let path = fb::into(&dir, &name);
-                        entry.update(cx, |s, cx| s.set_value(path, window, cx));
+                        // (typing goes on in the path's box)
+                        entry.update(cx, |s, cx| {
+                            s.set_value(path, window, cx);
+                            s.focus(window, cx);
+                        });
                     })
             }));
-        let open = entry.clone();
         let field = div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "enter" {
-                    let _ = &open;
+                if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.shift {
                     this.host_folder_open(i, cx);
                     cx.stop_propagation();
                 }

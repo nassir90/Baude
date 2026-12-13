@@ -1930,6 +1930,13 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
         grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
+    // (a Meta call that changed things: Keep and Undo for what it changed, on its line: metacards.batch_controls)
+    if name.starts_with("mcp__app__")
+        && let Some(shell) = shell.as_ref()
+        && let Some(controls) = crate::meta_page::call_controls(shell, name, &tool.input)
+    {
+        line.append(&controls);
+    }
     // (Meta's open_form: the form it brought up, in its place here once it's done (pinned over the box till then):
     // metachat.form_slot)
     if name.rsplit("__").next() == Some("open_form")

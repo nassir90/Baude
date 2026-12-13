@@ -479,6 +479,8 @@ struct Shell {
     answered_asks: BTreeSet<String>,
     /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
     scene_asks: Vec<client_core::wire::types::Ask>,
+    /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
+    scene_ask_tints: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     /// A row's right-click menu, open where it was asked for (row_menu.rs).
@@ -777,6 +779,7 @@ impl Shell {
             }),
             answered_asks: BTreeSet::new(),
             // (the tools scene: its running Bash call waits on the person's say)
+            scene_ask_tints: launch.scene.iter().any(|s| s == "ask-tints"),
             scene_asks: if launch.scene.iter().any(|s| s == "tools") {
                 serde_json::from_value(serde_json::json!([{"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}}]))
                     .unwrap_or_default()

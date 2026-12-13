@@ -1,6 +1,8 @@
 use std::{borrow::Cow, rc::Rc};
 
-use gpui::{App, Window};
+use std::collections::BTreeMap;
+
+use gpui::{App, Global, Hsla, Rgba, Window};
 use gpui_kit::{Theme, ThemeMode, ThemeSet};
 
 /// Install the package fonts and both palettes so system appearance can switch between them.
@@ -60,6 +62,12 @@ pub fn apply(
                 .map_err(|error| error.into_boxed_dyn_error())?;
         }
     }
+    // (its design tokens' colours, light and dark, for what's drawn from them: token)
+    cx.set_global(Tokens {
+        light: package.palette(baude_theme::Mode::Light).colors.clone(),
+        dark: package.palette(baude_theme::Mode::Dark).colors.clone(),
+        tree: package.palette(baude_theme::Mode::Light).tokens.clone(),
+    });
     let theme = Theme::global_mut(cx);
     for config in themes.themes {
         let config = Rc::new(config);
@@ -147,4 +155,54 @@ fn desktop_fonts(cx: &mut App) -> (Option<&'static str>, Option<&'static str>) {
         }
     }
     (ui.as_deref(), mono.as_deref())
+}
+
+/// The theme package's design-token colours (schema/tokens, the package's over Baude's), light and dark: what GTK's CSS
+/// reads as {group.name}.
+struct Tokens {
+    light: BTreeMap<String, baude_theme::Color>,
+    dark: BTreeMap<String, baude_theme::Color>,
+    /// The token tree, for the groups that are the same in light and dark (accent.*, git.*, signal.*, color.*: GTK's
+    /// CSS names them by their hex), which the resolved colours leave out.
+    tree: serde_json::Value,
+}
+
+impl Global for Tokens {}
+
+/// A design token's colour by its path (`accent.blue`, `diff.removed-line`, `found.match`, `libadwaita.error_color`),
+/// for the mode drawn now (its alpha in it): as GTK's CSS has {path}. None: no such colour (or no theme applied yet).
+pub fn token(path: &str, cx: &App) -> Option<Hsla> {
+    let tokens = cx.try_global::<Tokens>()?;
+    let colors = if gpui_kit::ActiveTheme::theme(cx).mode.is_dark() { &tokens.dark } else { &tokens.light };
+    if let Some(color) = colors.get(path) {
+        let [r, g, b, a] = color.0.map(|c| f32::from(c) / 255.);
+        return Some(Rgba { r, g, b, a }.into());
+    }
+    fixed(&tokens.tree, path)
+}
+
+/// A fixed group's colour from the token tree: its $value's components (and alpha), else its hex.
+fn fixed(tree: &serde_json::Value, path: &str) -> Option<Hsla> {
+    let mut node = tree;
+    for part in path.split('.') {
+        node = node.get(part)?;
+    }
+    let value = node.get("$value")?;
+    let alpha = value.get("alpha").and_then(serde_json::Value::as_f64).unwrap_or(1.) as f32;
+    if let Some([r, g, b]) = value
+        .get("components")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|c| <[f32; 3]>::try_from(c.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect::<Vec<_>>()).ok())
+    {
+        return Some(Rgba { r, g, b, a: alpha }.into());
+    }
+    let hex = value.get("hex")?.as_str()?.trim_start_matches('#');
+    let n = u32::from_str_radix(hex.get(..6)?, 16).ok()?;
+    let [_, r, g, b] = n.to_be_bytes().map(|c| f32::from(c) / 255.);
+    Some(Rgba { r, g, b, a: alpha }.into())
+}
+
+/// token, or fallback where there's no such colour.
+pub fn token_or(path: &str, fallback: Hsla, cx: &App) -> Hsla {
+    token(path, cx).unwrap_or(fallback)
 }

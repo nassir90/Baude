@@ -185,6 +185,12 @@ pub struct AccountForm {
 
 #[derive(Clone, Debug)]
 pub enum AlertAction {
+    /// ☰ → Docker's Remove…, asked first: the row, and the context and host it was asked on.
+    DockerRemove {
+        id: String,
+        context: String,
+        host: String,
+    },
     /// Ongoing Feedback's Merge or Discard, asked first (fixes_page).
     Fixes {
         what: &'static str,

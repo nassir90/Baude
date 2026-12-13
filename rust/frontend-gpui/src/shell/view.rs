@@ -323,6 +323,7 @@ impl Render for Shell {
             - 8.;
         let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
+        let docker = self.docker_view(window, cx);
         let dismiss = self.menu.map(|_| {
             div()
                 .id("dismiss-menu")
@@ -398,6 +399,7 @@ impl Render for Shell {
             )
             .children(dismiss)
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
+            .children(docker)
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
@@ -1706,13 +1708,13 @@ impl Shell {
                     self.frame
                         .all_groups
                         .iter()
-                        .map(|g| super::host_list::Item { key: g.clone(), name: g.clone(), icon: "adwaita/folder-symbolic.svg".into() })
+                        .map(|g| super::host_list::Item { key: g.clone(), name: g.clone(), icon: Some("adwaita/folder-symbolic.svg".into()) })
                         .collect()
                 } else {
                     let hosts = if menu == Menu::Host { &self.frame.new_hosts } else { &self.frame.hosts };
                     hosts
                         .iter()
-                        .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: super::prefs_kit::icon_path(h.icon()) })
+                        .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: Some(super::prefs_kit::icon_path(h.icon())) })
                         .collect()
                 };
                 let picked: Vec<String> = match menu {

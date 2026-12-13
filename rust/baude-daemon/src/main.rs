@@ -55,7 +55,6 @@ async fn run() -> io::Result<()> {
             return Ok(());
         }
         Some("connect") => {
-            rolled_back(false)?;
             return connect(&default_socket(), auto_update).await;
         }
         Some("--version") => {
@@ -147,7 +146,6 @@ async fn run() -> io::Result<()> {
         }
         _ => {}
     }
-    rolled_back(true)?;
     let mut options = Options::default();
     let mut socket_given = false;
     while let Some(arg) = args.next() {
@@ -221,13 +219,6 @@ async fn run() -> io::Result<()> {
 
 /// An update that didn't stay up rolled back at this start (daemon_core::release::at_start): the binary it replaced
 /// started in this one's place, with these arguments. Otherwise nothing.
-fn rolled_back(serving: bool) -> io::Result<()> {
-    match daemon_core::release::at_start(serving) {
-        Some(back) => Err(exec_replace(&back, env::args_os().skip(1))),
-        None => Ok(()),
-    }
-}
-
 fn duration(value: &str, unit: f64) -> io::Result<Duration> {
     value
         .parse::<f64>()

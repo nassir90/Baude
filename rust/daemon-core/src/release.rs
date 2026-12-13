@@ -376,8 +376,9 @@ fn this_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
 
-/// At a start (serve, or connect, which starts one): an update that's pending and was started before without being
-/// kept (confirm) rolled back, returning the binary to start instead; else, when serving, marked started.
+/// At a host's start, once it holds the host's lock (server.rs serve): an update that's pending and was started before
+/// without being kept (confirm) rolled back, returning the binary to start instead; else marked started. Not serving
+/// (a head's connect): nothing.
 pub fn at_start(serving: bool) -> Option<PathBuf> {
     started_as(&this_exe(), serving)
 }

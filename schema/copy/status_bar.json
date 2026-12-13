@@ -13,7 +13,6 @@
     "cost": "${$cost}",
     "cost_local": "$0.00 (local)",
     "needs_you": "Needs your answer",
-    "quiet": "Nothing from the agent for {$seconds} s",
-    "folder_tip": "Work in another folder"
+    "quiet": "Nothing from the agent for {$seconds} s"
   }
 }

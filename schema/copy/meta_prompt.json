@@ -12,7 +12,6 @@
     "no_action": "No action {$action} of yours.",
     "no_tool": "No tool {$tool} here.",
     "host_away": "{$host} isn't connected now.",
-    "none": "(none)",
     "done_again": "Done again: {$action}.",
     "undid": "Undone: {$action}.",
     "highlighted": "Highlighted {$n} chats in the left bar.",

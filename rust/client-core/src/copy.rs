@@ -353,6 +353,20 @@ mod tests {
     }
 
     #[test]
+    fn no_two_keys_say_the_same() {
+        // (the Android build refuses it: one text, one key, said from wherever it's needed)
+        let mut seen = std::collections::HashMap::new();
+        for (group, text) in GROUPS {
+            let doc: CopyDoc = serde_json::from_str(text).unwrap();
+            for (key, message) in doc.messages {
+                if let Some(first) = seen.insert(message.clone(), format!("{group}.{key}")) {
+                    panic!("{group}.{key} says what {first} says: {message:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn says_plain_placed_and_plural_messages() {
         assert_eq!(say("sidebar.new_session", &[]), "New session");
         let one =

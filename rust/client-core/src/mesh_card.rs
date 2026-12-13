@@ -200,7 +200,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
                 .and_then(|(_, _, c)| c.title.clone().flatten())
                 .filter(|t| !t.is_empty())
                 .or_else(|| Some(title_given.clone()).filter(|t| !t.is_empty()))
-                .unwrap_or_else(|| say("mesh_card.session", &[]));
+                .unwrap_or_else(|| say("report.session", &[]));
             let model = given.model.clone().or_else(|| listed.as_ref().and_then(|(_, _, c)| c.model.clone().flatten()));
             if let Some(model) = &model {
                 let choices = ModelChoices::offered(app, listed.as_ref().map(|(k, _, _)| k.as_str()));
@@ -220,7 +220,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
     let _ = lead;
     // (what became of it, if anything did: sent and not waited for says nothing)
     if call.interrupted && call.output.is_none() || reply.interrupted.is_some() {
-        bits.push(say("mesh_card.interrupted", &[]));
+        bits.push(say("meta.interrupted", &[]));
     } else if reply.expired == Some(true) {
         bits.push(say("mesh_card.expired", &[]));
     } else if chat_state == Some(SessionState::Waiting) {

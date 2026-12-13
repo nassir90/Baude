@@ -9,6 +9,7 @@ mod frames;
 mod frame_grid;
 #[cfg(feature = "gtk")]
 mod attachments;
+mod chat_login;
 #[cfg(all(feature = "gtk", target_os = "macos"))]
 mod emission_host;
 #[cfg(feature = "gtk")]

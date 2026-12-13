@@ -126,6 +126,11 @@ pub enum Local {
     New,
     /// /cd <path>: the conversation moved to another folder (relative to the chat's).
     Cd(String),
+    /// /login [args]: Claude signed in to again on the chat's machine, in the chat (its login card); args claude
+    /// auth login's (--console, --sso, --email <address>).
+    Login(Vec<String>),
+    /// /logout: Claude signed out of on this machine (another's signs out there).
+    Logout,
 }
 
 /// The message as one of Baude's own commands (/btw is side_questions::btw's), or None.
@@ -136,6 +141,8 @@ pub fn local(text: &str) -> Option<Local> {
         "new" | "clear" if rest.is_empty() => Some(Local::New),
         // (alone: home, as cd alone is)
         "cd" => Some(Local::Cd(if rest.is_empty() { "~".to_owned() } else { rest.to_owned() })),
+        "login" => Some(Local::Login(rest.split_whitespace().map(str::to_owned).collect())),
+        "logout" if rest.is_empty() => Some(Local::Logout),
         _ => None,
     }
 }

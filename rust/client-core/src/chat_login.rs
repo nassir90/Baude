@@ -1,0 +1,173 @@
+//! Signing in to Claude in the chat, on the machine the chat runs on (chatinput.LoginCard): claude auth login run
+//! there by its host (wire's login, on a connection of its own: dropping it stops the sign-in), the page it gives
+//! opened here, a code the page shows pasted back (login_code). What the card says is the chat's sign-in as its host
+//! has it (ChatLogin, from its attach's answer and login_state), the same for every head, and what this head's own
+//! sign-in has said meanwhile.
+
+use baude_wire::types::{ChatLogin, ChatLoginState, Login, LoginCode, LoginEnd, LoginSaid, Where};
+
+use crate::{
+    copy::say,
+    state::{AppState, HostItem},
+    subscriptions::SignInCard,
+};
+
+/// The chat's sign-in as its host has it (a turn failed for want of it, one going on, done, failed), if any.
+pub fn login_of(app: &AppState, item: &HostItem) -> Option<ChatLogin> {
+    app.hosts.remotes.get(&item.host)?.attached.get(&item.id)?.login.clone().flatten()
+}
+
+/// What this head's own sign-in hears.
+#[derive(Debug)]
+pub enum Heard {
+    /// A line claude auth login wrote (the sign-in page's address among them).
+    Line(String),
+    /// It ended: signed in (who as, if claude auth status said), or why not.
+    End(Result<Option<String>, String>),
+}
+
+/// A sign-in running on its own connection to the chat's host: dropping it closes that connection, which stops it.
+pub struct ChatSignIn {
+    client: crate::connection::Client,
+    _connection: crate::connection::Connection,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ChatSignIn {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ChatSignIn {
+    /// claude auth login run on the host at address for session (args: its own, --console …), what it says given to
+    /// heard.
+    pub async fn start(
+        address: Where,
+        session: Option<String>,
+        args: Vec<String>,
+        heard: tokio::sync::mpsc::UnboundedSender<Heard>,
+    ) -> Result<Self, String> {
+        let endpoint = crate::connection::Endpoint::try_from(address).map_err(|e| e.to_string())?;
+        let connection = crate::connection::Connection::connect(&endpoint, &crate::connection::Identity::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let client = connection.client.clone();
+        let message = Login { op: Default::default(), req: None, trace: None, args: Some(args), session: Some(session) };
+        let mut replies = client.stream(&message).await.map_err(|e| e.to_string())?;
+        let task = tokio::spawn(async move {
+            // (its last words: why it failed, when its end doesn't say (a nonzero exit))
+            let mut last = String::new();
+            loop {
+                let Ok(frame) = replies.recv().await else {
+                    let _ = heard.send(Heard::End(Err(say("host_status.connection_dropped", &[]))));
+                    return;
+                };
+                match frame.op.as_str() {
+                    "login_said" => {
+                        if let Ok(said) = frame.decode::<LoginSaid>() {
+                            if !said.line.trim().is_empty() {
+                                last = said.line.trim().to_owned();
+                            }
+                            let _ = heard.send(Heard::Line(said.line));
+                        }
+                    }
+                    "login_end" => {
+                        let end = frame.decode::<LoginEnd>().ok();
+                        let code = end.as_ref().and_then(|e| e.code.clone().flatten()).and_then(|c| c.as_i64());
+                        let got = match (code, end) {
+                            (Some(0), Some(end)) => Ok(end.who.flatten()),
+                            (_, Some(end)) => Err(end.why.or((!last.is_empty()).then(|| last.clone())).unwrap_or_else(|| say("sign_in.failed", &[]))),
+                            (_, None) => Err(say("sign_in.failed", &[])),
+                        };
+                        let _ = heard.send(Heard::End(got));
+                        return;
+                    }
+                    "error" => {
+                        let why = frame
+                            .decode::<baude_wire::types::Error>()
+                            .map(|e| e.error)
+                            .unwrap_or_else(|_| say("host_status.no_answer", &[]));
+                        let _ = heard.send(Heard::End(Err(why)));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        Ok(Self { client, _connection: connection, task })
+    }
+
+    /// The code the sign-in page showed, passed to it.
+    pub async fn code(&self, code: &str) -> bool {
+        let message = LoginCode { op: Default::default(), req: None, trace: None, code: code.trim().to_owned() };
+        self.client.send(&message).await.is_ok()
+    }
+}
+
+/// The card for a chat's sign-in as its host has it (no sign-in of this head's going on): None when there's nothing to
+/// say. host: the other machine's name, None for this one's. Its Sign in shown for needed and failed.
+pub fn card_of(login: &ChatLogin, host: Option<&str>) -> SignInCard {
+    let mut card = SignInCard::default();
+    let on = |key: &str, here: &str| match host {
+        Some(h) => say(key, &[("host", h.into())]),
+        None => say(here, &[]),
+    };
+    match login.state {
+        ChatLoginState::Needed => {
+            card.title = if login.expired == Some(true) {
+                on("sign_in.expired_on", "sign_in.expired")
+            } else {
+                on("sign_in.not_signed_in_on", "sign_in.not_signed_in")
+            };
+            card.body = login.reason.clone().flatten().map(|r| (r, None, String::new()));
+            card.again = true;
+        }
+        ChatLoginState::SigningIn => {
+            card.title = say("sign_in.signing_in", &[]);
+            card.body = Some((say("sign_in.starting", &[]), None, String::new()));
+            card.dim = true;
+        }
+        ChatLoginState::SignedIn => {
+            card.title = say("sign_in.signed_in", &[]);
+            let who = login.who.clone().flatten().map(|w| say("sign_in.as_who", &[("who", w.as_str().into())]));
+            card.body = Some((who.unwrap_or_default(), None, String::new()));
+            card.done = true;
+        }
+        ChatLoginState::Failed => {
+            card.title = say("sign_in.failed", &[]);
+            card.body = login.reason.clone().flatten().map(|r| (r, None, String::new()));
+            card.again = true;
+            card.dim = true;
+        }
+    }
+    card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login(state: ChatLoginState) -> ChatLogin {
+        ChatLogin {
+            state,
+            method: None,
+            url: None,
+            code: None,
+            port: None,
+            opened: None,
+            expired: None,
+            reason: Some(Some("OAuth token has expired".into())),
+            who: Some(Some("naza@example.com".into())),
+            turn: None,
+        }
+    }
+
+    #[test]
+    fn what_the_card_says_for_each_state() {
+        let needed = card_of(&login(ChatLoginState::Needed), Some("naza-cache"));
+        assert!(needed.title.contains("naza-cache") && needed.again);
+        let done = card_of(&login(ChatLoginState::SignedIn), None);
+        assert!(done.done && done.body.unwrap().0.contains("naza@example.com"));
+    }
+}

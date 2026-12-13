@@ -27,6 +27,15 @@ impl Render for DragHandle {
     }
 }
 const GUTTER: f32 = 6.;
+
+// Only the one-pixel rule is visible. Its parent owns the full drag target.
+fn divider_rule(row: bool) -> gpui::Div {
+    if row {
+        div().w_full().h(px(1.))
+    } else {
+        div().h_full().w(px(1.))
+    }
+}
 struct Frame {
     shares: Vec<f32>,
     owner: WeakEntity<Shell>,
@@ -265,7 +274,14 @@ impl Render for Frame {
 
         for (index, p) in self.panes.iter().enumerate() {
             if index > 0 {
-                let grip = div().id(("divider", index)).flex_shrink_0().rounded(px(3.));
+                let group = gpui::SharedString::from(format!("divider-{index}"));
+                let grip = div()
+                    .id(("divider", index))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .group(group.clone());
                 let grip = if self.vertical {
                     grip.h(px(GUTTER)).w_full().cursor_row_resize()
                 } else {
@@ -273,8 +289,11 @@ impl Render for Frame {
                 };
                 let accent = cx.theme().primary;
                 panes = panes.child(
-                    grip.hover(move |el| el.bg(accent.opacity(0.5)))
-                        .on_drag(Divider(index), |_, _, _, cx| cx.new(|_| DragHandle)),
+                    grip.child(
+                        divider_rule(self.vertical)
+                            .group_hover(group, move |s| s.bg(accent.opacity(0.75))),
+                    )
+                    .on_drag(Divider(index), |_, _, _, cx| cx.new(|_| DragHandle)),
                 );
             }
             let view = match p {
@@ -540,6 +559,7 @@ pub(super) struct Quad {
     browser: Entity<EmissionView>,
     terminals: [Entity<TermView>; 2],
     cuts: Cuts,
+    hovered: Option<usize>,
     _selection: gpui::Subscription,
     preview: bool,
     started: std::time::Instant,
@@ -611,6 +631,7 @@ impl Shell {
             browser,
             terminals,
             cuts: Cuts([0.5; 4]),
+            hovered: None,
             _selection: selection,
             preview: scene == Some("quad-activity"),
             started: std::time::Instant::now(),
@@ -726,7 +747,9 @@ impl Shell {
         }
         for i in 0..4 {
             let [x, y, width, height] = q.cuts.rect(i + 4, w, h, GUTTER as i32);
-            let accent = cx.theme().primary.opacity(0.5);
+            let lit = q.hovered == Some(i)
+                || (q.hovered == Some(i ^ 1) && q.cuts.linked(i) && !window.modifiers().shift);
+            let accent = cx.theme().primary.opacity(0.75);
             let grip = div()
                 .id(("quad-resize", i))
                 .absolute()
@@ -734,8 +757,21 @@ impl Shell {
                 .top(px(y as f32))
                 .w(px(width as f32))
                 .h(px(height as f32))
-                .rounded(px(3.))
-                .hover(move |s| s.bg(accent))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(divider_rule(i >= 2).bg(if lit {
+                    accent
+                } else {
+                    gpui::transparent_black()
+                }))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let Some(q) = this.quad.as_mut() else { return };
+                    if *over || q.hovered == Some(i) {
+                        q.hovered = over.then_some(i);
+                        cx.notify();
+                    }
+                }))
                 .on_drag(
                     Segment(i, q.cuts, window.modifiers().shift),
                     |_, _, _, cx| cx.new(|_| DragHandle),
@@ -748,6 +784,11 @@ impl Shell {
         }
         tiles
             .id("quad-grid")
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.quad.as_ref().is_some_and(|q| q.hovered.is_some()) {
+                    cx.notify();
+                }
+            }))
             .on_drag_move(
                 cx.listener(|this, e: &gpui::DragMoveEvent<Segment>, _, cx| {
                     let Some(&Segment(i, initial, shift)) =

@@ -1411,7 +1411,9 @@ impl ChatHistory {
             return;
         }
         // (the chat's first prompt, started from outside: its start prompt, once)
-        let outside = user && !self.prompted && row.turn_origin.as_deref().is_some_and(|o| o != "human");
+        // (another session's, a schedule's, the host's own: not typed in a head, which claude marks "human" or, through
+        // Baude's stream-json, "sdk")
+        let outside = user && !self.prompted && matches!(row.turn_origin.as_deref(), Some("peer" | "scheduled" | "host_synthetic" | "system"));
         let before = self.blocks.len();
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
@@ -1846,9 +1848,9 @@ mod tests {
     #[test]
     fn a_chat_started_from_outside_shows_its_first_prompt_as_the_start_prompt() {
         let rows = [
-            r#"{"type":"user","uuid":"1","turnOrigin":"agent","message":{"content":"look into the build"}}"#,
+            r#"{"type":"user","uuid":"1","turnOrigin":"peer","message":{"content":"look into the build"}}"#,
             r#"{"type":"assistant","uuid":"2","message":{"content":"on it"}}"#,
-            r#"{"type":"user","uuid":"3","turnOrigin":"agent","message":{"content":"and the tests"}}"#,
+            r#"{"type":"user","uuid":"3","turnOrigin":"peer","message":{"content":"and the tests"}}"#,
         ];
         let mut transcript = Transcript::default();
         let first = page(0, &rows);
@@ -1857,8 +1859,8 @@ mod tests {
         let history = ChatHistory::read(&transcript);
         assert_eq!(history.blocks[0], ChatBlock::StartPrompt("look into the build".into()));
         assert_eq!(history.blocks[2], ChatBlock::User("and the tests".into()));
-        // (a typed first prompt: yours)
-        let typed = [r#"{"type":"user","uuid":"1","turnOrigin":"human","message":{"content":"hi"}}"#];
+        // (a typed first prompt, in a terminal ("human") or through Baude ("sdk"): yours)
+        let typed = [r#"{"type":"user","uuid":"1","turnOrigin":"sdk","message":{"content":"hi"}}"#];
         let mut transcript = Transcript::default();
         let first = page(0, &typed);
         transcript.size = first.next;

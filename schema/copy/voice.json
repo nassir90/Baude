@@ -1,0 +1,13 @@
+{
+  "description": "Voice mode: a chat talked to and listened to (the phone's, signalled by a host's Codex over the mesh: voice_call).",
+  "messages": {
+    "permission": "A tool needs permission. Review the request on screen.",
+    "no_ask": "There's no single request to answer.",
+    "no_host": "{$host} isn't reached: voice goes through a host's Codex.",
+    "no_microphone": "The microphone couldn't be used: {$why}",
+    "microphone_denied": "Voice needs the microphone. Allow it in Android's settings for Baude.",
+    "start_tip": "Voice (hold: the host whose Codex it goes through)",
+    "stop_tip": "End voice",
+    "through": "Voice through"
+  }
+}

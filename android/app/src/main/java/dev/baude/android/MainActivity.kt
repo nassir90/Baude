@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                     else back()
                 }
                 Box(Modifier.fillMaxSize()) {
+                VoiceHost() // (a voice call's page and its chat followed: the app's, whatever screen is up)
                 // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up)
                 SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null } }
                 SceneBackdrop()

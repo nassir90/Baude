@@ -560,6 +560,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 }
                 Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) { pick.launch(arrayOf("*/*")) }
+                    // (voice: with nothing written, or while it's on)
+                    if (chat.sender == null && (Voice.call?.chat === chat || text.isBlank() && files.isEmpty())) VoiceButton(chat)
                     if (busy && stop != null && text.isBlank() && files.isEmpty())
                         IconButton(Adwaita.MediaPlaybackStop, Wording.Composer.stop, tint = c.destructive,
                             background = c.destructive.copy(alpha = 0.2f), side = Gap.composerButton, onClick = stop)
@@ -572,6 +574,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 }
             }
         }
+        VoiceStatus(chat)
         foot?.invoke()
     }
     }

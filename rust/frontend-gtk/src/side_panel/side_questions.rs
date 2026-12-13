@@ -113,15 +113,13 @@ impl View {
         let holder = gtk::Overlay::builder().child(&ghost).vexpand(false).build();
         holder.add_overlay(&ask.root);
         holder.set_measure_overlay(&ask.root, true);
-        holder.set_margin_start(10);
-        holder.set_margin_end(10 + px("gap.inside"));
+        super::widgets::inset(&holder);
         holder.set_margin_top(10);
         page.append(&holder);
         // (none asked: the list hidden, no empty line: its outline would draw a line under the box)
         let list = lists::list(None);
         list.set_visible(false);
         let scroll = lists::scrolled(&list);
-        list.set_margin_end(10 + px("gap.inside"));
         page.append(&scroll);
         // a question's page: its row as its header (its status, its question, back where its ⤢ is)
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 0);

@@ -259,10 +259,10 @@ impl KubeView {
         *hooks.out.borrow_mut() = Some(Rc::new(move |()| {
             let Some(view) = weak.upgrade() else { return };
             let (Some(shell), host) = (view.shell.upgrade(), view.state.borrow().host.clone()) else { return };
-            // (here closed, then the same view, on the same host, in a frame window of its own)
-            view.frame.close();
-            if let Err(e) = crate::frames::open(&shell, "kubernetes", host) {
-                crate::dialogs::toast(&shell.window, &e);
+            // (the same view, on the same host, in a frame window of its own; then this one closed)
+            match crate::frames::open(&shell, "kubernetes", host) {
+                Ok(_) => view.frame.close(),
+                Err(e) => crate::dialogs::toast(&shell.window, &e),
             }
         }));
         let weak = Rc::downgrade(self);

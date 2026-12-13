@@ -591,8 +591,6 @@ impl Render for BrowserPane {
                 .min_w(px(160.))
                 .p(px(4.))
                 .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
                 .bg(theme.popover)
                 .shadow_md();
             for (i, (_, name)) in hosts.iter().enumerate() {

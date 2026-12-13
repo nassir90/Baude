@@ -554,28 +554,20 @@ const TAIL_W: f32 = 16.;
 const TAIL_H: f32 = 8.;
 const TAIL_GAP: f32 = 2.;
 
-/// The tail over a hung menu (GtkPopover's arrow): the menu's fill, its border round the two slanted sides, over the
-/// menu's own top border where they meet.
+/// The tail over a hung menu (GtkPopover's arrow): the menu's fill, no outline (as GTK's popovers have none), one shape
+/// with the list under it.
 fn tail() -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         |bounds, _, window, cx| {
-            let (fill, edge) = (cx.theme().popover, cx.theme().border);
+            let fill = cx.theme().popover;
             let o = bounds.origin;
-            // (both ending on the list's top border, its line's lower edge: the border's slanted sides meet it there and
-            // go no further into the list; the fill covers the line between them, so tail and list are one shape)
-            let tri = |inset: f32| {
-                let mut b = gpui::PathBuilder::fill();
-                b.move_to(o + gpui::point(px(inset), px(TAIL_H)));
-                b.line_to(o + gpui::point(px(TAIL_W / 2.), px(inset * 1.4)));
-                b.line_to(o + gpui::point(px(TAIL_W - inset), px(TAIL_H)));
-                b.close();
-                b.build().ok()
-            };
-            if let Some(p) = tri(0.) {
-                window.paint_path(p, edge);
-            }
-            if let Some(p) = tri(1.) {
+            let mut b = gpui::PathBuilder::fill();
+            b.move_to(o + gpui::point(px(0.), px(TAIL_H)));
+            b.line_to(o + gpui::point(px(TAIL_W / 2.), px(0.)));
+            b.line_to(o + gpui::point(px(TAIL_W), px(TAIL_H)));
+            b.close();
+            if let Ok(p) = b.build() {
                 window.paint_path(p, fill);
             }
         },
@@ -1884,8 +1876,6 @@ impl Shell {
             .w(px(width))
             .p_1()
             .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .shadow_md()

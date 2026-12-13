@@ -1204,8 +1204,6 @@ impl Render for DocsPane {
                         .min_w(px(140.))
                         .p(px(6.))
                         .rounded(px(10.))
-                        .border_1()
-                        .border_color(theme.border)
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
                         .shadow_lg();

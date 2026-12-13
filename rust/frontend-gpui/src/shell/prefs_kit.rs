@@ -243,8 +243,6 @@ pub fn drop_list(options: Vec<AnyElement>, look: Look, width: f32) -> Div {
         .gap(px(2.))
         .rounded(px(10.))
         .bg(look.card)
-        .border_1()
-        .border_color(look.border)
         .shadow_lg()
         .children(options)
 }

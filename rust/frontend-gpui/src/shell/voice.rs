@@ -660,8 +660,6 @@ impl Shell {
             .p_1()
             .gap(px(4.))
             .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.popover)
             .text_color(fg)
             .shadow_md()

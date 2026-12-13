@@ -1344,8 +1344,6 @@ fn dropdown(
         let mut menu = column()
             .p(px(6.))
             .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.popover)
             .shadow_lg();
         for (i, c) in choices.into_iter().enumerate() {

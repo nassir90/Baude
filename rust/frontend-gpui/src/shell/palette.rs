@@ -510,8 +510,6 @@ impl Shell {
             .gap(px(4.))
             .rounded(px(10.))
             .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
             .shadow_lg()
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 let Some(l) = this.at_list.as_mut() else { return };
@@ -665,8 +663,6 @@ impl Shell {
             .gap(px(4.))
             .rounded(px(10.))
             .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
             .shadow_lg()
             .child(list)
             .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));

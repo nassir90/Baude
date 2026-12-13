@@ -581,6 +581,40 @@ pub fn control_reply<T: DeserializeOwned>(
         })
 }
 
+/// How a background_tasks request went, once the agent's answered (windowdrafts.send_to_background's done/refused):
+/// Ok, moved; Err(None), nothing to move (it ended, or isn't a task yet: `backgrounded: false`); Err(Some(why)),
+/// refused. None: no answer yet.
+pub fn background_outcome(app: &AppState, chat: &HostItem, request_id: &str) -> Option<Result<(), Option<String>>> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(rename = "type")]
+        kind: String,
+        response: Inner,
+    }
+    #[derive(Deserialize)]
+    struct Inner {
+        subtype: String,
+        request_id: String,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(default)]
+        response: Option<Moved>,
+    }
+    #[derive(Deserialize)]
+    struct Moved {
+        #[serde(default)]
+        backgrounded: Option<bool>,
+    }
+    app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?.live.iter().rev().find_map(|frame| {
+        let env: Envelope = serde_json::from_value(serde_json::Value::clone(frame)).ok()?;
+        (env.kind == "control_response" && env.response.request_id == request_id).then(|| match env.response.subtype.as_str() {
+            "success" if env.response.response.and_then(|m| m.backgrounded) == Some(false) => Err(None),
+            "success" => Ok(()),
+            _ => Err(Some(env.response.error.unwrap_or(env.response.subtype))),
+        })
+    })
+}
+
 /// What a window asks a chat's agent as it opens it (windowremote.h_control_response): initialize (its models and
 /// mode), get_settings (its effort) and get_context_usage (the context bar).
 #[derive(Clone, Debug, Default, PartialEq)]

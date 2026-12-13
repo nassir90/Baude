@@ -810,12 +810,14 @@ struct DecodedPage {
 
 impl ChatHistory {
     /// The calls of the chat Claude Code could move to the background now (send now's: windowdrafts.move_foreground).
-    pub fn backgroundable(&self) -> Vec<String> {
+    /// A call waiting on a permission (one of `asks`) is left as it is.
+    pub fn backgroundable(&self, asks: &[crate::wire::types::Ask]) -> Vec<String> {
+        let free = |t: &&ToolCall| t.backgroundable() && crate::tool_view::ask_for(t, asks).is_none();
         let mut ids = Vec::new();
         for block in &self.blocks {
             match block {
-                ChatBlock::Tool(t) if t.backgroundable() => ids.push(t.id.clone()),
-                ChatBlock::Tools(run) => ids.extend(run.calls().filter(|t| t.backgroundable()).map(|t| t.id.clone())),
+                ChatBlock::Tool(t) => ids.extend(std::iter::once(t).filter(free).map(|t| t.id.clone())),
+                ChatBlock::Tools(run) => ids.extend(run.calls().filter(free).map(|t| t.id.clone())),
                 _ => {}
             }
         }

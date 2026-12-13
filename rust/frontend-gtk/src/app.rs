@@ -2500,16 +2500,17 @@ impl Shell {
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
                     // (send now's: each command and subagent running in the foreground moved to the background, so the
                     // turn takes in what's sent now; unsaid if one can't be: windowdrafts.move_foreground)
-                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable() } else { Vec::new() };
+                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable(&shell.chat.transcript.asks()) } else { Vec::new() };
                     let task = tokio::spawn(async move {
+                        // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
+                        for tool_use_id in moving {
+                            let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+                        }
                         let queue = match what {
                             "send" => client.queue_send_now(&item.id, &id).await?,
                             _ => client.queue_drop(&item.id, &id).await?,
                         };
                         network.queue_now(&item.host, &item.id, queue);
-                        for tool_use_id in moving {
-                            let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
-                        }
                         Ok(())
                     });
                     shell.finish(task, |shell, ()| shell.refresh());

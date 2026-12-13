@@ -124,6 +124,8 @@ impl Render for Shell {
         super::side_panel::signal::enter(cx.entity_id());
         // (the open chat told seen once you're looking at its end: its unread dot cleared everywhere)
         self.tell_seen(cx);
+        // (another model picked: its context usage asked again, Context Exhausted following it)
+        self.usage_follow_model(cx);
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
             let composer = self.composer.clone();
@@ -2038,6 +2040,7 @@ impl Shell {
         let voice = !stopping && (!self.pending || self.voice_here()) && self.composer.read(cx).value().trim().is_empty()
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
+        let exhausted = self.context_exhausted();
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -2068,6 +2071,9 @@ impl Shell {
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
+                } else if exhausted {
+                    // (Context Exhausted: send off, as a button that can't be pressed)
+                    el.cursor_default().opacity(0.4).bg(theme.foreground.opacity(0.1)).child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 } else {
                     let tip = say("composer.send", &[("key", send_key.as_str().into())]);
                     el.bg(theme.foreground.opacity(0.1))
@@ -2314,7 +2320,14 @@ impl Shell {
                     .pt(px(4.))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
-                        c.when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip))).child(composer).children(at_list)
+                        // (the conversation more than its model's window holds: said over the box, in plain grey:
+                        // chatparts.Exhausted)
+                        c.when(exhausted, |c| {
+                            c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
+                        })
+                        .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))
+                        .child(composer)
+                        .children(at_list)
                     })
                     .child(status),
             );

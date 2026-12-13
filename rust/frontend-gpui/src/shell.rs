@@ -537,6 +537,10 @@ struct Shell {
     scene_lightbox: bool,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
+    /// The "exhausted" scene: Context Exhausted over the box whatever the chat's usage.
+    scene_exhausted: bool,
+    /// The chat and model the context usage was last shown for: another model picked asks it again.
+    usage_for: Option<(Option<HostItem>, Option<String>)>,
     failure: Option<String>,
     pending: bool,
     draft_options: ChatOptions,
@@ -891,6 +895,8 @@ impl Shell {
             lightbox: None,
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
+            scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
+            usage_for: None,
             failure: None,
             pending: false,
             draft_options: ChatOptions::default(),
@@ -2246,6 +2252,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether the open chat's conversation is more than its model's window holds (client_core's, as GTK's): "Context
+    /// Exhausted" over the box, its send off and Enter sending only a /command (/clear, /compact: the ways out).
+    pub(super) fn context_exhausted(&self) -> bool {
+        if self.scene_exhausted {
+            return true;
+        }
+        let chat = self.current();
+        let usage = chat.and_then(|c| c.context.clone().flatten());
+        let model = chat.and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        client_core::chat::context_exhausted(usage.as_ref(), model.as_deref(), self.chat_busy())
+    }
+
+    /// The open chat's context usage asked of its agent again, after `after` (a model picked, the conversation
+    /// cleared or compacted: nothing else says its size changed, so Context Exhausted would stick).
+    pub(super) fn ask_usage_after(&mut self, after: std::time::Duration, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = weak.update(cx, |this, _| {
+                // (another chat opened meanwhile: not asked)
+                if this.view.selected_chat.as_ref() != Some(&item) {
+                    return;
+                }
+                let Some(client) = this.network.client(&item.host) else { return };
+                let id = item.id.clone();
+                this.runtime.spawn(async move {
+                    let _ = client.control(&id, &client_core::chat::ControlRequest::GetContextUsage).await;
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Another model picked for the open chat (none running): its window asked again, so Context Exhausted goes
+    /// with a bigger one.
+    pub(super) fn usage_follow_model(&mut self, cx: &mut Context<Self>) {
+        let item = self.view.selected_chat.clone();
+        let model = self.current().and_then(|c| c.model.clone().flatten()).or_else(|| self.draft_options.model.clone());
+        let now = (item, model);
+        if self.usage_for.as_ref().is_some_and(|was| was.0 == now.0 && was.1 != now.1) && !self.chat_busy() {
+            self.ask_usage_after(std::time::Duration::from_millis(800), cx);
+        }
+        if self.usage_for.as_ref() != Some(&now) {
+            self.usage_for = Some(now);
+        }
+    }
+
     fn chat_busy(&self) -> bool {
         self.current().is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting)))
     }
@@ -2295,6 +2348,14 @@ impl Shell {
         }
         if self.pending {
             return;
+        }
+        // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
+        if self.context_exhausted() && !text.trim_start().starts_with('/') {
+            return;
+        }
+        // (/clear or /compact: the conversation's size changes with no turn of its own to say so: its usage asked again)
+        if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
+            self.ask_usage_after(std::time::Duration::from_millis(1500), cx);
         }
         let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
         if text.trim().is_empty() && !attached {

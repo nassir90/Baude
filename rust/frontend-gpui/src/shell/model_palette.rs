@@ -114,9 +114,22 @@ impl Shell {
                 });
             }
         }
+        // (as GTK's model palette: its contents popup.pad in from the popover's edges; the search a tint of the text
+        // on the popover, as an entry in a popover is, not the window's darker inside)
+        let pad = frontend_gpui::theme::number_or("popup.pad", 6., cx);
         column()
             .gap(px(4.))
-            .child(Input::new(&self.model_search))
+            .p(px(pad))
+            .child(
+                div()
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .bg(ink.fg.opacity(0.08))
+                    .child(Input::new(&self.model_search).appearance(false)),
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("{prefix}-model-list")))
@@ -194,8 +207,9 @@ pub(super) fn model_row(id:SharedString,mark:AnyElement,label:&str,on:bool,fg:Hs
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .h(px(32.))
-                    .px(px(10.))
+                    // (a menu's row height, GTK's .model-row's 30)
+                    .h(px(30.))
+                    .px(px(8.))
                     .rounded(px(6.))
                     .text_color(fg)
                     .child(mark)

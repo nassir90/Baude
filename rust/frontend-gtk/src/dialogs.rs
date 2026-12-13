@@ -2246,6 +2246,16 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::settings::open(&shell, arg.as_deref());
             }
             "inbox" => shell.show_main("inbox"),
+            // (the Inbox's first ask opened on its own page, once its asks are read)
+            "inbox-ask" => {
+                shell.show_main("inbox");
+                let weak = Rc::downgrade(&shell);
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.inbox.open_first(&shell);
+                    }
+                });
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

@@ -36,8 +36,18 @@ const DOT: i32 = 12;
 const INBOX_MAX: i32 = 820;
 
 pub struct InboxPage {
-    pub root: gtk::ScrolledWindow,
+    /// The list, or one ask opened on a page of its own (inboxview.AskPage).
+    pub root: gtk::Stack,
+    pub scroller: gtk::ScrolledWindow,
     list: gtk::Box,
+    /// The opened ask's page: its title bar, then the ask at the width there is and its thread's history.
+    page: gtk::Box,
+    page_title: gtk::Label,
+    page_column: gtk::Box,
+    page_clamp: adw::Clamp,
+    /// The ask opened, and what it was drawn from (drawn again only as that changes).
+    open: RefCell<Option<HostItem>>,
+    open_drawn: RefCell<Option<AskRef>>,
     /// Its column: the chat's width, or the window's with Full-width text (set_full_width).
     clamp: adw::Clamp,
     shown: RefCell<Option<Inbox>>,
@@ -52,26 +62,154 @@ impl InboxPage {
         let list = column(12);
         margins(&list, 24, 16);
         let clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&list).build();
-        let root = gtk::ScrolledWindow::builder()
+        let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .hexpand(true)
             .child(&clamp)
             .css_classes(["inbox-page"])
             .build();
-        Rc::new(Self {
+        // (an ask opened: back to the list at its top left, its title beside it; the ask under, as wide as there is)
+        let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        let bar = gtk::Box::builder().spacing(8).margin_start(12).margin_end(12).margin_top(8).margin_bottom(4).build();
+        let back = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text(say("inbox.title", &[])).css_classes(["flat"]).build();
+        bar.append(&back);
+        let page_title = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["heading"]).build();
+        bar.append(&page_title);
+        page.append(&bar);
+        let page_column = column(14);
+        margins(&page_column, 28, 18);
+        let page_clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&page_column).build();
+        page.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).hexpand(true).child(&page_clamp).css_classes(["inbox-page"]).build());
+        let root = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        root.add_named(&scroller, Some("list"));
+        root.add_named(&page, Some("ask"));
+        let me = Rc::new(Self {
             root,
+            scroller,
             list,
+            page,
+            page_title,
+            page_column,
+            page_clamp,
+            open: RefCell::default(),
+            open_drawn: RefCell::default(),
             clamp,
             shown: RefCell::default(),
             values: RefCell::default(),
             fetching: RefCell::default(),
-        })
+        });
+        let weak = Rc::downgrade(&me);
+        back.connect_clicked(move |_| {
+            if let Some(me) = weak.upgrade() {
+                me.back();
+            }
+        });
+        me
+    }
+
+    /// An ask opened on its own page (a click on its title in the list).
+    pub fn open_ask(self: &Rc<Self>, shell: &Rc<Shell>, item: HostItem) {
+        *self.open.borrow_mut() = Some(item);
+        self.open_drawn.borrow_mut().take();
+        self.draw_page(shell);
+        self.root.set_visible_child_name("ask");
+    }
+
+    /// The list's first ask opened (the inbox-ask scene).
+    pub fn open_first(self: &Rc<Self>, shell: &Rc<Shell>) {
+        self.refresh(shell);
+        let first = self.shown.borrow().as_ref().and_then(|i| i.asks.first().map(AskRef::item));
+        if let Some(item) = first {
+            self.open_ask(shell, item);
+        }
+    }
+
+    /// Back to the list.
+    pub fn back(&self) {
+        self.open.borrow_mut().take();
+        self.open_drawn.borrow_mut().take();
+        self.root.set_visible_child_name("list");
+    }
+
+    /// The opened ask's page drawn, if it's changed: as its host has it now; answered or withdrawn meanwhile (here, on
+    /// another head, by a Bot), it says it's no longer waiting, its buttons gone.
+    fn draw_page(self: &Rc<Self>, shell: &Rc<Shell>) {
+        let Some(item) = self.open.borrow().clone() else { return };
+        let found = self.shown.borrow().as_ref().and_then(|inbox| {
+            inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned()
+        });
+        let (ask, gone) = match found {
+            Some(ask) => (ask, false),
+            None => match self.open_drawn.borrow().clone() {
+                Some(mut ask) => {
+                    ask.ask.status = InboxAskStatus::Answered;
+                    (ask, true)
+                }
+                None => return self.back(),
+            },
+        };
+        if !gone && self.open_drawn.borrow().as_ref() == Some(&ask) {
+            return;
+        }
+        while let Some(child) = self.page_column.first_child() {
+            self.page_column.remove(&child);
+        }
+        self.page_title.set_label(&ask.title());
+        if gone {
+            let banner = gtk::Label::builder().label(say("inbox.gone", &[])).xalign(0.0).css_classes(["dim-label"]).build();
+            self.page_column.append(&banner);
+        }
+        self.page_column.append(&self.ask_card(shell, &ask, true));
+        // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
+        let earlier = &ask.ask.versions[..ask.ask.versions.len().saturating_sub(1)];
+        if !earlier.is_empty() {
+            let history = gtk::Expander::builder().label(say("inbox.thread_history", &[])).build();
+            let thread = column(10);
+            thread.set_margin_top(10);
+            for v in earlier {
+                let item = column(8);
+                item.add_css_class("ask-thread-item");
+                let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                head.append(&gtk::Label::builder().label(say("inbox.version_n", &[("n", v.n.as_ref().and_then(|n| n.as_i64()).unwrap_or(0).into())])).css_classes(["heading"]).build());
+                let at = v.at.as_f64().unwrap_or(0.0);
+                head.append(&gtk::Label::builder().label(inbox::clock_when(at, client_core::rt::now())).css_classes(["dim-label", "caption"]).hexpand(true).xalign(0.0).build());
+                item.append(&head);
+                item.append(&crate::chat::markdown(&v.body));
+                thread.append(&item);
+            }
+            history.set_child(Some(&thread));
+            self.page_column.append(&history);
+        }
+        *self.open_drawn.borrow_mut() = Some(ask);
+    }
+
+    /// The opened ask answered here (a button, or words sent): the next one still waiting opened, as the Inbox is read
+    /// now, never one answered meanwhile; none left, the list.
+    fn answered(self: &Rc<Self>, shell: &Rc<Shell>, item: &HostItem) {
+        if self.open.borrow().as_ref() != Some(item) {
+            return;
+        }
+        let was_at = self.shown.borrow().as_ref().and_then(|i| i.asks.iter().position(|a| a.item() == *item)).unwrap_or(0);
+        let fresh = {
+            let view = shell.view.borrow();
+            let filters = Filters { query: &view.inbox_query, bots: &view.inbox_bots, hosts: &view.inbox_hosts };
+            shell.network.read(|app| inbox::inbox(app, &filters, client_core::rt::now()))
+        };
+        match inbox::next_open(&fresh.asks, item, was_at) {
+            Some(next) => {
+                self.draw(shell, &fresh);
+                *self.shown.borrow_mut() = Some(fresh);
+                self.open_ask(shell, next);
+            }
+            None => self.back(),
+        }
     }
 
     /// Full-width text (Settings): the column the window's width, as the chat's is; else its own width.
     pub fn set_full_width(&self, full: bool) {
         self.clamp.set_maximum_size(if full { 100_000 } else { INBOX_MAX });
+        self.page_clamp.set_maximum_size(if full { 100_000 } else { INBOX_MAX });
     }
 
     /// Drawn again if what it shows changed (the network's state, the view's search and filters).
@@ -91,6 +229,7 @@ impl InboxPage {
         }
         self.draw(shell, &inbox);
         *self.shown.borrow_mut() = Some(inbox);
+        self.draw_page(shell);
     }
 
     fn draw(self: &Rc<Self>, shell: &Rc<Shell>, inbox: &Inbox) {
@@ -98,12 +237,12 @@ impl InboxPage {
             self.list.remove(&child);
         }
         for ask in &inbox.asks {
-            self.list.append(&self.ask_card(shell, ask));
+            self.list.append(&self.ask_card(shell, ask, false));
         }
         if !inbox.replied.is_empty() {
             self.list.append(&heading(&say("inbox.comment_pending", &[])));
             for ask in &inbox.replied {
-                self.list.append(&self.ask_card(shell, ask));
+                self.list.append(&self.ask_card(shell, ask, false));
             }
         }
         if !inbox.warnings.is_empty() {
@@ -177,7 +316,8 @@ impl InboxPage {
     }
 
     /// An ask: its title and when, who asked, its body, its form and buttons, a box to write under it, Dismiss.
-    fn ask_card(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef) -> gtk::Widget {
+    /// full: on its own page; in the list, its title opens it there.
+    fn ask_card(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef, full: bool) -> gtk::Widget {
         let card = column(8);
         card.add_css_class("ask-card");
         margins(&card, 16, 12);
@@ -195,6 +335,18 @@ impl InboxPage {
             .build();
         if ask.stopped() {
             title.add_css_class("dim-label");
+        }
+        // (in the list: its title row opens it on a page of its own)
+        if !full {
+            head.set_cursor_from_name(Some("pointer"));
+            let click = gtk::GestureClick::new();
+            let (page, weak, item) = (Rc::downgrade(self), Rc::downgrade(shell), ask.item());
+            click.connect_released(move |_, _, _, _| {
+                if let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) {
+                    page.open_ask(&shell, item.clone());
+                }
+            });
+            head.add_controller(click);
         }
         head.append(&title);
         let when = ask.stopped_reason().unwrap_or_else(|| {
@@ -238,6 +390,26 @@ impl InboxPage {
             self.fetch_picture(shell, &ask.host, &ask.ask.id, number, name);
         }
         card.append(&crate::chat::markdown(&body));
+        // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
+        // over its words: inboxview.comment_item)
+        for comment in ask.ask.comments.iter().flatten() {
+            match &comment.by {
+                None => {
+                    let bubble = crate::chat::markdown(&comment.text);
+                    bubble.set_halign(gtk::Align::End);
+                    bubble.add_css_class("user-bubble");
+                    bubble.add_css_class("ask-comment");
+                    card.append(&bubble);
+                }
+                Some(by) => {
+                    let reply = column(2);
+                    reply.add_css_class("ask-reply");
+                    reply.append(&gtk::Label::builder().label(by.as_str()).xalign(0.0).css_classes(["heading"]).build());
+                    reply.append(&crate::chat::markdown(&comment.text));
+                    card.append(&reply);
+                }
+            }
+        }
         let note = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
@@ -290,10 +462,18 @@ impl InboxPage {
                     .into_iter()
                     .filter_map(|(k, v)| Some((k, serde_json::to_value(v).ok()?)))
                     .collect();
-                let id = id.clone();
-                act(&shell, &host, note.clone(), move |c| async move {
+                let (id, item) = (id.clone(), HostItem { host: host.clone(), id: id.clone() });
+                let then = {
+                    let (page, shell) = (Rc::downgrade(&page), Rc::downgrade(&shell));
+                    move || {
+                        if let (Some(page), Some(shell)) = (page.upgrade(), shell.upgrade()) {
+                            page.answered(&shell, &item);
+                        }
+                    }
+                };
+                act_then(&shell, &host, note.clone(), move |c| async move {
                     c.inbox_press(&id, i, inputs, n).await
-                });
+                }, then);
             });
             buttons.insert(&pressed, -1);
         }
@@ -316,7 +496,7 @@ impl InboxPage {
         // (words written under it: its asker's answered in them, not the chat)
         let write = crate::markdown_input::message_box(&say("inbox.reply_tip", &[]));
         write.root.add_css_class("ask-write");
-        let (weak, host, note_w) = (Rc::downgrade(shell), ask.host.clone(), note.clone());
+        let (weak, host, note_w, page_w) = (Rc::downgrade(shell), ask.host.clone(), note.clone(), Rc::downgrade(self));
         let reply: Rc<dyn Fn()> = {
             let input = write.input.clone();
             Rc::new(move || {
@@ -325,10 +505,19 @@ impl InboxPage {
                     return;
                 };
                 input.buffer().set_text("");
-                let id = id.clone();
-                act(&shell, &host, note_w.clone(), move |c| async move {
+                let (id, item) = (id.clone(), HostItem { host: host.clone(), id: id.clone() });
+                // (words answer it as a button does: on its page, the next one opened)
+                let then = {
+                    let (page, shell) = (page_w.clone(), Rc::downgrade(&shell));
+                    move || {
+                        if let (Some(page), Some(shell)) = (page.upgrade(), shell.upgrade()) {
+                            page.answered(&shell, &item);
+                        }
+                    }
+                };
+                act_then(&shell, &host, note_w.clone(), move |c| async move {
                     c.inbox_say(&id, &text, &[]).await
-                });
+                }, then);
             })
         };
         let sent = Rc::clone(&reply);
@@ -614,6 +803,15 @@ where
     F: FnOnce(Client) -> Fut + Send + 'static,
     Fut: Future<Output = Result<(), Error>> + Send + 'static,
 {
+    act_then(shell, host, note, f, || {});
+}
+
+/// act, and then (on the window's thread) once it's done.
+fn act_then<F, Fut>(shell: &Rc<Shell>, host: &str, note: gtk::Label, f: F, then: impl FnOnce() + 'static)
+where
+    F: FnOnce(Client) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), Error>> + Send + 'static,
+{
     let client = shell.network.client(host);
     note.set_visible(false);
     glib::spawn_future_local(async move {
@@ -623,9 +821,12 @@ where
                 .await
                 .unwrap_or_else(|e| Err(e.to_string())),
         };
-        if let Err(why) = done {
-            note.set_label(&why);
-            note.set_visible(true);
+        match done {
+            Err(why) => {
+                note.set_label(&why);
+                note.set_visible(true);
+            }
+            Ok(()) => then(),
         }
     });
 }

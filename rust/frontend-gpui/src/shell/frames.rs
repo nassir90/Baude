@@ -593,14 +593,44 @@ pub(super) fn command(
 ) -> Result<String, String> {
     let action = args["action"].as_str().ok_or("Missing action")?;
     let view = args["view"].as_str().unwrap_or("chat");
+    let main = owner.upgrade().map(|s| s.read(cx).window.window_id().as_u64());
     if action == "list" {
         let mut rows = vec![];
         for h in cx.windows() {
             if let Ok(title) = h.update(cx, |_, w, _| w.window_title()) {
-                rows.push(serde_json::json!({"id":h.window_id().as_u64(),"title":title}));
+                let mut row = serde_json::json!({"id":h.window_id().as_u64(),"title":title});
+                // (a Baude window's panes: what split and close act on)
+                if Some(h.window_id().as_u64()) == main
+                    && let Some(shell) = owner.upgrade()
+                {
+                    row["panes"] = Value::Array(shell.read(cx).pane_rows());
+                }
+                rows.push(row);
             }
         }
         return Ok(Value::Array(rows).to_string());
+    }
+    // (split or close with a pane, or with no id: this Baude window's panes)
+    let on_main = matches!(action, "split" | "close")
+        && (args.get("pane").is_some() || args["id"].as_u64().is_none() || args["id"].as_u64() == main);
+    if on_main {
+        let shell = owner.upgrade().ok_or("Window closed")?;
+        let h = shell.read(cx).window;
+        if action == "close" && args["pane"].as_str().is_none() {
+            return Err("Say which pane to close (pane: browser, terminal-1, terminal-2; list gives them)".into());
+        }
+        let pane = args["pane"].as_str().unwrap_or("chat").to_owned();
+        return h
+            .update(cx, |_, w, cx| -> Result<String, String> {
+                owner
+                    .update(cx, |s, cx| match action {
+                        "split" => s.split_pane(&pane, if view == "chat" { "terminal" } else { view }, args["direction"] == "vertical", w, cx),
+                        _ => s.close_pane(&pane, cx),
+                    })
+                    .map_err(|e| e.to_string())??;
+                Ok(format!("{action} done: {}", Value::Array(owner.upgrade().map(|s| s.read(cx).pane_rows()).unwrap_or_default())))
+            })
+            .map_err(|e| e.to_string())?;
     }
     let h = if action == "open" {
         owner.upgrade().ok_or("Window closed")?.read(cx).window
@@ -658,6 +688,8 @@ pub(super) fn command(
 
 pub(super) struct Quad {
     pub active: usize,
+    /// Its panes closed (the frame tool's close and split): chat, browser, the first terminal, the second.
+    pub closed: [bool; 4],
     browser: Entity<EmissionView>,
     terminals: [Entity<TermView>; 2],
     cuts: Cuts,
@@ -677,9 +709,46 @@ impl Quad {
             (f32::from(size.height) - frontend_gpui::header::HEIGHT - 2. * GUTTER) as i32,
         )
     }
+    /// Where its open panes go, and its grips (None: not drawn). All four open: the cuts' grid. Some closed: the
+    /// chat and the first terminal a left column, the browser and the second a right; a column with none open gives
+    /// its room to the other; two in a column split it at its cut.
+    fn layout(&self, w: i32, h: i32, g: i32) -> ([Option<[i32; 4]>; 4], [Option<[i32; 4]>; 4]) {
+        if !self.closed.iter().any(|c| *c) {
+            return (std::array::from_fn(|i| Some(self.cuts.rect(i, w, h, g))), std::array::from_fn(|i| Some(self.cuts.rect(i + 4, w, h, g))));
+        }
+        let open = |i: usize| !self.closed[i];
+        let [a, _, c, d] = self.cuts.pixels(w, h, g);
+        let (left, right) = (open(0) || open(2), open(1) || open(3));
+        let (lw, rx) = match (left, right) {
+            (true, true) => (a, a + g),
+            (true, false) => (w, w),
+            _ => (0, 0),
+        };
+        let rw = w - rx;
+        let mut panes = [None; 4];
+        let mut grips = [None; 4];
+        let mut column = |top: usize, bottom: usize, x: i32, cw: i32, cut: i32, grip: usize| match (open(top), open(bottom)) {
+            (true, true) => {
+                panes[top] = Some([x, 0, cw, cut]);
+                panes[bottom] = Some([x, cut + g, cw, h - cut - g]);
+                grips[grip] = Some([x, cut, cw, g]);
+            }
+            (true, false) => panes[top] = Some([x, 0, cw, h]),
+            (false, true) => panes[bottom] = Some([x, 0, cw, h]),
+            _ => {}
+        };
+        column(0, 2, 0, lw, c, 2);
+        column(1, 3, rx, rw, d, 3);
+        if left && right {
+            grips[0] = Some([a, 0, g, h]);
+        }
+        (panes, grips)
+    }
+
     pub fn chat_width(&self, window: &Window) -> f32 {
         let (w, h) = Self::dimensions(window);
-        self.cuts.pixels(w, h, GUTTER as i32)[0] as f32
+        // (the chat's pane as it's laid out now: whole width with no pane beside it)
+        self.layout(w, h, GUTTER as i32).0[0].map_or_else(|| self.cuts.pixels(w, h, GUTTER as i32)[0] as f32, |r| r[2] as f32)
     }
 }
 impl Shell {
@@ -734,6 +803,7 @@ impl Shell {
             browser,
             terminals,
             cuts: Cuts([0.5; 4]),
+            closed: [false; 4],
             hovered: None,
             height: Default::default(),
             _selection: selection,
@@ -743,6 +813,74 @@ impl Shell {
         cx.notify();
         Ok(())
     }
+    /// This window's panes as the frame tool lists them: id, what it shows, open, current.
+    pub(super) fn pane_rows(&self) -> Vec<Value> {
+        const IDS: [(&str, &str); 4] = [("chat", "chat"), ("browser", "browser"), ("terminal-1", "terminal"), ("terminal-2", "terminal")];
+        match &self.quad {
+            None => vec![serde_json::json!({"id": "chat", "what": "chat", "open": true, "current": true})],
+            Some(q) => IDS
+                .iter()
+                .enumerate()
+                .map(|(i, (id, what))| serde_json::json!({"id": id, "what": what, "open": !q.closed[i], "current": q.active == i && !q.closed[i]}))
+                .collect(),
+        }
+    }
+
+    fn pane_index(id: &str) -> Result<usize, String> {
+        match id {
+            "chat" => Ok(0),
+            "browser" => Ok(1),
+            "terminal-1" | "terminal" => Ok(2),
+            "terminal-2" => Ok(3),
+            _ => Err(format!("No pane {id:?}: they're chat, browser, terminal-1, terminal-2 (list gives them)")),
+        }
+    }
+
+    /// The frame tool's split of this window's pane: a terminal or browser to its right (horizontal) or below it
+    /// (vertical), the window's other panes closed.
+    pub(super) fn split_pane(&mut self, pane: &str, view: &str, vertical: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let base = Self::pane_index(pane)?;
+        let left = base % 2 == 0;
+        let target = match (view, vertical, left) {
+            ("terminal", false, true) => 3,
+            ("terminal", true, true) => if base == 0 { 2 } else { return Err("Nothing goes below the lower pane: split the chat".into()) },
+            ("terminal", true, false) => if base == 1 { 3 } else { return Err("Nothing goes below the lower pane".into()) },
+            ("terminal", false, false) => return Err("The right column's at the window's edge: split a pane on the left".into()),
+            ("browser", false, true) => 1,
+            ("browser", _, _) => return Err("The browser goes to the right of the chat (horizontal)".into()),
+            _ => return Err("A pane splits with a terminal or the browser".into()),
+        };
+        if self.quad.is_none() {
+            self.toggle_quad(None, window, cx)?;
+        }
+        if let Some(q) = self.quad.as_mut() {
+            // (the chat always stays: the panes besides it, the one split and the new one closed)
+            q.closed = std::array::from_fn(|i| i != 0 && i != base && i != target);
+            q.active = target;
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    /// The frame tool's close of this window's pane; the chat stays; the others all closed, the window's whole again.
+    pub(super) fn close_pane(&mut self, pane: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let i = Self::pane_index(pane)?;
+        if i == 0 {
+            return Err("The chat stays: close the others".into());
+        }
+        let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
+        q.closed[i] = true;
+        // (the current one closed: the chat current, which always stays)
+        if q.active == i {
+            q.active = 0;
+        }
+        if (1..4).all(|k| q.closed[k]) {
+            self.quad = None;
+        }
+        cx.notify();
+        Ok(())
+    }
+
     pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let q = self.quad.as_ref()?;
         match q.active {
@@ -791,8 +929,10 @@ impl Shell {
             fallback
         };
         let browser = q.browser.read(cx);
+        // (its native page shown only while its pane is: a closed one's would float over the others)
         browser.visible(
-            !self.pick_frame
+            !q.closed[1]
+                && !self.pick_frame
                 && self.menu.is_none()
                 && !self
                     .terminal
@@ -831,6 +971,7 @@ impl Shell {
             .flex_col()
             .children(q.browser.read(cx).page())
             .into_any_element();
+        let (panes, grips) = q.layout(w, h, GUTTER as i32);
         for (i, child) in [
             chat,
             page,
@@ -840,7 +981,7 @@ impl Shell {
         .into_iter()
         .enumerate()
         {
-            let [x, y, width, height] = q.cuts.rect(i, w, h, GUTTER as i32);
+            let Some([x, y, width, height]) = panes[i] else { continue };
             tiles = tiles.child(
                 div()
                     .id(("quad-pane", i))
@@ -869,7 +1010,7 @@ impl Shell {
             );
         }
         for i in 0..4 {
-            let [x, y, width, height] = q.cuts.rect(i + 4, w, h, GUTTER as i32);
+            let Some([x, y, width, height]) = grips[i] else { continue };
             let lit = q.hovered == Some(i)
                 || (q.hovered == Some(i ^ 1) && q.cuts.linked(i) && !window.modifiers().shift);
             let accent = cx.theme().primary.opacity(0.75);

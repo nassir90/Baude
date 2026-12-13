@@ -372,6 +372,16 @@ impl Shell {
         };
         let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
         let sequence = self.meta.pending.begin(&text, replies);
+        // (an agent that never starts: looked at again once it's been given up on, so the message waiting in the box
+        // goes even with nothing else changing; GTK's dots timer does it)
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(client_core::meta::PendingPrompt::STALL_S + 1)).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.meta_refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
         self.meta.starting = start.is_some();
         if start.is_some() {
             self.meta.first_said = Some(text.clone());

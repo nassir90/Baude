@@ -29,6 +29,10 @@
     "stop": {
       "type": "boolean",
       "description": "End the call instead."
+    },
+    "opus": {
+      "type": "string",
+      "description": "One base64 encoded mono Opus packet of 20 ms for a forwarded call."
     }
   },
   "required": [

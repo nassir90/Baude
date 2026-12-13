@@ -892,8 +892,8 @@ impl Shell{
         let stop=active && self.voice.controls.stopping;
         let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
         let theme = cx.theme().clone();
-        let ink = if stop { theme.danger } else if self.receiving(true) { theme.primary } else { theme.muted_foreground };
-        let icon = if stop { "adwaita/media-playback-stop-symbolic.svg" } else { "adwaita/audio-input-microphone-symbolic.svg" };
+        let ink = if self.receiving(true) { theme.primary } else { theme.muted_foreground };
+        let icon = "adwaita/audio-input-microphone-symbolic.svg";
         let button = |id: &'static str| div().id(id).size(px(28.)).flex_shrink_0()
             .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
         let plus = button("meta-files")
@@ -913,15 +913,23 @@ impl Shell{
                     }
                 }).detach();
             }));
-        let action = if !self.meta.input.read(cx).value().trim().is_empty() && !(self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible())) {
+        let hold = self.hold_hint(true, cx);
+        let dictating = self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
+        let send = !self.meta.input.read(cx).value().trim().is_empty() && !dictating && hold.is_none();
+        let mic = baude_voice::MicPlacement::composer(active || dictating, send || stop, hold.is_some());
+        let submit = send.then(|| {
             button("meta-send")
                 .bg(theme.foreground.opacity(0.1))
                 .hover(|s| s.bg(theme.foreground.opacity(0.15)))
                 .child(super::view::tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 .on_click(cx.listener(|this, _, window, cx| this.meta_send(window, cx)))
-        } else {
+        });
+        let cancel = stop.then(|| button("meta-stop").bg(theme.danger.opacity(0.22))
+            .child(super::view::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
+            .on_click(cx.listener(|this,_,_,cx|this.voice_cancel(cx))));
+        let talk = (mic != baude_voice::MicPlacement::Hidden).then(|| {
             button("meta-mic")
-                .bg(ink.opacity(if stop { 0.22 } else { 0.14 }))
+                .bg(ink.opacity(0.14))
                 .hover(move |s| s.bg(ink.opacity(0.22)))
                 .opacity(if hearing { self.voice.controls.pulse() } else { 1. })
                 .child(super::view::tinted(icon, ink))
@@ -933,11 +941,10 @@ impl Shell{
                 )))
                 .on_click(cx.listener(move|this,_,_,cx|{
                     if this.voice.held{this.voice.held=false;return}
-                    if stop{this.voice_cancel(cx)}else if active{this.voice_click(cx)}else{this.start_voice(true,cx)}
+                    if active || dictating {this.voice_click(cx)}else{this.start_voice(true,cx)}
                 }))
-        };
+        });
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
-        let action = self.hold_hint(true, cx).unwrap_or_else(|| action.into_any_element());
         row().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
@@ -964,7 +971,7 @@ impl Shell{
                 }
             })).child(
                 Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(4.))))
-            .child(row().gap(px(4.)).child(plus).child(action))
+            .child(row().gap(px(4.)).child(plus).children(hold).children(submit).children(talk).children(cancel))
             .into_any_element()
     }
 }

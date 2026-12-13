@@ -1,6 +1,7 @@
 //! Single-chat voice transport. Dropping Call releases the microphone and the
 //! subscription process. No Baude session or permission policy lives here.
 use anyhow::{Context, Result, bail};
+#[cfg(feature = "desktop")]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::{
@@ -18,20 +19,36 @@ pub fn init_tls() {
     }
 }
 
+#[cfg(feature = "desktop")]
 mod controls;
+#[cfg(feature = "desktop")]
 mod dictation;
-pub use controls::{Controls, Preview};
+#[cfg(feature = "desktop")]
+pub use controls::{Controls, MicPlacement, Preview};
+#[cfg(feature = "desktop")]
 pub use dictation::{Dictation, SpaceAction};
+#[cfg(feature = "desktop")]
 pub mod dependencies;
+#[cfg(feature = "desktop")]
 mod local;
 #[cfg(target_os = "macos")]
+#[cfg(feature = "desktop")]
 mod microphone_macos;
+#[cfg(feature = "desktop")]
 mod mlx;
+#[cfg(feature = "desktop")]
 mod narration;
+#[cfg(feature = "desktop")]
 pub mod picker;
-pub use realtime::{Connection, account_voices};
+#[cfg(feature = "desktop")]
+pub use realtime::account_voices;
+pub use realtime::{Connection, forward};
+#[cfg(feature = "desktop")]
+pub mod provider;
 mod realtime;
+#[cfg(feature = "desktop")]
 mod streaming;
+#[cfg(feature = "desktop")]
 mod turns;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -62,6 +79,7 @@ pub enum Event {
     Failed(String),
 }
 type Events = UnboundedSender<Event>;
+#[cfg(feature = "desktop")]
 pub struct Call {
     narration: narration::Narration,
     pub engine: Engine,
@@ -71,14 +89,16 @@ pub struct Call {
     events: UnboundedReceiver<Event>,
     output: Playback,
 }
+#[cfg(feature = "desktop")]
 impl Call {
     pub fn start(runtime: &tokio::runtime::Handle, settings: picker::Settings) -> Result<Self> {
-        Self::start_with_history(runtime, settings, Vec::new)
+        Self::start_with_history(runtime, settings, Vec::new, None)
     }
     fn start_with_history(
         runtime: &tokio::runtime::Handle,
         settings: picker::Settings,
         history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync + 'static,
+        provider: Option<client_core::connection::Client>,
     ) -> Result<Self> {
         let engine = settings.output;
         let (tx, events) = mpsc::unbounded_channel();
@@ -104,22 +124,46 @@ impl Call {
                     if tx.is_closed() {
                         return Ok(());
                     }
-                    let _audio = devices(mic, sink.clone(), tx.clone())?;
+                    let audio = devices(mic, sink.clone(), tx.clone())?;
                     handle.block_on(async {
-                        match engine {
-                            Engine::Pocket | Engine::Mlx => {
-                                local::run(
-                                    frames,
-                                    sink,
-                                    rx,
-                                    tx.clone(),
-                                    settings,
-                                    service.as_ref().map(|s| s.endpoint.clone()),
-                                )
-                                .await
+                        let run = async {
+                            match engine {
+                                Engine::Pocket | Engine::Mlx => {
+                                    local::run(
+                                        frames,
+                                        sink,
+                                        rx,
+                                        tx.clone(),
+                                        settings,
+                                        service.as_ref().map(|s| s.endpoint.clone()),
+                                    )
+                                    .await
+                                }
+                                Engine::Codex => {
+                                    if let Some(client) = provider {
+                                        provider::run(
+                                            client,
+                                            frames,
+                                            sink,
+                                            rx,
+                                            tx.clone(),
+                                            history(),
+                                        )
+                                        .await
+                                    } else {
+                                        realtime::run(frames, sink, rx, tx.clone(), history).await
+                                    }
+                                }
                             }
-                            Engine::Codex => {
-                                realtime::run(frames, sink, rx, tx.clone(), history).await
+                        };
+                        tokio::pin!(run);
+                        tokio::select! {
+                            result = &mut run => result,
+                            _ = tx.closed() => {
+                                // The UI removed the mic. Release devices before waiting
+                                // for a pending offer, stop acknowledgement or peer close.
+                                drop(audio);
+                                run.await
                             }
                         }
                     })
@@ -145,6 +189,7 @@ impl Call {
         runtime: &tokio::runtime::Handle,
         settings: picker::Settings,
         history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync + 'static,
+        provider: Option<client_core::connection::Client>,
     ) -> Result<Self> {
         if let Some(mut call) = previous
             && call.engine != Engine::Codex
@@ -160,7 +205,7 @@ impl Call {
             call.resume();
             return Ok(call);
         }
-        Self::start_with_history(runtime, settings, history)
+        Self::start_with_history(runtime, settings, history, provider)
     }
     pub fn say(&self, text: String) {
         let ticket = self.output.ticket();
@@ -219,6 +264,7 @@ impl Call {
         self.output.clear()
     }
 }
+#[cfg(feature = "desktop")]
 impl Drop for Call {
     fn drop(&mut self) {
         self.silence()
@@ -227,7 +273,10 @@ impl Drop for Call {
 #[derive(Default, Clone)]
 struct Playback {
     connection: Arc<Mutex<Connection>>,
+    relay: Option<mpsc::Sender<Vec<u8>>>,
+    #[cfg(feature = "desktop")]
     voice: Arc<Mutex<Option<&'static str>>>,
+    #[cfg(feature = "desktop")]
     received: Arc<std::sync::atomic::AtomicBool>,
     hearing: Arc<std::sync::atomic::AtomicBool>,
     buffer: Arc<Mutex<VecDeque<f32>>>,
@@ -241,6 +290,7 @@ impl Playback {
         // A manual stop mutes the current answer, never the next spoken turn.
         self.muted.store(false, Ordering::SeqCst);
     }
+    #[cfg(any(test, feature = "desktop"))]
     fn interrupt(&self) {
         self.muted.store(true, Ordering::SeqCst);
         self.clear()
@@ -253,6 +303,7 @@ impl Playback {
     fn ticket(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
+    #[cfg(any(test, feature = "desktop"))]
     fn push(&self, ticket: u64, audio: &[f32], rate: u32) -> bool {
         let mut buf = self.buffer.lock().unwrap();
         if ticket != self.ticket() || self.muted.load(Ordering::SeqCst) {
@@ -266,6 +317,7 @@ impl Playback {
         true
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 fn resample(input: &[f32], from: u32, to: u32, phase: &mut u32, mut out: impl FnMut(f32)) {
     for &x in input {
         *phase += to;
@@ -275,8 +327,10 @@ fn resample(input: &[f32], from: u32, to: u32, phase: &mut u32, mut out: impl Fn
         }
     }
 }
+#[cfg(feature = "desktop")]
 type Frames = mpsc::Receiver<Vec<f32>>;
 type Commands = UnboundedReceiver<(u64, String)>;
+#[cfg(feature = "desktop")]
 fn devices(
     mic: mpsc::Sender<Vec<f32>>,
     output: Playback,
@@ -358,6 +412,7 @@ pub fn prose(text: &str) -> String {
         .collect()
 }
 
+#[cfg(feature = "desktop")]
 fn microphone(
     mic: mpsc::Sender<Vec<f32>>,
     events: Events,

@@ -1,9 +1,8 @@
-//! Voice mode for a head that can't run Codex itself (the phone): voice_call has this host's Codex (`codex app-server`,
-//! its ChatGPT sign-in) do a realtime call's signalling for the head's WebRTC offer, as the desktop's voice does on its
-//! own machine (baude-voice's realtime); the call's audio then flows between the head and the voice service directly,
-//! none of it through here. Its events come back on the connection (voice_event); voice_speak gives it a chat's reply
-//! to say, or stops it. The connection gone, Codex is stopped (kill_on_drop).
+//! Subscription calls stay on the selected provider. Forwarded desktops
+//! exchange Opus over the authenticated mesh. Phones can supply their own
+//! WebRTC offer and keep a direct media path instead.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -27,10 +26,18 @@ enum Ask {
 }
 
 /// The calls running, by id: what to tell each, and the connection that started it (only it may speak or stop it).
-static CALLS: LazyLock<Mutex<HashMap<String, (mpsc::UnboundedSender<Ask>, Sender)>>> = LazyLock::new(Default::default);
+struct Call {
+    control: mpsc::UnboundedSender<Ask>,
+    owner: Sender,
+    audio: Option<mpsc::Sender<Vec<u8>>>,
+}
 
-fn calls() -> std::sync::MutexGuard<'static, HashMap<String, (mpsc::UnboundedSender<Ask>, Sender)>> {
-    CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+static CALLS: LazyLock<Mutex<HashMap<String, Call>>> = LazyLock::new(Default::default);
+
+fn calls() -> std::sync::MutexGuard<'static, HashMap<String, Call>> {
+    CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A call's entry, taken out however its task ends (a panic too).
@@ -46,8 +53,19 @@ impl Drop for Listed {
 const INSTRUCTIONS: &str = "You are the voice interface for Baude. Never run tools or start tasks. Baude handles the chat and all actions.";
 const PROMPT: &str = "You are Baude's voice interface. The active chat receives the user's speech automatically and supplies answers. Listen silently until Baude supplies the reply. Never acknowledge or answer transcript fragments. Never execute tasks, never claim approval and never delegate. Speak the provided chat replies naturally.";
 
-fn event(req: &Option<Option<baude_wire::Integer>>, kind: wire::VoiceEventKind, call: Option<&str>, text: Option<String>) -> wire::VoiceEvent {
-    wire::VoiceEvent { op: wire::VoiceEventOp::Value, req: Some(req.clone().flatten()), kind, call: call.map(str::to_owned), text }
+fn event(
+    req: &Option<Option<baude_wire::Integer>>,
+    kind: wire::VoiceEventKind,
+    call: Option<&str>,
+    text: Option<String>,
+) -> wire::VoiceEvent {
+    wire::VoiceEvent {
+        op: wire::VoiceEventOp::Value,
+        req: Some(req.clone().flatten()),
+        kind,
+        call: call.map(str::to_owned),
+        text,
+    }
 }
 
 async fn write(pipe: &mut ChildStdin, msg: Value) -> std::io::Result<()> {
@@ -60,13 +78,33 @@ pub(crate) fn call(asked: &wire::VoiceCall, tx: &Sender) {
     tokio::spawn(async move {
         let id = uuid::Uuid::new_v4().to_string();
         let (ask_tx, ask_rx) = mpsc::unbounded_channel();
-        calls().insert(id.clone(), (ask_tx, tx.clone()));
+        let (mic, frames) = mpsc::channel(16);
+        let forward = asked.forward == Some(true);
+        calls().insert(
+            id.clone(),
+            Call {
+                control: ask_tx,
+                owner: tx.clone(),
+                audio: forward.then_some(mic),
+            },
+        );
         let listed = Listed(id.clone());
         let req = asked.req.clone();
-        send_on(&tx, event(&req, wire::VoiceEventKind::Call, Some(&id), None));
-        let why = run(&asked, &tx, ask_rx).await.err().unwrap_or_default();
+        send_on(
+            &tx,
+            event(&req, wire::VoiceEventKind::Call, Some(&id), None),
+        );
+        let result = if forward {
+            relay(&asked, &tx, ask_rx, frames).await
+        } else {
+            run(&asked, &tx, ask_rx).await
+        };
+        let why = result.err().unwrap_or_default();
         drop(listed);
-        send_on(&tx, event(&req, wire::VoiceEventKind::Closed, Some(&id), Some(why)));
+        send_on(
+            &tx,
+            event(&req, wire::VoiceEventKind::Closed, Some(&id), Some(why)),
+        );
     });
 }
 
@@ -74,18 +112,112 @@ pub(crate) fn call(asked: &wire::VoiceCall, tx: &Sender) {
 pub(crate) fn speak(asked: &wire::VoiceSpeak, from: &Sender) -> Result<wire::VoiceSpoken, String> {
     let calls = calls();
     // (another connection's call: as if there were none)
-    let Some((to, _)) = calls.get(&asked.call).filter(|(_, owner)| owner.same_channel(from)) else {
+    let Some(call) = calls
+        .get(&asked.call)
+        .filter(|c| c.owner.same_channel(from))
+    else {
         return Err("That voice call has ended".to_owned());
     };
-    let ask = if asked.stop == Some(true) { Ask::Stop } else { Ask::Say(asked.text.clone().unwrap_or_default()) };
-    to.send(ask).map_err(|_| "That voice call has ended".to_owned())?;
-    Ok(wire::VoiceSpoken { op: wire::VoiceSpokenOp::Value, req: Some(asked.req.clone().flatten()) })
+    let ask = if asked.stop == Some(true) {
+        Ask::Stop
+    } else {
+        Ask::Say(asked.text.clone().unwrap_or_default())
+    };
+    if let Some(data) = &asked.opus {
+        let mic = call.audio.as_ref().ok_or("Not a forwarded call")?;
+        if data.is_empty() || data.len() > 1700 {
+            return Err("Invalid voice packet".into());
+        }
+        let packet = STANDARD.decode(data).map_err(|_| "Invalid Opus packet")?;
+        // Never block the daemon or accumulate delayed speech.
+        let _ = mic.try_send(packet);
+    } else {
+        call.control
+            .send(ask)
+            .map_err(|_| "That voice call has ended".to_owned())?;
+    }
+    Ok(wire::VoiceSpoken {
+        op: wire::VoiceSpokenOp::Value,
+        req: Some(asked.req.clone().flatten()),
+    })
+}
+
+fn context(values: &[String]) -> Result<Vec<(&'static str, String)>, String> {
+    if values.len() > 64
+        || values.len() % 2 != 0
+        || values.iter().map(String::len).sum::<usize>() > 8000
+    {
+        return Err("Invalid voice history".into());
+    }
+    values
+        .chunks_exact(2)
+        .map(|pair| {
+            let role = match pair[0].as_str() {
+                "user" => "user",
+                "assistant" => "assistant",
+                _ => return Err("Invalid voice role".into()),
+            };
+            Ok((role, pair[1].clone()))
+        })
+        .collect()
+}
+
+async fn relay(
+    asked: &wire::VoiceCall,
+    tx: &Sender,
+    mut control: mpsc::UnboundedReceiver<Ask>,
+    frames: mpsc::Receiver<Vec<u8>>,
+) -> Result<(), String> {
+    use baude_voice::{Connection, Event};
+    use wire::VoiceEventKind as K;
+    if !asked.sdp.is_empty() {
+        return Err("Forwarded calls cannot supply a WebRTC offer".into());
+    }
+    let history = context(asked.history.as_deref().unwrap_or_default())?;
+    let exe = crate::codex::exe().ok_or("Install Codex on the voice provider")?;
+    let (audio, mut packets) = mpsc::channel(16);
+    let (send, mut events) = mpsc::unbounded_channel();
+    let (speak, commands) = mpsc::unbounded_channel();
+    let task = baude_voice::forward(&exe, frames, audio, commands, send, history);
+    tokio::pin!(task);
+    loop {
+        let (kind, text) = tokio::select! {
+            result = &mut task => return result.map_err(|e|format!("{e:#}")),
+            _ = tx.closed() => break,
+            ask = control.recv() => match ask {
+                Some(Ask::Say(text)) => { let _ = speak.send((0,text)); continue; }
+                _ => break,
+            },
+            Some(packet) = packets.recv() => (K::Opus,STANDARD.encode(packet)),
+            Some(e) = events.recv() => match e {
+                Event::Status(s) if s == Connection::Connected.code() => (K::Connected,s),
+                Event::Status(s) => (K::Status,s),
+                Event::SpeechStarted => (K::SpeechStarted,String::new()),
+                Event::Partial(s) => (K::Partial,s),
+                Event::Transcript(s) => (K::Transcript,s),
+                Event::Caption(s) => (K::Caption,s),
+                Event::Said(s) => (K::Said,s),
+                Event::Failed(s) => return Err(s),
+            }
+        };
+        if !send_on(tx, event(&asked.req, kind, None, Some(text))) {
+            break;
+        }
+    }
+    // Let the peer shut down and reap its app-server even on a mesh disconnect.
+    drop(events);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+    Ok(())
 }
 
 /// The call's signalling, Codex's app-server spoken to over its stdio: signed in with ChatGPT, an ephemeral read-only
 /// thread, its realtime call started with the head's offer; the answer and the transcripts sent to the head as they
 /// come, replies given it to say. Err: why it ended (Ok: the head stopped it).
-async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedReceiver<Ask>) -> Result<(), String> {
+async fn run(
+    asked: &wire::VoiceCall,
+    tx: &Sender,
+    mut asks: mpsc::UnboundedReceiver<Ask>,
+) -> Result<(), String> {
     let req = asked.req.clone();
     let say = |kind, text: String| send_on(tx, event(&req, kind, None, Some(text)));
     say(wire::VoiceEventKind::Status, "Connecting Codex…".to_owned());
@@ -137,8 +269,18 @@ async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedRece
                 ready = true;
                 say(wire::VoiceEventKind::Status, "Listening".to_owned());
             }
-            Some("thread/realtime/error") => return Err(p["message"].as_str().unwrap_or("Codex voice failed").to_owned()),
-            Some("thread/realtime/closed") => return Err(format!("Codex ended the call: {}", p["reason"].as_str().unwrap_or_default())),
+            Some("thread/realtime/error") => {
+                return Err(p["message"]
+                    .as_str()
+                    .unwrap_or("Codex voice failed")
+                    .to_owned());
+            }
+            Some("thread/realtime/closed") => {
+                return Err(format!(
+                    "Codex ended the call: {}",
+                    p["reason"].as_str().unwrap_or_default()
+                ));
+            }
             Some("thread/realtime/transcript/delta") if p["role"] == "user" => {
                 if let Some(delta) = p["delta"].as_str() {
                     if partial.is_empty() {
@@ -161,13 +303,22 @@ async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedRece
             // (Codex asking for something it may not do here: refused, as the desktop's voice refuses it)
             Some(_) if msg.get("id").is_some() => {
                 let error = json!({"code":-32601,"message":"Use the Baude chat for actions"});
-                write(&mut input, json!({"id":msg["id"],"error":error})).await.map_err(io)?;
+                write(&mut input, json!({"id":msg["id"],"error":error}))
+                    .await
+                    .map_err(io)?;
             }
             Some(_) => {}
             None => match msg["id"].as_u64() {
                 Some(1) => {
-                    write(&mut input, json!({"method":"initialized"})).await.map_err(io)?;
-                    write(&mut input, json!({"id":2,"method":"account/read","params":{}})).await.map_err(io)?;
+                    write(&mut input, json!({"method":"initialized"}))
+                        .await
+                        .map_err(io)?;
+                    write(
+                        &mut input,
+                        json!({"id":2,"method":"account/read","params":{}}),
+                    )
+                    .await
+                    .map_err(io)?;
                 }
                 Some(2) => {
                     if msg["result"]["account"]["type"] != "chatgpt" {
@@ -176,7 +327,10 @@ async fn run(asked: &wire::VoiceCall, tx: &Sender, mut asks: mpsc::UnboundedRece
                     write(&mut input, json!({"id":3,"method":"thread/start","params":{"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never","developerInstructions":INSTRUCTIONS}})).await.map_err(io)?;
                 }
                 Some(3) => {
-                    thread = msg["result"]["thread"]["id"].as_str().ok_or("Codex started no thread")?.to_owned();
+                    thread = msg["result"]["thread"]["id"]
+                        .as_str()
+                        .ok_or("Codex started no thread")?
+                        .to_owned();
                     write(&mut input, json!({"id":4,"method":"thread/realtime/start","params":{"threadId":thread,"version":"v3","outputModality":"audio","includeStartupContext":false,"clientManagedHandoffs":true,"prompt":PROMPT,"transport":{"type":"webrtc","sdp":asked.sdp}}})).await.map_err(io)?;
                 }
                 _ => {}
@@ -241,6 +395,56 @@ pub(crate) async fn settings(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_originating_connection_can_speak_or_stop() {
+        use super::*;
+        let id = uuid::Uuid::new_v4().to_string();
+        let (owner, _rx) = mpsc::unbounded_channel();
+        let (stranger, _other) = mpsc::unbounded_channel();
+        let (control, mut commands) = mpsc::unbounded_channel();
+        let (audio, mut frames) = mpsc::channel(1);
+        calls().insert(
+            id.clone(),
+            Call {
+                owner: owner.clone(),
+                control,
+                audio: Some(audio),
+            },
+        );
+        let _listed = Listed(id.clone());
+        let mut req = wire::VoiceSpeak {
+            call: id,
+            opus: Some(STANDARD.encode([1, 2, 3])),
+            ..Default::default()
+        };
+        assert!(speak(&req, &stranger).is_err());
+        assert!(frames.try_recv().is_err());
+        speak(&req, &owner).unwrap();
+        assert_eq!(frames.try_recv().unwrap(), [1, 2, 3]);
+        req.opus = Some("!".into());
+        assert!(speak(&req, &owner).is_err());
+        req.opus = None;
+        req.stop = Some(true);
+        assert!(speak(&req, &stranger).is_err());
+        assert!(commands.try_recv().is_err());
+        speak(&req, &owner).unwrap();
+        assert!(matches!(commands.try_recv(), Ok(Ask::Stop)));
+    }
+
+    #[test]
+    fn bounded_voice_context() {
+        let parse = |values: &[&str]| {
+            super::context(&values.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            parse(&["user", "a", "assistant", "b"]).unwrap(),
+            [("user", "a".into()), ("assistant", "b".into())]
+        );
+        assert!(parse(&["system", "a"]).is_err());
+        assert!(parse(&["user"]).is_err());
+        assert!(parse(&["user", &"x".repeat(8001)]).is_err());
+    }
+
     #[tokio::test]
     #[ignore = "reads the signed-in Codex voice list on this host"]
     async fn phone_reads_account_voices() {

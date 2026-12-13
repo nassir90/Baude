@@ -1,5 +1,6 @@
 use super::*;
 use baude_voice::picker::{Account, Choice, Settings};
+use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
 
 struct SessionVoice {
@@ -7,7 +8,6 @@ struct SessionVoice {
     background: Option<client_core::voice_route::BackgroundHistory>,
     active: client_core::voice_route::Active,
     call: Call,
-    owner: Option<HostItem>,
     cursor: usize,
     rebuilds: u64,
     request: Option<String>,
@@ -28,6 +28,8 @@ pub(super) struct Voice {
     settings: Cell<Settings>,
     id: Cell<u64>,
     session: RefCell<Option<SessionVoice>>,
+    owner: RefCell<Option<HostItem>>,
+    dictating_meta: Cell<bool>,
     dictation_owner: RefCell<Option<HostItem>>,
     dictation: RefCell<Option<baude_voice::Dictation>>,
     configuring: Cell<bool>,
@@ -60,6 +62,8 @@ impl Voice {
             settings: Cell::new(Settings::load(preference())),
             id: Cell::new(0),
             session: RefCell::default(),
+            owner: RefCell::default(),
+            dictating_meta: Cell::new(false),
             dictation_owner: RefCell::default(),
             dictation: RefCell::default(),
             configuring: Cell::new(false),
@@ -75,7 +79,7 @@ impl Voice {
         if id == Some(self.id.get())
             && let Some(s) = self.session.borrow_mut().as_mut()
         {
-            s.owner = Some(item.clone());
+            self.owner.replace(Some(item.clone()));
             s.cursor = 0;
             s.rebuilds = 0;
         }
@@ -106,6 +110,11 @@ impl Shell {
     pub(crate) fn voice_busy(&self) -> bool {
         self.chat.voice.active() || self.chat.voice.dictation.borrow().is_some()
     }
+    fn provider(&self) -> Provider {
+        let host = if self.chat.voice.meta.get() { self.here() } else { self.selection_host() };
+        Provider::load(self.voice_preference(true),host)
+    }
+
     fn voice_preference(&self, write: bool) -> std::io::Result<PathBuf> {
         let owner = self.view.borrow().selected_chat.clone();
         let bot = owner.as_ref().filter(|item| {
@@ -120,11 +129,7 @@ impl Shell {
         let v = &self.chat.voice;
         v.active()
             && !v.meta.get()
-            && v.session.try_borrow().is_ok_and(|session| {
-                session
-                    .as_ref()
-                    .is_none_or(|s| s.owner == self.view.borrow().selected_chat)
-            })
+            && *v.owner.borrow() == self.view.borrow().selected_chat
     }
     pub(super) fn voice_button(&self) -> bool {
         self.chat.input.buffer().char_count() == 0 && !self.chat.attached.get_visible()
@@ -154,10 +159,15 @@ impl Shell {
         let mic = &self.chat.work_mic;
         let gesture = v.dictating.get();
         let listening = (here || gesture) && v.receiving.get();
-        send.set_visible(busy || !v.hold.root.get_visible());
-        mic.set_visible(busy && !v.hold.root.get_visible() && (here || gesture || v.configuring.get()));
-        mic.set_sensitive(!self.pending.get() && v.dictation.borrow().is_none());
-        mic.set_tooltip_text(Some(if here {
+        use baude_voice::MicPlacement;
+        self.sync_meta_capture();
+        let holding = v.hold.root.get_visible();
+        let action = busy || (here && v.stopping()) || (!gesture && !self.voice_button());
+        let placement = MicPlacement::composer(here || gesture || (busy && v.configuring.get()), action, holding);
+        send.set_visible(busy || !holding || placement == MicPlacement::Primary);
+        mic.set_visible(placement == MicPlacement::Alongside);
+        mic.set_sensitive(here || gesture || !self.pending.get());
+        mic.set_tooltip_text(Some(if here || gesture {
             "Turn microphone off"
         } else {
             "Start voice · Hold to choose · Hold Space to dictate"
@@ -222,7 +232,7 @@ impl Shell {
                     |_, _| {},
                 );
             }
-        } else if let Some(owner) = v.session.borrow().as_ref().and_then(|s| s.owner.clone())
+        } else if let Some(owner) = v.owner.borrow().clone()
             && let Some(client) = self.network.client(&owner.host)
         {
             tokio::spawn(async move {
@@ -254,11 +264,12 @@ impl Shell {
             if meta { self.meta_shell(true); }
             let hint = if meta { &self.meta.hold } else { &v.hold };
             hint.update(gesture.label, gesture.fill, gesture.expansion);
-            if meta { self.meta.mic.set_visible(false); }
+
             *v.dictation.borrow_mut() = Some(gesture);
             self.refresh_voice_button(!meta && self.view.borrow().selected_chat.is_some());
             return;
         }
+        v.owner.replace(self.view.borrow().selected_chat.clone());
         v.active.set(true);
         let connection = baude_voice::Connection::scene(state);
         self.show_connection(connection);
@@ -350,13 +361,9 @@ impl Shell {
                     buffer.place_cursor(&buffer.end_iter());
                 }
                 if meta {
-                    if changed || listening {
-                        shell.meta.mic.set_visible(!hint.root.get_visible());
-                    }
-                    if listening {
-                        shell.meta.send_button.set_visible(false);
-                        if reception_changed { shell.meta_hold_mic(ready); }
-                    }
+                    voice.dictating_meta.set(listening);
+                    shell.sync_meta_capture();
+                    if listening && reception_changed { shell.meta_hold_mic(ready); }
                 } else {
                     let transitioned = voice.dictating.replace(listening) != listening;
                     if changed || transitioned || reception_changed { shell.refresh_voice_button(shell.is_busy()); }
@@ -405,8 +412,7 @@ impl Shell {
 
     fn clear_hold(&self) {
         self.meta_hold_mic(false);
-        self.meta.mic.set_visible(self.meta.input.buffer().char_count() == 0);
-        self.meta.send_button.set_visible(self.meta.input.buffer().char_count() != 0);
+        self.chat.voice.dictating_meta.set(false);
         self.meta.caption.set_text("");
         self.meta.caption.set_visible(false);
         self.meta.sync_hint();
@@ -415,6 +421,7 @@ impl Shell {
         self.show_preview("");
         self.chat.voice.hold.update("", 0., 0.);
         self.meta.hold.update("", 0., 0.);
+        self.sync_meta_capture();
     }
 
     pub(crate) fn wire_voice_keys(self: &Rc<Self>, window: &gtk::Window) {
@@ -469,12 +476,41 @@ impl Shell {
         window.add_controller(keys);
     }
 
+    pub(super) fn finish_dictation(&self, meta: bool) -> bool {
+        let v = &self.chat.voice;
+        if !(if meta { v.dictating_meta.get() } else { v.dictating.get() }) { return false; }
+        if let Some(d) = v.dictation.borrow_mut().as_mut() { d.release(); }
+        true
+    }
+
+    fn sync_meta_capture(&self) {
+        use baude_voice::MicPlacement;
+        let v = &self.chat.voice;
+        let active = v.active() && v.meta.get();
+        let dictating = v.dictating_meta.get();
+        let holding = self.meta.hold.root.get_visible();
+        let text = self.meta.input.buffer().char_count() != 0;
+        let stop = active && v.stopping();
+        let send = text && !dictating && !holding;
+        self.meta.send_button.set_visible(send);
+        self.meta.stop.set_visible(stop);
+        self.meta.mic.set_visible(MicPlacement::composer(active || dictating, send || stop, holding) != MicPlacement::Hidden);
+    }
+
     pub(super) fn wire_voice(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.meta.input.buffer().connect_changed(move |_| {
+            if let Some(shell) = weak.upgrade() { shell.sync_meta_capture(); }
+        });
+        let weak = Rc::downgrade(self);
+        self.meta.stop.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() { shell.cancel_voice_reply(); }
+        });
         self.wire_voice_keys(self.window.upcast_ref());
         let weak = Rc::downgrade(self);
         self.chat.work_mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
-                shell.toggle_voice()
+                if !shell.finish_dictation(false) { shell.toggle_voice() }
             }
         });
         let hold = gtk::GestureLongPress::new();
@@ -493,12 +529,9 @@ impl Shell {
         let weak = Rc::downgrade(self);
         self.meta.mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
+                if shell.finish_dictation(true) { return; }
                 if shell.chat.voice.meta.get() && shell.chat.voice.active() {
-                    if shell.chat.voice.stopping() {
-                        shell.cancel_voice_reply()
-                    } else {
-                        shell.stop_voice()
-                    }
+                    shell.stop_voice()
                 } else {
                     shell.switch_voice(None)
                 }
@@ -602,6 +635,8 @@ impl Shell {
             options: RefCell::default(),
             account: RefCell::default(),
             loading: Cell::new(false),
+            provider: RefCell::new(self.provider()),
+            request: Cell::new(0),
         });
         let p = picker.clone();
         list.connect_row_activated(move |_, row| {
@@ -628,6 +663,7 @@ impl Shell {
     fn stop_voice(&self) {
         self.show_connection(None);
         self.chat.voice.session.borrow_mut().take();
+        self.chat.voice.owner.take();
         self.chat.voice.meta.set(false);
         self.meta.caption.set_visible(false);
         self.meta.sync_hint();
@@ -685,17 +721,25 @@ impl Shell {
         voice
             .settings
             .set(Settings::load(self.voice_preference(false)));
-        let mut call = match Call::handoff(
-            previous,
-            &tokio::runtime::Handle::current(),
-            voice.settings.get().effective(if voice.meta.get() {
+        let settings = voice.settings.get().effective(if voice.meta.get() {
                 voice.codex_available(self)
             } else {
                 owner.as_ref().and_then(|item| self.network.read(|app| {
                     app.session(item)?.model.as_ref()?.as_deref().map(|m| client_core::models::program(m) == "codex")
                 })).unwrap_or_else(|| voice.codex_available(self))
-            }),
+            });
+        let provider = if settings.output == Engine::Codex {
+            match self.provider().resolve(&self.network) {
+                Ok(client) => client,
+                Err(error) => { self.noted(error.to_string()); return; }
+            }
+        } else { None };
+        let mut call = match Call::handoff(
+            previous,
+            &tokio::runtime::Handle::current(),
+            settings,
             client_core::voice_route::call_history(self.network.clone(), owner.clone()),
+            provider,
         ) {
             Ok(call) => call,
             Err(e) => {
@@ -717,12 +761,12 @@ impl Shell {
         let bot = owner.clone().filter(|_| !voice.meta.get());
         let start_now = !voice.meta.get() && owner.is_none() && call.engine == Engine::Codex;
         self.show_connection(call.connection().filter(|_| !voice.meta.get()));
+        voice.owner.replace(owner);
         voice.session.replace(Some(SessionVoice {
             started_meta: false,
             background: None,
             active: client_core::voice_route::Active::claim(bot),
             call,
-            owner,
             cursor: if voice.meta.get() {
                 self.meta.answers.borrow().len()
             } else {
@@ -788,10 +832,11 @@ impl Shell {
                 return Ok(());
             }
         }
-        if !voice.meta.get() && s.call.engine == Engine::Codex && s.owner.is_none() && self.pending.get() {
+        let item = voice.owner.borrow().clone();
+        if !voice.meta.get() && s.call.engine == Engine::Codex && item.is_none() && self.pending.get() {
             return Ok(());
         }
-        let target = if voice.meta.get() { meta.as_ref() } else { s.owner.as_ref() };
+        let target = if voice.meta.get() { meta.as_ref() } else { item.as_ref() };
         if let Some(tx) = s.active.bind(&self.network, &tokio::runtime::Handle::current(), target, voice.meta.get()) {
             s.call.record_to(tx);
         }
@@ -801,7 +846,7 @@ impl Shell {
             self.route_voice(route);
             return Ok(());
         }
-        let item = s.owner.clone();
+
         let same = selected == item;
         self.sync_widget(same);
         if voice.meta.get() {
@@ -1011,6 +1056,8 @@ struct VoicePicker {
     options: RefCell<Vec<Option<Choice>>>,
     account: RefCell<Account>,
     loading: Cell<bool>,
+    provider: RefCell<Provider>,
+    request: Cell<u64>,
 }
 impl VoicePicker {
     fn render(self: &Rc<Self>) {
@@ -1035,7 +1082,9 @@ impl VoicePicker {
         let mut rows = self.options.borrow_mut();
         rows.clear();
         list.remove_all();
-        for row in selected.rows(v.codex_available(&shell), &self.account.borrow()) {
+        let mut choices = if selected.output == Engine::Codex { self.provider.borrow().rows(&shell.network) } else { Vec::new() };
+        choices.extend(selected.rows(v.codex_available(&shell), &self.account.borrow()));
+        for row in choices {
             let haystack = format!("{} {}", row.group, row.label).to_lowercase();
             if !query.split_whitespace().all(|w| haystack.contains(w)) {
                 continue;
@@ -1065,6 +1114,13 @@ impl VoicePicker {
         };
         let v = &shell.chat.voice;
         let codex = v.codex_available(&shell);
+        if let Choice::Provider(key) = choice {
+            let result = self.provider.borrow_mut().select(shell.voice_preference(true),key);
+            if let Err(e) = result {shell.noted(e.to_string()); return;}
+            self.fetch(None);
+            self.render();
+            return;
+        }
         if let Choice::Account(id) = choice {
             if codex && v.selected(&shell).output == Engine::Codex && !self.loading.get() {
                 self.fetch(Some(id));
@@ -1095,7 +1151,10 @@ impl VoicePicker {
         self.loading.set(true);
         self.account.replace(Account::Loading);
         let write = pick.is_some();
-        let task = tokio::spawn(baude_voice::account_voices(pick));
+        let Some(shell) = self.shell.upgrade() else { return };
+        let request = self.request.get()+1;
+        self.request.set(request);
+        let task = tokio::spawn(self.provider.borrow().clone().voices(shell.network.clone(),pick));
         let p = self.clone();
         glib::spawn_future_local(async move {
             let account = match task.await {
@@ -1107,6 +1166,7 @@ impl VoicePicker {
                     Account::Error("Codex voice settings unavailable".into())
                 }
             };
+            if request != p.request.get() {return;}
             p.account.replace(account);
             p.loading.set(false);
             p.render();
@@ -1335,17 +1395,7 @@ impl Shell {
             icon.set_opacity(opacity.into());
         }
         if v.meta.get() {
-            self.meta.mic.remove_css_class("voice-idle");
-            if key == "media-playback-stop-symbolic" {
-                self.meta.mic.remove_css_class("voice-listening");
-                self.meta.mic.add_css_class("voice-stop");
-            } else {
-                self.meta.mic.remove_css_class("voice-stop");
-                self.meta_hold_mic(speaking || v.receiving.get());
-            }
-            if self.meta.mic.icon_name().as_deref() != Some(key) {
-                self.meta.mic.set_icon_name(key)
-            }
+            self.meta_hold_mic(v.receiving.get());
             self.meta.mic.set_opacity(opacity.into());
         }
     }

@@ -266,6 +266,10 @@ impl Network {
                 .and_then(Option::as_ref)
                 .is_none_or(|had| rev(had) <= rev(&queue));
             if newer {
+                let ids: Vec<String> = queue.turns.iter().map(|t| t.id.clone()).collect();
+                if let Some(t) = remote.transcripts.get_mut(session) {
+                    t.unsay(&ids);
+                }
                 remote.queues.insert(session.to_owned(), Some(queue));
                 self.shared.changed(&mut inner);
             }

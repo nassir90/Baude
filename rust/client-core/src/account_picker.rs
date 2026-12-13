@@ -57,11 +57,7 @@ pub fn picker(program: &str, chat: Option<&Session>, draft_pick: Option<&str>, a
     }
     // (disabled on its host, or its limits used up as its host last read them: greyed, as pre-Sayonara's were;
     // still there to pick)
-    let used_up = |key: &str| {
-        accounts.last_usage.as_ref().and_then(|last| last.get(key)).is_some_and(|reading| {
-            crate::subscriptions::exhausted(&crate::subscriptions::limits_of(&reading.usage), program)
-        })
-    };
+    let used_up = |key: &str| used_up(accounts, program, key);
     for c in &mut choices {
         let key = key_of(program, &c.id);
         c.dimmed = disabled.contains(&key) || used_up(&key);
@@ -88,6 +84,24 @@ pub fn picker(program: &str, chat: Option<&Session>, draft_pick: Option<&str>, a
     }
     let picked = if gone { choices.len() - 1 } else { choices.iter().position(|c| c.id == on).unwrap_or(0) };
     Some(Picker { choices, picked })
+}
+
+/// Whether a subscription's limits are used up, as its host last read them.
+fn used_up(accounts: &AccountsReply, program: &str, key: &str) -> bool {
+    accounts.last_usage.as_ref().and_then(|last| last.get(key)).is_some_and(|reading| {
+        crate::subscriptions::exhausted(&crate::subscriptions::limits_of(&reading.usage), program)
+    })
+}
+
+/// Whether what's sent to a chat waits for its subscription (disabled, or used up till it resets): its host keeps it
+/// queued, sent once the subscription's back, and each queued message shows a muted zzz (as an offline one's cloud).
+pub fn asleep(chat: &Session, accounts: Option<&AccountsReply>) -> bool {
+    if chat.account_disabled == Some(true) {
+        return true;
+    }
+    let Some(program) = chat.model.clone().flatten().as_deref().and_then(program_of) else { return false };
+    let id = chat.account.clone().flatten().map(|a| a.id).unwrap_or_default();
+    accounts.is_some_and(|a| used_up(a, program, &key_of(program, &id)))
 }
 
 /// The program a model value runs on for the picker: "claude", "codex" or "antigravity", or None for another

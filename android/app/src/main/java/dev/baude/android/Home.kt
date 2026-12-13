@@ -545,30 +545,6 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     if (adding) AddHost(done = { adding = false })
 }
 
-
-/** What Open folder… lists for a path typed: the folder listed, the path's last part when that isn't a folder (null
- * when it is), the folders shown. */
-private data class Listed(val typed: String, val folder: String, val part: String?, val names: List<String>)
-
-/** Tab in a folder's path (Baude's folder_completion), as GTK's file chooser and a shell complete: one folder the
- * path's last part begins, it with a /; several, as much as all of them share; nothing more to put, null. */
-internal fun folderCompletion(typed: String, part: String?, names: List<String>): String? {
-    val begun = when {
-        part == null && !typed.endsWith("/") -> return "$typed/"
-        part == null -> ""
-        typed.endsWith("/") || !typed.endsWith(part) -> return null
-        else -> part
-    }
-    if (names.isEmpty()) return null
-    val at = typed.dropLast(begun.length)
-    if (names.size == 1) return at + names[0] + "/"
-    val low = names.map { it.lowercase() }
-    var shared = 0
-    while (low.all { it.length > shared && it[shared] == low[0][shared] }) shared++
-    return if (shared <= begun.length) null else at + names[0].take(shared)
-}
-
-
 /** What's said over the chats of a host that isn't reached (Baude's chatparts.HostState): a placeholder in the rule's
  * outline. */
 @Composable
@@ -1045,7 +1021,6 @@ fun Menu(items: List<Pair<String, () -> Unit>>) {
     }
 }
 
-
 /** The card each chat's drawn on with home unfiltered (its family's: a chat and its sub-chats one card), by id. */
 private fun wholeCardKinds(skin: Skin): Map<String, String> {
     val out = HashMap<String, String>()
@@ -1067,6 +1042,13 @@ private fun wholeCardKinds(skin: Skin): Map<String, String> {
 /** Where the home list was scrolled to, and whether a theme's stage was over it: kept for as long as the app runs, so
  * coming back from a chat (or anything opened over Home) shows the list as it was left (BaudeInternal#647). */
 object HomeScroll {
-    val list = androidx.compose.foundation.lazy.LazyListState()
+    var list = androidx.compose.foundation.lazy.LazyListState()
+        private set
     var over = false
+
+    /** As the app starts (the tests' each scene: none inherits another's scroll). */
+    fun reset() {
+        list = androidx.compose.foundation.lazy.LazyListState()
+        over = false
+    }
 }

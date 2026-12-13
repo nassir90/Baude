@@ -257,6 +257,7 @@ abstract class LinkLab(private val theme: String) {
     private var t0 = 0L
 
     @Before fun up() {
+        dev.baude.android.HomeScroll.reset()
         freshCompose()
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))

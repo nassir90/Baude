@@ -82,6 +82,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
     private lateinit var conn: FixtureConnection
 
     @Before fun up() {
+        dev.baude.android.HomeScroll.reset()
         val sc = scenes().first { it.getString("name") == scene }
         // (a scene's `bots`: that fixture's chats instead of sessions.json's, one of them on a host that is gone; its
         // `threads`: that fixture's, on two hosts that are up)

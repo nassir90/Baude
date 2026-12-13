@@ -61,6 +61,7 @@ abstract class Screens(private val theme: String) {
     private val shots = if (sheet.isEmpty()) "build/screenshots/$theme" else "build/theme-sheet/$sheet/$theme"
 
     @Before fun up() {
+        dev.baude.android.HomeScroll.reset()
         freshCompose()
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))

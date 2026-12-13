@@ -1741,10 +1741,18 @@ impl Shell {
                 // (the well that asked for it, whichever's active now: wells.rs)
                 if let Some(why) = failed {
                     this.older_failed = Some(std::time::Instant::now());
-                    this.with_chat_well(&item, |this| {
-                        this.fetching_older.remove(&(item.clone(), first));
+                    let key = (item.clone(), first);
+                    let kept = this.with_chat_well(&item, |this| {
+                        this.fetching_older.remove(&key);
                         this.failure = Some(why);
                     });
+                    // (no well shows it any more: let go of wherever it's held)
+                    if kept.is_none() {
+                        this.fetching_older.remove(&key);
+                        for well in this.wells.iter_mut() {
+                            well.forget_older(&key);
+                        }
+                    }
                     return cx.notify();
                 }
                 this.older_failed = None;

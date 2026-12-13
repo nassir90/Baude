@@ -2367,7 +2367,7 @@ impl Shell {
             // inset above and below, as GTK's box (composer.inset); more lines grow it, the buttons kept at its foot)
             // (what's being said, wrapped whole in the box (it grows to hold it), never cut to its last words: owner,
             // 2026-12-13, "I want to see the full paragraph before it enters into the model"; an interim transcript is
-            // the box's own, only the final text's sent. The box under it, empty, keeps the cursor)
+            // the box's own, only the final text's sent. The box over it, empty, keeps the cursor)
             .child({
                 let inset = ((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.);
                 let saying = (!self.drawing_inactive && self.composer.read(cx).value().is_empty())
@@ -2380,7 +2380,8 @@ impl Shell {
                         .min_w_0()
                         .relative()
                         .child(div().py(px(inset)).text_color(theme.muted_foreground).child(text))
-                        .child(div().absolute().inset_0().opacity(0.).child(input)),
+                        // (over it: empty, its caret at the start shows the box is where words go)
+                        .child(div().absolute().inset_0().child(input)),
                     None => div().flex_1().min_w_0().child(input),
                 }
             })

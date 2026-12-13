@@ -71,6 +71,13 @@ pub(super) struct Well {
     pending: bool,
 }
 
+impl Well {
+    /// An older page's fetch let go of (it failed after no well showed its chat any more).
+    pub(super) fn forget_older(&mut self, key: &(HostItem, u64)) {
+        self.fetching_older.remove(key);
+    }
+}
+
 impl Shell {
     /// The active well: its state the window's own.
     pub(super) fn active_well(&self) -> WellId {

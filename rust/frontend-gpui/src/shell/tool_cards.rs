@@ -302,7 +302,8 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
     let answered = c.asks.answered.contains(&ask.request_id);
     let label = history::tool_label(&tool.name);
     let asked_tool = ask.tool.clone().flatten().unwrap_or_else(|| tool.name.clone());
-    let button = |id: &str, word: String, how: fn(String) -> AskHow, strong: bool| {
+    // (Allow suggested, Deny destructive, Always plain)
+    let button = |id: &str, word: String, how: fn(String) -> AskHow, look: Option<bool>| {
         let (shell, request, chat, asked_tool) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone(), asked_tool.clone());
         div()
             .id(SharedString::from(format!("ask-{id}:{}", ask.request_id)))
@@ -313,12 +314,10 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
             .flex_shrink_0()
             .max_w(px(320.))
             .rounded(px(6.))
-            .map(|el| {
-                if strong {
-                    el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD)
-                } else {
-                    el.when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.08))))
-                }
+            .map(|el| match look {
+                Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
+                Some(false) => el.bg(theme.danger).text_color(gpui::white()).font_weight(FontWeight::BOLD),
+                None => el.bg(theme.foreground.opacity(0.08)).when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.14)))),
             })
             .when(answered, |el| el.opacity(0.5))
             .when(!answered, |el| {
@@ -331,14 +330,15 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
             })
             .child(div().truncate().child(word))
     };
+    // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
+    // card's header names the tool, so no line asks it again: windowremote.permission_card)
     row()
         .gap(px(6.))
-        .pt(px(6.))
-        .child(div().flex_1().min_w_0().child(say("asks.allow_tool", &[("tool", label.as_str().into())])))
-        .child(button("deny", say("common.deny", &[]), |_| AskHow::Deny, false))
+        .pt(px(8.))
+        .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, Some(true)))
         // (allowed now, and whenever this chat's agent asks for it again)
-        .child(button("always", say("asks.always_allow", &[("tool", label.as_str().into())]), AskHow::Always, false))
-        .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, true))
+        .child(button("always", say("asks.always_allow", &[("tool", label.as_str().into())]), AskHow::Always, None))
+        .child(button("deny", say("common.deny", &[]), |_| AskHow::Deny, Some(false)))
         .into_any_element()
 }
 

@@ -50,6 +50,8 @@ pub(super) struct InboxInputs {
     pub(super) history: bool,
     /// The inbox-ask scene: the first ask opened once the asks are read.
     pub(super) open_first: bool,
+    /// An ask's page just opened: its box given the cursor as it's next drawn.
+    pub(super) focus_write: bool,
 }
 
 impl Shell {
@@ -73,6 +75,7 @@ impl Shell {
             if let Some(first) = inbox.asks.first() {
                 self.inbox_inputs.open_first = false;
                 self.inbox_inputs.open = Some(first.item());
+                self.inbox_inputs.focus_write = true;
             }
         }
         if let Some(item) = self.inbox_inputs.open.clone() {
@@ -176,9 +179,18 @@ impl Shell {
             )
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(ask.title()));
         let mut col = div().flex().flex_col().gap(px(14.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(18.));
-        if gone {
-            col = col.child(div().text_color(theme.muted_foreground).child(say("inbox.gone", &[])));
-        }
+        // (answered elsewhere while it's open: a banner across the page's top, as adw::Banner)
+        let banner = gone.then(|| div().w_full().px(px(16.)).py(px(8.)).text_center().bg(theme.primary.opacity(0.18)).child(say("inbox.gone", &[])));
+        // (the box you answer in at the page's foot, out of the scroll; the cursor in it as it opens)
+        let waiting = !gone && !matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn);
+        let foot = waiting.then(|| {
+            let write = self.ask_write(&ask, window, cx);
+            if std::mem::take(&mut self.inbox_inputs.focus_write) {
+                write.update(cx, |s, cx| s.focus(window, cx));
+            }
+            div().flex().justify_center().w_full().border_t_1().border_color(theme.border.opacity(0.5))
+                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(Input::new(&write)))
+        });
         col = col.child(self.ask_card(&ask, true, window, cx));
         // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
         let earlier = &ask.ask.versions[..ask.ask.versions.len().saturating_sub(1)];
@@ -217,8 +229,10 @@ impl Shell {
         Some(
             div().flex().flex_col().flex_1().min_h_0().w_full()
                 .child(bar)
+                .children(banner)
                 .child(div().id(gpui::SharedString::from(format!("ask-page-{}", ask.ask.id))).flex_1().min_h_0().w_full().overflow_y_scroll()
                     .child(div().flex().justify_center().w_full().child(col)))
+                .children(foot)
                 .into_any_element(),
         )
     }
@@ -245,6 +259,7 @@ impl Shell {
         match inbox::next_open(&fresh.asks, item, self.inbox_inputs.open_at) {
             Some(next) => {
                 self.inbox_inputs.open = Some(next);
+                self.inbox_inputs.focus_write = true;
                 self.inbox_inputs.open_drawn = None;
                 self.inbox_inputs.history = false;
                 cx.notify();
@@ -262,16 +277,18 @@ impl Shell {
         let chat = HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
         let item = ask.item();
         let opens = item.clone();
-        let mut card = div().flex().flex_col().gap(px(8.)).p(px(14.)).rounded(px(12.))
-            .bg(theme.foreground.opacity(0.05))
+        // (in the list a card; on its page laid out on the page, no card frame, its title in the bar: inboxview.AskPage)
+        let mut card = div().flex().flex_col().gap(px(8.))
+            .when(!full, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.inbox_inputs.open = Some(opens.clone());
+                    this.inbox_inputs.focus_write = true;
                     this.inbox_inputs.open_drawn = None;
                     this.inbox_inputs.history = false;
                     cx.notify();
                 })))
-                .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).child(ask.title()))
+                .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).when(!full, |d| d.child(ask.title())))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when)))
             .child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
                 .text_size(px(12.)).text_color(theme.muted_foreground).child(ask.from_line())
@@ -384,8 +401,18 @@ impl Shell {
                 this.inbox_act(&host, move |c| async move { c.inbox_dismiss(&id, false).await }, cx);
             })));
         card = card.child(buttons);
-        // (words written under it, answering it)
-        let write = match self.inbox_inputs.writes.get(&id) {
+        // (words written under it, answering it; on its page pinned at the page's foot instead: ask_page)
+        if full {
+            return card.into_any_element();
+        }
+        let write = self.ask_write(ask, window, cx);
+        card.child(Input::new(&write)).into_any_element()
+    }
+
+    /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.
+    fn ask_write(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let (id, item) = (ask.ask.id.clone(), ask.item());
+        match self.inbox_inputs.writes.get(&id) {
             Some(w) => w.clone(),
             None => {
                 let w = cx.new(|cx| {
@@ -407,8 +434,7 @@ impl Shell {
                 self.inbox_inputs.writes.insert(id.clone(), w.clone());
                 w
             }
-        };
-        card.child(Input::new(&write)).into_any_element()
+        }
     }
 
     /// An ask's form's values as they're sent with a press.

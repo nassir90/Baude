@@ -122,6 +122,10 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        if std::mem::take(&mut self.focus_box) && !self.view.inbox_open {
+            let composer = self.composer.clone();
+            composer.update(cx, |s, cx| s.focus(window, cx));
+        }
         if let Some(path) = self.scene_path.take() {
             self.area_ready(path, window, cx);
         }

@@ -13,6 +13,8 @@ use gtk4 as gtk;
 use crate::app::Shell;
 
 struct Slash {
+    /// What was typed after the / when the list was last filled: the pick's kept only while it's the same.
+    q: String,
     /// Where a / was just typed (its character offset): past the prompt's start, only that one starts the list.
     typed: Option<gtk::TextMark>,
     shown: Vec<slash::Command>,
@@ -68,7 +70,7 @@ pub fn attach(shell: &Rc<Shell>, view: &gtk::TextView) {
     pop.set_parent(view);
     // (a clear gap above the box: chatinput.SlashCompleter)
     pop.set_offset(0, -10);
-    let state = Rc::new(RefCell::new(Slash { typed: None, shown: Vec::new(), moved: false }));
+    let state = Rc::new(RefCell::new(Slash { q: String::new(), typed: None, shown: Vec::new(), moved: false }));
     // (a / just typed: where it went, so a /word there, past the prompt's start, starts the list; one pasted doesn't)
     let s = state.clone();
     buffer.connect_insert_text(move |buf, at, text| {
@@ -104,6 +106,12 @@ pub fn attach(shell: &Rc<Shell>, view: &gtk::TextView) {
             let all = slash::commands(&agents_commands(&shell));
             let found = slash::matches(&all, &q);
             // (what's picked stays picked as the list comes again, the agent's commands coming in)
+            // (more typed: the pick starts again at the top)
+            if s.borrow().q != q {
+                let mut st = s.borrow_mut();
+                st.q = q.clone();
+                st.moved = false;
+            }
             let kept = s.borrow().moved.then(|| list.selected_row().and_then(|r| s.borrow().shown.get(r.index() as usize).map(|c| c.name.clone()))).flatten();
             while let Some(child) = list.first_child() {
                 list.remove(&child);

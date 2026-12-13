@@ -134,7 +134,8 @@ pub fn local(text: &str) -> Option<Local> {
     let (name, rest) = text.strip_prefix('/')?.split_once(char::is_whitespace).map_or((&text[1..], ""), |(n, r)| (n, r.trim()));
     match name {
         "new" | "clear" if rest.is_empty() => Some(Local::New),
-        "cd" if !rest.is_empty() => Some(Local::Cd(rest.to_owned())),
+        // (alone: home, as cd alone is)
+        "cd" => Some(Local::Cd(if rest.is_empty() { "~".to_owned() } else { rest.to_owned() })),
         _ => None,
     }
 }
@@ -165,7 +166,7 @@ mod tests {
         assert_eq!(matches(&all, "summary")[0].name, "compact", "what it does");
         assert_eq!(local("/clear"), Some(Local::New));
         assert_eq!(local("/cd ../other"), Some(Local::Cd("../other".into())));
-        assert_eq!(local("/cd"), None);
+        assert_eq!(local("/cd"), Some(Local::Cd("~".into())));
         assert_eq!(local("/compact"), None);
     }
 }

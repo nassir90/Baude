@@ -2409,6 +2409,10 @@ impl Shell {
         match client_core::slash::local(&text) {
             Some(client_core::slash::Local::New) => {
                 crate::host_draft::sent(self);
+                // (on the chat's own host, in its folder: windowproc's new_session_on)
+                if let Some(item) = self.view.borrow().selected_chat.clone() {
+                    self.sidebar.pick_new_host(&item.host);
+                }
                 let cwd = self.cwd.borrow().clone();
                 return self.new_chat(cwd);
             }

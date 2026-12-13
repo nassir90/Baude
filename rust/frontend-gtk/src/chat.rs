@@ -1771,7 +1771,7 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             .focus_on_click(false)
             .css_classes(["tool-toggle"])
             .build();
-        let (weak, id, what) = (shell.as_ref().map(Rc::downgrade), tool.id.clone(), shown.clone());
+        let (weak, id, what) = (shell.as_ref().map(Rc::downgrade), tool.id.clone(), tool_label(name));
         back.connect_clicked(move |button| {
             let Some(shell) = crate::app::shell_for(button).or_else(|| weak.as_ref().and_then(std::rc::Weak::upgrade)) else { return };
             let Some(item) = shell.view.borrow().selected_chat.clone() else { return };

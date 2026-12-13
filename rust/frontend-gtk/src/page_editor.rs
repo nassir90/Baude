@@ -290,6 +290,33 @@ impl PageEditor {
             written: RefCell::new(Box::new(|_| true)),
             caret_lines: Cell::new((-1, -1)),
         });
+        // (its colours (headings, quotes, links) follow the theme: drawn again as it's shown, as light or dark changes
+        // and as the accent does, as the message box's are)
+        let weak = Rc::downgrade(&editor);
+        view.connect_map(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.highlight();
+            }
+        });
+        let manager = adw::StyleManager::default();
+        let handlers: Vec<glib::SignalHandlerId> = ["notify::dark", "notify::accent-color"]
+            .into_iter()
+            .map(|signal| {
+                let weak = Rc::downgrade(&editor);
+                manager.connect_local(signal, false, move |_| {
+                    if let Some(editor) = weak.upgrade() {
+                        editor.highlight();
+                    }
+                    None
+                })
+            })
+            .collect();
+        let held = RefCell::new(handlers);
+        view.connect_destroy(move |_| {
+            for handler in held.take() {
+                adw::StyleManager::default().disconnect(handler);
+            }
+        });
         let weak = Rc::downgrade(&editor);
         buffer.connect_changed(move |_| {
             if let Some(editor) = weak.upgrade()

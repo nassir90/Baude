@@ -560,6 +560,12 @@ struct Shell {
     meta_forms: Vec<meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
+    /// ☰ → Databases while it's open (resources/databases.rs).
+    databases: Option<Box<resources::databases::DbView>>,
+    /// The databases scene's ask (select, rows, find:TEXT), done once its cards are in.
+    db_scene: Option<String>,
+    /// ☰ → Databases' reads' numbers, carried on across its openings.
+    db_generation: u64,
     /// A view this window was opened to show (Move out from another): opened as it's first drawn.
     view_out: Option<(String, String)>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
@@ -928,6 +934,9 @@ impl Shell {
             continuing: None,
             meta_forms: Vec::new(),
             remote_cwd: Default::default(),
+            databases: None,
+            db_scene: None,
+            db_generation: 0,
             view_out: launch.view_out.clone(),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,

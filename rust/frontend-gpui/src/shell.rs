@@ -513,6 +513,9 @@ struct Shell {
     restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
     active_frame: Option<u64>,
     drawing_inactive: bool,
+    /// Words a call heard and hadn't sent when it was hung up: put in that call's chat's box as the window's next
+    /// drawn (in whichever well shows it), after anything typed.
+    put_in_box: Option<(Option<HostItem>, String)>,
     chat_focus: gpui::FocusHandle,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
@@ -714,6 +717,7 @@ impl Shell {
         })
         .detach();
         Self::watch_composer(&composer, window, cx);
+        Self::activate_on_focus(&composer, wells::MAIN, window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
             // (come to the front: what's open looked at now, its dot cleared)
@@ -886,6 +890,7 @@ impl Shell {
             restored_ids: BTreeMap::new(),
             active_frame: None,
             drawing_inactive: false,
+            put_in_box: None,
             chat_focus: cx.focus_handle(),
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -1733,22 +1738,26 @@ impl Shell {
                     Ok(Err(e)) => Some(e.to_string()),
                     Err(e) => Some(e.to_string()),
                 };
+                // (the well that asked for it, whichever's active now: wells.rs)
                 if let Some(why) = failed {
-                    this.fetching_older.remove(&(item.clone(), first));
                     this.older_failed = Some(std::time::Instant::now());
-                    this.failure = Some(why);
+                    this.with_chat_well(&item, |this| {
+                        this.fetching_older.remove(&(item.clone(), first));
+                        this.failure = Some(why);
+                    });
                     return cx.notify();
                 }
                 this.older_failed = None;
                 cx.spawn(async move |weak, cx| {
                     cx.background_executor().timer(Duration::from_millis(150)).await;
                     let _ = weak.update(cx, |this, cx| {
-                        let still = this.view.selected_chat.as_ref() == Some(&item);
-                        let top = this.list.logical_scroll_top();
-                        let unfilled = f32::from(this.list.max_offset_for_scrollbar().y) <= 1.;
-                        if still && (unfilled || (top.item_ix == 0 && top.offset_in_item <= px(0.5))) {
-                            this.fetch_older(cx);
-                        }
+                        this.with_chat_well(&item, |this| {
+                            let top = this.list.logical_scroll_top();
+                            let unfilled = f32::from(this.list.max_offset_for_scrollbar().y) <= 1.;
+                            if unfilled || (top.item_ix == 0 && top.offset_in_item <= px(0.5)) {
+                                this.fetch_older(cx);
+                            }
+                        });
                     });
                 })
                 .detach();
@@ -2591,6 +2600,12 @@ impl Shell {
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (what's typed and sent shown at the end, the reply followed as it comes; a voice call's turns leave the
+        // conversation where it's scrolled to: owner, 2026-12-13)
+        if !self.composer.read(cx).value().trim().is_empty() {
+            self.list.set_follow_mode(gpui::FollowMode::Tail);
+            self.list.scroll_to_end();
+        }
         // (what's written as Markdown: its bullets "-" again, as GTK sends it)
         let typed = self.composer.read(cx).value();
         let text: SharedString = client_core::markdown_box::to_markdown(&typed).into();

@@ -166,6 +166,46 @@ impl Shell {
         cx.notify();
     }
 
+    /// The call hung up. Words heard and not yet sent go to the call's own chat: its box if a well shows it (after
+    /// anything typed: put as the window's next drawn), else its kept draft; never another chat's box. (Cancelling a
+    /// reply only interrupts: voice_cancel.)
+    pub(super) fn hang_up(&mut self, cx: &mut Context<Self>) {
+        let heard = self.voice.controls.preview.unsent().unwrap_or_default().trim().to_owned();
+        let owner = self.voice.owner.clone();
+        if !heard.is_empty() && !self.voice.meta {
+            let shown = match &owner {
+                Some(chat) => self.with_chat_well(chat, |_| ()).is_some(),
+                None => self.view.selected_chat.is_none(),
+            };
+            if shown {
+                self.put_in_box = Some((owner.clone(), heard));
+            } else if let Some(chat) = owner.clone() {
+                let typed = self.drafts.get(&chat).map(|t| t.to_string()).unwrap_or_default();
+                self.drafts.insert(chat, joined_words(&typed, &heard).into());
+            }
+        }
+        self.voice.stop();
+        cx.notify();
+    }
+
+    /// Words put in a box: what's put after what's typed.
+    pub(super) fn put_heard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((owner, heard)) = self.put_in_box.take() else { return };
+        let put = |this: &mut Self| {
+            let composer = this.composer.clone();
+            composer.update(cx, |input, cx| {
+                let text = joined_words(&input.value(), &heard);
+                input.set_value(text, window, cx);
+            });
+        };
+        match &owner {
+            Some(chat) => {
+                let _ = self.with_chat_well(chat, put);
+            }
+            None => put(self),
+        }
+    }
+
     pub(super) fn voice_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(call) = self.voice.call.as_mut() {
             call.cancel();
@@ -414,8 +454,7 @@ impl Shell {
             return;
         }
         if self.voice_here() || self.voice.meta {
-            self.voice.stop();
-            cx.notify();
+            self.hang_up(cx);
             return;
         }
         self.start_voice(false, cx);
@@ -1389,4 +1428,10 @@ impl Shell {
             }
         })).into_any_element()
     }
+}
+
+/// Heard words after what's typed (a space between).
+fn joined_words(typed: &str, heard: &str) -> String {
+    let typed = typed.trim_end();
+    if typed.is_empty() { heard.to_owned() } else { format!("{typed} {heard}") }
 }

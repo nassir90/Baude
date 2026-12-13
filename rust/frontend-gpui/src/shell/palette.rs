@@ -298,6 +298,8 @@ impl Shell {
             return;
         }
         let before = self.at_last.replace((value.clone(), caret)).map(|(v, _)| v);
+        // (and the / list, from the same change)
+        self.slash_list_follow(&value, caret, before.as_deref(), cx);
         // (another chat's box: its list isn't this one's)
         if self.at_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
             self.at_list = None;
@@ -392,30 +394,51 @@ impl Shell {
         el.capture_action(cx.listener(|this, _: &gpui_kit::input::Undo, _, _| this.undoing = true))
         .capture_action(cx.listener(|this, _: &gpui_kit::input::Redo, _, _| this.undoing = true))
         .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+            if this.slash_list_up(cx) {
+                this.slash_step(-1, cx);
+                return cx.stop_propagation();
+            }
             if this.at_list_up(cx) {
                 this.at_step(-1, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+            if this.slash_list_up(cx) {
+                this.slash_step(1, cx);
+                return cx.stop_propagation();
+            }
             if this.at_list_up(cx) {
                 this.at_step(1, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &MovePageUp, _, cx| {
+            if this.slash_list_up(cx) {
+                this.slash_step(-10, cx);
+                return cx.stop_propagation();
+            }
             if this.at_list_up(cx) {
                 this.at_step(-10, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &MovePageDown, _, cx| {
+            if this.slash_list_up(cx) {
+                this.slash_step(10, cx);
+                return cx.stop_propagation();
+            }
             if this.at_list_up(cx) {
                 this.at_step(10, cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+            if this.slash_list_up(cx) {
+                let at = this.slash_list.as_ref().map_or(0, |l| l.pick);
+                this.slash_accept(at, window, cx);
+                return cx.stop_propagation();
+            }
             if this.at_list_up(cx) {
                 let at = this.at_list.as_ref().map_or(0, |l| l.pick);
                 this.at_accept(at, window, cx);
@@ -423,6 +446,12 @@ impl Shell {
             }
         }))
         .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+            // (the / list's pick put in on Enter; ⌘Enter / Ctrl+Enter sends as ever)
+            if this.slash_list_up(cx) && !enter.secondary {
+                let at = this.slash_list.as_ref().map_or(0, |l| l.pick);
+                this.slash_accept(at, window, cx);
+                return cx.stop_propagation();
+            }
             if !this.at_list_up(cx) {
                 return;
             }
@@ -436,6 +465,11 @@ impl Shell {
             cx.stop_propagation();
         }))
         .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+            if this.slash_list_up(cx) {
+                this.slash_list = None;
+                cx.notify();
+                return cx.stop_propagation();
+            }
             // (a list that isn't shown ends quietly, Esc going on to what else it closes)
             let up = this.at_list_up(cx);
             if this.at_list.take().is_some() && up {
@@ -490,6 +524,147 @@ impl Shell {
                     _ => {}
                 }
             }))
+            .child(list)
+            .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));
+        Some(
+            deferred(
+                anchored()
+                    .position(point(spot.origin.x - px(10.), spot.origin.y - px(6.)))
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(pop),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+}
+
+/// The / list over the chat's box (chatinput.SlashCompleter, client_core::slash): while the word the caret's at the
+/// end of is a /word (the prompt's first, or a / just typed at a word's start, not in code nor a path), the commands
+/// that fit it, Baude's own and then the agent's (its host's), each with its other names, arguments and what it does.
+pub(super) struct SlashList {
+    chat: Option<client_core::state::HostItem>,
+    /// Its /'s byte.
+    at: usize,
+    typed: String,
+    shown: Rc<Vec<client_core::slash::Command>>,
+    total: usize,
+    pick: usize,
+    scroll: UniformListScrollHandle,
+}
+
+impl Shell {
+    /// The / list followed as the box changes: a /word typed (the first word, or a / just typed at a word's start)
+    /// starts it, what's typed after the / its search; the word left, or pasted in, ends it.
+    pub(super) fn slash_list_follow(&mut self, value: &str, caret: usize, before: Option<&str>, cx: &mut Context<Self>) {
+        if self.slash_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
+            self.slash_list = None;
+        }
+        // (one character typed: a list opens on typing, not on what's pasted in)
+        let typed_one = before.is_some_and(|b| b.len() + value.len().saturating_sub(b.len()) == value.len() && value.chars().count() == b.chars().count() + 1);
+        let just_slash = caret.checked_sub(1).filter(|&at| value.get(at..caret) == Some("/") && typed_one);
+        let keep = self.slash_list.as_ref().map(|l| l.at);
+        let found = client_core::slash::word(value, caret, keep.or(just_slash));
+        let Some((at, q)) = found.filter(|(at, _)| keep == Some(*at) || typed_one) else {
+            self.slash_list = None;
+            return;
+        };
+        if self.slash_list.as_ref().is_some_and(|l| l.at == at && l.typed == q) {
+            return;
+        }
+        // (the agent's commands as its host lists them (its claude's init), Baude's own before them)
+        let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
+        let agents = self.network.read(|app| {
+            let init = host.as_ref().and_then(|h| app.hosts.remotes.get(h)?.info.as_ref()?.init.clone().flatten());
+            client_core::slash::from_init(init.as_ref())
+        });
+        let all = client_core::slash::commands(&agents);
+        let shown = client_core::slash::matches(&all, &q);
+        let scroll = self.slash_list.take().map(|l| l.scroll).unwrap_or_default();
+        scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.slash_list = Some(SlashList { chat: self.view.selected_chat.clone(), at, typed: q, total: all.len(), shown: Rc::new(shown), pick: 0, scroll });
+        cx.notify();
+    }
+
+    /// The / list's shown (it has rows and the box knows where its / is): only then does it take keys.
+    pub(super) fn slash_list_up(&self, cx: &App) -> bool {
+        self.slash_list.as_ref().is_some_and(|l| !l.shown.is_empty() && self.composer.read(cx).bounds_for_offset(l.at).is_some())
+    }
+
+    pub(super) fn slash_step(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(l) = self.slash_list.as_mut()
+            && !l.shown.is_empty()
+        {
+            l.pick = (l.pick as isize + step).clamp(0, l.shown.len() as isize - 1) as usize;
+            l.scroll.scroll_to_item(l.pick, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    /// The command picked in place of its /word, a space after it.
+    pub(super) fn slash_accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.slash_list.take() else { return };
+        let Some(command) = list.shown.get(at) else { return };
+        let put = format!("/{} ", command.name);
+        let composer = self.composer.clone();
+        composer.update(cx, |input, cx| {
+            let caret = input.cursor();
+            input.replace_range(list.at..caret.max(list.at), put, window, cx);
+        });
+        cx.notify();
+    }
+
+    /// The / list over the box, its left on the /.
+    pub(super) fn slash_list_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let l = self.slash_list.as_ref().filter(|l| !l.shown.is_empty())?;
+        let spot = self.composer.read(cx).bounds_for_offset(l.at)?;
+        let theme = cx.theme().clone();
+        let (shown, pick) = (l.shown.clone(), l.pick);
+        let shell = cx.entity().downgrade();
+        let height = (shown.len() as f32 * ROW_H).min(AT_HEIGHT);
+        let list = uniform_list("slash-list", shown.len(), move |range, _, cx| {
+            let theme = cx.theme().clone();
+            range
+                .map(|i| {
+                    let c = &shown[i];
+                    let s = shell.clone();
+                    div()
+                        .id(("slash-row", i))
+                        .w_full()
+                        .h(px(ROW_H))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(6.))
+                        .when(i == pick, |r| r.bg(theme.foreground.opacity(0.1)))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            let _ = s.update(cx, |this, cx| this.slash_accept(i, window, cx));
+                        })
+                        // (whose: Claude Code's own with its logo, Baude's with none)
+                        .child(div().w(px(ICON_PX)).flex_shrink_0().when(c.claude, |d| {
+                            d.child(super::view::icon("baude/baude-claude-symbolic.svg").size(px(14.)).text_color(theme.muted_foreground))
+                        }))
+                        .child(div().flex_shrink_0().font_weight(gpui::FontWeight::BOLD).child(format!("/{}", c.name)))
+                        .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(client_core::slash::about(c)))
+                })
+                .collect()
+        })
+        .track_scroll(&l.scroll)
+        .h(px(height));
+        let count = say("glossary.count", &[("matched", (l.shown.len() as i64).into()), ("total", (l.total as i64).into())]);
+        let pop = kit::column()
+            .id("slash-pop")
+            .w(px(AT_WIDTH))
+            .p(px(6.))
+            .gap(px(4.))
+            .rounded(px(10.))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
             .child(list)
             .child(div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(count));
         Some(

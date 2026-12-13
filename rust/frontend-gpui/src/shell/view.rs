@@ -2173,7 +2173,7 @@ impl Shell {
                 })
             ));
         let attached = self.attach_strip(metrics.card, cx);
-        let at_list = self.at_list_view(cx);
+        let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
         let chip = |text: String| {
             div()
                 .px(px(5.))

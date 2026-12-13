@@ -10,6 +10,18 @@ use std::{
     rc::Rc,
 };
 
+/// A frame's browser pane: Emission's window (built on macOS only, as Emission is).
+#[cfg(target_os = "macos")]
+type Browser = emission_gtk::Window;
+/// (no Emission here: a frame can't have a browser pane)
+#[cfg(not(target_os = "macos"))]
+struct Browser;
+#[cfg(not(target_os = "macos"))]
+impl Browser {
+    fn let_go(&self) {}
+    fn preview_activity(&self) {}
+}
+
 struct Frame {
     id: u32,
     window: adw::ApplicationWindow,
@@ -17,7 +29,7 @@ struct Frame {
     headers: gtk::Stack,
     host: Option<String>,
     kinds: RefCell<Vec<String>>,
-    browsers: RefCell<Vec<Rc<emission_gtk::Window>>>,
+    browsers: RefCell<Vec<Rc<Browser>>>,
     resources: RefCell<Vec<crate::resources::Pane>>,
     #[cfg(not(windows))]
     terminals: RefCell<Vec<Rc<crate::terminal::view::TerminalView>>>,
@@ -266,6 +278,9 @@ impl Frame {
                 view.open(None);
                 (widget.upcast(), view.take_frame_header().upcast())
             }
+            #[cfg(not(target_os = "macos"))]
+            "browser" => return Err("Emission's browser runs on macOS only".into()),
+            #[cfg(target_os = "macos")]
             "browser" => {
                 use client_core::emission::profiles::*;
                 let app = self

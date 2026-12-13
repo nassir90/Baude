@@ -922,7 +922,7 @@ impl Window {
         let rows=gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
         let passwords=adw::SwitchRow::builder().title("Include passwords").subtitle("Only HTTPS passwords are imported. Your system may ask to unlock them.").active(false).build();
         rows.append(&passwords);
-        let dialog=adw::AlertDialog::builder().heading("Import Credentials").body(format!("From {} into {}. Sign-ins are included. Saved passwords are optional.",profile.label(),self.profile.borrow())).extra_child(&rows).close_response("cancel").default_response("import").build();
+        let dialog=adw::AlertDialog::builder().heading("Import Credentials").body(format!("From {} \"{}\" into \"{}\"",profile.browser,profile.name,self.profile.borrow())).extra_child(&rows).close_response("cancel").default_response("import").build();
         dialog.add_responses(&[("cancel","Cancel"),("import","Import")]);
         dialog.set_response_appearance("import",adw::ResponseAppearance::Suggested);
         let weak=Rc::downgrade(self);

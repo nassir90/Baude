@@ -116,9 +116,7 @@ impl Render for ImportView {
             }
         } else if let Some(index) = self.selected {
             let profile = &self.profiles[index];
-            content=content.child(div().text_color(theme.muted_foreground).child(format!("From {}",profile.label())))
-                .child(div().child(format!("Import into {}",self.model.profile.borrow())))
-                .child(div().child("Sign-ins are included. Saved passwords are optional."))
+            content=content.child(div().text_color(theme.muted_foreground).child(format!("From {} \"{}\" into \"{}\"",profile.browser,profile.name,self.model.profile.borrow())))
                 .child(div().flex().items_center().justify_between().p(px(12.)).rounded(px(8.)).bg(theme.list)
                     .child("Include passwords")
                     .child(Switch::new("include-passwords").checked(self.include_passwords).disabled(self.busy)

@@ -91,8 +91,8 @@ pub fn first_message(settings: &Settings, app: &AppState, said: &str) -> String 
 }
 
 /// What the user said, of a message Meta was sent (its index taken off the first's end).
-pub fn said_of(text: &str) -> &str {
-    text.split_once("\n\n<app_index>").map_or(text, |(said, _)| said)
+pub fn said_of(text: &str) -> String {
+    crate::history::strip_app_index(text)
 }
 
 // ---- the link: the app's tool server, answering what the host relays of Meta's chat

@@ -328,6 +328,27 @@ fn unescape(text: &str) -> String {
 }
 
 /// Text a client put before what you typed: the <system-reminder> blocks at its start (transcripts.strip_reminders).
+/// text without the <app_index>…</app_index> blocks in it (Meta's index, sent with its first message), the blank
+/// lines round them closed up.
+pub fn strip_app_index(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<app_index>") {
+        out.push_str(&rest[..at]);
+        match rest[at..].find("</app_index>") {
+            Some(end) => rest = &rest[at + end + "</app_index>".len()..],
+            // (never closed: all of it from there the index's)
+            None => rest = "",
+        }
+    }
+    out.push_str(rest);
+    let mut text = out.trim().to_owned();
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    text
+}
+
 fn strip_reminders(text: &str) -> &str {
     let mut rest = text;
     while let Some(after) = rest.trim_start().strip_prefix("<system-reminder>") {
@@ -342,6 +363,14 @@ fn strip_reminders(text: &str) -> &str {
 /// local command's output, a caveat, the mark of a stopped turn).
 fn said(text: &str) -> Option<ChatBlock> {
     let text = strip_reminders(text);
+    // (Meta's index, sent with its first message (meta::first_message): the app's, never shown as what you said)
+    let unindexed;
+    let text = if text.contains("<app_index>") {
+        unindexed = strip_app_index(text);
+        unindexed.as_str()
+    } else {
+        text
+    };
     // (an Inbox answer, a sender's line before it (from the Inbox, its host): the card, which says whose it is)
     let unsent = crate::sender::said_by(text).map_or(text, |(_, said)| said);
     if let Some(reply) = inbox_reply(text).or_else(|| inbox_reply(unsent.trim())) {
@@ -1772,6 +1801,13 @@ mod tests {
         transcript.chunks.insert(0, first);
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running()));
+    }
+
+    #[test]
+    fn metas_index_is_never_shown_as_what_was_said() {
+        assert_eq!(said("hi there\n\n<app_index>\nsettings: x\n</app_index>"), Some(ChatBlock::User("hi there".into())));
+        assert_eq!(said("<app_index>\nchats: 3\n</app_index>\n\nadd a host"), Some(ChatBlock::User("add a host".into())));
+        assert_eq!(said("<app_index>\nchats: 3\n</app_index>"), None);
     }
 
     #[test]

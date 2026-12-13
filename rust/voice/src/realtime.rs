@@ -3,8 +3,8 @@
 use super::*;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use webrtc::data_channel::data_channel_state::RTCDataChannelState as Channel;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as Peer;
+use webrtc::dtls_transport::dtls_transport_state::RTCDtlsTransportState as Dtls;
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState as Ice;
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -48,15 +48,15 @@ impl Connection {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Microphone => "Codex · Opening microphone…",
-            Self::SigningIn => "Codex · Checking sign-in…",
-            Self::Starting => "Codex · Starting Realtime…",
-            Self::Connecting => "WebRTC · Connecting…",
+            Self::Microphone => "Opening microphone…",
+            Self::SigningIn => "Checking Codex auth…",
+            Self::Starting => "Starting WebRTC…",
+            Self::Connecting => "Connecting audio…",
             Self::Connected => "WebRTC connected",
-            Self::Reconnecting => "WebRTC · Reconnecting…",
-            Self::WaitingForAudio => "WebRTC · Waiting for reply audio…",
-            Self::RetryingAudio => "WebRTC · Retrying reply audio…",
-            Self::NoAudio => "WebRTC connected · No reply audio",
+            Self::Reconnecting => "Reconnecting WebRTC…",
+            Self::WaitingForAudio => "Waiting for reply audio…",
+            Self::RetryingAudio => "Retrying reply audio…",
+            Self::NoAudio => "No reply audio",
         }
     }
 
@@ -68,13 +68,18 @@ impl Connection {
     }
 }
 
-fn connected(peer: Peer, data: Channel) -> Result<bool> {
-    if matches!(peer, Peer::Failed | Peer::Closed)
-        || matches!(data, Channel::Closed | Channel::Closing)
-    {
-        bail!("Codex WebRTC disconnected (peer {peer}, data {data}). Restart voice.")
+// RTP uses ICE and DTLS. The optional events channel accelerates barge-in,
+// but Codex delivers transcripts and speech commands over the CLI.
+fn media_ready(ice: Ice, dtls: Dtls) -> Result<bool> {
+    if matches!(ice, Ice::Failed | Ice::Closed) || matches!(dtls, Dtls::Failed | Dtls::Closed) {
+        bail!("WebRTC audio disconnected. Restart voice.")
     }
-    Ok(peer == Peer::Connected && data == Channel::Open)
+    Ok(matches!(ice, Ice::Connected | Ice::Completed) && dtls == Dtls::Connected)
+}
+
+enum Exit {
+    Stopped,
+    Retry,
 }
 
 // V3 can leave a transcript open across a delegation. A late cumulative
@@ -219,6 +224,39 @@ pub async fn run(
     mut commands: Commands,
     events: Events,
 ) -> Result<()> {
+    // A stalled negotiation needs new ICE credentials, sockets and a new
+    // Codex offer. Keep the mic and command receiver across the single retry.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut retry = false;
+    loop {
+        if events.is_closed() {
+            return Ok(());
+        }
+        match attempt(
+            &mut frames,
+            play.clone(),
+            &mut commands,
+            events.clone(),
+            retry,
+            deadline,
+        )
+        .await?
+        {
+            Exit::Stopped => return Ok(()),
+            Exit::Retry if !retry && tokio::time::Instant::now() < deadline => retry = true,
+            Exit::Retry => bail!("WebRTC could not connect. Check your network and try again."),
+        }
+    }
+}
+
+async fn attempt(
+    frames: &mut Frames,
+    play: Playback,
+    commands: &mut Commands,
+    events: Events,
+    retry: bool,
+    deadline: tokio::time::Instant,
+) -> Result<Exit> {
     let started = Instant::now();
     let debug = std::env::var_os("BAUDE_VOICE_DEBUG").is_some();
     let trace = |stage: &str| {
@@ -238,7 +276,11 @@ pub async fn run(
             let _ = events.send(Event::Status(next.label().into()));
         }
     };
-    phase(Connection::SigningIn);
+    phase(if retry {
+        Connection::Reconnecting
+    } else {
+        Connection::SigningIn
+    });
     let mut engine = MediaEngine::default();
     engine.register_default_codecs()?;
     let api = APIBuilder::new().with_media_engine(engine).build();
@@ -315,30 +357,50 @@ pub async fn run(
         let mut transcript = Transcript::default();
         let mut monitor = tokio::time::interval(Duration::from_millis(50));
         monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut waiting = None;
+        let mut waiting: Option<(u64, Instant, Option<String>)> = None;
 
         let mut local_onset=LocalOnset::default();
         let detector=if local::root().join("silero_vad.onnx").is_file() {local::vad(true).ok()} else {None};
-        let mut pending = VecDeque::<(u64, String)>::new();
-        let timeout = tokio::time::sleep(Duration::from_secs(30));
+        let mut negotiating = false;
+        let mut last_state = None;
+        let mut can_retry = !retry;
+        let transport = pc.dtls_transport();
+        let timeout = tokio::time::sleep_until(deadline);
         tokio::pin!(timeout);
         let mut rtcp = [0u8; 1500];
         loop {
-            if ready && let Some((ticket,text)) = pending.pop_front() {
-                if ticket != playback.ticket() { continue }
-                requested.store(ticket, Ordering::SeqCst);
-                waiting = Some((ticket, Instant::now(), Some(text.clone())));
-                phase(Connection::WaitingForAudio);
-                id += 1;
-                append_speech(&mut input, id, &thread, &text).await?;
-            }
             let line = tokio::select! {
-               _ = &mut timeout, if !ready => bail!("Codex voice timed out during {} (peer {}, data {})", playback.connection.lock().unwrap().label(), pc.connection_state(), data.ready_state()),
+               _ = events.closed() => break,
+               _ = &mut timeout, if !ready => {
+                   if negotiating {
+                       trace(&format!("audio timeout (ICE {}, DTLS {}, data {})", pc.ice_connection_state(), transport.state(), data.ready_state()));
+                       if can_retry { return Ok(Exit::Retry); }
+                       if !matches!(pc.ice_connection_state(), Ice::Connected | Ice::Completed) {
+                           bail!("WebRTC could not reach the audio server. Check your network and try again.")
+                       }
+                       bail!("WebRTC could not establish secure audio. Try again.")
+                   }
+                   if *connection.lock().unwrap() == Connection::SigningIn {
+                       bail!("Codex sign-in timed out. Check your Codex login and try again.")
+                   }
+                   bail!("Codex did not start WebRTC in time. Try again.")
+               }
                _ = monitor.tick() => {
-                   let online = connected(pc.connection_state(), data.ready_state())?;
+                   let state = (pc.ice_connection_state(), transport.state(), data.ready_state());
+                   if debug && last_state != Some(state) {
+                       trace(&format!("ICE {}, DTLS {}, data {}", state.0, state.1, state.2));
+                       last_state = Some(state);
+                   }
+                   if !negotiating { continue; }
+                   let online = match media_ready(state.0, state.1) {
+                       Err(_) if can_retry => return Ok(Exit::Retry),
+                       result => result?,
+                   };
                    if ready != online {
                        ready = online;
                        if ready {
+                           // Never replay an established conversation on a new thread.
+                           can_retry = false;
                            phase(Connection::Connected);
                        } else {
                            phase(Connection::Reconnecting);
@@ -370,16 +432,17 @@ pub async fn run(
                    }
                    continue;
                }
-               cmd = commands.recv() => {
-                   if let Some(text) = cmd {
-                       pending.push_back(text);
+               cmd = commands.recv(), if ready => {
+                   if let Some((ticket, text)) = cmd {
+                       if ticket != playback.ticket() { continue; }
+                       requested.store(ticket, Ordering::SeqCst);
+                       phase(Connection::WaitingForAudio);
+                       id += 1;
+                       append_speech(&mut input, id, &thread, &text).await?;
+                       waiting = Some((ticket, Instant::now(), Some(text)));
                        continue;
                    }
-                   if !thread.is_empty() {
-                       let stop = json!({"id":id+1,"method":"thread/realtime/stop","params":{"threadId":thread}});
-                       let _ = write(&mut input,stop).await;
-                   }
-                   return Ok(());
+                   break;
                }
                result = sender.read(&mut rtcp), if ready => {
                    result?;
@@ -405,7 +468,7 @@ pub async fn run(
                }
                line = lines.next_line() => line,
             };
-            let line = line?.with_context(|| format!("Codex CLI disconnected during {}", connection.lock().unwrap().label()))?;
+            let line = line?.context("Codex disconnected. Restart voice.")?;
             let msg: Value = serde_json::from_str(&line).context("Invalid response from Codex CLI")?;
             if let Some(error) = msg["error"]["message"].as_str() {
                 let operation = match msg["id"].as_u64() {
@@ -424,7 +487,10 @@ pub async fn run(
                         let sdp = p["sdp"].as_str().context("Missing SDP answer")?;
                         let answer = RTCSessionDescription::answer(sdp.into())?;
                         pc.set_remote_description(answer).await?;
-                        phase(Connection::Connecting);
+                        negotiating = true;
+                        if !retry { phase(Connection::Connecting); }
+                        let seconds = if retry { 12 } else { 7 };
+                        timeout.as_mut().reset(deadline.min(tokio::time::Instant::now() + Duration::from_secs(seconds)));
                     }
                     "thread/realtime/error" => bail!("Codex Realtime: {}", p["message"].as_str().unwrap_or("unknown error")),
                     "thread/realtime/closed" => bail!("Codex ended the call: {}", p["reason"]),
@@ -474,7 +540,7 @@ pub async fn run(
                         if msg["result"]["account"]["type"] != "chatgpt" {
                             bail!("Sign into Codex using ChatGPT first")
                         }
-                        phase(Connection::Starting);
+                        if !retry { phase(Connection::Starting); }
                         write(&mut input,json!({"id":3,"method":"thread/start","params":{"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never","developerInstructions":"You are the voice interface for Baude. Never run tools or start tasks. Baude handles the chat and all actions."}})).await?;
                     }
                     Some(3) => {
@@ -488,19 +554,42 @@ pub async fn run(
                 }
             }
         }
+        if !thread.is_empty() {
+            let stop = json!({"id":id+1,"method":"thread/realtime/stop","params":{"threadId":thread}});
+            let _ = tokio::time::timeout(Duration::from_millis(250), write(&mut input,stop)).await;
+        }
+        Ok(Exit::Stopped)
     }.await;
-    trace(if result.is_ok() { "closed" } else { "failed" });
-    let _ = pc.close().await;
+    trace(match &result {
+        Ok(Exit::Stopped) => "closed",
+        Ok(Exit::Retry) => "retrying with a fresh peer",
+        Err(_) => "failed",
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(1), pc.close()).await;
     result
 }
 #[test]
-fn sdp_alone_is_not_ready() {
-    assert!(!connected(Peer::Connecting, Channel::Connecting).unwrap());
-    assert!(!connected(Peer::Connected, Channel::Connecting).unwrap());
-    assert!(connected(Peer::Connected, Channel::Open).unwrap());
-    assert!(!connected(Peer::Disconnected, Channel::Open).unwrap());
-    assert!(connected(Peer::Failed, Channel::Open).is_err());
-    assert!(connected(Peer::Connected, Channel::Closed).is_err());
+fn only_secure_media_is_required_for_audio() {
+    assert!(!media_ready(Ice::Checking, Dtls::New).unwrap());
+    assert!(!media_ready(Ice::Connected, Dtls::Connecting).unwrap());
+    assert!(media_ready(Ice::Connected, Dtls::Connected).unwrap());
+    assert!(media_ready(Ice::Completed, Dtls::Connected).unwrap());
+    assert!(!media_ready(Ice::Disconnected, Dtls::Connected).unwrap());
+    assert!(media_ready(Ice::Failed, Dtls::Connected).is_err());
+    assert!(media_ready(Ice::Connected, Dtls::Closed).is_err());
+}
+
+#[tokio::test]
+async fn cancelled_start_never_opens_codex() {
+    let (_mic, frames) = mpsc::channel(1);
+    let (_speak, commands) = mpsc::unbounded_channel();
+    let (events, receiver) = mpsc::unbounded_channel();
+    drop(receiver);
+    let playback = Playback::default();
+    run(frames, playback.clone(), commands, events)
+        .await
+        .unwrap();
+    assert_eq!(*playback.connection.lock().unwrap(), Connection::Microphone);
 }
 
 #[test]

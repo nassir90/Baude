@@ -227,15 +227,40 @@ thread_local! {
 
 /// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 
-/// A chat well of the window's beside the active one: its well (drawn by the same code as the active one's, as it's
-/// made active for a moment) and the chat it shows.
+/// A chat well of the window's beside the active one, as it's kept while another's active: its well, the chat it
+/// shows, and what the window draws for a chat (what it last drew, its parsed history, a parse going on, a send
+/// going on). Drawn by the same code as the active one's: swapped in for a moment (Shell::swap_well).
 pub(crate) struct Well {
     pub(crate) pane: Rc<ChatPane>,
     pub(crate) chat: Option<HostItem>,
+    drawn: BTreeMap<&'static str, u64>,
+    history: (Option<HostItem>, Arc<ChatHistory>),
+    parts: Arc<Vec<Arc<ChatBlock>>>,
+    parse_gen: u64,
+    in_flight_parse: Option<(Option<HostItem>, Option<TranscriptStamp>)>,
+    pending: bool,
+    was_busy: bool,
+}
+
+impl Well {
+    fn new(pane: Rc<ChatPane>, chat: Option<HostItem>) -> Self {
+        Self {
+            pane,
+            chat,
+            drawn: BTreeMap::new(),
+            history: (None, Arc::new(ChatHistory::default())),
+            parts: Arc::new(Vec::new()),
+            parse_gen: 0,
+            in_flight_parse: None,
+            pending: false,
+            was_busy: false,
+        }
+    }
 }
 
 pub struct ChatPane {
-    voice: voice::Voice,
+    voice: Rc<voice::Voice>,
+    voice_ui: voice::VoiceUi,
     pub root: gtk::Box,
     pub transcript: chat::TranscriptView,
     /// The messages queued while the agent works, under the conversation (chat::queued_turn), and what they were
@@ -459,6 +484,9 @@ pub struct Shell {
     /// the chat it shows; which is active (client_core::wells).
     pub(crate) wells: RefCell<client_core::wells::Wells>,
     pub(crate) well_panes: RefCell<std::collections::HashMap<client_core::wells::WellId, Well>>,
+    /// An inactive well being drawn (swapped in for it): what's only the open chat's (marked seen, told the desktop,
+    /// its draft kept, the focus) not done.
+    pub(crate) drawing_inactive: Cell<bool>,
     pub panel: SidePanel,
     /// The Inbox page (inbox.rs).
     pub inbox: Rc<crate::inbox::InboxPage>,
@@ -473,6 +501,239 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// The active chat well's widgets wired (its box, its send and attach buttons, its @ and / lists, its find bar, its
+    /// status line's folder and tasks, its scrolling): every well is, as it's made, each while it's the active one, so
+    /// what they do acts on whichever well is active then (a well's made active as it's pressed or focused).
+    pub(crate) fn wire_well(self: &Rc<Self>) {
+        let shell = self;
+        shell.chat().find.connect(shell);
+        // (a right-click → New session being written: its grey row in the sidebar titled as it's typed)
+        let weak = Rc::downgrade(shell);
+        // (drawn again only as its would-be title changes: a word typed, not each letter)
+        let titled = RefCell::new(None::<String>);
+        shell.chat().input.buffer().connect_changed(move |_| {
+            let Some(shell) = weak.upgrade() else { return };
+            crate::host_draft::changed(&shell);
+            let Some((_, typed)) = shell.pending_child() else {
+                titled.borrow_mut().take();
+                return;
+            };
+            let title = client_core::desktop::pending_title(&typed);
+            if titled.borrow().as_deref() != Some(title.as_str()) {
+                *titled.borrow_mut() = Some(title);
+                shell.sidebar.fill(&shell);
+            }
+        });
+        // (the folder at its foot, a button of just its text: lit as the pointer's over it, a click to work in
+        // another, as ☰'s Open folder did)
+        clicked(&shell.chat().folder, shell, |shell| shell.change_folder());
+        clicked(&shell.chat().tasks, shell, |shell| {
+            shell.panel.show_panel(shell, true, None);
+        });
+        clicked(&shell.chat().send, shell, |shell| {
+            if shell.voice_here() && (shell.chat().voice.stopping() || shell.is_busy()) {
+                shell.cancel_voice_reply();
+            } else if !shell.voice_here() && shell.is_busy() {
+                shell.control(ChatSetting::Interrupt);
+            } else if shell.finish_dictation(false) {
+                return;
+            } else if shell.voice_button() {
+                shell.toggle_voice();
+            } else {
+                shell.send();
+            }
+        });
+        crate::attachments::wire(shell);
+        crate::palette::attach_at_list(shell, &shell.chat().input);
+        // (the / list: Baude's own commands and the agent's)
+        crate::slash_list::attach(shell, &shell.chat().input);
+        let weak = Rc::downgrade(shell);
+        crate::widgets::on_submit(&shell.chat().input, move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.send();
+            }
+        });
+        // (scrolled to its top: its own chat's older page, whether or not it's the active well)
+        let (weak, pane) = (Rc::downgrade(shell), Rc::downgrade(&shell.chat()));
+        shell.chat().transcript.set_on_top(move || {
+            let (Some(shell), Some(pane)) = (weak.upgrade(), pane.upgrade()) else { return };
+            if Rc::ptr_eq(&shell.chat(), &pane) {
+                return shell.fetch_older();
+            }
+            let id = shell.well_panes.borrow().iter().find(|(_, w)| Rc::ptr_eq(&w.pane, &pane)).map(|(id, _)| *id);
+            if let Some(id) = id {
+                shell.with_well(id, |s| s.fetch_older());
+            }
+        });
+        shell.chat().login_card.wire(shell);
+        // (scrolled to its end: seen, if the rest holds)
+        let weak = Rc::downgrade(shell);
+        shell.chat().follow.adjustment().connect_value_changed(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
+        // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
+        let weak = Rc::downgrade(shell);
+        shell.chat().follow.adjustment().connect_upper_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
+        shell.wire_voice_well();
+    }
+
+    /// Well id's kept state and the window's (the active well's) exchanged: done once to draw it as the window
+    /// draws its chat, and again to put it back (or, on activate, left so).
+    fn swap_well(&self, well: &mut Well) {
+        std::mem::swap(&mut *self.chat.borrow_mut(), &mut well.pane);
+        std::mem::swap(&mut self.view.borrow_mut().selected_chat, &mut well.chat);
+        std::mem::swap(&mut *self.drawn.borrow_mut(), &mut well.drawn);
+        std::mem::swap(&mut *self.history.borrow_mut(), &mut well.history);
+        std::mem::swap(&mut *self.parts.borrow_mut(), &mut well.parts);
+        well.parse_gen = self.parse_gen.replace(well.parse_gen);
+        std::mem::swap(&mut *self.in_flight_parse.borrow_mut(), &mut well.in_flight_parse);
+        well.pending = self.pending.replace(well.pending);
+        well.was_busy = self.was_busy.replace(well.was_busy);
+    }
+
+    /// f run with well id swapped in as the window's chat (the active one's state kept aside meanwhile).
+    fn with_well<T>(self: &Rc<Self>, id: client_core::wells::WellId, f: impl FnOnce(&Rc<Self>) -> T) -> Option<T> {
+        let mut well = self.well_panes.borrow_mut().remove(&id)?;
+        self.swap_well(&mut well);
+        self.drawing_inactive.set(true);
+        let out = f(self);
+        self.drawing_inactive.set(false);
+        self.swap_well(&mut well);
+        self.well_panes.borrow_mut().insert(id, well);
+        Some(out)
+    }
+
+    /// Well id made the active one: the window's open chat its chat, its header, side panel and left bar following it.
+    pub(crate) fn activate_well(self: &Rc<Self>, id: client_core::wells::WellId) {
+        let old = self.wells.borrow().active();
+        if old == id || !self.wells.borrow_mut().activate(id) {
+            return;
+        }
+        let Some(mut well) = self.well_panes.borrow_mut().remove(&id) else { return };
+        self.swap_well(&mut well);
+        // (what was active kept as the others are)
+        self.well_panes.borrow_mut().insert(old, well);
+        for (wid, w) in self.well_panes.borrow().iter() {
+            w.pane.root.remove_css_class("well-active");
+            let _ = wid;
+        }
+        self.chat().root.add_css_class("well-active");
+        self.refresh();
+    }
+
+    /// A new chat well showing chat (None: a new chat's), wired as every well is, not yet active: its id and widget.
+    pub(crate) fn add_well(self: &Rc<Self>, chat: Option<HostItem>) -> (client_core::wells::WellId, gtk::Widget) {
+        let pane = Rc::new(chat_pane(Rc::clone(&self.chat().voice)));
+        let id = self.wells.borrow_mut().add();
+        let widget = pane.root.clone().upcast::<gtk::Widget>();
+        // (wired as it's made, active for the moment it takes)
+        let mut well = Well::new(Rc::clone(&pane), chat.clone());
+        self.swap_well(&mut well);
+        self.wire_well();
+        self.swap_well(&mut well);
+        self.well_panes.borrow_mut().insert(id, well);
+        self.activates_well(&widget, id);
+        if let Some(chat) = chat {
+            self.attach_well_chat(&chat);
+        }
+        self.draw_inactive_wells();
+        (id, widget)
+    }
+
+    /// widget (a well's) made the window's active well as it's pressed (before what's pressed acts) or focused (Tab).
+    fn activates_well(self: &Rc<Self>, widget: &gtk::Widget, id: client_core::wells::WellId) {
+        let press = gtk::GestureClick::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        press.connect_pressed(move |_, _, _, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.activate_well(id);
+            }
+        });
+        widget.add_controller(press);
+        let focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        focus.connect_enter(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.activate_well(id);
+            }
+        });
+        widget.add_controller(focus);
+    }
+
+    /// Well id closed (the window's first never is): the next made active if it was.
+    pub(crate) fn close_well(self: &Rc<Self>, id: client_core::wells::WellId) -> Result<(), String> {
+        let active = self.wells.borrow().active();
+        if id == active {
+            let next = self.wells.borrow().ids().iter().copied().find(|w| *w != id).ok_or("The window's only chat stays")?;
+            self.activate_well(next);
+        }
+        self.wells.borrow_mut().remove(id)?;
+        self.well_panes.borrow_mut().remove(&id);
+        Ok(())
+    }
+
+    /// A well's chat fetched and kept coming (its transcript read, attached: its host tells it each change), as the
+    /// window's open chat is.
+    fn attach_well_chat(self: &Rc<Self>, chat: &HostItem) {
+        let Some(client) = self.network.client(&chat.host) else { return };
+        let id = chat.id.clone();
+        let task = tokio::spawn(async move { client.attach_chat(&id, true).await });
+        self.finish(task, |_, ()| {});
+    }
+
+    /// Every well but the active one drawn as the window draws its chat: its conversation, its status line (working
+    /// dots, model, cost, context), the lines at its end.
+    pub(crate) fn draw_inactive_wells(self: &Rc<Self>) {
+        let ids: Vec<_> = self.wells.borrow().inactive().collect();
+        for id in ids {
+            self.with_well(id, |shell| {
+                shell.refresh_width();
+                shell.refresh_end_lines();
+                shell.chat().login_card.refresh(shell);
+                shell.refresh_transcript(false);
+                shell.refresh_asks();
+                shell.refresh_queue();
+                shell.refresh_status();
+                shell.chat().greeting.follow(shell.chat_len() == 0 && !shell.chat().voice_ui.bubble.get_visible());
+            });
+        }
+    }
+
+    /// The chat well id shows (the active one's: the window's open chat).
+    pub(crate) fn well_chat(&self, id: client_core::wells::WellId) -> Option<HostItem> {
+        if id == self.wells.borrow().active() {
+            self.view.borrow().selected_chat.clone()
+        } else {
+            self.well_panes.borrow().get(&id).and_then(|w| w.chat.clone())
+        }
+    }
+
+    /// The window's wells beside its first, as a restart keeps them (each split to the right of the last), and which
+    /// is active.
+    pub(crate) fn well_states(&self) -> (Vec<client_core::wells::WellState>, client_core::wells::WellId) {
+        let wells = self.wells.borrow();
+        let states = wells
+            .ids()
+            .iter()
+            .copied()
+            .filter(|id| *id != 0)
+            .map(|id| client_core::wells::WellState {
+                id,
+                session: self.well_chat(id).map(|c| c.id),
+                of: 0,
+                side: "right".into(),
+            })
+            .collect();
+        (states, wells.active())
+    }
+
     /// The active chat well.
     pub(crate) fn chat(&self) -> Rc<ChatPane> {
         Rc::clone(&self.chat.borrow())
@@ -611,7 +872,7 @@ impl Shell {
         header.pack_end(&crate::frames::split_menu());
 
         // the chat and the main area
-        let chat = chat_pane();
+        let chat = chat_pane(Rc::new(voice::Voice::new()));
         // (as narrow as the page shown needs, not the widest of them all: a page it isn't showing never holds a split chat open)
         let main_stack = gtk::Stack::builder().hexpand(true).vexpand(true).hhomogeneous(false).build();
         main_stack.add_named(&inside(&chat.root, true), Some("chat"));
@@ -734,6 +995,7 @@ impl Shell {
             chat: RefCell::new(Rc::new(chat)),
             wells: RefCell::default(),
             well_panes: RefCell::default(),
+            drawing_inactive: Cell::new(false),
             panel,
             inbox,
             scene: launch.scene.clone(),
@@ -761,24 +1023,6 @@ impl Shell {
         });
         shell.actions();
         shell.meta.connect(&shell);
-        shell.chat().find.connect(&shell);
-        // (a right-click → New session being written: its grey row in the sidebar titled as it's typed)
-        let weak = Rc::downgrade(&shell);
-        // (drawn again only as its would-be title changes: a word typed, not each letter)
-        let titled = RefCell::new(None::<String>);
-        shell.chat().input.buffer().connect_changed(move |_| {
-            let Some(shell) = weak.upgrade() else { return };
-            crate::host_draft::changed(&shell);
-            let Some((_, typed)) = shell.pending_child() else {
-                titled.borrow_mut().take();
-                return;
-            };
-            let title = client_core::desktop::pending_title(&typed);
-            if titled.borrow().as_deref() != Some(title.as_str()) {
-                *titled.borrow_mut() = Some(title);
-                shell.sidebar.fill(&shell);
-            }
-        });
         if launch.theme.is_none() {
             shell.follow_theme();
         }
@@ -812,12 +1056,6 @@ impl Shell {
             shell.sidebar.root.upcast_ref(),
             &sidebar_btn,
         );
-        // (the folder at its foot, a button of just its text: lit as the pointer's over it, a click to work in
-        // another, as ☰'s Open folder did)
-        clicked(&shell.chat().folder, &shell, |shell| shell.change_folder());
-        clicked(&shell.chat().tasks, &shell, |shell| {
-            shell.panel.show_panel(shell, true, None);
-        });
         // The first chat can be selected before the window maps, when GTK otherwise
         // gives Space to the first sidebar action.
         let input = shell.chat().input.clone();
@@ -842,24 +1080,7 @@ impl Shell {
         });
         shell.window.add_controller(escape);
         shell.wire_voice();
-        clicked(&shell.chat().send, &shell, |shell| {
-            if shell.voice_here() && (shell.chat().voice.stopping() || shell.is_busy()) {
-                shell.cancel_voice_reply();
-            } else if !shell.voice_here() && shell.is_busy() {
-                shell.control(ChatSetting::Interrupt);
-            } else if shell.finish_dictation(false) {
-                return;
-            } else if shell.voice_button() {
-                shell.toggle_voice();
-            } else {
-                shell.send();
-            }
-        });
         shell.connect_controls();
-        crate::attachments::wire(&shell);
-        crate::palette::attach_at_list(&shell, &shell.chat().input);
-        // (the / list: Baude's own commands and the agent's)
-        crate::slash_list::attach(&shell, &shell.chat().input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
         keys.connect_key_pressed(move |_, key, _, state| {
@@ -899,18 +1120,8 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
-        let weak = Rc::downgrade(&shell);
-        crate::widgets::on_submit(&shell.chat().input, move || {
-            if let Some(shell) = weak.upgrade() {
-                shell.send();
-            }
-        });
-        let weak = Rc::downgrade(&shell);
-        shell.chat().transcript.set_on_top(move || {
-            if let Some(shell) = weak.upgrade() {
-                shell.fetch_older();
-            }
-        });
+        shell.wire_well();
+        shell.activates_well(&shell.chat().root.clone().upcast(), 0);
         crate::dialogs::install(&shell);
         shell.refresh();
         Ok(shell)
@@ -1135,21 +1346,6 @@ impl Shell {
                 shell.tell_seen();
             }
         });
-        self.chat().login_card.wire(self);
-        // (scrolled to its end: seen, if the rest holds)
-        let weak = Rc::downgrade(self);
-        self.chat().follow.adjustment().connect_value_changed(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                shell.tell_seen();
-            }
-        });
-        // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
-        let weak = Rc::downgrade(self);
-        self.chat().follow.adjustment().connect_upper_notify(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                shell.tell_seen();
-            }
-        });
         let theme = gio::SimpleAction::new("theme", None);
         let weak = Rc::downgrade(self);
         theme.connect_activate(move |_, _| {
@@ -1318,9 +1514,6 @@ impl Shell {
         self.sidebar.refresh(self);
         self.inbox.refresh(self);
         self.meta.refresh(self);
-        // (the chats split in beside it, and in its frames)
-        self.main_frame.refresh_chats(self);
-        crate::frames::refresh_chats(self);
         crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
         // (after the transcript: a chat switched to draws its own asks, not the last's rows the new ones)
@@ -1328,7 +1521,11 @@ impl Shell {
         self.refresh_queue();
         self.refresh_status();
         self.panel.refresh(self);
-        self.chat().greeting.follow(self.chat_len() == 0 && !self.chat().voice.bubble.get_visible());
+        self.chat().greeting.follow(self.chat_len() == 0 && !self.chat().voice_ui.bubble.get_visible());
+        // (the window's other chat wells, as this one is)
+        if !self.drawing_inactive.get() {
+            self.draw_inactive_wells();
+        }
     }
 
     /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
@@ -1355,7 +1552,7 @@ impl Shell {
     /// A theme's skin drawn (or taken away): the parts it dresses dressed again, its scene behind the window or not.
     fn dress(self: &Rc<Self>) {
         self.sidebar.dress();
-        self.chat().greeting.follow(self.chat_len() == 0 && !self.chat().voice.bubble.get_visible());
+        self.chat().greeting.follow(self.chat_len() == 0 && !self.chat().voice_ui.bubble.get_visible());
         crate::main_scene::apply(self, self.style.path());
     }
 
@@ -2091,7 +2288,9 @@ impl Shell {
                 drawn_at.elapsed().as_millis()
             );
         }
-        crate::side_panel::signal::window(self);
+        if !self.drawing_inactive.get() {
+            crate::side_panel::signal::window(self);
+        }
     }
 
     fn refresh_transcript(self: &Rc<Self>, reset: bool) {
@@ -2208,13 +2407,27 @@ impl Shell {
                 return;
             };
             let Some(shell) = weak.upgrade() else { return };
-            if shell.parse_gen.get() != generation
-                || shell.view.borrow().selected_chat.as_ref() != Some(&item_key)
-            {
-                return;
+            let apply = |shell: &Rc<Shell>| {
+                if shell.parse_gen.get() == generation && shell.view.borrow().selected_chat.as_ref() == Some(&item_key) {
+                    *shell.in_flight_parse.borrow_mut() = None;
+                    shell.apply_parsed_transcript(Some(item_key.clone()), Some(stamp_val), history.clone(), blocks.clone(), reset);
+                }
+            };
+            // (the active well's chat, or another well's: drawn in that well, swapped in for it)
+            if shell.view.borrow().selected_chat.as_ref() == Some(&item_key) {
+                apply(&shell);
+            } else {
+                let wells: Vec<_> = shell
+                    .well_panes
+                    .borrow()
+                    .iter()
+                    .filter(|(_, w)| w.chat.as_ref() == Some(&item_key))
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in wells {
+                    shell.with_well(id, |s| apply(s));
+                }
             }
-            *shell.in_flight_parse.borrow_mut() = None;
-            shell.apply_parsed_transcript(Some(item_key), Some(stamp_val), history, blocks, reset);
         });
     }
 
@@ -3882,6 +4095,15 @@ impl Shell {
                 if let Err(e) = crate::frames::command(&shell, &serde_json::json!({"action": "split", "view": view, "side": side, "chat": chat})) {
                     eprintln!("baude: split-main: {e}");
                 }
+                // (activate-well:N: well N made the active one once it's drawn)
+                if let Some(id) = shell.scene.iter().find_map(|s| s.strip_prefix("activate-well:")).and_then(|n| n.parse().ok()) {
+                    let weak = Rc::downgrade(&shell);
+                    glib::timeout_add_local_once(Duration::from_millis(600), move || {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.activate_well(id);
+                        }
+                    });
+                }
             }
             // (host-folder: Open a folder on <host>, for the open chat's host as if it were another's)
             if shell.scene.iter().any(|s| s == "host-folder")
@@ -4501,7 +4723,7 @@ fn set_send_button(send: &gtk::Button, busy: bool) {
 }
 
 /// The chat's column: its virtualised conversation ListView, its box, its status line (ChatView.build).
-fn chat_pane() -> ChatPane {
+fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
     #[allow(non_snake_case)]
     let (COMPOSER_BUTTON, COMPOSER_INSET) = (px("composer.button"), px("composer.inset"));
     let transcript = chat::TranscriptView::new();
@@ -4531,7 +4753,7 @@ fn chat_pane() -> ChatPane {
     let ends_clamp = adw::Clamp::builder().child(&ends).maximum_size(most).tightening_threshold(tighten).build();
     conversation.append(&ends_clamp);
     conversation.append(&queued);
-    let voice = voice::Voice::new();
+    let voice_ui = voice::VoiceUi::new();
 
     // (a selection across the chat's paragraphs shaded over it: chat_select)
     let marks = gtk::DrawingArea::builder().can_target(false).build();
@@ -4653,12 +4875,12 @@ fn chat_pane() -> ChatPane {
             input.set_right_margin(COMPOSER_INSET + COMPOSER_PAD + count * COMPOSER_BUTTON + (count - 1) * 4);
         }
     });
-    actions.append(&voice.hold.root);
+    actions.append(&voice_ui.hold.root);
     actions.append(&work_mic);
     actions.append(&send);
-    composer.add_overlay(&voice.bubble);
+    composer.add_overlay(&voice_ui.bubble);
     // (the box as tall as what's being said, wrapped)
-    composer.set_measure_overlay(&voice.bubble, true);
+    composer.set_measure_overlay(&voice_ui.bubble, true);
     composer.add_overlay(&actions);
     let composer_column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -4726,7 +4948,7 @@ fn chat_pane() -> ChatPane {
         dots.upcast_ref::<gtk::Widget>(),
         host.upcast_ref(),
         folder.upcast_ref(),
-        voice.connection.upcast_ref(),
+        voice_ui.connection.upcast_ref(),
         tasks.upcast_ref(),
         cost.upcast_ref(),
         context_box.upcast_ref(),
@@ -4736,6 +4958,7 @@ fn chat_pane() -> ChatPane {
     root.append(&crate::widgets::shrinkable(&statusbar));
     ChatPane {
         voice,
+        voice_ui,
         root,
         end_lines,
         ends_clamp,

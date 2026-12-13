@@ -948,13 +948,18 @@ fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
     for s in &shells {
         drafts.extend(s.drafts.borrow().clone());
     }
-    let typed: Vec<_> = shells
+    // (each well's box: the active one's and the others', each for its own chat)
+    let text_of = |input: &gtk::TextView| {
+        let buffer = input.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
+    };
+    let mut typed: Vec<_> = shells
         .iter()
-        .map(|s| {
-            let buffer = s.chat().input.buffer();
-            (s.view.borrow().selected_chat.clone(), buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string())
-        })
+        .map(|s| (s.view.borrow().selected_chat.clone(), text_of(&s.chat().input)))
         .collect();
+    for s in &shells {
+        typed.extend(s.well_panes.borrow().values().map(|w| (w.chat.clone(), text_of(&w.pane.input))));
+    }
     for (selected, _) in typed.iter().filter(|(_, t)| t.is_empty()) {
         if !typed.iter().any(|(other, t)| other == selected && !t.is_empty()) {
             drafts.remove(selected);
@@ -965,13 +970,15 @@ fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
     }
     let mut windows = Vec::new();
     for s in &shells {
-        let selected = s.view.borrow().selected_chat.clone();
+        // (its first well's chat the window's own; its other wells after, each with its chat, and which was active)
+        let (wells, active) = s.well_states();
         windows.push(restart::WindowState {
             cwd: s.cwd.borrow().display().to_string(),
-            session: selected.map(|item| item.id),
+            session: s.well_chat(0).map(|item| item.id),
             size: Some((s.window.width(), s.window.height())),
             panel: s.panel.root.is_visible(),
-            ..Default::default()
+            wells,
+            active,
         });
     }
     restart::RestartState { windows, drafts: drafts.into_iter().collect() }
@@ -1007,6 +1014,9 @@ fn restored(shell: &Rc<Shell>) {
     let Some(state) = restart::take() else { return };
     let drafts = restart::drafts(&state);
     put_back_drafts(shell, &drafts);
+    if let Some(first) = state.windows.first() {
+        restore_wells(shell, first);
+    }
     // (once the first window's made: not inside its own making)
     let others = restart::others(&state).to_vec();
     if others.is_empty() {
@@ -1018,8 +1028,41 @@ fn restored(shell: &Rc<Shell>) {
         for window in &others {
             if let Some(s) = crate::app::reopen_window(&app, window) {
                 put_back_drafts(&s, &drafts);
+                restore_wells(&s, window);
             }
         }
+    });
+}
+
+/// A window's chat wells as a restart kept them, split in again (once their chats are listed: looked for a while)
+/// and the one that was active made so.
+fn restore_wells(shell: &Rc<Shell>, window: &restart::WindowState) {
+    if window.wells.is_empty() {
+        return;
+    }
+    let (wells, active) = (window.wells.clone(), window.active);
+    let weak = Rc::downgrade(shell);
+    let tries = std::cell::Cell::new(0);
+    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+        let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let listed = |session: &str| crate::frames::chat_named(&shell, Some(session)).is_ok();
+        tries.set(tries.get() + 1);
+        if !wells.iter().filter_map(|w| w.session.as_deref()).all(listed) && tries.get() < 30 {
+            return glib::ControlFlow::Continue;
+        }
+        for well in &wells {
+            let Some(session) = well.session.as_deref().filter(|s| listed(s)) else { continue };
+            let before = shell.wells.borrow().ids().to_vec();
+            let args = serde_json::json!({"action": "split", "view": "chat", "chat": session, "side": well.side.as_str()});
+            if crate::frames::command(&shell, &args).is_ok()
+                && well.id == active
+                && let Some(made) = shell.wells.borrow().ids().iter().copied().find(|w| !before.contains(w))
+            {
+                let shell = Rc::clone(&shell);
+                glib::idle_add_local_once(move || shell.activate_well(made));
+            }
+        }
+        glib::ControlFlow::Break
     });
 }
 

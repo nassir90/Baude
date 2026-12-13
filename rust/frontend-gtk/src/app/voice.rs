@@ -15,13 +15,38 @@ struct SessionVoice {
     queued_meta: Vec<String>,
 }
 
+/// What a chat well shows of voice, in its own box and status line: the hold hint, what's being said, the call's
+/// connection. (The voice itself (its call, its dictation, whose chat they're for) is the window's: Voice, shared by
+/// every well, so a call goes on as another well's made active.)
+pub(super) struct VoiceUi {
+    pub hold: crate::review_bar::HoldHint,
+    pub bubble: gtk::Label,
+    pub connection: gtk::Label,
+}
+
+impl VoiceUi {
+    pub fn new() -> Self {
+        // (what's being said, wrapped whole in the box (it grows to hold it), never cut to its last words: owner,
+        // 2026-12-13, "I want to see the full paragraph before it enters into the model")
+        let bubble = gtk::Label::builder().xalign(0.).yalign(0.).can_target(false)
+            .wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(1).hexpand(true)
+            .valign(gtk::Align::Start)
+            .css_classes(["dim-label", "zoomable"]).margin_start(COMPOSER_PAD)
+            .margin_top(COMPOSER_PAD).margin_bottom(COMPOSER_PAD)
+            .margin_end(112).visible(false).build();
+        Self {
+            hold: crate::review_bar::HoldHint::new(),
+            bubble,
+            connection: gtk::Label::builder().visible(false)
+                .ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build(),
+        }
+    }
+}
+
 pub(super) struct Voice {
     pub drawer: Cell<bool>,
     floating: RefCell<Option<(gtk::Window, gtk::Image)>>,
     pub meta: Cell<bool>,
-    pub hold: crate::review_bar::HoldHint,
-    pub bubble: gtk::Label,
-    pub connection: gtk::Label,
     pub codex: Cell<bool>,
     controls: RefCell<Controls>,
     active: Cell<bool>,
@@ -43,23 +68,10 @@ fn preference() -> std::io::Result<PathBuf> {
 
 impl Voice {
     pub fn new() -> Self {
-        // (what's being said, wrapped whole in the box (it grows to hold it), never cut to its last words: owner,
-        // 2026-12-13, "I want to see the full paragraph before it enters into the model")
-        let bubble = gtk::Label::builder().xalign(0.).yalign(0.).can_target(false)
-            .wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(1).hexpand(true)
-            .valign(gtk::Align::Start)
-            .css_classes(["dim-label", "zoomable"]).margin_start(COMPOSER_PAD)
-            .margin_top(COMPOSER_PAD).margin_bottom(COMPOSER_PAD)
-            .margin_end(112).visible(false).build();
-        let hold = crate::review_bar::HoldHint::new();
         Self {
-            hold,
             drawer: Cell::new(false),
             floating: RefCell::default(),
             meta: Cell::new(false),
-            bubble,
-            connection: gtk::Label::builder().visible(false)
-                .ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(40).build(),
             codex: Cell::new(false),
             controls: RefCell::default(),
             active: Cell::new(false),
@@ -140,7 +152,7 @@ impl Shell {
     }
 
     fn show_connection(&self, state: Option<baude_voice::Connection>) {
-        let label = &self.chat().voice.connection;
+        let label = &self.chat().voice_ui.connection;
         if let Some(state) = state {
             let text = state.label();
             if label.text().as_str() != text {
@@ -165,7 +177,7 @@ impl Shell {
         let listening = (here || gesture) && v.receiving.get();
         use baude_voice::MicPlacement;
         self.sync_meta_capture();
-        let holding = v.hold.root.get_visible();
+        let holding = self.chat().voice_ui.hold.root.get_visible();
         let action = busy || (here && v.stopping()) || (!gesture && !self.voice_button());
         let placement = MicPlacement::composer(here || gesture || (busy && v.configuring.get()), action, holding);
         send.set_visible(busy || !holding || placement == MicPlacement::Primary);
@@ -248,7 +260,7 @@ impl Shell {
     }
 
     fn show_preview(&self, text: &str) {
-        let label = &self.chat().voice.bubble;
+        let label = &self.chat().voice_ui.bubble;
         let visible = !text.is_empty() && self.voice_button();
         if label.text().as_str() == text && label.get_visible() == visible { return; }
         label.set_text(text);
@@ -264,7 +276,8 @@ impl Shell {
         if let Some(gesture) = baude_voice::Dictation::scene(state.strip_prefix("meta-").unwrap_or(state)) {
             let meta = state.starts_with("meta-");
             if meta { self.meta_shell(true); }
-            let hint = if meta { &self.meta.hold } else { &v.hold };
+            let pane = self.chat();
+            let hint = if meta { &self.meta.hold } else { &pane.voice_ui.hold };
             hint.update(gesture.label, gesture.fill, gesture.expansion);
 
             *v.dictation.borrow_mut() = Some(gesture);
@@ -358,7 +371,8 @@ impl Shell {
                 d.poll_editor(current.as_str())
             };
             let Some(result) = done else {
-                let hint = if meta { &shell.meta.hold } else { &voice.hold };
+                let pane = shell.chat();
+                let hint = if meta { &shell.meta.hold } else { &pane.voice_ui.hold };
                 let changed = hint.root.get_visible() != !d.label.is_empty();
                 if changed || !d.label.is_empty() {
                     hint.update(d.label, d.fill, d.expansion);
@@ -431,7 +445,7 @@ impl Shell {
         self.chat().voice.dictating.set(false);
         self.chat().voice.receiving.set(false);
         self.show_preview("");
-        self.chat().voice.hold.update("", 0., 0.);
+        self.chat().voice_ui.hold.update("", 0., 0.);
         self.meta.hold.update("", 0., 0.);
         self.sync_meta_capture();
     }
@@ -519,24 +533,6 @@ impl Shell {
             if let Some(shell) = weak.upgrade() { shell.cancel_voice_reply(); }
         });
         self.wire_voice_keys(self.window.upcast_ref());
-        let weak = Rc::downgrade(self);
-        self.chat().work_mic.connect_clicked(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                if !shell.finish_dictation(false) { shell.toggle_voice() }
-            }
-        });
-        let hold = gtk::GestureLongPress::new();
-        hold.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        hold.connect_pressed(move |g, _, _| {
-            if let Some(shell) = weak.upgrade()
-                && !shell.chat().voice.active()
-            {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                shell.open_voice_picker();
-            }
-        });
-        self.chat().work_mic.add_controller(hold);
 
         let weak = Rc::downgrade(self);
         self.meta.mic.connect_clicked(move |_| {
@@ -563,6 +559,35 @@ impl Shell {
         });
         self.meta.mic.add_controller(press);
         let weak = Rc::downgrade(self);
+        self.window.connect_hide(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.stop_voice();
+            }
+        });
+    }
+
+    /// The active well's voice buttons wired (its mic, its send held for the voice picker, its box's changes): every
+    /// well's, as it's wired (Shell::wire_well).
+    pub(super) fn wire_voice_well(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.chat().work_mic.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                if !shell.finish_dictation(false) { shell.toggle_voice() }
+            }
+        });
+        let hold = gtk::GestureLongPress::new();
+        hold.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        hold.connect_pressed(move |g, _, _| {
+            if let Some(shell) = weak.upgrade()
+                && !shell.chat().voice.active()
+            {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                shell.open_voice_picker();
+            }
+        });
+        self.chat().work_mic.add_controller(hold);
+        let weak = Rc::downgrade(self);
         self.chat().input.buffer().connect_changed(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh_voice_button(shell.is_busy());
@@ -572,12 +597,6 @@ impl Shell {
         self.chat().attached.connect_visible_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh_voice_button(shell.is_busy());
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.window.connect_hide(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                shell.stop_voice();
             }
         });
         let hold = gtk::GestureLongPress::new();

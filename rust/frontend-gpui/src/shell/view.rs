@@ -1564,7 +1564,7 @@ impl Shell {
             }
             // (a skin's cards: each top-level chat and the sub-chats under it one card (themeskin's card-top … card-bottom),
             // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
-            let mut card: Option<(String, String, Hsla, Vec<AnyElement>)> = None;
+            let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
             // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
             let mut plain_card = false;
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
@@ -1717,15 +1717,13 @@ impl Shell {
                 if dressed && (depth == 0 || (card.is_none() && !plain_card)) {
                     // (a top-level chat starts a card: as GTK's dress_sidebar, its paper by how many hang under it, a
                     // Bot's its own look's; while searching, what it was before (the rows under it may be hidden))
-                    if let Some((kind, key, _, els)) = card.take() {
-                        rows = rows.child(skin.card(&kind, &key, false, column().children(els)).mx(px(12.)));
+                    if let Some((kind, key, _, els, bot_look)) = card.take() {
+                        rows = rows.child(dress(skin, &kind, &key, els, bot_look).mx(px(12.)));
                     }
                     let kids = group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0).count();
                     let bot = is_bot && !chat_row.dead;
-                    let picked = look
-                        .bot_look(&chat.id)
-                        .filter(|_| bot)
-                        .map_or_else(|| look.card_for(&chat.id, kids, bot), |l| l.0.to_owned());
+                    let bot_look = look.bot_look(&chat.id).filter(|_| bot);
+                    let picked = bot_look.map_or_else(|| look.card_for(&chat.id, kids, bot), |l| l.0.to_owned());
                     let kind = if searching {
                         self.cards_kept.borrow().get(&chat.id).cloned().unwrap_or(picked)
                     } else {
@@ -1738,10 +1736,12 @@ impl Shell {
                     plain_card = !baude_theme::skin::KINDS.contains(&kind.as_str()) || kind == "blob" && look.blob.is_none();
                     if !plain_card {
                         let ink = look.paper_of(&kind).map_or(theme.foreground, |p| hsla(p.ink));
-                        card = Some((kind, chat.id.clone(), ink, Vec::new()));
+                        // (a Bot's look kept for its trims while its paper's the one picked; searching, its paper alone)
+                        let bot_look = bot_look.filter(|l| l.0 == kind);
+                        card = Some((kind, chat.id.clone(), ink, Vec::new(), bot_look));
                     }
                 }
-                if dressed && let Some((_, _, ink, els)) = card.as_mut() {
+                if dressed && let Some((_, _, ink, els, _)) = card.as_mut() {
                     let first = els.is_empty();
                     // (in the card's own room, whatever its kind leaves; its tree's lines, measured from a plain row's
                     // margins, moved back by them; the open one framed in gold, as GTK's .skin-card:selected)
@@ -1807,8 +1807,8 @@ impl Shell {
                 });
             }
             // (the group's last card)
-            if let Some((kind, key, _, els)) = card.take() {
-                rows = rows.child(skin.card(&kind, &key, false, column().children(els)).mx(px(12.)));
+            if let Some((kind, key, _, els, bot_look)) = card.take() {
+                rows = rows.child(dress(skin, &kind, &key, els, bot_look).mx(px(12.)));
             }
         }
         column()
@@ -3176,4 +3176,12 @@ fn queued_turns(
         );
     }
     col.into_any_element()
+}
+
+/// A sidebar card's rows on their paper: a Bot's with its look's trims (Skin::bot_card), else the kind's card.
+fn dress(skin: &super::skin::Skin, kind: &str, key: &str, rows: Vec<AnyElement>, bot: Option<baude_theme::skin::BotLook>) -> Div {
+    match bot {
+        Some(look) => skin.bot_card(look, key, column().children(rows)),
+        None => skin.card(kind, key, false, column().children(rows)),
+    }
 }

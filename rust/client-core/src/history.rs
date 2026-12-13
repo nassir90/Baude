@@ -18,6 +18,9 @@ fn stopped_mark(text: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatBlock {
     User(String),
+    /// What a chat started from outside (another chat, a Bot, a script, the desktop app) was first asked: at its
+    /// top under "Started with this prompt", not as yours (composerview.start_prompt_view, transcripts.started_outside).
+    StartPrompt(String),
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
@@ -571,6 +574,9 @@ struct TranscriptRow {
     /// Claude Code's own rows kept as the user's (a command's caveat, a reminder): never drawn.
     #[serde(default, rename = "isMeta")]
     is_meta: Option<bool>,
+    /// Who began the turn a user row starts: "human" typed; another (a session, a script) started it from outside.
+    #[serde(default, rename = "turnOrigin")]
+    turn_origin: Option<String>,
     /// A compaction's summary, as the transcript keeps it.
     #[serde(default, rename = "isCompactSummary")]
     is_compact_summary: Option<bool>,
@@ -782,6 +788,8 @@ pub struct ChatHistory {
     retry_at: Option<usize>,
     /// The turn going on was stopped: its end, an error, is the stop's, not a failure to say.
     stopped: bool,
+    /// A prompt's been taken in: a later one, started from outside or not, is never the start prompt.
+    prompted: bool,
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
@@ -872,6 +880,11 @@ impl ChatHistory {
         let streamed = std::mem::take(&mut self.streamed);
         self.blocks.truncate(self.blocks.len() - streamed);
         for chunk in pages {
+            // (read from past the transcript's start (its tail first): its first prompt not among these, so none of them
+            // is its start prompt; read again from the start once the first page comes)
+            if self.pages.is_empty() && chunk.offset > 0 {
+                self.prompted = true;
+            }
             // (a page that doesn't follow the last one read: what was cut at its end is dropped)
             if self.pages.values().next_back() != Some(&chunk.offset) {
                 self.partial.clear();
@@ -1164,6 +1177,7 @@ impl ChatHistory {
             return;
         }
         self.blocks.truncate(to);
+        self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt(_)));
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
@@ -1216,6 +1230,8 @@ impl ChatHistory {
                 return;
             }
             self.said.push(uuid);
+            // (said here: the chat's first prompt is this one, not one that comes later)
+            self.prompted = true;
             // (its pictures with it: the transcript's copy, left out as it comes, won't bring them)
             for picture in &pictures {
                 self.block(picture, true);
@@ -1347,6 +1363,9 @@ impl ChatHistory {
             }
             return;
         }
+        // (the chat's first prompt, started from outside: its start prompt, once)
+        let outside = user && !self.prompted && row.turn_origin.as_deref().is_some_and(|o| o != "human");
+        let before = self.blocks.len();
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
                 RowContent::Text(text) if user && stopped_mark(&text) => {
@@ -1367,6 +1386,19 @@ impl ChatHistory {
                 }
                 _ => {}
             }
+        }
+        if user && self.blocks[before..].iter().any(|b| matches!(b, ChatBlock::User(_))) {
+            if outside {
+                for b in &mut self.blocks[before..] {
+                    // (one its host says another sent (a Bot, a chat): drawn as theirs, who it's from on top)
+                    if let ChatBlock::User(text) = b
+                        && crate::sender::said_by(text).is_none()
+                    {
+                        *b = ChatBlock::StartPrompt(std::mem::take(text));
+                    }
+                }
+            }
+            self.prompted = true;
         }
     }
 
@@ -1740,6 +1772,35 @@ mod tests {
         transcript.chunks.insert(0, first);
         let history = ChatHistory::read(&transcript);
         assert!(matches!(&history.blocks[0], ChatBlock::Tool(tool) if !tool.running()));
+    }
+
+    #[test]
+    fn a_chat_started_from_outside_shows_its_first_prompt_as_the_start_prompt() {
+        let rows = [
+            r#"{"type":"user","uuid":"1","turnOrigin":"agent","message":{"content":"look into the build"}}"#,
+            r#"{"type":"assistant","uuid":"2","message":{"content":"on it"}}"#,
+            r#"{"type":"user","uuid":"3","turnOrigin":"agent","message":{"content":"and the tests"}}"#,
+        ];
+        let mut transcript = Transcript::default();
+        let first = page(0, &rows);
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        let history = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks[0], ChatBlock::StartPrompt("look into the build".into()));
+        assert_eq!(history.blocks[2], ChatBlock::User("and the tests".into()));
+        // (a typed first prompt: yours)
+        let typed = [r#"{"type":"user","uuid":"1","turnOrigin":"human","message":{"content":"hi"}}"#];
+        let mut transcript = Transcript::default();
+        let first = page(0, &typed);
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        assert_eq!(ChatHistory::read(&transcript).blocks[0], ChatBlock::User("hi".into()));
+        // (read from its tail: none of its prompts is the start prompt till its first page comes)
+        let mut transcript = Transcript::default();
+        let tail = page(500, &rows[2..]);
+        transcript.size = tail.next;
+        transcript.chunks.insert(500, tail);
+        assert_eq!(ChatHistory::read(&transcript).blocks[0], ChatBlock::User("and the tests".into()));
     }
 
     #[test]

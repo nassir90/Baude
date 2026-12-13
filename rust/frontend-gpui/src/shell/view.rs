@@ -515,7 +515,7 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::mem::discriminant(block).hash(&mut h);
     match block {
-        ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
+        ChatBlock::User(t) | ChatBlock::StartPrompt(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => {
             t.chars().take(80).collect::<String>().hash(&mut h)
         }
         ChatBlock::Tool(t) => t.id.hash(&mut h),
@@ -2631,6 +2631,15 @@ pub(super) fn transcript_item(
                     .child(markdown("sender", said.trim(), window, cx)),
             )
         }
+        // (what a chat started from outside was first asked: a dim heading over it, a rule under it, not yours:
+        // composerview.start_prompt_view)
+        ChatBlock::StartPrompt(text) => div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_turns.started_with_prompt", &[])))
+            .child(markdown("start-prompt", text, window, cx))
+            .child(div().h(px(1.)).my(px(6.)).bg(theme.border)),
         ChatBlock::User(text) => row().justify_end().child(
             skin.dress(
                 div()

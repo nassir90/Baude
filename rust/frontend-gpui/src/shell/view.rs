@@ -2105,7 +2105,10 @@ impl Shell {
         } else {
             clamp_width(room, metrics.chat_max, metrics.chat_tighten)
         };
-        super::lightbox::new_frame();
+        // (once a frame: the active well's draw, not every well's)
+        if !self.drawing_inactive {
+            super::lightbox::new_frame();
+        }
         let shown = Rc::clone(&self.shown);
         // (the chat's messages, cards and code at the chat's zoom: client_core::prefs, Ctrl/⌘ + − 0)
         let zoom = {
@@ -2218,9 +2221,10 @@ impl Shell {
         use baude_voice::MicPlacement;
         let hold = self.hold_hint(false, cx);
         let holding = hold.is_some();
-        let dictating = self.voice.draft_target.is_none() && !self.voice.dictating_meta
+        // (voice is the active well's: another drawn shows its mic at rest)
+        let dictating = !self.drawing_inactive && self.voice.draft_target.is_none() && !self.voice.dictating_meta
             && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
-        let capture = self.voice_here() || dictating || self.voice.scene_connection.is_some();
+        let capture = !self.drawing_inactive && (self.voice_here() || dictating || self.voice.scene_connection.is_some());
         let action = stopping || (!dictating && ((self.pending && !self.voice_here())
             || !self.composer.read(cx).value().trim().is_empty()
             || self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty())));

@@ -62,6 +62,13 @@ pub(super) struct Well {
     applied_code_max: Cell<Option<f32>>,
     queued_seen: RefCell<(usize, Vec<(String, String)>)>,
     chat_focus: FocusHandle,
+    /// Its chat as its host lists it (its state, model, folder, context), what's gone wrong under it, its mesh cards'
+    /// lines, its questions' forms, and whether a send of its is going.
+    current: Option<client_core::wire::types::Session>,
+    failure: Option<String>,
+    mesh_lines: Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
+    questions: std::collections::HashMap<String, Rc<super::tool_cards::QuestionForm>>,
+    pending: bool,
 }
 
 impl Shell {
@@ -97,6 +104,11 @@ impl Shell {
         swap(&mut self.applied_code_max, &mut w.applied_code_max);
         swap(&mut self.queued_seen, &mut w.queued_seen);
         swap(&mut self.chat_focus, &mut w.chat_focus);
+        swap(&mut self.frame.current, &mut w.current);
+        swap(&mut self.failure, &mut w.failure);
+        swap(&mut self.mesh_lines, &mut w.mesh_lines);
+        swap(&mut self.questions, &mut w.questions);
+        swap(&mut self.pending, &mut w.pending);
         swap(&mut self.active_of, &mut w.of);
         swap(&mut self.active_side, &mut w.side);
     }
@@ -168,6 +180,11 @@ impl Shell {
             applied_code_max: Cell::new(None),
             queued_seen: RefCell::default(),
             chat_focus: cx.focus_handle(),
+            current: None,
+            failure: None,
+            mesh_lines: Rc::default(),
+            questions: Default::default(),
+            pending: false,
         });
         self.refresh(cx);
         id
@@ -198,13 +215,15 @@ impl Shell {
         well.id = left_id;
         well.frame = left_frame;
         self.wells.insert(at, well);
-        // (what belonged to the chat left: a page over it, its pictures stepped through, an error said under it)
-        self.aside = None;
-        self.view.inbox_open = false;
-        self.lightbox = None;
-        self.failure = None;
-        if focus {
-            self.focus_box = true;
+        // (in the Baude window: what was over the chat left goes (a page, its pictures stepped through), its box given
+        // the cursor; a frame's well leaves the Baude window as it is)
+        if self.active_frame.is_none() {
+            self.aside = None;
+            self.view.inbox_open = false;
+            self.lightbox = None;
+            if focus {
+                self.focus_box = true;
+            }
         }
         self.refresh(cx);
         let _ = window;
@@ -216,6 +235,13 @@ impl Shell {
         let ids: Vec<WellId> = self.wells.iter().map(|w| w.id).collect();
         for id in ids {
             self.with_well(id, |this| {
+                // (its chat as its host lists it, as refresh finds the window's)
+                this.frame.current = this.view.selected_chat.clone().and_then(|chat| {
+                    this.network.read(|state| {
+                        let remote = state.hosts.remotes.get(&chat.host)?;
+                        remote.chats.iter().find(|row| row.id == chat.id).cloned().or_else(|| remote.attached.get(&chat.id)?.session.clone())
+                    })
+                });
                 this.take_history();
                 this.keep_attached(cx);
             });
@@ -284,6 +310,8 @@ impl Shell {
                 self.trade(&mut well);
                 self.well_ids.activate(MAIN);
                 self.active_frame = None;
+                self.aside = None;
+                self.lightbox = None;
                 well.id = id;
                 self.wells.insert(at, well);
             }

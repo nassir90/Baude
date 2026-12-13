@@ -1524,12 +1524,20 @@ impl Shell {
         let task = self
             .runtime
             .spawn(async move { client.attach_chat_from(&id, false, from).await });
+        let asked = chat.clone();
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
-                    this.failure = Some(error.to_string());
-                    if let Some(chat) = this.attached.take() {
-                        held_attach(&chat, -1);
+                    // (the well that asked for it, whichever's active now: its attach let go of, to be tried again)
+                    let ids: Vec<_> = this.well_ids.ids().to_vec();
+                    for well in ids {
+                        this.with_well(well, |this| {
+                            if this.attached.as_ref() == Some(&asked) {
+                                this.failure = Some(error.to_string());
+                                this.attached = None;
+                                held_attach(&asked, -1);
+                            }
+                        });
                     }
                     cx.notify();
                 });

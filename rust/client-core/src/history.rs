@@ -1081,6 +1081,13 @@ impl ChatHistory {
 
     fn take(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
+        // (what the agent's program wrote to stderr, its host passing it on: a quiet line, windowdrafts' h_stderr)
+        if row.kind == "_stderr" {
+            if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                self.blocks.push(ChatBlock::Note(Note { text: say("chat_notes.stderr", &[("text", text.into())]), git: None }));
+            }
+            return;
+        }
         // (a subagent's rows, in a folder of its own, aren't the chat's)
         if matches!(row.kind.as_str(), "user" | "assistant")
             && row.is_sidechain != Some(true)
@@ -1885,6 +1892,16 @@ mod turn_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn stderr_lines_are_quiet_notes() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"  warning: low disk  "}"#).unwrap());
+        transcript.push_live(serde_json::from_str(r#"{"type":"_stderr","text":"   "}"#).unwrap());
+        let history = ChatHistory::read(&transcript);
+        let notes: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n.text.as_str()), _ => None }).collect();
+        assert_eq!(notes, [say("chat_notes.stderr", &[("text", "warning: low disk".into())])]);
     }
 
     #[test]

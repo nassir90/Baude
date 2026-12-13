@@ -3354,7 +3354,13 @@ impl Shell {
                     "meta-working" => {
                         shell.sidebar.root.set_visible(false);
                         shell.meta_shell(true);
-                        shell.meta.preview_working();
+                        // (once its replies are counted: begun before, the first refresh takes it as answered)
+                        let weak = Rc::downgrade(&shell);
+                        glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                            if let Some(shell) = weak.upgrade() {
+                                shell.meta.preview_working();
+                            }
+                        });
                     }
                     "widget"|"widget-speaking"|"widget-working"=>shell.widget_scene(state),
                     "quad" | "quad-meta" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {

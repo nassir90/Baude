@@ -412,5 +412,6 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox) -> client_core::inbox::Inb
     inbox.dismissed.clear();
     inbox.pending.clear();
     inbox.running.clear();
+    inbox.empty = None;
     inbox
 }

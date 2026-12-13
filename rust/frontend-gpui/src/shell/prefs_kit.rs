@@ -149,6 +149,19 @@ pub fn action_row(
     suffix: Vec<AnyElement>,
     look: Look,
 ) -> Div {
+    let subtitle = subtitle.map(|s| div().text_size(px(13.)).text_color(look.dim).child(s)).map(gpui::IntoElement::into_any_element);
+    action_row_el(title, subtitle, prefix, suffix, look)
+}
+
+/// An action row whose subtitle is an element of its own (selectable text, say).
+pub fn action_row_el(
+    title: impl Into<SharedString>,
+    subtitle: Option<AnyElement>,
+    prefix: Vec<AnyElement>,
+    suffix: Vec<AnyElement>,
+    look: Look,
+) -> Div {
+    let _ = look;
     let title: SharedString = title.into();
     row()
         .w_full()
@@ -166,7 +179,7 @@ pub fn action_row(
                 .when(!title.is_empty(), |c| {
                     c.child(div().whitespace_normal().child(title))
                 })
-                .children(subtitle.map(|s| div().text_size(px(13.)).text_color(look.dim).child(s))),
+                .children(subtitle),
         )
         .children(suffix)
 }

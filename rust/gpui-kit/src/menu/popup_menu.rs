@@ -1063,10 +1063,11 @@ impl PopupMenu {
             }));
 
         match item {
+            // (Baude: a rule between sections, spaced as ☰'s)
             PopupMenuItem::Separator => this
                 .h_auto()
                 .p_0()
-                .my_0p5()
+                .my(px(4.))
                 .mx_neg_1()
                 .h(px(1.))
                 .bg(cx.theme().border)

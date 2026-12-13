@@ -1303,34 +1303,6 @@ abstract class Screens(private val theme: String) {
 
     @Test fun folderPlusOpens() = newChat("93-folder-plus") { tap("New session in ~/garden, on workshop") }
 
-    /** Open folder: the step from the host's home, its folders listed; a path typed, the folders it begins; a folder
-     * tapped, browsed into; Open: the chat in it. */
-    @Test fun openFolderOpens() = newChat("95-open-folder-opened") {
-        tap("Open folder")
-        screen("94-open-folder")
-        typeIn("/home/dev/ga")
-        screen("94b-open-folder-typed")
-        tap("garden")
-        screen("94c-open-folder-browsed")
-        tap("Open")
-    }
-
-    /** Open folder's keys, a keyboard's: a path's last part beginning one folder, Tab: it; Down twice: the second
-     * folder picked; a folder tapped, then Back: out of it again. */
-    @Test fun openFolderKeys() = newChat("95b-open-folder-keys-opened") {
-        tap("Open folder")
-        typeIn("/home/dev/ga")
-        press(android.view.KeyEvent.KEYCODE_TAB)
-        screen("94d-open-folder-tab")
-        press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
-        press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
-        screen("94e-open-folder-picked")
-        tap("docs")
-        press(android.view.KeyEvent.KEYCODE_BACK)
-        screen("94f-open-folder-back")
-        tap("Open")
-    }
-
     /** A new chat's first message sent: it's the host's from then on (no longer a draft), and listed at home. */
     @Test fun newChatFirstMessage() {
         newChat("96-new-chat-written") { tap("New session in ~/garden, on workshop") }

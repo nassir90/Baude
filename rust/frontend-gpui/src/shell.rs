@@ -397,8 +397,10 @@ struct Shell {
     opened_to_ask: std::collections::HashMap<String, bool>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
-    /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell).
-    seen_told: std::collections::HashSet<(HostItem, String)>,
+    /// The chats told seen, each up to its end then (its last message's uuid): told once each (seen_to_tell); and when
+    /// a telling last failed (the next tried a few seconds on, not every frame).
+    seen_told: std::collections::HashMap<HostItem, String>,
+    seen_failed: Option<std::time::Instant>,
     /// The menu a press outside it just closed, and when: its own button's click that follows (the same press) isn't
     /// taken for opening it again (GTK's closes_on_its_button, BaudeInternal#662: it flickered off and back on).
     menu_closed: Option<(Menu, std::time::Instant)>,
@@ -725,6 +727,7 @@ impl Shell {
             opened_to_ask: Default::default(),
             focus_box: false,
             seen_told: Default::default(),
+            seen_failed: None,
             menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
@@ -2663,25 +2666,37 @@ impl Shell {
         if !self.window_active || self.view.inbox_open || self.aside.is_some() || !self.area.overlays.is_empty() {
             return;
         }
-        // (at its end, or all of it in sight)
-        if self.list.is_scrolled_to_end() == Some(false) {
+        // (at its end, or all of it in sight once it's laid out: not a chat just opened, its heights not known yet)
+        match self.list.is_scrolled_to_end() {
+            Some(true) => {}
+            None if f32::from(self.list.viewport_bounds().size.height) > 0. && self.list.item_count() == self.shown.len() => {}
+            _ => return,
+        }
+        if self.seen_failed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
             return;
         }
         let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
-        let key = (item.clone(), end);
-        if !self.seen_told.insert(key.clone()) {
+        if self.seen_told.get(&item) == Some(&end) {
             return;
         }
-        let Some(client) = self.network.client(&item.host) else {
-            self.seen_told.remove(&key);
-            return;
-        };
+        let Some(client) = self.network.client(&item.host) else { return };
+        self.seen_told.insert(item.clone(), end.clone());
         let message = client_core::wire::types::Seen { op: client_core::wire::types::SeenOp::Value, req: None, trace: None, session: item.id.clone(), upto: upto.into() };
         let task = self.runtime.spawn(async move { client.call_or_error::<_, client_core::wire::types::SeenSet>(&message).await });
+        let key = item.clone();
         cx.spawn(async move |weak, cx| {
-            if !matches!(task.await, Ok(Ok(_))) {
-                let _ = weak.update(cx, |this, _| {
+            // (taken only if its host says it's seen up to that end, as GTK's: refused, short, or lost, told again later)
+            let taken = matches!(task.await, Ok(Ok(Ok(set))) if set.seen.as_ref().and_then(Option::as_ref).is_some_and(|seen| seen.uuid == end));
+            if !taken {
+                let _ = weak.update(cx, |this, cx| {
                     this.seen_told.remove(&key);
+                    this.seen_failed = Some(std::time::Instant::now());
+                    // (looked at again once the wait's over)
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
                 });
             }
         })

@@ -42,7 +42,6 @@ mod attachments;
 mod capture;
 mod chat_login;
 mod chat_select;
-mod chat_tile;
 mod desktop_tell;
 mod fade_text;
 mod find;
@@ -75,6 +74,7 @@ mod tool_cards;
 mod skin;
 mod view;
 mod voice;
+mod wells;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -490,11 +490,14 @@ struct Shell {
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
-    /// Chats in panes of their own (chat_tile.rs), in this window's panes or its frames; the last one's number; the one
-    /// pressed in last (its selection's).
-    tiles: Vec<chat_tile::ChatTile>,
-    tile_seq: usize,
-    sel_tile: Option<usize>,
+    /// The window's other chat wells (wells.rs: their state while another's active), the last one's number, which
+    /// is active (its state the window's own) and the frame it's in; and whether one's being drawn with its state
+    /// swapped in (focus-only work skipped).
+    wells: Vec<wells::Well>,
+    well_seq: usize,
+    active_well: usize,
+    active_frame: Option<u64>,
+    drawing_inactive: bool,
     chat_focus: gpui::FocusHandle,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
@@ -695,31 +698,7 @@ impl Shell {
             }
         })
         .detach();
-        // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
-        cx.subscribe_in(&composer, window, |this, input, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true }) {
-                this.send(window, cx);
-            }
-            // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
-            if matches!(event, InputEvent::Change) {
-                let value = input.read(cx).value().to_string();
-                // (a New session's grey row retitled as its first words change, only as they change it)
-                if this.pending_parent.is_some() {
-                    let title = desktop::pending_title(&value);
-                    if title != this.pending_title {
-                        this.pending_title = title;
-                        this.refresh(cx);
-                    }
-                }
-                if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
-                } else {
-                    let sent = this.draft_sent.take();
-                    this.draft_typed(sent.as_deref(), cx);
-                }
-            }
-            cx.notify();
-        })
-        .detach();
+        Self::watch_composer(&composer, window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
             // (come to the front: what's open looked at now, its dot cleared)
@@ -884,9 +863,11 @@ impl Shell {
             new_child: None,
             inbox_fetching: BTreeMap::new(),
             chat_sel: None,
-            tiles: Vec::new(),
-            tile_seq: 0,
-            sel_tile: None,
+            wells: Vec::new(),
+            well_seq: 0,
+            active_well: wells::MAIN,
+            active_frame: None,
+            drawing_inactive: false,
             chat_focus: cx.focus_handle(),
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -1123,7 +1104,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
-        let (frame, taken, before) = self.network.read(|state| {
+        let frame = self.network.read(|state| {
             let local = state
                 .hosts
                 .here_alive()
@@ -1237,31 +1218,12 @@ impl Shell {
                 current,
                 problems,
             };
-            // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
-            let before = self.history.blocks.len();
-            let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
-            let taken = selected.as_ref().and_then(|chat| {
-                let transcript = state
-                    .hosts
-                    .remotes
-                    .get(&chat.host)?
-                    .transcripts
-                    .get(&chat.id)?;
-                let fresh = self.history_key.as_ref() != Some(chat);
-                if fresh {
-                    self.history = Rc::new(ChatHistory::default());
-                    self.history_key = Some(chat.clone());
-                }
-                let grew = Rc::make_mut(&mut self.history).update(transcript);
-                Some((fresh, grew))
-            });
-            (frame, taken, (before, settled, rebuilds))
+            frame
         });
-        let (before, settled, rebuilds) = before;
         self.frame = frame;
         self.meta_refresh(cx);
-        // (the chats split in beside it, and in its frames)
-        self.refresh_tiles(cx);
+        // (its other chat wells, beside it and in its frames)
+        self.refresh_wells(cx);
         // (Meta's own conversations: its page's, not the left bar's)
         let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
         desktop::hide_meta_chats(&mut self.frame.groups, self.meta.chat().as_ref(), &kept);
@@ -1300,38 +1262,7 @@ impl Shell {
                 desktop::place_pending(&mut self.frame.groups, &parent, &typed);
             }
         }
-        if let Some((fresh, grew)) = taken {
-            let now = self.history.blocks.len();
-            if fresh {
-                // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
-                // till it's scrolled up: back at its end, followed again; the list's tail following)
-                self.reshape(None);
-                self.list.set_follow_mode(gpui::FollowMode::Tail);
-            } else if self.history.rebuilds != rebuilds {
-                // (read again from the start, an earlier page come: every block may differ, but the newest are as they
-                // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
-                // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
-                // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
-                // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
-                // 50-70 ms on each older page)
-                // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
-                // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
-                // joined across the page's edge)
-                let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
-                let following = self.list.is_following_tail();
-                self.reshape_rebuilt();
-                if !following && old > 0 {
-                    let from_end = old.saturating_sub(top.item_ix);
-                    self.list.scroll_to(gpui::ListOffset {
-                        item_ix: self.shown.len().saturating_sub(from_end),
-                        offset_in_item: top.offset_in_item,
-                    });
-                }
-            } else if grew {
-                // (the blocks streaming in again too: a reply grows in place)
-                self.reshape(Some(settled.min(before).min(now)));
-            }
-        }
+        self.take_history();
         // (paths in replies linked against the open chat's folder, while it's on this machine)
         let folder = self
             .view
@@ -1438,6 +1369,93 @@ impl Shell {
                     || remote.attached.contains_key(&chat.id)
             })
         })
+    }
+
+    /// A chat well's message box watched: Enter is a new line, ⌘↵ sends, typing kept by the chat's host.
+    fn watch_composer(composer: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
+        cx.subscribe_in(composer, window, |this: &mut Shell, input, event, window, cx| {
+            // (a well's box but the active one's: its events the active one's once it's clicked)
+            if input.entity_id() != this.composer.entity_id() {
+                return;
+            }
+            if matches!(event, InputEvent::PressEnter { secondary: true }) {
+                this.send(window, cx);
+            }
+            // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                // (a New session's grey row retitled as its first words change, only as they change it)
+                if this.pending_parent.is_some() {
+                    let title = desktop::pending_title(&value);
+                    if title != this.pending_title {
+                        this.pending_title = title;
+                        this.refresh(cx);
+                    }
+                }
+                if this.bullets_making || this.draft_putting.take().is_some_and(|put| put == value) {
+                } else {
+                    let sent = this.draft_sent.take();
+                    this.draft_typed(sent.as_deref(), cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+    }
+
+    /// The open chat's transcript taken in (only what came of it since: ChatHistory::update), and the list reshaped:
+    /// opened at its end, an earlier page come in kept in place, a reply growing in place. A well's own, with its state
+    /// swapped in (wells.rs), as the window's.
+    fn take_history(&mut self) {
+        let selected = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty());
+        let before = self.history.blocks.len();
+        let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
+        let (network, history, key) = (&self.network, &mut self.history, &mut self.history_key);
+        let taken = selected.as_ref().and_then(|chat| {
+            network.read(|state| {
+                let transcript = state.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+                let fresh = key.as_ref() != Some(chat);
+                if fresh {
+                    *history = Rc::new(ChatHistory::default());
+                    *key = Some(chat.clone());
+                }
+                let grew = Rc::make_mut(history).update(transcript);
+                Some((fresh, grew))
+            })
+        });
+        if let Some((fresh, grew)) = taken {
+            let now = self.history.blocks.len();
+            if fresh {
+                // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
+                // till it's scrolled up: back at its end, followed again; the list's tail following)
+                self.reshape(None);
+                self.list.set_follow_mode(gpui::FollowMode::Tail);
+            } else if self.history.rebuilds != rebuilds {
+                // (read again from the start, an earlier page come: every block may differ, but the newest are as they
+                // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
+                // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
+                // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
+                // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
+                // 50-70 ms on each older page)
+                // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
+                // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
+                // joined across the page's edge)
+                let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
+                let following = self.list.is_following_tail();
+                self.reshape_rebuilt();
+                if !following && old > 0 {
+                    let from_end = old.saturating_sub(top.item_ix);
+                    self.list.scroll_to(gpui::ListOffset {
+                        item_ix: self.shown.len().saturating_sub(from_end),
+                        offset_in_item: top.offset_in_item,
+                    });
+                }
+            } else if grew {
+                // (the blocks streaming in again too: a reply grows in place)
+                self.reshape(Some(settled.min(before).min(now)));
+            }
+        }
     }
 
     fn keep_attached(&mut self, cx: &mut Context<Self>) {

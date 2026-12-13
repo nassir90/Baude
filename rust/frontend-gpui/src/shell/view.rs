@@ -363,7 +363,8 @@ impl Render for Shell {
         } else if self.view.inbox_open {
             div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
         } else {
-            self.chat(&skin, metrics, window, cx)
+            // (the window's own chat well; the active one if it's that, else drawn as the others are: wells.rs)
+            div().flex().flex_1().min_h_0().min_w_0().child(self.draw_well(super::wells::MAIN, window, cx))
         };
         self.probe_frame(window, cx);
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
@@ -2078,7 +2079,7 @@ impl Shell {
             .into_any_element())
     }
 
-    fn chat(
+    pub(super) fn chat(
         &self,
         skin: &Rc<Skin>,
         metrics: Metrics,
@@ -2541,7 +2542,6 @@ impl Shell {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sel_tile = None))
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))

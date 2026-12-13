@@ -196,7 +196,7 @@ impl Frame {
                 let id = window.window_handle().window_id().as_u64();
                 let n = shell.update(cx, |shell, cx| {
                     let chat = wanted.map_or_else(|| shell.chat_named(None), Ok)?;
-                    Ok::<_, String>(shell.new_tile(chat, Some(id), window, cx))
+                    Ok::<_, String>(shell.new_well(Some(chat), Some(id), window, cx))
                 })?;
                 self.panes.push(Pane::Chat(n))
             }
@@ -338,7 +338,7 @@ impl Render for Frame {
                 Pane::Resources(r) => r.clone().into_any_element(),
                 Pane::Chat(n) => {
                     let n = *n;
-                    self.owner.upgrade().map_or_else(|| div().into_any_element(), |owner| owner.update(cx, |shell, cx| shell.tile_view(n, window, cx)))
+                    self.owner.upgrade().map_or_else(|| div().into_any_element(), |owner| owner.update(cx, |shell, cx| shell.draw_well(n, window, cx)))
                 }
             };
             panes = panes.child(
@@ -528,7 +528,9 @@ impl Shell {
                                 cx.defer(move |cx| {
                                     let _ = owner.update(cx, |shell, cx| {
                                         // (its chat panes let go with it)
-                                        shell.tiles.retain(|t| t.frame != Some(id));
+                                        for well in shell.wells_in(Some(id)) {
+                                            shell.drop_well(well, cx);
+                                        }
                                         if shell.voice.drawer_frame == Some(handle) {
                                             shell.voice.drawer_frame = None;
                                             shell.voice.drawer = false;
@@ -821,7 +823,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.quad.take().is_some() {
-            self.tiles.retain(|t| t.frame.is_some());
+            for well in self.wells_in(None) {
+                self.drop_well(well, cx);
+            }
             cx.notify();
             return Ok(());
         }
@@ -887,7 +891,7 @@ impl Shell {
                 .enumerate()
                 .map(|(i, (id, what))| serde_json::json!({"id": id, "what": what, "open": q.cell[i].is_some(), "current": q.active == i && q.cell[i].is_some()}))
                 .chain(q.tiles.iter().enumerate().map(|(i, (n, _))| {
-                    let title = self.tile(*n).map(|t| self.network.read(|app| app.session(&t.chat).map(client_core::desktop::chat_title))).flatten();
+                    let title = self.well_chat(*n).and_then(|c| self.network.read(|app| app.session(&c).map(client_core::desktop::chat_title)));
                     serde_json::json!({"id": format!("chat-{n}"), "what": "chat", "title": title, "open": true, "current": q.active == 4 + i})
                 }))
                 .collect(),
@@ -989,7 +993,7 @@ impl Shell {
         q.set_cells(&cell);
         if new >= 4 {
             let chat = chat.ok_or("Say which chat the pane shows")?;
-            let n = self.new_tile(chat, None, window, cx);
+            let n = self.new_well(Some(chat), None, window, cx);
             let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
             q.tiles.push((n, target));
         }
@@ -1009,7 +1013,7 @@ impl Shell {
         let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
         if i >= 4 {
             let (n, _) = q.tiles.remove(i - 4);
-            self.tiles.retain(|t| t.n != n);
+            self.drop_well(n, cx);
         } else {
             q.cell[i] = None;
         }
@@ -1023,7 +1027,9 @@ impl Shell {
         }
         if (1..4).all(|k| q.cell[k].is_none()) && q.tiles.is_empty() {
             self.quad = None;
-            self.tiles.retain(|t| t.frame.is_some());
+            for well in self.wells_in(None) {
+                self.drop_well(well, cx);
+            }
         }
         cx.notify();
         Ok(())
@@ -1066,11 +1072,11 @@ impl Shell {
     pub(super) fn quad_view(
         &mut self,
         chat: AnyElement,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tiles: Vec<usize> = self.quad.as_ref().map(|q| q.tiles.iter().map(|(n, _)| *n).collect()).unwrap_or_default();
-        let tile_views: Vec<AnyElement> = tiles.into_iter().map(|n| self.tile_view(n, window, cx)).collect();
+        let tile_views: Vec<AnyElement> = tiles.into_iter().map(|n| self.draw_well(n, window, cx)).collect();
         let q = self.quad.as_ref().unwrap();
         let (w, fallback) = Quad::dimensions(window);
         let height = q.height.clone();
@@ -1153,10 +1159,6 @@ impl Shell {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().list)
                     .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        // (a selection's pane: a chat split in's, pressed in (its own capture), else the window's chat's)
-                        if i < 4 {
-                            this.sel_tile = None;
-                        }
                         if let Some(q) = &mut this.quad
                             && q.active != i
                         {

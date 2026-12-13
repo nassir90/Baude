@@ -2353,10 +2353,6 @@ impl Shell {
         if self.context_exhausted() && !text.trim_start().starts_with('/') {
             return;
         }
-        // (/clear or /compact: the conversation's size changes with no turn of its own to say so: its usage asked again)
-        if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
-            self.ask_usage_after(std::time::Duration::from_millis(1500), cx);
-        }
         let attached = self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty());
         if text.trim().is_empty() && !attached {
             return;
@@ -2464,6 +2460,11 @@ impl Shell {
                 this.pending = false;
                 match result {
                     Ok(Ok(())) => {
+                        // (/clear or /compact taken: the conversation's size changes with no turn of its own to say
+                        // so: its usage asked again, so Context Exhausted goes)
+                        if ["/clear", "/compact"].iter().any(|c| text.trim_start().starts_with(c)) {
+                            this.ask_usage_after(std::time::Duration::from_millis(1500), cx);
+                        }
                         this.attachments_sent(&source, &sent_with);
                         let now = this.composer.read(cx).value();
                         if client_core::markdown_box::to_markdown(&now) == text.as_str() {

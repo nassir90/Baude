@@ -24,7 +24,8 @@ use super::{Shell, area::Overlay, prefs_kit as kit, prefs_kit::Look, view::row};
 /// A row's logo and face: this many px.
 const ICON_PX: f32 = 18.;
 /// A row's height (.ref-list's rows: a fixed height, so long lists scroll smoothly).
-const ROW_H: f32 = 30.;
+/// A row's height: as compact as pre-Sayonara's PickList (its 3 px above and below a line), GTK's ref-list rows'.
+const ROW_H: f32 = 24.;
 /// The @ list's rows at most (its foot still counts them all).
 const PICK_LIMIT: usize = 100;
 /// A name's letters at most before it's cut in its middle (max_width_chars).
@@ -114,7 +115,7 @@ fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
     row()
         .w_full()
         .h(px(ROW_H))
-        .px(px(8.))
+        .px(px(6.))
         .gap(px(8.))
         .rounded(px(6.))
         .when(picked, |r| r.bg(theme.foreground.opacity(0.1)))
@@ -255,10 +256,10 @@ impl Shell {
         let count = say("glossary.count", &[("matched", (p.matched as i64).into()), ("total", (p.items.len() as i64).into())]);
         let body = kit::column()
             .size_full()
-            .gap(px(6.))
-            .px(px(12.))
-            .pt(px(12.))
-            .pb(px(8.))
+            .gap(px(4.))
+            .px(px(6.))
+            .pt(px(8.))
+            .pb(px(6.))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 this.palette_step(-1, cx);
                 cx.stop_propagation();
@@ -533,7 +534,7 @@ impl Shell {
         let pop = kit::column()
             .id("at-pop")
             .w(px(AT_WIDTH))
-            .p(px(6.))
+            .p(px(4.))
             .gap(px(4.))
             .rounded(px(10.))
             .bg(theme.popover)
@@ -661,7 +662,7 @@ impl Shell {
                         .id(("slash-row", i))
                         .w_full()
                         .h(px(ROW_H))
-                        .px(px(8.))
+                        .px(px(6.))
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -675,8 +676,9 @@ impl Shell {
                         .child(div().w(px(ICON_PX)).flex_shrink_0().when(c.claude, |d| {
                             d.child(super::view::icon("baude/baude-claude-symbolic.svg").size(px(14.)).text_color(theme.muted_foreground))
                         }))
-                        .child(div().flex_shrink_0().font_weight(gpui::FontWeight::BOLD).child(format!("/{}", c.name)))
-                        .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(client_core::slash::about(c)))
+                        .child(div().flex_shrink_0().child(format!("/{}", c.name)))
+                        // (as a RefRow: its name plain, a small dim line about it)
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(client_core::slash::about(c)))
                 })
                 .collect()
         })
@@ -686,7 +688,7 @@ impl Shell {
         let pop = kit::column()
             .id("slash-pop")
             .w(px(AT_WIDTH))
-            .p(px(6.))
+            .p(px(4.))
             .gap(px(4.))
             .rounded(px(10.))
             .bg(theme.popover)

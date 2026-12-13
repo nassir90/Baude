@@ -12,6 +12,47 @@ use client_core::{
 use gtk::{gdk, glib, graphene, prelude::*};
 use gtk4 as gtk;
 
+fn paint_hold(cr: &gtk::cairo::Context, w: i32, h: i32, fill: f32) {
+    cr.set_source_rgba(1., 1., 1., 0.32);
+    cr.rectangle(0., 0., w as f64 * fill as f64, h as f64);
+    let _ = cr.fill();
+}
+
+/// A composer hint using the same clipped sweep as Accept.
+pub(crate) struct HoldHint {
+    pub root: gtk::Overlay,
+    label: gtk::Label,
+    area: gtk::DrawingArea,
+    fill: Rc<std::cell::Cell<f32>>,
+}
+impl HoldHint {
+    pub fn new() -> Self {
+        let label = gtk::Label::new(None);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        content.set_halign(gtk::Align::Center);
+        content.append(&gtk::Image::from_icon_name("audio-input-microphone-symbolic"));
+        content.append(&label);
+        let root = gtk::Overlay::builder().valign(gtk::Align::Center).width_request(108)
+            .overflow(gtk::Overflow::Hidden).css_classes(["hold-hint"])
+            .visible(false).child(&content).build();
+        let fill = Rc::new(std::cell::Cell::new(0.));
+        let progress = fill.clone();
+        let area = gtk::DrawingArea::builder().can_target(false).build();
+        area.set_draw_func(move |_, cr, w, h| paint_hold(cr, w, h, progress.get()));
+        root.add_overlay(&area);
+        Self {root, label, fill, area}
+    }
+    pub fn update(&self, text: &str, fill: f32) {
+        if self.label.text().as_str() != text {
+            self.label.set_text(text);
+            self.root.set_visible(!text.is_empty());
+        }
+        if self.fill.replace(fill) != fill {
+            self.area.queue_draw();
+        }
+    }
+}
+
 type Act = Rc<dyn Fn(bool, bool)>;
 
 fn css() {
@@ -82,9 +123,7 @@ impl HoldAction {
                 && let Some(fill) = this.hold.borrow().fill()
                 && fill > 0.
             {
-                cr.set_source_rgba(1., 1., 1., 0.32);
-                cr.rectangle(0., 0., w as f64 * fill as f64, h as f64);
-                let _ = cr.fill();
+                paint_hold(cr, w, h, fill);
             }
         });
         let click = gtk::GestureClick::builder()

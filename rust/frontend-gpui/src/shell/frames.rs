@@ -352,6 +352,11 @@ impl Render for Frame {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .track_focus(&self.focus)
+            .capture_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
+                if let Some(owner) = this.owner.upgrade() && owner.read(cx).voice.drawer_frame == Some(handle) {
+                    owner.update(cx, |shell, cx| shell.voice_key_up(event, cx));
+                }
+            }))
             .capture_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;
@@ -359,6 +364,9 @@ impl Render for Frame {
                         return;
                     };
                     let open = owner.read(cx).voice.drawer_frame == Some(handle);
+                    if open && owner.update(cx, |shell, cx| shell.voice_key_down(event, window, cx)) {
+                        return;
+                    }
                     if (key.key == "/" && (key.modifiers.control || key.modifiers.platform))
                         || (open && key.key == "escape")
                     {

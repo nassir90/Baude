@@ -1209,6 +1209,7 @@ enum Block {
 /// its marker, a quote, a rule, a code block, a table), 6px apart.
 pub fn markdown(source: &str) -> gtk::Box {
     let container = column(6);
+    container.add_css_class("md-root");
     let mut markup = String::new();
     let mut code = None::<String>;
     let mut language = String::new();
@@ -1469,21 +1470,33 @@ fn markdown_picture(dest: &str, alt: &str) -> gtk::Widget {
     /// Decoded no bigger than this (a card's width on a 2x screen, PICTURE_MAX_H tall at 2x).
     const MOST: (u32, u32) = (1800, PICTURE_MAX_H as u32 * 2);
     /// The last pictures drawn, by address: drawn again from here, not fetched again; and those being fetched.
-    type Kept = Vec<(String, Option<gtk::gdk::Texture>)>;
+    type Kept = Vec<(String, Option<(gtk::gdk::Texture, Arc<[u8]>)>)>;
     thread_local!(static KEPT: RefCell<Kept> = RefCell::default());
     let slot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::Start).build();
     let said = gtk::Label::builder().label(alt).xalign(0.0).wrap(true).css_classes(["dim-label"]).visible(!alt.is_empty()).build();
     slot.append(&said);
-    let show = |slot: &gtk::Box, texture: &gtk::gdk::Texture| {
+    // (clicked, the large view, ← and → through the pictures beside it: an Inbox ask's, a reply's)
+    let name = if alt.trim().is_empty() {
+        dest.rsplit('/').next().unwrap_or(dest).to_owned()
+    } else {
+        alt.to_owned()
+    };
+    let path = client_core::links::file_url_path(dest).map(|p| p.display().to_string());
+    let show = move |slot: &gtk::Box, texture: &gtk::gdk::Texture, data: &Arc<[u8]>| {
         while let Some(child) = slot.first_child() {
             slot.remove(&child);
         }
-        slot.append(&crate::fit_picture::FitPicture::new(texture, PICTURE_MAX_H));
+        let picture = crate::fit_picture::FitPicture::new(texture, PICTURE_MAX_H);
+        let me = crate::lightbox::Shown { data: Arc::clone(data), name: name.clone(), path: path.clone() };
+        unsafe { picture.set_data("md-shown", me.clone()) };
+        let held = picture.downgrade();
+        crate::lightbox::interactive(&picture, Rc::new(move || held.upgrade().map(|p| markdown_pictures_beside(p.upcast_ref())).unwrap_or_default()), me);
+        slot.append(&picture);
     };
     let url = dest.to_owned();
     match KEPT.with_borrow(|k| k.iter().find(|(u, _)| *u == url).map(|(_, t)| t.clone())) {
-        Some(Some(texture)) => {
-            show(&slot, &texture);
+        Some(Some((texture, data))) => {
+            show(&slot, &texture, &data);
             return slot.upcast();
         }
         // (being fetched for another drawing of it: this one waits for the next)
@@ -1518,26 +1531,63 @@ fn markdown_picture(dest: &str, alt: &str) -> gtk::Widget {
                 }
                 From::Web(url) => client_core::links::fetch_web_image(&url).ok()?,
             };
-            client_core::pictures::decoded_to_fit(&bytes, MOST.0, MOST.1)
+            let fitted = client_core::pictures::decoded_to_fit(&bytes, MOST.0, MOST.1)?;
+            Some((fitted, Arc::<[u8]>::from(bytes)))
         })
         .await
         .ok()
         .flatten();
-        let texture = decoded.map(|(w, h, rgba)| -> gtk::gdk::Texture {
-            gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &gtk::glib::Bytes::from_owned(rgba), w as usize * 4).upcast()
+        let got = decoded.map(|((w, h, rgba), data)| -> (gtk::gdk::Texture, Arc<[u8]>) {
+            let texture = gtk::gdk::MemoryTexture::new(w as i32, h as i32, gtk::gdk::MemoryFormat::R8g8b8a8, &gtk::glib::Bytes::from_owned(rgba), w as usize * 4).upcast();
+            (texture, data)
         });
         KEPT.with_borrow_mut(|k| {
             k.retain(|(u, _)| *u != url);
             // (one that couldn't be had isn't kept: asked again the next time it's drawn)
-            if let Some(texture) = &texture {
-                k.push((url.clone(), Some(texture.clone())));
+            if let Some(got) = &got {
+                k.push((url.clone(), Some(got.clone())));
+            }
+            // (their files' bytes (for the large view) kept to BYTES_MOST in all: the oldest let go of first)
+            const BYTES_MOST: usize = 256 * 1024 * 1024;
+            while k.iter().filter_map(|(_, g)| g.as_ref()).map(|(_, d)| d.len()).sum::<usize>() > BYTES_MOST && k.len() > 1 {
+                k.remove(0);
             }
         });
-        if let (Some(slot), Some(texture)) = (weak.upgrade(), texture) {
-            show(&slot, &texture);
+        if let (Some(slot), Some((texture, data))) = (weak.upgrade(), got) {
+            show(&slot, &texture, &data);
         }
     });
     slot.upcast()
+}
+
+/// The Markdown pictures beside picture, in order: those of the Inbox ask it's in (its card), else of the Markdown
+/// it's in (the outermost).
+pub(crate) fn markdown_pictures_beside(picture: &gtk::Widget) -> Vec<crate::lightbox::Shown> {
+    let mut scope = picture.clone();
+    let mut at = picture.parent();
+    while let Some(w) = at {
+        if w.has_css_class("ask-card") || w.has_css_class("ask-page") {
+            scope = w;
+            break;
+        }
+        if w.has_css_class("md-root") {
+            scope = w.clone();
+        }
+        at = w.parent();
+    }
+    let mut found = Vec::new();
+    let mut stack = vec![scope];
+    while let Some(w) = stack.pop() {
+        if let Some(shown) = unsafe { w.data::<crate::lightbox::Shown>("md-shown") } {
+            found.push(unsafe { shown.as_ref() }.clone());
+        }
+        let mut c = w.last_child();
+        while let Some(x) = c {
+            c = x.prev_sibling();
+            stack.push(x);
+        }
+    }
+    found
 }
 
 fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {

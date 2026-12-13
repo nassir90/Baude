@@ -345,8 +345,11 @@ impl Shell {
                 || (!meta && (shell.view.borrow().selected_chat != *voice.dictation_owner.borrow()
                     || shell.chat.attached.get_visible() || !shell.voice_allowed(&voice.dictation_owner.borrow())))
             {
-                // (stopped by focus or a window going: what's been heard so far kept in the box, never dropped)
-                Some(Ok(SpaceAction::Draft(d.rendered().to_owned())))
+                // (stopped by focus or a window going: what's been heard so far kept in the box, never dropped; but
+                // not when the box is another chat's now (its own draft and typing stay as they are))
+                let moved = !meta && shell.view.borrow().selected_chat != *voice.dictation_owner.borrow();
+                let heard = d.rendered();
+                Some(Ok(SpaceAction::Draft(if moved || !heard.starts_with(current.as_str()) { String::new() } else { heard.to_owned() })))
             } else if pending && d.recording() && d.receiving() {
                 return glib::ControlFlow::Continue;
             } else {

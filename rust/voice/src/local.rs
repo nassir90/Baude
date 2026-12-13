@@ -12,12 +12,21 @@ pub(super) fn root() -> PathBuf {
                 .join(".cache/baude-voice")
         })
 }
-pub fn check(settings: picker::Settings) -> Result<()> {
+/// Whether what hearing needs is installed: the speech detector and the input's model.
+pub fn check_input(settings: picker::Settings) -> Result<()> {
     let dir = root();
     if !dir.join("silero_vad.onnx").is_file()
         || (settings.input == picker::Input::Streaming && !streaming::installed())
         || (settings.input == picker::Input::Whisper && !dependencies::whisper(&dir))
-        || (settings.output == Engine::Pocket
+    {
+        bail!(MISSING)
+    }
+    Ok(())
+}
+pub fn check(settings: picker::Settings) -> Result<()> {
+    check_input(settings.clone())?;
+    let dir = root();
+    if (settings.output == Engine::Pocket
             && (!dir.join(format!("{}.wav", settings.voice)).is_file()
                 || !dependencies::pocket(&dir)))
     {

@@ -128,8 +128,10 @@ impl MetaPage {
                 }
             });
             let s1 = Rc::clone(&sync);
+            let m1 = more.clone();
             echo.connect_label_notify(move |e| {
                 // (a new reply: three lines again)
+                m1.set_label(&say("git.show_more", &[]));
                 e.set_lines(3);
                 e.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 s1();

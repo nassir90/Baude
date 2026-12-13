@@ -1923,6 +1923,8 @@ impl Shell {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
+        // (the launch's own new chat's start: taken now, so a start that goes no further doesn't leave it for the next)
+        let launch = std::mem::take(&mut self.launch_start);
         if self.pending {
             return;
         }
@@ -1987,7 +1989,7 @@ impl Shell {
                         }
                         this.voice.bind_new(&chat, voice_epoch);
                         this.view.open_chat(chat.clone());
-                        if !std::mem::take(&mut this.launch_start) {
+                        if !launch {
                             this.aside = None;
                         }
                         this.history = Rc::new(ChatHistory::default());

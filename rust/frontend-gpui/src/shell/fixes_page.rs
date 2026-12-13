@@ -114,6 +114,8 @@ impl Shell {
         }
         let client = self.frame.local.as_ref().and_then(|h| self.network.client(h));
         self.fixes.loading = true;
+        // (an image that couldn't be read tried again: its host reached since, a capture marked since)
+        self.fixes.images.retain(|_, slot| !matches!(slot, Slot::Failed));
         let task = self.runtime.spawn(async move {
             let listed = match client {
                 Some(client) => client.fixes_list().await,
@@ -123,7 +125,13 @@ impl Shell {
             (listed, notes)
         });
         cx.spawn(async move |weak, cx| {
-            let Ok((listed, notes)) = task.await else { return };
+            let Ok((listed, notes)) = task.await else {
+                let _ = weak.update(cx, |this, cx| {
+                    this.fixes.loading = false;
+                    cx.notify();
+                });
+                return;
+            };
             let _ = weak.update(cx, |this, cx| {
                 let f = &mut this.fixes;
                 f.loading = false;
@@ -144,7 +152,12 @@ impl Shell {
                 let listed: Vec<String> =
                     fp::listed(&f.items, f.show_all, f.selected.as_deref()).into_iter().map(|i| i.key.clone()).collect();
                 if f.selected.as_ref().is_none_or(|s| !listed.contains(s)) {
-                    f.selected = listed.first().cloned();
+                    let first = listed.first().cloned();
+                    // (what was typed was about the one gone)
+                    if first != f.selected {
+                        f.reply_clear = true;
+                    }
+                    f.selected = first;
                 }
                 cx.notify();
             });
@@ -171,6 +184,7 @@ impl Shell {
         let f = &mut self.fixes;
         if f.selected.is_none() {
             f.selected = fp::listed(&f.items, f.show_all, None).first().map(|i| i.key.clone());
+            f.reply_clear = true;
         }
         cx.notify();
     }
@@ -267,7 +281,7 @@ impl Shell {
             let _ = weak.update(cx, |this, cx| {
                 let slot = match data {
                     Some(data) if !data.is_empty() => {
-                        let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, data.clone()));
+                        let image = Arc::new(gpui::Image::from_bytes(super::lightbox::format_of(&data), data.clone()));
                         Slot::Ready(Arc::from(data), image)
                     }
                     _ => Slot::Failed,

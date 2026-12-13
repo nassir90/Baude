@@ -19,7 +19,7 @@ mod microphone_macos;
 mod mlx;
 mod narration;
 pub mod picker;
-pub use realtime::account_voices;
+pub use realtime::{Connection, account_voices};
 mod realtime;
 mod streaming;
 mod turns;
@@ -156,9 +156,13 @@ impl Call {
             self.say(part);
         }
     }
+    pub fn connection(&self) -> Option<Connection> {
+        (self.engine == Engine::Codex).then(|| *self.output.connection.lock().unwrap())
+    }
     /// The input device has delivered real samples, even if nobody is speaking yet.
     pub fn receiving(&self) -> bool {
         self.output.received.load(Ordering::Relaxed)
+            && self.connection().is_none_or(Connection::online)
     }
     pub fn hearing(&self) -> bool {
         self.output.hearing.load(Ordering::Relaxed)
@@ -191,6 +195,7 @@ impl Drop for Call {
 }
 #[derive(Default, Clone)]
 struct Playback {
+    connection: Arc<Mutex<Connection>>,
     voice: Arc<Mutex<Option<&'static str>>>,
     received: Arc<std::sync::atomic::AtomicBool>,
     hearing: Arc<std::sync::atomic::AtomicBool>,
@@ -317,7 +322,11 @@ pub fn prose(text: &str) -> String {
         .collect()
 }
 
-fn microphone(mic: mpsc::Sender<Vec<f32>>, events: Events, received: Arc<std::sync::atomic::AtomicBool>) -> Result<cpal::Stream> {
+fn microphone(
+    mic: mpsc::Sender<Vec<f32>>,
+    events: Events,
+    received: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<cpal::Stream> {
     #[cfg(target_os = "macos")]
     microphone_macos::authorize()?;
     if events.is_closed() {

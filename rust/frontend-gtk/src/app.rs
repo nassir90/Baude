@@ -2099,6 +2099,11 @@ impl Shell {
         crate::host_draft::shown(self, &kept);
         crate::attachments::redraw(self);
         self.show_main("chat");
+        // (its box ready to write in: no click to start)
+        let input = self.chat.input.clone();
+        glib::idle_add_local_once(move || {
+            input.grab_focus();
+        });
         self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.refresh();
@@ -2321,6 +2326,11 @@ impl Shell {
         crate::host_draft::shown(self, &kept);
         crate::attachments::redraw(self);
         self.show_main("chat");
+        // (its box ready to write in: no click to start)
+        let input = self.chat.input.clone();
+        glib::idle_add_local_once(move || {
+            input.grab_focus();
+        });
         self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.redraw("sidebar");

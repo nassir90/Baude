@@ -1508,7 +1508,9 @@ impl InputState {
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(clipboard) = cx.read_from_clipboard() {
-            let mut new_text = clipboard.text().unwrap_or_default();
+            // (other apps' line breaks made ours: Windows' \r\n, old Macs' \r, Word's and Notes' line and paragraph
+            // separators; kept, they ran a paste's lines together)
+            let mut new_text = clean_line_breaks(&clipboard.text().unwrap_or_default());
             if !self.mode.is_multi_line() {
                 new_text = new_text.replace('\n', "");
             }
@@ -2243,5 +2245,21 @@ impl Render for InputState {
             .children(self.diagnostic_popover.clone())
             .children(self.context_menu.as_ref().map(|menu| menu.render()))
             .children(self.hover_popover.clone())
+    }
+}
+
+/// Text from elsewhere with its line breaks as \n: \r\n, a lone \r, U+2028 and U+2029 each one.
+pub(crate) fn clean_line_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+}
+
+#[cfg(test)]
+mod line_break_tests {
+    use super::clean_line_breaks;
+
+    #[test]
+    fn other_apps_breaks_are_newlines() {
+        assert_eq!(clean_line_breaks("a\r\nb\rc\u{2028}d\u{2029}e\nf"), "a\nb\nc\nd\ne\nf");
+        assert_eq!(clean_line_breaks("plain"), "plain");
     }
 }

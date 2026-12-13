@@ -1735,12 +1735,34 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        // (the Inbox's asks, once for all the cards: which an ask_user call made, shown under it)
-        let (live, listed) = self.network.read(|app| {
-            let listed = app.hosts.remotes.iter().filter(|(_, r)| r.inbox_listed).map(|(k, _)| k.clone()).collect();
-            (client_core::inboxask::live_asks(app), listed)
-        });
-        let inbox = Rc::new(tool_cards::InChat { live, listed, views: self.ask_views.clone() });
+        // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
+        // Inbox once for all the cards, and only if there are any)
+        let mut latest: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for block in self.shown.iter() {
+            let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
+                client_core::history::ChatBlock::Tool(t) => vec![t],
+                client_core::history::ChatBlock::Tools(run) => run.calls().collect(),
+                _ => vec![],
+            };
+            for t in calls {
+                if client_core::inboxask::ASKS_PERSON.contains(&t.name.as_str())
+                    && let Some(id) = t.output.as_deref().and_then(client_core::inboxask::ask_made)
+                {
+                    latest.insert(id, t.id.clone());
+                }
+            }
+        }
+        let inbox = if latest.is_empty() {
+            Rc::default()
+        } else {
+            let (live, listed): (Vec<_>, std::collections::BTreeSet<String>) = self.network.read(|app| {
+                let listed = app.hosts.remotes.iter().filter(|(_, r)| r.inbox_listed).map(|(k, _)| k.clone()).collect();
+                (client_core::inboxask::live_asks(app), listed)
+            });
+            // (the views of asks no longer waiting let go of, once their host's Inbox has said so)
+            self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
+            Rc::new(tool_cards::InChat { live, listed, latest, views: self.ask_views.clone() })
+        };
         tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox }
     }
 

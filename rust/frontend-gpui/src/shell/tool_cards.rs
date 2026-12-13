@@ -56,6 +56,8 @@ pub(super) struct Asks {
 pub(super) struct InChat {
     pub live: Vec<client_core::inbox::AskRef>,
     pub listed: BTreeSet<String>,
+    /// Each ask's latest call (ask_user, then revise_asks of it), by its id: the one it's shown under.
+    pub latest: std::collections::HashMap<String, String>,
     pub views: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(String, String), gpui::Entity<super::inbox::AskInChat>>>>,
 }
 
@@ -212,6 +214,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .contains(&tool.name.as_str())
         .then(|| tool.output.as_deref().and_then(client_core::inboxask::ask_made))
         .flatten()
+        .filter(|id| c.asks.inbox.latest.get(id) == Some(&tool.id))
         .and_then(|id| {
             let chat = c.asks.chat.as_ref()?;
             c.asks.inbox.listed.contains(&chat.host).then(|| (chat.host.clone(), id))
@@ -1416,7 +1419,6 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
     (blocks, vec![("mesh-going".into(), false)])
 }
 
-/// The ask-question scene's call: claude's AskUserQuestion still running, its questions whole (GTK's scene's).
 /// The `ask-user:ID` scene's call: an ask_user whose result made the ask ID, which is shown under it while it waits.
 pub(super) fn ask_user_block(id: &str) -> history::ChatBlock {
     history::ChatBlock::Tool(ToolCall {
@@ -1433,6 +1435,7 @@ pub(super) fn ask_user_block(id: &str) -> history::ChatBlock {
     })
 }
 
+/// The ask-question scene's call: claude's AskUserQuestion still running, its questions whole (GTK's scene's).
 pub(super) fn question_block() -> history::ChatBlock {
     let input = serde_json::json!({"questions": [
         {"header": "Storage", "question": "Where should drafts be kept while you're writing them, given that some of them run long, may be picked up again on another machine later in the day, and shouldn't be lost if the app is closed or the machine restarts before they're sent?", "multiSelect": false, "options": [

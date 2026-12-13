@@ -20,6 +20,9 @@ pub fn make(panes: [gtk::Widget; 4]) -> gtk::Overlay {
         let grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         grip.set_cursor_from_name(Some(if i < 2 { "col-resize" } else { "row-resize" }));
         grip.add_css_class("frame-grip");
+        if i >= 2 {
+            grip.add_css_class("row-grip");
+        }
         children.push(grip.clone().upcast());
         grip
     });
@@ -27,27 +30,48 @@ pub fn make(panes: [gtk::Widget; 4]) -> gtk::Overlay {
         root.add_overlay(child);
         root.set_clip_overlay(child, true);
     }
-    for (i, grip) in grips.iter().enumerate() {
-        let motion = gtk::EventControllerMotion::new();
-        let other = grips[i ^ 1].downgrade();
+    // Shift can change the selected segment without a pointer move.
+    let hovered = Rc::new(Cell::new(None::<usize>));
+    let highlight = {
+        let peers = grips.each_ref().map(|g| g.downgrade());
         let state = cuts.clone();
-        let peer = other.clone();
-        motion.connect_motion(move |c, _, _| {
-            if let Some(peer) = peer.upgrade() {
-                if state.get().linked(i)
-                    && !c
-                        .current_event_state()
-                        .contains(gdk::ModifierType::SHIFT_MASK)
-                {
-                    peer.add_css_class("linked")
-                } else {
-                    peer.remove_css_class("linked")
+        let hovered = hovered.clone();
+        Rc::new(move |mods: gdk::ModifierType| {
+            let linked = hovered
+                .get()
+                .filter(|&i| state.get().linked(i) && !mods.contains(gdk::ModifierType::SHIFT_MASK))
+                .map(|i| i ^ 1);
+            for (i, peer) in peers.iter().enumerate() {
+                if let Some(peer) = peer.upgrade() {
+                    if linked == Some(i) {
+                        peer.add_css_class("linked");
+                    } else {
+                        peer.remove_css_class("linked");
+                    }
                 }
             }
+        })
+    };
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let update = highlight.clone();
+    keys.connect_modifiers(move |_, mods| {
+        update(mods);
+        gtk::glib::Propagation::Proceed
+    });
+    root.add_controller(keys);
+    for (i, grip) in grips.iter().enumerate() {
+        let motion = gtk::EventControllerMotion::new();
+        let (over, update) = (hovered.clone(), highlight.clone());
+        motion.connect_enter(move |c, _, _| {
+            over.set(Some(i));
+            update(c.current_event_state());
         });
-        motion.connect_leave(move |_| {
-            if let Some(other) = other.upgrade() {
-                other.remove_css_class("linked")
+        let (over, update) = (hovered.clone(), highlight.clone());
+        motion.connect_leave(move |c| {
+            if over.get() == Some(i) {
+                over.set(None);
+                update(c.current_event_state());
             }
         });
         grip.add_controller(motion);
@@ -79,6 +103,10 @@ pub fn make(panes: [gtk::Widget; 4]) -> gtk::Overlay {
             } else {
                 (dy, root.height())
             };
+            let narrow = narrow
+                || gesture
+                    .current_event_state()
+                    .contains(gdk::ModifierType::SHIFT_MASK);
             let next = start.moved(i, delta, n - gap, narrow);
             if state.replace(next) != next {
                 root.queue_allocate()

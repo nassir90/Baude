@@ -500,5 +500,13 @@ button.chat-folder:not(:hover) { color: inherit; }
 /* The gutter between outlined wells doubles as the resize target. */
 .frame-grid, paned.frame-split { background: @baude_frame; }
 paned.frame-split > separator { min-width: {gap.inside}; min-height: {gap.inside}; padding: 0; margin: 0; background: @baude_frame; border: none; box-shadow: none; }
-.frame-grip { transition: background-color 100ms ease; border-radius: 3px; }
-.frame-grip:hover, .frame-grip.linked, paned.frame-split > separator:hover { background: alpha(@accent_color, 0.5); }
+/* Keep the whole gutter interactive. Draw just the center rule. */
+.frame-grip:hover, .frame-grip.linked, paned.frame-split > separator:hover {
+  background-image: linear-gradient(alpha(@accent_color, 0.75), alpha(@accent_color, 0.75));
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 1px 100%;
+}
+.frame-grip.row-grip:hover, .frame-grip.row-grip.linked, paned.frame-split.vertical > separator:hover {
+  background-size: 100% 1px;
+}

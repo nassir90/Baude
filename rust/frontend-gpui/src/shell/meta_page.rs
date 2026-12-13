@@ -716,7 +716,7 @@ impl Shell{
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
         row().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
-            .border_1().border_color(theme.input).bg(fill)
+            .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
             .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
             .child(div().flex_1().min_w_0().child(Styled::h(
                 Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(0.)), px(28.))))

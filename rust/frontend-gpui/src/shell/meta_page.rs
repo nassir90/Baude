@@ -63,6 +63,8 @@ pub(super) struct MetaPage {
     pub(super) starting: bool,
     /// A message sent while resuming: sent once it's done.
     send_after: bool,
+    /// Rotated: a new conversation begun with the next message, the last one kept (not taken up again).
+    fresh: bool,
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
     note: Option<String>,
     pub(super) shown: Shown,
@@ -121,6 +123,7 @@ impl MetaPage {
             resuming: false,
             starting: false,
             send_after: false,
+            fresh: false,
             note: None,
             shown: Shown::None,
             marked: Vec::new(),
@@ -289,11 +292,39 @@ impl Shell {
         }
     }
 
+    /// Rotate (metachat's _clear(keep)): a new conversation begun with the next message; this one kept (listed in
+    /// Meta's past conversations, never taken up again unasked), what's shown for it let go of.
+    pub(super) fn meta_rotate(&mut self, cx: &mut Context<Self>) {
+        if self.meta.starting {
+            return;
+        }
+        self.meta.fresh = true;
+        self.meta.send_after = false;
+        self.meta.link.chat.borrow_mut().take();
+        self.meta.first_said = None;
+        self.meta.spent = None;
+        self.meta.shown = Shown::None;
+        self.meta.note = None;
+        self.meta.blocks = Rc::default();
+        self.meta.list.reset(0);
+        // (its prompt being sent, its changes bar and the forms it left open: the last conversation's)
+        self.meta.pending = Default::default();
+        self.meta.journal = Rc::default();
+        self.meta_forms_drop_open();
+        cx.notify();
+    }
+
     /// What's typed sent to Meta: its chat started with it (and the app's index) the first time, else said to it.
     pub(super) fn meta_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.meta.input.read(cx).value().trim().to_owned();
         if text.is_empty() || self.meta.starting {
             return;
+        }
+        // ("clear" or "/clear": a new conversation, as Rotate, never sent)
+        if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+            let input = self.meta.input.clone();
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+            return self.meta_rotate(cx);
         }
         // (its last conversation still being taken up: sent to it once it is, the box keeping it meanwhile)
         if self.meta.resuming {
@@ -380,6 +411,8 @@ impl Shell {
                             all.drain(..over);
                         });
                         *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id });
+                        // (the new conversation begun: a later resume may take it up again)
+                        this.meta.fresh = false;
                     }
                     Ok(Ok(None)) => {}
                     Ok(Err(e)) => this.meta_failed(e),
@@ -395,7 +428,7 @@ impl Shell {
     /// The last conversation, if there's one and none's going here: taken up again (its host attached to with its
     /// tools, so they're this window's); only the window that answers Meta's tools, once its page is looked at.
     fn meta_resume(&mut self, cx: &mut Context<Self>) {
-        if self.meta.chat().is_some() || self.meta.resuming || self.meta.starting || (!self.voice.drawer && self.aside != Some(super::Aside::Meta)) || !self.meta_answers(cx) {
+        if self.meta.fresh || self.meta.chat().is_some() || self.meta.resuming || self.meta.starting || (!self.voice.drawer && self.aside != Some(super::Aside::Meta)) || !self.meta_answers(cx) {
             return;
         }
         let (Some(last), Some(host)) =
@@ -413,7 +446,8 @@ impl Shell {
                 this.meta.resuming = false;
                 match attached {
                     // (a send meanwhile started one of its own: that's the one)
-                    Ok(Ok(())) if this.meta.chat().is_none() => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
+                    // (rotated meanwhile: the new conversation's, not the last one's)
+                    Ok(Ok(())) if this.meta.chat().is_none() && !this.meta.fresh => *this.meta.link.chat.borrow_mut() = Some(HostItem { host, id: last }),
                     Ok(Ok(())) => {}
                     // (gone, or not this host's: let go of, so the next message starts a new conversation)
                     _ => this.save_setting(|s| s.meta_chats.get_or_insert_with(Vec::new).retain(|c| *c != last)),
@@ -751,6 +785,18 @@ impl Shell {
             .px(px(2.))
             .text_size(px(metrics.caption))
             .text_color(theme.muted_foreground)
+            // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left: metachat's foot)
+            .child(
+                div()
+                    .id("meta-rotate")
+                    .px(px(6.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    .child(say("sidebar.rotate", &[]))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta.rotate_tip", &[])).build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.meta_rotate(cx))),
+            )
             .child(super::view::dots_row(dots, cx))
             .child(div().flex_1().min_w_0().truncate().child(named))
             .child(

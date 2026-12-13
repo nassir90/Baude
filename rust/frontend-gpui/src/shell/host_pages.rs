@@ -687,7 +687,7 @@ impl Shell {
                     for (title, deps) in deps_page::grouped(reply, d.host.local()) {
                         let rows = deps
                             .iter()
-                            .map(|dep| dep_row(dep, None, look, cx))
+                            .map(|dep| dep_row(dep, None, look, window, cx))
                             .collect();
                         out.push(kit::group(Some(title.into()), None, rows, look).into_any_element());
                     }
@@ -1587,6 +1587,7 @@ pub(super) fn dep_row(
     dep: &Dep,
     title: Option<String>,
     look: Look,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let name = title.unwrap_or_else(|| dep.name.clone());
@@ -1621,8 +1622,17 @@ pub(super) fn dep_row(
         ],
         DepEnd::Nothing => vec![],
     };
-    // (where it was found, under its name: BaudeInternal#633)
-    kit::action_row(name, deps_page::dep_path(dep).map(Into::into), vec![], suffix, look).into_any_element()
+    // (where it was found, under its name (BaudeInternal#633), selectable to copy: owner, 2026-12-13)
+    let path = deps_page::dep_path(dep).map(|p| {
+        let escaped: String = p.chars().flat_map(|c| if "\\`*_{}[]()#+-.!<>|~&".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+        div()
+            .text_size(px(13.))
+            .text_color(look.dim)
+            // (kept by its path: the same name on two hosts, or in two groups, isn't one view)
+            .child(gpui_kit::text::TextView::markdown(SharedString::from(format!("dep-path-{p}")), escaped, window, cx).selectable(true))
+            .into_any_element()
+    });
+    kit::action_row_el(name, path, vec![], suffix, look).into_any_element()
 }
 
 /// A card's usage: cells two (or one) to a line, headings, notes; or one line said.

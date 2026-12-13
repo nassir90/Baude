@@ -779,6 +779,7 @@ impl Shell {
             session: self.view.selected_chat.as_ref().map(|c| c.id.clone()),
             size,
             panel: self.view.side_panel_open,
+            ..Default::default()
         };
         (window, drafts)
     }

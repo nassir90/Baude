@@ -23,7 +23,8 @@ impl Shell {
         if tells.is_empty() || !self.area.settings.notify() {
             return;
         }
-        let active = self.window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false);
+        // (as the window last said: refresh runs inside the window's own updates too, where it can't be asked)
+        let active = self.window_active;
         let chat_shown = !self.view.inbox_open && self.aside.is_none();
         for tell in tells {
             if active && chat_shown && open.as_ref() == Some(&tell.item) {
@@ -58,20 +59,33 @@ impl Shell {
         // (elsewhere: notify-send, waited on for its Open; one per chat, a newer one taking its place (its hint))
         let open = say("common.open", &[]);
         let key = notify::Watch::key(&item);
-        let task = cx.background_executor().spawn(async move {
-            Command::new("notify-send")
-                .args(["--app-name=Baude", "--wait", &format!("--action=open={open}"), &format!("--hint=string:x-canonical-private-synchronous:{key}")])
+        // (on a thread of its own: --wait holds till it's clicked or closed, which may be never; not the executor's)
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let clicked = Command::new("notify-send")
+                .args(["--app-name=Baude", "--wait", &format!("--action=open={open}"), &format!("--hint=string:x-canonical-private-synchronous:{key}"), "--"])
                 .arg(&title)
                 .arg(&body)
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())
                 .output()
                 .ok()
-                .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "open")
+                .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "open");
+            let _ = tx.send(clicked);
         });
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
-            if !task.await {
+            let clicked = loop {
+                match rx.try_recv() {
+                    Ok(clicked) => break clicked,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => cx.background_executor().timer(std::time::Duration::from_millis(500)).await,
+                    Err(_) => break false,
+                }
+                if weak.upgrade().is_none() {
+                    return;
+                }
+            };
+            if !clicked {
                 return;
             }
             let _ = cx.update_window(handle, |_, window, cx| {

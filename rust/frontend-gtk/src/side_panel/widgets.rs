@@ -15,7 +15,6 @@ pub fn empty(text: &str) -> gtk::Label {
         .build()
 }
 
-/// child in the page's scroller, 10px in on each side (sidepanel._scrolled).
 /// Every page's column of cards, inset alike from the panel's sides (the end clear of the scrollbar too): one width
 /// for all the pages' cards and controls.
 pub fn inset(widget: &impl IsA<gtk::Widget>) {
@@ -28,6 +27,7 @@ pub fn inset_end() -> i32 {
     10 + crate::widgets::px("gap.inside")
 }
 
+/// child in the page's scroller, inset (sidepanel._scrolled), 10px in at the top and bottom.
 pub fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     inset(child);
     child.set_margin_top(10);

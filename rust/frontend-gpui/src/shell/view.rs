@@ -1906,8 +1906,8 @@ impl Shell {
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(-3.))
-            .w(px(6.))
+            .right_0()
+            .w(px(4.))
             .cursor_col_resize()
             .on_mouse_down(
                 gpui::MouseButton::Left,

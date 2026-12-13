@@ -235,6 +235,9 @@ impl Shell {
         let now = Instant::now();
         let frame = &mut self.side.frame;
         let from = frame.drawn(self.view.side_panel_open, now);
+        // (opened or shut by hand: a drag's hold let go of)
+        frame.held_shut = false;
+        frame.drag = None;
         self.view.side_panel_open = show;
         let to = if show {
             let width = frame
@@ -374,6 +377,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        // (a drag of its rule let go of where no drop came (outside the window): ended as a drop would end it)
+        // (only one holding it shut: a press on the rule before its drag's begun isn't one to end)
+        if self.side.frame.held_shut && self.side.frame.drag.is_some() && !cx.has_active_drag() {
+            self.rule_dropped(cx);
+        }
         let now = Instant::now();
         let open = self.view.side_panel_open;
         let frame = &mut self.side.frame;

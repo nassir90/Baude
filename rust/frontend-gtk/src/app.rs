@@ -3588,6 +3588,11 @@ impl Shell {
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
+            // (add-host: the host menu's Add Host… dialog open, a destination typed)
+            if shell.scene.iter().any(|s| s == "add-host") && !md_drawn {
+                md_drawn = true;
+                crate::sidebar::ask_add_host(&shell);
+            }
             // (exhausted: the chat as its conversation outgrows its model's window: Context Exhausted over the box)
             if shell.scene.iter().any(|s| s == "exhausted") && !shell.chat.exhausted.is_visible() {
                 shell.chat.exhausted.set_visible(true);

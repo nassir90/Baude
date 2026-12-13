@@ -1429,8 +1429,10 @@ impl Shell {
                 // (in foil when the skin dresses it so: GTK's .skin-foil, its icon in the foil's ink too)
                 match skin.inbox_foil() {
                     Some(foil) => skin.foil(
-                        foil,
+                        &foil,
                         "inbox",
+                        metrics.body,
+                        self.view.inbox_open && aside.is_none(),
                         row()
                             .px(px(10.))
                             .gap(px(10.))

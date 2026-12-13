@@ -466,26 +466,36 @@ impl Skin {
         }
     }
 
-    /// The sidebar's Inbox row in foil, when the skin dresses it so (themeskin's .skin-foil; not where the row's a blob).
-    pub fn inbox_foil(&self) -> Option<&baude_theme::Foil> {
+    /// The sidebar's Inbox row in foil, when the skin dresses it so (themeskin's .skin-foil; not where the row's a blob):
+    /// the skin's foil, else GTK's CSS's own colours for one that names foil and gives none.
+    pub fn inbox_foil(&self) -> Option<baude_theme::Foil> {
         let row = self.look.surface("inboxRow").or_else(|| self.look.surface("inbox"));
-        if row == Some("blob") && self.look.blob.is_some() {
+        if row == Some("blob") && self.look.blob.is_some() || self.look.surface("inbox") != Some("foil") {
             return None;
         }
-        (self.look.surface("inbox") == Some("foil")).then_some(self.look.foil.as_ref()).flatten()
+        let c = |hex: u32| baude_theme::Color([(hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255]);
+        Some(self.look.foil.unwrap_or(baude_theme::Foil {
+            from: c(0xa3141c),
+            to: c(0x5e0b10),
+            ink: c(0xf7dc8a),
+            rule: c(0xe6bd5a),
+            radius: 6.,
+        }))
     }
 
-    /// A row in foil (themeskin's .skin-foil): red from its top left corner (radial-gradient(circle at 20% 0%, from,
-    /// to 120%)), a gold rule 5 px in, a drop shadow; its words and icon in the foil's ink, in the title's font.
-    pub fn foil(&self, foil: &baude_theme::Foil, id: &'static str, content: Div) -> gpui::Stateful<Div> {
-        // (to at 120% of the reach: at the far corner, five sixths of the way there)
+    /// A row in foil (themeskin's .skin-foil), `content` on it: red lit from its top left (radial-gradient(circle at
+    /// 20% 0%, from, to 120%): on a row this wide the circle's reach is nearly all across, so drawn as a sweep from left
+    /// to right), a gold rule 5 px in, a drop shadow; its words and icon in the foil's ink, in the title's font 1.2
+    /// times `size` (bold, without one). Lit while what it opens is shown; brighter under the pointer.
+    pub fn foil(&self, foil: &baude_theme::Foil, id: &'static str, size: f32, lit: bool, content: Div) -> gpui::Stateful<Div> {
         let [a, b] = [foil.from.0, foil.to.0].map(|c| c.map(f32::from));
-        let far = baude_theme::Color(std::array::from_fn(|i| (a[i] + (b[i] - a[i]) / 1.2).round() as u8));
-        let paint = Paint::Radial { center: (0.2, 0.), extent: Extent::FarthestCorner, stops: vec![(0., foil.from), (1., far)] };
+        // (t along from → to at 120%: a fifth of the way across is where the circle starts, the far corner 1/1.2)
+        let at = |t: f32| hsla(baude_theme::Color(std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t).round() as u8)));
         let radius = px(foil.radius);
-        // (the foil under what's on it: drawn first)
+        let group: gpui::SharedString = format!("{id}-foil").into();
         div()
             .id(id)
+            .group(group.clone())
             .relative()
             .flex()
             .items_center()
@@ -493,8 +503,12 @@ impl Skin {
             .min_h(px(34.))
             .my(px(2.))
             .rounded(radius)
+            .cursor_pointer()
             .text_color(hsla(foil.ink))
-            .when_some(self.font("title"), |el, family| el.font_family(family).font_weight(gpui::FontWeight::NORMAL))
+            .map(|el| match self.font("title") {
+                Some(family) => el.font_family(family).font_weight(gpui::FontWeight::NORMAL).text_size(px(size * 1.2)),
+                None => el.font_weight(gpui::FontWeight::BOLD),
+            })
             .shadow(vec![BoxShadow {
                 inset: false,
                 color: gpui::hsla(0., 0., 0., 0.45),
@@ -502,12 +516,26 @@ impl Skin {
                 blur_radius: px(6.),
                 spread_radius: px(0.),
             }])
-            .child(gpui::img(self.gradient(&paint)).absolute().inset_0().size_full().rounded(radius).object_fit(gpui::ObjectFit::Fill))
+            // (the foil under what's on it: drawn first)
+            .child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
+                90.,
+                linear_color_stop(at(0.25 / 1.2), 0.),
+                linear_color_stop(at(1. / 1.2), 1.),
+            )))
+            // (lit, and the pointer's brightness(1.08): a white wash over it)
             .child(
                 div()
                     .absolute()
-                    .inset(px(5.))
-                    .rounded(px((foil.radius - 5.).max(2.)))
+                    .inset_0()
+                    .rounded(radius)
+                    .when(lit, |el| el.bg(gpui::white().opacity(0.1)))
+                    .group_hover(group, |s| s.bg(gpui::white().opacity(0.07))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset(px(4.25))
+                    .rounded(px((foil.radius - 4.).max(1.)))
                     .border(px(1.5))
                     .border_color(hsla(foil.rule)),
             )

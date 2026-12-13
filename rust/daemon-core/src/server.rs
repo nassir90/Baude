@@ -1572,6 +1572,12 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut signals = Signals::new()?;
     let host = crate::state::hostname();
     let _lock = lock(&options.state, &host)?;
+    // (an update judged only by the host that holds the lock: a serve a head's connect starts while this one is still
+    // loading fails the lock above first, and never rolls this one's update back)
+    if let Some(back) = crate::release::at_start(true) {
+        drop(_lock);
+        return Err(crate::platform::exec_replace(&back, std::env::args_os().skip(1)));
+    }
     // (what a chat's start and can_run read under the server's lock, first looked for off it: deps.rs, providers.rs)
     let _ = tokio::task::spawn_blocking(crate::providers::first_look).await;
     tokio::task::spawn_blocking(crate::deps::look_for_programs);

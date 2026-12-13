@@ -139,9 +139,10 @@ impl InboxPage {
         let found = self.shown.borrow().as_ref().and_then(|inbox| {
             inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned()
         });
+        let drawn = self.open_drawn.borrow().clone();
         let (ask, gone) = match found {
             Some(ask) => (ask, false),
-            None => match self.open_drawn.borrow().clone() {
+            None => match drawn {
                 Some(mut ask) => {
                     ask.ask.status = InboxAskStatus::Answered;
                     (ask, true)
@@ -306,8 +307,9 @@ impl InboxPage {
             if done {
                 // (asked for again if it's gone from the cache later)
                 me.fetching.borrow_mut().remove(&key);
-                // (drawn again with it: what was shown let go so the page isn't taken as unchanged)
+                // (drawn again with it: what was shown let go so the page isn't taken as unchanged; its ask's page too)
                 me.shown.borrow_mut().take();
+                me.open_drawn.borrow_mut().take();
                 me.refresh(&shell);
             } else {
                 me.fetching.borrow_mut().insert(key, Some(std::time::Instant::now()));

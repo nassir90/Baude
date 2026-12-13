@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "Voice mode for a head that can't run Codex itself (the phone): this host's Codex (its ChatGPT sign-in) does the realtime call's signalling for the head's WebRTC offer, and the call's audio flows between the head and the voice service directly; nothing of it passes through here. One a connection: the answers voice_event till closed or the connection goes (Codex is stopped then).",
+  "description": "Start a subscription voice session on this provider host. With forward enabled the host owns WebRTC and exchanges Opus packets over this connection. Otherwise the client provides its WebRTC offer.",
   "properties": {
     "op": {
       "const": "voice_call",
@@ -21,6 +21,17 @@
     "sdp": {
       "type": "string",
       "description": "The head's WebRTC offer: its microphone's audio track and an oai-events data channel."
+    },
+    "forward": {
+      "type": "boolean",
+      "description": "Run the WebRTC peer here. The sdp field must be empty."
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Alternating role and text pairs for a forwarded call. Only user and assistant roles are accepted."
     }
   },
   "required": [

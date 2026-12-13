@@ -800,6 +800,8 @@ impl Shell {
                 shell.cancel_voice_reply();
             } else if !shell.voice_here() && shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
+            } else if shell.finish_dictation(false) {
+                return;
             } else if shell.voice_button() {
                 shell.toggle_voice();
             } else {

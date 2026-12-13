@@ -156,6 +156,7 @@ pub(crate) fn handle(
         }
         Request::VoiceSpeak(asked) => {
             return Some(match crate::voicecall::speak(asked, &tx) {
+                Ok(_) if asked.opus.is_some() && asked.req.is_none() => return None,
                 Ok(spoken) => spoken.into(),
                 Err(said) => failed(req, said).into(),
             });

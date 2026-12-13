@@ -2191,9 +2191,17 @@ impl Shell {
         // (the box's send button, GTK's .composer-send: a button's 28 px square, filled as a plain button is; while
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
         let stopping = working || if self.voice_here() {self.voice.controls.stopping} else {self.scene_busy};
-        let voice = !stopping && (!self.pending || self.voice_here()) && (self.composer.read(cx).value().trim().is_empty()
-                || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible())))
-            && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
+        use baude_voice::MicPlacement;
+        let hold = self.hold_hint(false, cx);
+        let holding = hold.is_some();
+        let dictating = self.voice.draft_target.is_none() && !self.voice.dictating_meta
+            && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
+        let capture = self.voice_here() || dictating || self.voice.scene_connection.is_some();
+        let action = stopping || (!dictating && ((self.pending && !self.voice_here())
+            || !self.composer.read(cx).value().trim().is_empty()
+            || self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty())));
+        let placement = MicPlacement::composer(capture || (working && self.voice.menu && !self.voice.pick_meta), action, holding);
+        let voice = placement == MicPlacement::Primary;
         let button_side = 28.;
         let exhausted = self.context_exhausted();
         let login_card = self.login_card(cx);
@@ -2240,8 +2248,6 @@ impl Shell {
             }
             None => Vec::new(),
         };
-        let hold = self.hold_hint(false, cx);
-        let holding = hold.is_some();
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -2341,7 +2347,7 @@ impl Shell {
                         .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
                 ),
             )
-            .child(row().gap(px(4.)).child(attach).children(hold).when(!holding && working && (self.voice_here() || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d|d.visible())) || (self.voice.menu && !self.voice.pick_meta)),|el|{
+            .child(row().gap(px(4.)).child(attach).children(hold).when(placement == MicPlacement::Alongside,|el|{
                 let active=self.voice_here() || self.voice.dictation.is_some();
                 let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};
                 el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
@@ -2353,7 +2359,7 @@ impl Shell {
                     .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                     .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx))))
             }).child(
-                div().relative().when(!holding || working, |el| el.child(send)).when(self.voice.menu && !self.voice.pick_meta && (voice || working), |el| {
+                div().relative().when(!holding || working || voice, |el| el.child(send)).when(self.voice.menu && !self.voice.pick_meta && placement != MicPlacement::Hidden, |el| {
                     el.child(div().absolute().bottom(px(button_side)).right_0().child(
                         deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
                             .child(self.voice_picker(cx))).with_priority(2)

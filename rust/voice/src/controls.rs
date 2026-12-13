@@ -154,3 +154,32 @@ mod tests {
         assert_eq!(Engine::Codex.effective(true), Engine::Codex);
     }
 }
+
+/// Capturing always reserves a microphone, even if Send or Stop owns the primary slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicPlacement {
+    Primary,
+    Alongside,
+    Hidden,
+}
+impl MicPlacement {
+    pub fn composer(capture: bool, action: bool, holding: bool) -> Self {
+        match (capture, action, holding) {
+            (true, true, _) => Self::Alongside,
+            (true, false, _) | (false, false, false) => Self::Primary,
+            _ => Self::Hidden,
+        }
+    }
+}
+
+#[test]
+fn capture_always_reserves_a_mic() {
+    use MicPlacement::*;
+    for holding in [true, false] {
+        assert_eq!(MicPlacement::composer(true, true, holding), Alongside);
+        assert_eq!(MicPlacement::composer(true, false, holding), Primary);
+        assert_eq!(MicPlacement::composer(false, true, holding), Hidden);
+    }
+    assert_eq!(MicPlacement::composer(false, false, true), Hidden);
+    assert_eq!(MicPlacement::composer(false, false, false), Primary);
+}

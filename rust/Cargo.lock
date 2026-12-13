@@ -1207,8 +1207,10 @@ name = "baude-voice"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "baude-wire",
  "block2 0.6.2",
+ "client-core",
  "cpal",
  "objc2 0.6.5",
  "opus",
@@ -2658,6 +2660,7 @@ dependencies = [
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
+ "baude-voice",
  "baude-wire",
  "bytes",
  "dirs 5.0.1",

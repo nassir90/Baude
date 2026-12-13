@@ -39,6 +39,7 @@ pub struct MetaPage {
     forms: gtk::Box,
     pub(crate) input: gtk::TextView,
     pub(crate) mic: gtk::Button,
+    pub(crate) stop: gtk::Button,
     pub(crate) below: gtk::Box,
     pub(crate) echo:gtk::Label,
     pub(crate) statusbar:gtk::Box,
@@ -149,13 +150,11 @@ impl MetaPage {
         write.actions.append(&hold.root);
         write.actions.append(&mic);
         write.send.set_visible(false);
-        let (talk,send)=(mic.downgrade(),write.send.downgrade());
-        write.input.buffer().connect_changed(move|b|{
-            if let (Some(talk),Some(send))=(talk.upgrade(),send.upgrade()){
-                talk.set_visible(b.char_count()==0);
-                send.set_visible(b.char_count()!=0);
-            }
-        });
+        let stop = gtk::Button::builder().icon_name("media-playback-stop-symbolic")
+            .tooltip_text("Stop reply").css_classes(["composer-send","voice-stop"])
+            .margin_end(mic.margin_end()).margin_bottom(mic.margin_bottom())
+            .valign(mic.valign()).visible(false).build();
+        write.actions.append(&stop);
         write.root.add_css_class("meta-composer");
         below.append(&write.root);
         // (its status bar, as a chat's under its box)
@@ -182,7 +181,7 @@ impl MetaPage {
         root.append(&below);
         root.append(&statusbar);
         let page=Rc::new(Self {
-            root,below,mic,echo,statusbar,caption,hold,send_button:write.send.clone(),answers:RefCell::default(),
+            root,below,mic,stop,echo,statusbar,caption,hold,send_button:write.send.clone(),answers:RefCell::default(),
             hint, pending: RefCell::default(),
             transcript,
             scroller,

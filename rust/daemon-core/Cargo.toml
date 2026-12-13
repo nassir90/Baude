@@ -9,6 +9,7 @@ publish.workspace = true
 runtime = []
 
 [dependencies]
+baude-voice = { path = "../voice", default-features = false }
 baude-mcp = { workspace = true }
 baude-accounts.workspace = true
 baude-glossary.workspace = true

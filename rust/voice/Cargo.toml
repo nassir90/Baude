@@ -5,18 +5,24 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["desktop"]
+desktop = ["dep:client-core", "dep:cpal", "dep:opus", "dep:sherpa-onnx", "dep:ureq", "dep:objc2", "dep:block2", "dep:base64"]
+
 [dependencies]
+client-core = { workspace = true, optional = true }
+base64 = { version = "0.22", optional = true }
 baude-wire.workspace = true
 anyhow = "1"
-cpal = "0.16"
-opus = "0.3"
+cpal = { version = "0.16", optional = true }
+opus = { version = "0.3", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread","process","io-util","sync","time","macros"] }
 webrtc = "0.14"
-sherpa-onnx = "=2.0.4"
-ureq = { version = "3", default-features = false }
+sherpa-onnx = { version = "=2.0.4", optional = true }
+ureq = { optional = true, version = "3", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-block2 = "0.6"
+objc2 = { version = "0.6", optional = true }
+block2 = { version = "0.6", optional = true }

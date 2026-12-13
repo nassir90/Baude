@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "voice_call's answers, as the call goes: its id (call, first), the answer to the head's offer (sdp: the head then sets it as its remote description and the audio flows), what it's doing (status), the person's words as they're heard (partial) and once they're done (said), what the voice is saying (caption), that the person started talking (speech_started: the head stops playing what was being said), and its end (closed: why, or empty when the head stopped it).",
+  "description": "A subscription voice stream starts with a call id. Direct callers receive an SDP answer. Forwarded callers receive connection states, Opus audio and final user transcripts. A forwarded said event delegates a task to the chat. Closed ends either stream.",
   "properties": {
     "op": {
       "const": "voice_event",
@@ -23,7 +23,10 @@
         "said",
         "caption",
         "speech_started",
-        "closed"
+        "closed",
+        "opus",
+        "transcript",
+        "connected"
       ],
       "description": "What happened."
     },
@@ -33,7 +36,7 @@
     },
     "text": {
       "type": "string",
-      "description": "sdp: the answer; status, partial, said, caption: the words; closed: why it ended, or empty."
+      "description": "SDP answer, base64 Opus packet, transcript, caption, delegated request, or status. Forwarded status uses a stable connection state identifier. Closed includes an error or an empty string on normal shutdown."
     }
   },
   "required": [

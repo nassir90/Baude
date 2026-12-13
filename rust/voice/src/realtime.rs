@@ -60,6 +60,25 @@ impl Connection {
         }
     }
 
+    /// Forward stable identifiers. The receiving desktop owns user-visible copy.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Microphone => "microphone",
+            Self::SigningIn => "signing_in",
+            Self::Starting => "starting",
+            Self::Connecting => "connecting",
+            Self::Connected => "connected",
+            Self::Reconnecting => "reconnecting",
+            Self::WaitingForAudio => "waiting_for_audio",
+            Self::RetryingAudio => "retrying_audio",
+            Self::NoAudio => "no_audio",
+        }
+    }
+
+    fn status(self, relay: bool) -> Event {
+        Event::Status(if relay { self.code() } else { self.label() }.into())
+    }
+
     pub fn online(self) -> bool {
         matches!(
             self,
@@ -142,7 +161,7 @@ impl Conversation {
 
 // A short rising, softly decaying cue goes straight to the speaker. It
 // never counts as a model response or enters the microphone transport.
-fn connected_chime(output: &Playback) {
+pub(super) fn connected_chime(output: &Playback) {
     let mut buffer = output.buffer.lock().unwrap();
     for i in 0..8640 {
         let t = i as f32 / 48000.;
@@ -165,13 +184,19 @@ async fn append_speech(pipe: &mut ChildStdin, id: u64, thread: &str, text: &str)
 
 // If Silero is already installed, cut audio at the microphone without waiting
 // for the network. A subscription-only installation still works without it.
+#[cfg(feature = "desktop")]
 #[derive(Default)]
-struct LocalOnset {
+pub(super) struct LocalOnset {
     samples: Vec<f32>,
-    talking: bool,
+    pub(super) talking: bool,
 }
+#[cfg(feature = "desktop")]
 impl LocalOnset {
-    fn heard(&mut self, vad: &sherpa_onnx::VoiceActivityDetector, frame: &[f32]) -> bool {
+    pub(super) fn heard(
+        &mut self,
+        vad: &sherpa_onnx::VoiceActivityDetector,
+        frame: &[f32],
+    ) -> bool {
         self.samples
             .extend(frame.chunks_exact(3).map(|s| (s[0] + s[1] + s[2]) / 3.));
         if self.samples.len() < 512 {
@@ -188,11 +213,11 @@ impl LocalOnset {
     }
 }
 
-fn codex() -> Result<tokio::process::Child> {
+fn codex(exe: Option<&std::path::Path>) -> Result<tokio::process::Child> {
     let mut paths =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
     paths.extend(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
-    let child = Command::new("codex")
+    let child = Command::new(exe.unwrap_or_else(|| std::path::Path::new("codex")))
         .env("PATH", std::env::join_paths(paths)?)
         .arg("app-server")
         .env_remove("OPENAI_API_KEY")
@@ -208,9 +233,10 @@ fn codex() -> Result<tokio::process::Child> {
 }
 
 /// Read on opening the Codex palette. Only an explicit account voice pick writes.
+#[cfg(feature = "desktop")]
 pub async fn account_voices(pick: Option<String>) -> Result<picker::Account> {
     tokio::time::timeout(Duration::from_secs(12),async {
-        let mut child=codex()?;
+        let mut child=codex(None)?;
         let mut input=child.stdin.take().unwrap();
         let mut lines=BufReader::new(child.stdout.take().unwrap()).lines();
         write(&mut input,json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await?;
@@ -257,12 +283,79 @@ const CALL_INSTRUCTIONS: &str = concat!(
     "Do not speak or act on them until the user speaks. ",
 );
 
+enum Source {
+    #[cfg(feature = "desktop")]
+    Microphone(Frames),
+    Relay(mpsc::Receiver<Vec<u8>>),
+}
+
+enum Audio {
+    #[cfg(feature = "desktop")]
+    Samples(Vec<f32>),
+    Opus(Vec<u8>),
+}
+
+impl Source {
+    async fn recv(&mut self) -> Option<Audio> {
+        match self {
+            #[cfg(feature = "desktop")]
+            Self::Microphone(rx) => rx.recv().await.map(Audio::Samples),
+            Self::Relay(rx) => rx.recv().await.map(Audio::Opus),
+        }
+    }
+}
+
+/// The provider hosts the Codex process and WebRTC. Do not open a sound
+/// device, load recognition models, or decode the caller's Opus packets.
+pub async fn forward(
+    exe: &std::path::Path,
+    frames: mpsc::Receiver<Vec<u8>>,
+    output: mpsc::Sender<Vec<u8>>,
+    commands: Commands,
+    events: Events,
+    history: Vec<(&'static str, String)>,
+) -> Result<()> {
+    let play = Playback {
+        relay: Some(output),
+        ..Default::default()
+    };
+    run_media(
+        Source::Relay(frames),
+        play,
+        commands,
+        events,
+        move || history.clone(),
+        Some(exe),
+    )
+    .await
+}
+
+#[cfg(feature = "desktop")]
 pub async fn run(
-    mut frames: Frames,
+    frames: Frames,
+    play: Playback,
+    commands: Commands,
+    events: Events,
+    history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync,
+) -> Result<()> {
+    run_media(
+        Source::Microphone(frames),
+        play,
+        commands,
+        events,
+        history,
+        None,
+    )
+    .await
+}
+
+async fn run_media(
+    mut frames: Source,
     play: Playback,
     mut commands: Commands,
     events: Events,
     history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync,
+    exe: Option<&std::path::Path>,
 ) -> Result<()> {
     let mut last_reconnect = None;
     // The standalone voice harness also enters here without a desktop main.
@@ -283,6 +376,7 @@ pub async fn run(
             retry,
             deadline,
             &history,
+            exe,
         )
         .await?
         {
@@ -303,6 +397,7 @@ pub async fn run(
                 play.clear();
                 play.hearing.store(false, Ordering::Relaxed);
                 *play.connection.lock().unwrap() = Connection::Reconnecting;
+                let _ = events.send(Connection::Reconnecting.status(play.relay.is_some()));
                 tokio::select! {
                     _ = events.closed() => return Ok(()),
                     _ = tokio::time::sleep(Duration::from_millis(450)) => {}
@@ -317,13 +412,14 @@ pub async fn run(
 }
 
 async fn attempt(
-    frames: &mut Frames,
+    frames: &mut Source,
     play: Playback,
     commands: &mut Commands,
     events: Events,
     retry: bool,
     deadline: tokio::time::Instant,
     history: &(impl Fn() -> Vec<(&'static str, String)> + Send + Sync),
+    exe: Option<&std::path::Path>,
 ) -> Result<Exit> {
     let started = Instant::now();
     let debug = std::env::var_os("BAUDE_VOICE_DEBUG").is_some();
@@ -336,12 +432,13 @@ async fn attempt(
         }
     };
     let connection = play.connection.clone();
+    let relay = play.relay.is_some();
     let phase = |next: Connection| {
         let mut current = connection.lock().unwrap();
         if *current != next {
             *current = next;
             trace(next.label());
-            let _ = events.send(Event::Status(next.label().into()));
+            let _ = events.send(next.status(relay));
         }
     };
     phase(if retry {
@@ -406,13 +503,25 @@ async fn attempt(
     pc.on_track(Box::new(move |remote, _, _| {
         let output = play.clone();
         Box::pin(async move {
-            let Ok(mut decoder) = opus::Decoder::new(48000, opus::Channels::Mono) else {
+            if let Some(relay) = &output.relay {
+                while let Ok((packet, _)) = remote.read_rtp().await {
+                    *output.audible.lock().unwrap() = Some(Instant::now());
+                    if relay.try_send(packet.payload.to_vec()).is_err() && relay.is_closed() {
+                        break;
+                    }
+                }
                 return;
-            };
-            let mut buf = [0f32; 5760];
-            while let Ok((packet, _)) = remote.read_rtp().await {
-                if let Ok(n) = decoder.decode_float(&packet.payload, &mut buf, false) {
-                    output.push(output.ticket(), &buf[..n], 48000);
+            }
+            #[cfg(feature = "desktop")]
+            {
+                let Ok(mut decoder) = opus::Decoder::new(48000, opus::Channels::Mono) else {
+                    return;
+                };
+                let mut buf = [0f32; 5760];
+                while let Ok((packet, _)) = remote.read_rtp().await {
+                    if let Ok(n) = decoder.decode_float(&packet.payload, &mut buf, false) {
+                        output.push(output.ticket(), &buf[..n], 48000);
+                    }
                 }
             }
         })
@@ -427,12 +536,13 @@ async fn attempt(
             .await
             .context("Missing audio offer")?
             .sdp;
-        let mut child = codex()?;
+        let mut child = codex(exe)?;
         let mut input = child.stdin.take().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         write(&mut input,json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await?;
         let mut thread = String::new();
         let mut id = 4_u64;
+        #[cfg(feature="desktop")]
         let mut encoder = opus::Encoder::new(48000, opus::Channels::Mono, opus::Application::Voip)?;
         let mut ready = false;
         let mut conversation = Conversation::default();
@@ -441,8 +551,14 @@ async fn attempt(
         monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut waiting: Option<(u64, Instant, Option<String>)> = None;
 
+        #[cfg(feature="desktop")]
         let mut local_onset=LocalOnset::default();
-        let detector=if local::root().join("silero_vad.onnx").is_file() {local::vad(true).ok()} else {None};
+        #[cfg(feature="desktop")]
+        let detector=if playback.relay.is_none() && local::root().join("silero_vad.onnx").is_file() {local::vad(true).ok()} else {None};
+        #[cfg(feature="desktop")]
+        let detect_remote = detector.is_none();
+        #[cfg(not(feature="desktop"))]
+        let detect_remote = true;
         let mut negotiating = false;
         let mut last_state = None;
         let mut can_retry = !retry;
@@ -483,7 +599,7 @@ async fn attempt(
                        if ready {
                            // A connected call has its own recovery policy.
                            can_retry = false;
-                           connected_chime(&playback);
+                           if playback.relay.is_none() { connected_chime(&playback); }
                            phase(Connection::Connected);
                        } else {
                            phase(Connection::Reconnecting);
@@ -513,6 +629,7 @@ async fn attempt(
                }
                cmd = commands.recv(), if ready => {
                    if let Some((ticket, text)) = cmd {
+                       let ticket = if playback.relay.is_some() {playback.ticket()} else {ticket};
                        if ticket != playback.ticket() { continue; }
                        phase(Connection::WaitingForAudio);
                        id += 1;
@@ -529,15 +646,24 @@ async fn attempt(
                frame = frames.recv() => {
                    let frame = frame.context("Microphone disconnected")?;
                    if ready {
-                       if let Some(vad)=&detector && local_onset.heard(vad,&frame) {
-                           playback.realtime_onset();
-                           let _=events.send(Event::SpeechStarted);
-                       }
-                       if detector.is_some() {playback.hearing.store(local_onset.talking,Ordering::Relaxed);}
-                       let mut bytes = [0u8;4000];
-                       let n = encoder.encode_float(&frame,&mut bytes)?;
+                       let data = match frame {
+                           Audio::Opus(packet) => packet.into(),
+                           #[cfg(feature="desktop")]
+                           Audio::Samples(frame) => {
+                               if let Some(vad) = &detector && local_onset.heard(vad, &frame) {
+                                   playback.realtime_onset();
+                                   let _ = events.send(Event::SpeechStarted);
+                               }
+                               if detector.is_some() {
+                                   playback.hearing.store(local_onset.talking, Ordering::Relaxed);
+                               }
+                               let mut bytes = [0u8;4000];
+                               let n = encoder.encode_float(&frame, &mut bytes)?;
+                               bytes[..n].to_vec().into()
+                           }
+                       };
                        track.write_sample(&Sample {
-                           data: bytes[..n].to_vec().into(),
+                           data,
                            duration: Duration::from_millis(20),
                            ..Default::default()
                        }).await?;
@@ -582,7 +708,7 @@ async fn attempt(
                         if let Some(delta) = p["delta"].as_str() {
                             if conversation.partial.is_empty() {
                                 trace("first transcript delta");
-                                if detector.is_none() || playback.muted.load(Ordering::SeqCst) {
+                                if detect_remote || playback.muted.load(Ordering::SeqCst) {
                                     playback.realtime_onset();
                                     let _ = events.send(Event::SpeechStarted);
                                 }
@@ -719,6 +845,7 @@ fn only_secure_media_is_required_for_audio() {
     assert!(media_ready(Ice::Connected, Dtls::Closed).is_err());
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn cancelled_start_never_opens_codex() {
     let (_mic, frames) = mpsc::channel(1);
@@ -786,21 +913,50 @@ fn cue_is_not_reply_audio_and_barge_in_allows_the_next_answer() {
     assert!(output.push(output.ticket(), &[0.2; 960], 48000));
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "uses the signed-in Codex subscription and synthetic speech"]
 async fn subscription() {
+    synthetic_call(None).await;
+}
+
+#[cfg(all(unix, feature = "desktop"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires an isolated provider daemon and its signed-in Codex subscription"]
+async fn forwarded_subscription() {
+    use client_core::connection::{Connection, Endpoint, Identity};
+    let path = std::env::var_os("BAUDE_VOICE_TEST_SOCKET").unwrap();
+    let conn = Connection::connect(&Endpoint::Unix(path.into()), &Identity::default())
+        .await
+        .unwrap();
+    let list: baude_wire::types::VoiceChoices = conn
+        .client
+        .call(&baude_wire::types::VoiceSettings::default())
+        .await
+        .unwrap();
+    assert!(list.voices.contains(&list.selected));
+    synthetic_call(Some(conn.client.clone())).await;
+}
+
+#[cfg(all(test, feature = "desktop"))]
+async fn synthetic_call(client: Option<client_core::connection::Client>) {
     let (mic, rx) = mpsc::channel(24);
     let (say, cmd) = mpsc::unbounded_channel();
     let (tx, events) = mpsc::unbounded_channel();
     let play = Playback::default();
     let output = play.clone();
     let (tts, config) = super::local::tts("alba").unwrap();
-    let task = tokio::spawn(run(rx, play, cmd, tx, || {
+    let history = || {
         vec![
             ("user", "My project is called Emerald Harbor.".into()),
             ("assistant", "I will remember the project name.".into()),
         ]
-    }));
+    };
+    let task = if let Some(client) = client {
+        tokio::spawn(super::provider::run(client, rx, play, cmd, tx, history()))
+    } else {
+        tokio::spawn(run(rx, play, cmd, tx, history))
+    };
     let mut call = Call {
         engine: Engine::Codex,
         input: picker::Input::Streaming,

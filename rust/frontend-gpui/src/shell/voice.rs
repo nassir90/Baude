@@ -2,6 +2,7 @@
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
 use baude_voice::picker::{Account, Choice, Settings};
+use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
 use client_core::history::ChatBlock;
 use gpui::{
@@ -44,6 +45,7 @@ pub(super) struct Voice {
     queued_meta: Vec<String>,
     settings: Settings,
     account: Account,
+    provider: Provider,
     request: u64,
     pub menu: bool,
     pub call: Option<Call>,
@@ -113,6 +115,15 @@ impl Shell {
     pub(super) fn voice_here(&self) -> bool {
         self.voice.call.is_some() && !self.voice.meta && self.voice.owner == self.box_key()
     }
+    fn voice_provider(&self) -> Provider {
+        let host = if self.voice.meta || (self.voice.menu && self.voice.pick_meta) {
+            self.frame.local.clone()
+        } else {
+            self.box_key().map(|item| item.host).or_else(|| self.host_for_new())
+        };
+        Provider::load(self.voice_preference(true),host)
+    }
+
     fn voice_preference(&self, write: bool) -> std::io::Result<PathBuf> {
         let bot = self.box_key().filter(|_| {
             self.current()
@@ -359,6 +370,7 @@ impl Shell {
         self.voice.pick_meta = meta;
         self.voice.menu = true;
         self.voice.settings = Settings::load(self.voice_preference(false));
+        self.voice.provider = self.voice_provider();
 
         self.menu = None;
         self.model_search.update(cx, |input, cx| {
@@ -380,6 +392,11 @@ impl Shell {
             self.voice.held = false;
             return;
         }
+        if let Some(d) = self.voice.dictation.as_mut().filter(|d| d.recording()) {
+            d.release();
+            cx.notify();
+            return;
+        }
         if self.voice_here() || self.voice.meta {
             self.voice.stop();
             cx.notify();
@@ -395,14 +412,23 @@ impl Shell {
         self.voice.stop();
         self.voice.meta = meta;
         self.voice.settings = Settings::load(self.voice_preference(false));
+        self.voice.provider = self.voice_provider();
+        let settings = self.voice.settings.effective(self.voice_codex());
+        let provider = if settings.output == Engine::Codex {
+            match self.voice.provider.resolve(&self.network) {
+                Ok(client) => client,
+                Err(error) => {self.toast(error.to_string(),cx);return;}
+            }
+        } else { None };
         let mut call = match Call::handoff(
             previous,
             self.runtime.handle(),
-            self.voice.settings.effective(self.voice_codex()),
+            settings,
             client_core::voice_route::call_history(self.network.clone(), if meta {
                 client_core::voice_route::meta_target(&self.network, &self.area.settings, self.meta.chat(),
                     self.meta.resuming.then(|| self.frame.local.clone()).flatten())
             } else { self.box_key() }),
+            provider,
         ) {
             Ok(c) => c,
             Err(error) => {
@@ -783,7 +809,7 @@ impl Shell {
         self.voice.request += 1;
         let id = self.voice.request;
         let write = pick.is_some();
-        let task = self.runtime.spawn(baude_voice::account_voices(pick));
+        let task = self.runtime.spawn(self.voice.provider.clone().voices(self.network.clone(),pick));
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -807,6 +833,13 @@ impl Shell {
 
     fn pick_voice(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let codex = self.voice_codex();
+        if let Choice::Provider(key) = choice {
+            let path = self.voice_preference(true);
+            if let Err(e) = self.voice.provider.select(path,key) {self.toast(e.to_string(),cx);return;}
+            self.fetch_voices(None,cx);
+            cx.notify();
+            return;
+        }
         if let Choice::Account(id) = choice {
             if codex && self.voice.settings.output == Engine::Codex {
                 self.fetch_voices(Some(id), cx)
@@ -842,10 +875,10 @@ impl Shell {
         let query = self.model_search.read(cx).value().to_lowercase();
         let mut list = view::column().gap(px(2.));
         let mut group = "";
-        let rows = self
-            .voice
-            .settings
-            .rows(self.voice_codex(), &self.voice.account);
+        let mut rows = if self.voice.settings.effective(self.voice_codex()).output == Engine::Codex {
+            self.voice.provider.rows(&self.network)
+        } else {Vec::new()};
+        rows.extend(self.voice.settings.rows(self.voice_codex(), &self.voice.account));
         for (i, r) in rows.into_iter().enumerate() {
             let haystack = format!("{} {}", r.group, r.label).to_lowercase();
             if !query.split_whitespace().all(|w| haystack.contains(w)) {

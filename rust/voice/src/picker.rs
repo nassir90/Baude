@@ -26,6 +26,7 @@ const MIC: &str = "audio-input-microphone-symbolic";
 
 #[derive(Clone)]
 pub enum Choice {
+    Provider(String),
     Output(Engine),
     Input(Input),
     Voice(&'static str),

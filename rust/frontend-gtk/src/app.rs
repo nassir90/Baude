@@ -601,9 +601,9 @@ impl Shell {
     fn with_well<T>(self: &Rc<Self>, id: client_core::wells::WellId, f: impl FnOnce(&Rc<Self>) -> T) -> Option<T> {
         let mut well = self.well_panes.borrow_mut().remove(&id)?;
         self.swap_well(&mut well);
-        self.drawing_inactive.set(true);
+        let was = self.drawing_inactive.replace(true);
         let out = f(self);
-        self.drawing_inactive.set(false);
+        self.drawing_inactive.set(was);
         self.swap_well(&mut well);
         self.well_panes.borrow_mut().insert(id, well);
         Some(out)
@@ -611,12 +611,30 @@ impl Shell {
 
     /// Well id made the active one: the window's open chat its chat, its header, side panel and left bar following it.
     pub(crate) fn activate_well(self: &Rc<Self>, id: client_core::wells::WellId) {
-        let old = self.wells.borrow().active();
-        if old == id || !self.wells.borrow_mut().activate(id) {
+        // (never while a well's swapped in to be drawn: what's active and what's kept would part)
+        if self.drawing_inactive.get() {
             return;
         }
+        let old = self.wells.borrow().active();
+        if old == id || !self.well_panes.borrow().contains_key(&id) {
+            return;
+        }
+        // (the box let go of as a chat switched away from is: what's typed in it saved for its chat, by its own box)
+        crate::host_draft::leave(self);
+        self.save_draft();
+        self.wells.borrow_mut().activate(id);
         let Some(mut well) = self.well_panes.borrow_mut().remove(&id) else { return };
         self.swap_well(&mut well);
+        // (what the window draws for its open chat drawn again whole: the side panel's pages, the header)
+        self.drawn.borrow_mut().clear();
+        // (its options and folder the chat's own, as opening it does)
+        if let Some(item) = self.view.borrow().selected_chat.clone() {
+            let chat = self.network.read(|app| app.session(&item).cloned());
+            *self.options.borrow_mut() = chat.as_ref().map(ChatOptions::from_session).unwrap_or_default();
+            if let Some(cwd) = chat.and_then(|chat| chat.cwd.flatten()) {
+                *self.cwd.borrow_mut() = cwd.into();
+            }
+        }
         // (what was active kept as the others are)
         self.well_panes.borrow_mut().insert(old, well);
         for (wid, w) in self.well_panes.borrow().iter() {
@@ -638,9 +656,16 @@ impl Shell {
         self.wire_well();
         self.swap_well(&mut well);
         self.well_panes.borrow_mut().insert(id, well);
+        // (its chat's draft in its box, as opening it puts it)
+        if let Some(text) = self.drafts.borrow().get(&chat).cloned() {
+            pane.input.buffer().set_text(&text);
+        }
         self.activates_well(&widget, id);
+        // (fetched and attached as the window's open chat is: its transcript from where it's held, its asks and
+        // usage, its turns watched)
         if let Some(chat) = chat {
-            self.attach_well_chat(&chat);
+            self.network.read(|app| self.turn_watch.borrow_mut().watch(app, &chat));
+            self.with_well(id, |s| s.fetch(chat, true));
         }
         self.draw_inactive_wells();
         (id, widget)
@@ -675,17 +700,15 @@ impl Shell {
             self.activate_well(next);
         }
         self.wells.borrow_mut().remove(id)?;
-        self.well_panes.borrow_mut().remove(&id);
+        // (what's typed in its box kept as its chat's draft)
+        if let Some(well) = self.well_panes.borrow_mut().remove(&id) {
+            let buffer = well.pane.input.buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).trim().to_owned();
+            if !text.is_empty() {
+                self.drafts.borrow_mut().insert(well.chat.clone(), text);
+            }
+        }
         Ok(())
-    }
-
-    /// A well's chat fetched and kept coming (its transcript read, attached: its host tells it each change), as the
-    /// window's open chat is.
-    fn attach_well_chat(self: &Rc<Self>, chat: &HostItem) {
-        let Some(client) = self.network.client(&chat.host) else { return };
-        let id = chat.id.clone();
-        let task = tokio::spawn(async move { client.attach_chat(&id, true).await });
-        self.finish(task, |_, ()| {});
     }
 
     /// Every well but the active one drawn as the window draws its chat: its conversation, its status line (working
@@ -2413,10 +2436,11 @@ impl Shell {
                     shell.apply_parsed_transcript(Some(item_key.clone()), Some(stamp_val), history.clone(), blocks.clone(), reset);
                 }
             };
-            // (the active well's chat, or another well's: drawn in that well, swapped in for it)
+            // (the active well's chat, and every other well showing it: drawn in each, swapped in for it)
             if shell.view.borrow().selected_chat.as_ref() == Some(&item_key) {
                 apply(&shell);
-            } else {
+            }
+            {
                 let wells: Vec<_> = shell
                     .well_panes
                     .borrow()

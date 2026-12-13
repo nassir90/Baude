@@ -627,12 +627,14 @@ impl Frame {
             child.set_margin_end(gap);
             child.set_margin_bottom(gap);
         }
+        let chat_well = self.well_made.borrow_mut().take();
         let part = Part {
-            header: self.headers.last_child().filter(|h| self.headers.page(h).name().is_none()),
+            // (a chat well has none of its own: the window's header follows whichever well's active)
+            header: if kind == "chat" { None } else { self.headers.last_child().filter(|h| self.headers.page(h).name().is_none()) },
             browser: self.browsers.borrow().get(browsers).cloned(),
             #[cfg(not(windows))]
             terminal: self.terminals.borrow().get(terminals).cloned(),
-            chat_well: self.well_made.borrow_mut().take(),
+            chat_well: chat_well.clone(),
             well: child.clone(),
         };
         let _ = terminals;
@@ -643,7 +645,13 @@ impl Frame {
             *n
         };
         let id = format!("{kind}-{n}");
-        self.tiles.split(&id, child, of, side)?;
+        if let Err(e) = self.tiles.split(&id, child, of, side) {
+            // (not put in: the chat well made for it let go of too)
+            if let Some((shell, well)) = chat_well.as_ref().and_then(|(s, w)| Some((s.upgrade()?, *w))) {
+                let _ = shell.close_well(well);
+            }
+            return Err(e);
+        }
         self.parts.borrow_mut().insert(id.clone(), part);
         if !self.main {
             let mut names = self.kinds.borrow_mut();

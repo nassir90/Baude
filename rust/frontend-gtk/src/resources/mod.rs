@@ -7,6 +7,8 @@
 pub mod code_view;
 pub mod dock;
 pub mod docker;
+pub mod kube;
+pub mod kube_home;
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,8 +31,19 @@ use dock::Dock;
 
 /// A row of the sidebar: a category's heading, or a page (nested under a heading, or a category of its own).
 pub enum Side {
-    Head { title: String, icon: String },
-    Page { key: String, title: String, icon: Option<String>, nested: bool },
+    /// folds: whether a click on it folds its pages away (and whether they are now).
+    Head { title: String, icon: String, folds: Option<bool> },
+    /// section: the heading it's under (folded with it); off: dimmed, with why (a kind the cluster doesn't serve).
+    Page { key: String, title: String, icon: Option<String>, nested: bool, section: Option<String>, off: Option<String> },
+}
+
+/// A pod's container as its square shows it: its name, look (ok, starting, restarted, bad, done), state in words,
+/// and whether it's an init container.
+pub struct Square {
+    pub name: String,
+    pub look: String,
+    pub words: String,
+    pub init: bool,
 }
 
 type Hook<T> = RefCell<Option<Rc<dyn Fn(T)>>>;
@@ -53,6 +66,19 @@ pub struct Hooks {
     pub hidden: Hook<()>,
     /// A row's last column: its buttons, put in the box for the row.
     pub buttons: RefCell<Option<Rc<dyn Fn(&gtk::Box, &Row)>>>,
+    /// A category folded or unfolded: (its title, folded).
+    pub folded: Hook<(String, bool)>,
+    /// A namespace cell clicked (its namespace); an owner cell clicked (its row's id).
+    pub namespace: Hook<String>,
+    pub owner: Hook<String>,
+    /// A row activated (double-click, Enter): its id.
+    pub activate: Hook<String>,
+    /// A row's containers, for its squares.
+    pub squares: RefCell<Option<Rc<dyn Fn(&str) -> Vec<Square>>>>,
+    /// Whether the view's own filters (the namespaces shown) keep a row.
+    pub keeps: RefCell<Option<Rc<dyn Fn(&Row) -> bool>>>,
+    /// The status line's count, as the view words it ("12 pods in shop").
+    pub counted: RefCell<Option<Rc<dyn Fn(String) -> String>>>,
 }
 
 /// The table as it's built for a page.
@@ -76,6 +102,14 @@ pub struct Frame {
     refresh_icons: gtk::Stack,
     side: gtk::ListBox,
     side_pages: RefCell<Vec<(gtk::ListBoxRow, String)>>,
+    /// The headings that fold (row, title, its caret) and the pages under each (row, section).
+    side_heads: RefCell<Vec<(gtk::ListBoxRow, String, gtk::Image)>>,
+    side_sections: RefCell<Vec<(gtk::ListBoxRow, String)>>,
+    /// The table's columns, by title (one hidden: Node, on a cluster of one node).
+    made: RefCell<Vec<(String, gtk::ColumnViewColumn)>>,
+    /// The object selected once its page's rows are in (an owner or a link clicked), by id.
+    pending: RefCell<Option<String>>,
+    view: RefCell<Option<gtk::ColumnView>>,
     table_scroll: gtk::ScrolledWindow,
     table_stack: gtk::Stack,
     missing_holder: gtk::Box,
@@ -207,7 +241,7 @@ impl Frame {
         table_box.append(&status);
 
         let details = CodeView::new();
-        let head = gtk::Box::builder().spacing(6).margin_start(10).margin_end(6).margin_top(6).build();
+        let head = gtk::Box::builder().spacing(6).css_classes(["resource-details-head"]).build();
         let details_title = gtk::Label::builder().xalign(0.).hexpand(true).ellipsize(pango::EllipsizeMode::Middle).css_classes(["heading"]).build();
         head.append(&details_title);
         let details_extras = gtk::Box::builder().spacing(6).build();
@@ -262,6 +296,11 @@ impl Frame {
             refresh_icons,
             side,
             side_pages: RefCell::new(Vec::new()),
+            side_heads: RefCell::new(Vec::new()),
+            side_sections: RefCell::new(Vec::new()),
+            made: RefCell::new(Vec::new()),
+            pending: RefCell::new(None),
+            view: RefCell::new(None),
             table_scroll,
             table_stack,
             missing_holder,
@@ -351,6 +390,19 @@ impl Frame {
                 let hook = f.hooks.page.borrow().clone();
                 if let Some(hook) = hook {
                     hook(key);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&frame);
+        frame.side.connect_row_activated(move |_, row| {
+            let Some(f) = weak.upgrade() else { return };
+            let head = f.side_heads.borrow().iter().find(|(r, _, _)| r == row).map(|(_, t, _)| t.clone());
+            if let Some(title) = head {
+                let folded = !f.is_folded(&title);
+                f.fold(&title, folded);
+                let hook = f.hooks.folded.borrow().clone();
+                if let Some(hook) = hook {
+                    hook((title, folded));
                 }
             }
         });
@@ -450,33 +502,127 @@ impl Frame {
         while let Some(row) = self.side.first_child() {
             self.side.remove(&row);
         }
-        let mut pages = Vec::new();
+        let (mut pages, mut heads, mut sections) = (Vec::new(), Vec::new(), Vec::new());
         for entry in rows {
             match entry {
-                Side::Head { title, icon } => {
+                Side::Head { title, icon, folds } => {
                     let head = gtk::Box::builder().spacing(8).margin_start(6).margin_end(4).css_classes(["kube-side-head"]).build();
                     if !icon.is_empty() {
                         head.append(&gtk::Image::from_icon_name(&icon));
                     }
                     head.append(&gtk::Label::builder().label(&title).xalign(0.).hexpand(true).build());
-                    let row = gtk::ListBoxRow::builder().child(&head).activatable(false).selectable(false).css_classes(["kube-side-head-row"]).build();
+                    let row = gtk::ListBoxRow::builder().child(&head).activatable(folds.is_some()).selectable(false).css_classes(["kube-side-head-row"]).build();
+                    if let Some(folded) = folds {
+                        let caret = gtk::Image::from_icon_name(if folded { "pan-end-symbolic" } else { "pan-down-symbolic" });
+                        head.append(&caret);
+                        heads.push((row.clone(), title.clone(), caret));
+                    }
                     self.side.append(&row);
                 }
-                Side::Page { key, title, icon, nested } => {
+                Side::Page { key, title, icon, nested, section, off } => {
                     let child = gtk::Box::builder().spacing(8).margin_start(if nested { 30 } else { 6 }).build();
                     if let Some(icon) = icon.filter(|i| !i.is_empty()) {
                         child.append(&gtk::Image::from_icon_name(&icon));
                     }
                     child.append(&gtk::Label::builder().label(&title).xalign(0.).ellipsize(pango::EllipsizeMode::End).build());
-                    let row = gtk::ListBoxRow::builder().child(&child).build();
+                    let row = gtk::ListBoxRow::builder().child(&child).sensitive(off.is_none()).build();
+                    row.set_tooltip_text(off.as_deref());
                     self.side.append(&row);
+                    if let Some(section) = section {
+                        if heads.iter().any(|(_, t, c): &(gtk::ListBoxRow, String, gtk::Image)| *t == section && c.icon_name().as_deref() == Some("pan-end-symbolic")) {
+                            row.set_visible(false);
+                        }
+                        sections.push((row.clone(), section));
+                    }
                     pages.push((row, key));
                 }
             }
         }
         *self.side_pages.borrow_mut() = pages;
+        *self.side_heads.borrow_mut() = heads;
+        *self.side_sections.borrow_mut() = sections;
         self.syncing.set(false);
         self.select_page(picked);
+    }
+
+    fn is_folded(&self, section: &str) -> bool {
+        self.side_heads.borrow().iter().any(|(_, t, c)| t == section && c.icon_name().as_deref() == Some("pan-end-symbolic"))
+    }
+
+    /// A category's pages folded away (folded) or shown again.
+    pub fn fold(&self, section: &str, folded: bool) {
+        for (_, t, caret) in self.side_heads.borrow().iter() {
+            if t == section {
+                caret.set_icon_name(Some(if folded { "pan-end-symbolic" } else { "pan-down-symbolic" }));
+            }
+        }
+        for (row, s) in self.side_sections.borrow().iter() {
+            if s == section {
+                row.set_visible(!folded);
+            }
+        }
+    }
+
+    /// A page's row shown or not (Nodes, only on a cluster of more than one node).
+    pub fn show_page_row(&self, key: &str, on: bool) {
+        if let Some((row, _)) = self.side_pages.borrow().iter().find(|(_, k)| k == key) {
+            row.set_visible(on);
+        }
+    }
+
+    /// A page of the view's own in the table's place (Home, a removed cluster's).
+    pub fn add_page(&self, name: &str, widget: &impl IsA<gtk::Widget>) {
+        self.table_stack.add_named(widget, Some(name));
+    }
+
+    pub fn show_page(&self, name: &str) {
+        self.read();
+        self.table_stack.set_visible_child_name(name);
+    }
+
+    /// What's in the table's place now: table, error, missing, or a view's own.
+    pub fn shown_page(&self) -> String {
+        self.table_stack.visible_child_name().map(|n| n.to_string()).unwrap_or_default()
+    }
+
+    /// The object to select once its page's rows are in, by id.
+    pub fn pick_when_read(&self, id: Option<String>) {
+        *self.pending.borrow_mut() = id;
+    }
+
+    /// Another cluster or host: its rows, its note and an object waiting to be picked let go of.
+    pub fn clear(&self) {
+        *self.note.borrow_mut() = None;
+        *self.pending.borrow_mut() = None;
+        if let Some(t) = self.table.borrow().as_ref() {
+            t.store.remove_all();
+        }
+    }
+
+    /// The object asked to be picked once the rows are in, if one is.
+    pub fn pick_pending(&self) -> Option<String> {
+        self.pending.borrow().clone()
+    }
+
+    /// A column shown or not, by its title (and its filter with it).
+    pub fn show_column(&self, title: &str, on: bool) {
+        let changed = self.made.borrow().iter().any(|(t, c)| t == title && c.is_visible() != on);
+        for (t, c) in self.made.borrow().iter() {
+            if t == title {
+                c.set_visible(on);
+            }
+        }
+        if changed {
+            self.refilter();
+        }
+    }
+
+    /// The table sorted by a column (the latest events first: by Last Seen).
+    pub fn sort_by(&self, title: &str) {
+        let view = self.view.borrow();
+        if let (Some(view), Some((_, c))) = (view.as_ref(), self.made.borrow().iter().find(|(t, _)| t == title)) {
+            view.sort_by_column(Some(c), gtk::SortType::Ascending);
+        }
     }
 
     pub fn select_page(&self, key: &str) {
@@ -526,7 +672,11 @@ impl Frame {
         let Some(t) = table.as_ref() else { return };
         let note = self.note.borrow();
         let fresh = note.as_ref().filter(|(_, until)| *until > Instant::now()).map(|(n, _)| n.as_str());
-        self.say(&resources::status(fresh, t.selection.n_items() as usize, t.store.n_items() as usize, &t.what, &self.extra.borrow()));
+        let counted = self.hooks.counted.borrow().clone();
+        let (shown, total) = (t.selection.n_items() as usize, t.store.n_items() as usize);
+        let count = resources::status(None, shown, total, &t.what, "");
+        let count = counted.map_or(count.clone(), |c| c(count));
+        self.say(&[fresh.unwrap_or(""), &count, &self.extra.borrow()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
     }
 
     /// The page can't be read: why, instead of the table, and its title in the status line.
@@ -559,6 +709,7 @@ impl Frame {
 
     /// Another host: nothing of the last one's kept.
     pub fn forget(&self) {
+        self.clear();
         self.dock.close_all();
         self.hide_details();
         if let Some(t) = self.table.borrow().as_ref() {
@@ -571,22 +722,30 @@ impl Frame {
 
     /// The rows read for a page (what: what it lists, for the count): its table built anew if its columns changed;
     /// the row selected kept selected.
-    pub fn show_rows(self: &Rc<Self>, page: &str, what: &str, columns: Vec<Column>, rows: Vec<Row>, saved: Option<&BTreeMap<String, Vec<String>>>) {
+    /// Whether the object asked to be picked (pick_when_read) wasn't among them.
+    pub fn show_rows(self: &Rc<Self>, page: &str, what: &str, columns: Vec<Column>, rows: Vec<Row>, saved: Option<&BTreeMap<String, Vec<String>>>) -> bool {
         self.read();
         self.table_stack.set_visible_child_name("table");
         let rebuild = self.table.borrow().as_ref().is_none_or(|t| t.page != page || t.columns != columns);
         if rebuild {
             self.build_table(page, what, columns, saved);
         }
-        let picked = self.selected_id();
+        let pending = self.pending.borrow_mut().take();
+        let asked = pending.is_some();
+        let picked = pending.or_else(|| self.selected_id());
+        let mut found = false;
         let table = self.table.borrow();
-        let Some(t) = table.as_ref() else { return };
+        let Some(t) = table.as_ref() else { return false };
         let items: Vec<glib::Object> = rows.into_iter().map(|r| glib::BoxedAnyObject::new(Rc::new(r)).upcast()).collect();
         t.store.splice(0, t.store.n_items(), &items);
         if let Some(id) = picked {
             for i in 0..t.selection.n_items() {
                 if row_at(&t.selection, i).is_some_and(|r| r.id == id) {
                     t.selection.set_selected(i);
+                    if asked && let Some(view) = self.view.borrow().as_ref() {
+                        view.scroll_to(i, None, gtk::ListScrollFlags::NONE, None);
+                    }
+                    found = true;
                     break;
                 }
             }
@@ -594,6 +753,7 @@ impl Frame {
         drop(table);
         self.update_funnels();
         self.update_status();
+        asked && !found
     }
 
     fn build_table(self: &Rc<Self>, page: &str, what: &str, columns: Vec<Column>, saved: Option<&BTreeMap<String, Vec<String>>>) {
@@ -603,7 +763,8 @@ impl Frame {
         let filter = gtk::CustomFilter::new(move |obj| {
             let Some(f) = weak.upgrade() else { return true };
             let Some(row) = row_of(obj) else { return true };
-            row.shows(&f.query()) && f.filters.borrow().keeps(&row, None)
+            let own = f.hooks.keeps.borrow().clone();
+            row.shows(&f.query()) && f.filters.borrow().keeps(&row, None) && own.is_none_or(|k| k(&row))
         });
         let view = gtk::ColumnView::builder().show_row_separators(false).show_column_separators(false).css_classes(["data-table", "kube-table"]).build();
         let made: Vec<gtk::ColumnViewColumn> = columns.iter().enumerate().map(|(i, c)| self.column(i, c)).collect();
@@ -640,6 +801,17 @@ impl Frame {
             }
         });
         view.set_model(Some(&selection));
+        let weak = Rc::downgrade(self);
+        view.connect_activate(move |_, i| {
+            let Some(f) = weak.upgrade() else { return };
+            let id = f.table.borrow().as_ref().and_then(|t| row_at(&t.selection, i)).map(|r| r.id.clone());
+            let hook = f.hooks.activate.borrow().clone();
+            if let (Some(id), Some(hook)) = (id, hook) {
+                hook(id);
+            }
+        });
+        *self.made.borrow_mut() = columns.iter().map(|c| c.title.clone()).zip(made.iter().cloned()).collect();
+        *self.view.borrow_mut() = Some(view.clone());
         if let Some(first) = columns.iter().position(|c| c.kind.as_deref() == Some("name")).or((!made.is_empty()).then_some(0)) {
             view.sort_by_column(Some(&made[first]), gtk::SortType::Ascending);
         }
@@ -648,7 +820,12 @@ impl Frame {
         *self.table.borrow_mut() = Some(Table { page: page.to_owned(), what: what.to_owned(), columns, store, filter, selection, funnels });
     }
 
-    fn column(&self, i: usize, col: &Column) -> gtk::ColumnViewColumn {
+    fn column(self: &Rc<Self>, i: usize, col: &Column) -> gtk::ColumnViewColumn {
+        match col.kind.as_deref() {
+            Some("namespace" | "owner") => return self.link_column(i, col),
+            Some("containers") => return self.squares_column(i, col),
+            _ => {}
+        }
         let factory = gtk::SignalListItemFactory::new();
         let kind = col.kind.clone();
         let widest = resources::widest(kind.as_deref(), self.docker);
@@ -698,6 +875,74 @@ impl Frame {
         c
     }
 
+    /// A namespace (a link: only its objects) or an owner (a link: it, or what controls it in turn).
+    fn link_column(self: &Rc<Self>, i: usize, col: &Column) -> gtk::ColumnViewColumn {
+        let factory = gtk::SignalListItemFactory::new();
+        let owner = col.kind.as_deref() == Some("owner");
+        let weak = Rc::downgrade(self);
+        factory.connect_setup(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let label = gtk::Label::builder().xalign(0.).ellipsize(pango::EllipsizeMode::End).build();
+            let button = gtk::Button::builder().halign(gtk::Align::Start).child(&label).css_classes(["flat", "kube-link"]).build();
+            let weak = weak.clone();
+            button.connect_clicked(move |b| {
+                let Some(f) = weak.upgrade() else { return };
+                // SAFETY: "target" is only set by bind below, always a String.
+                let Some(target) = (unsafe { b.data::<String>("target").map(|t| t.as_ref().clone()) }) else { return };
+                let hook = if owner { f.hooks.owner.borrow().clone() } else { f.hooks.namespace.borrow().clone() };
+                if let Some(hook) = hook {
+                    hook(target);
+                }
+            });
+            item.set_child(Some(&button));
+        });
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let (Some(button), Some(row)) = (item.child().and_downcast::<gtk::Button>(), item.item().as_ref().and_then(row_of)) else { return };
+            let text = row.text(i).to_owned();
+            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                label.set_label(&text);
+            }
+            button.set_sensitive(!text.is_empty());
+            button.set_tooltip_text((!owner && !text.is_empty()).then(|| say("kube.only_namespace", &[("namespace", text.as_str().into())])).as_deref());
+            // SAFETY: "target" is read back only as a String, by the click above.
+            unsafe { button.set_data("target", if owner { row.id.clone() } else { text }) };
+        });
+        let c = gtk::ColumnViewColumn::builder().title(col.title.as_str()).factory(&factory).resizable(true).build();
+        if !owner {
+            c.set_fixed_width(crate::widgets::px("kube.namespace-width"));
+        }
+        c.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| match (row_of(a), row_of(b)) {
+            (Some(a), Some(b)) => resources::order(a.key(i), b.key(i)).into(),
+            _ => gtk::Ordering::Equal,
+        })));
+        c
+    }
+
+    /// A pod's containers, a small square each, as Freelens draws them (KubeSquares): solid green, running and ready;
+    /// orange, getting ready; green ringed with orange, restarted lately; red, crashed or failed; grey, done. Its
+    /// tooltip names each and its state.
+    fn squares_column(self: &Rc<Self>, i: usize, col: &Column) -> gtk::ColumnViewColumn {
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            item.set_child(Some(&gtk::DrawingArea::builder().halign(gtk::Align::Start).valign(gtk::Align::Center).build()));
+        });
+        let weak = Rc::downgrade(self);
+        factory.connect_bind(move |_, item| {
+            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
+            let (Some(area), Some(row), Some(f)) = (item.child().and_downcast::<gtk::DrawingArea>(), item.item().as_ref().and_then(row_of), weak.upgrade()) else { return };
+            let squares = f.hooks.squares.borrow().clone().map(|s| s(&row.id)).unwrap_or_default();
+            draw_squares(&area, squares);
+        });
+        let c = gtk::ColumnViewColumn::builder().title(col.title.as_str()).factory(&factory).resizable(true).build();
+        c.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| match (row_of(a), row_of(b)) {
+            (Some(a), Some(b)) => resources::order(a.key(i), b.key(i)).into(),
+            _ => gtk::Ordering::Equal,
+        })));
+        c
+    }
+
     /// A funnel at the end of each column's heading: seen while the heading's hovered and kept while it filters (CSS);
     /// shown only on columns that offer a filter. Its list: the column's values, a click picks one, Shift, Ctrl or ⌘
     /// adds one; none picked, all shown.
@@ -709,7 +954,7 @@ impl Frame {
             let Some(t) = title else { break };
             title = t.next_sibling();
             let Some(holder) = t.first_child().and_downcast::<gtk::Box>() else { continue };
-            let pop = gtk::Popover::new();
+            let pop = crate::host_list::popover();
             let button = gtk::MenuButton::builder()
                 .icon_name("baude-filter-symbolic")
                 .popover(&pop)
@@ -881,6 +1126,111 @@ impl Frame {
     pub fn bar(&self) -> &gtk::Box {
         &self.bar
     }
+}
+
+/// The squares drawn, sized to them, their tooltip set.
+fn draw_squares(area: &gtk::DrawingArea, squares: Vec<Square>) {
+    let (size, gap) = (crate::widgets::px("kube.square"), crate::widgets::px("kube.square-gap"));
+    let n = squares.len() as i32;
+    area.set_content_width(n * size + (n - 1).max(0) * gap);
+    area.set_content_height(size);
+    let tip: Vec<String> = squares
+        .iter()
+        .map(|s| {
+            let name = if s.init { say("kube.init_container", &[("name", s.name.as_str().into())]) } else { s.name.clone() };
+            format!("{name}: {}", s.words)
+        })
+        .collect();
+    area.set_tooltip_text((!tip.is_empty()).then(|| tip.join("\n")).as_deref());
+    let looks: Vec<String> = squares.into_iter().map(|s| s.look).collect();
+    area.set_draw_func(move |area, cr, _, h| {
+        let rgb = |path: &str| crate::widgets::token_color(path).map(|[r, g, b, _]| (f64::from(r) / 255., f64::from(g) / 255., f64::from(b) / 255.));
+        let fg = area.color();
+        let (size, gap) = (f64::from(size), f64::from(gap));
+        let y = (f64::from(h) - size) / 2.;
+        for (i, look) in looks.iter().enumerate() {
+            let x = i as f64 * (size + gap);
+            let rounded = |cr: &gtk::cairo::Context, inset: f64| {
+                let (x, y, s, r) = (x + inset, y + inset, size - 2. * inset, 2.);
+                cr.new_sub_path();
+                cr.arc(x + s - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.);
+                cr.arc(x + s - r, y + s - r, r, 0., std::f64::consts::FRAC_PI_2);
+                cr.arc(x + r, y + s - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+                cr.arc(x + r, y + r, r, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+                cr.close_path();
+            };
+            let fill = match look.as_str() {
+                "ok" | "restarted" => rgb("kube.ok"),
+                "starting" => rgb("kube.starting"),
+                "bad" => rgb("kube.bad"),
+                _ => None,
+            };
+            match fill {
+                Some((r, g, b)) => cr.set_source_rgb(r, g, b),
+                None => cr.set_source_rgba(f64::from(fg.red()), f64::from(fg.green()), f64::from(fg.blue()), f64::from(fg.alpha()) * 0.35),
+            }
+            rounded(cr, 0.);
+            let _ = cr.fill();
+            if look == "restarted"
+                && let Some((r, g, b)) = rgb("kube.starting")
+            {
+                // (ready, so green; ringed with orange: it fell over lately)
+                cr.set_source_rgb(r, g, b);
+                cr.set_line_width(1.);
+                rounded(cr, 0.5);
+                let _ = cr.stroke();
+            }
+        }
+    });
+    area.queue_draw();
+}
+
+/// A followed op (a log, a watch, the kubeconfig's contexts): its answers handed to on, here on the main loop, until
+/// on says stop (false) or it ends (Err: why, as the app says it). Abort the handle to stop it (a tab closed).
+pub fn follow<Q: client_core::wire::Message + Send + Sync + 'static>(
+    client: Option<client_core::connection::Client>,
+    request: Q,
+    mut on: impl FnMut(Result<client_core::connection::Frame, String>) -> bool + 'static,
+) -> tokio::task::AbortHandle {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        let Some(client) = client else {
+            let _ = tx.send(Err(say("host_status.no_answer", &[])));
+            return;
+        };
+        let mut replies = match client.stream(&request).await {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = tx.send(Err(client_core::host_ask::conn_error(e)));
+                return;
+            }
+        };
+        loop {
+            match replies.recv().await {
+                Ok(frame) => {
+                    if tx.send(Ok(frame)).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(client_core::host_ask::conn_error(e)));
+                    return;
+                }
+            }
+        }
+    });
+    let abort = task.abort_handle();
+    let stop = abort.clone();
+    glib::spawn_future_local(async move {
+        while let Some(item) = rx.recv().await {
+            let ended = item.is_err();
+            if !on(item) || ended {
+                stop.abort();
+                return;
+            }
+        }
+    });
+    abort
 }
 
 fn row_of(obj: &impl IsA<glib::Object>) -> Option<Rc<Row>> {

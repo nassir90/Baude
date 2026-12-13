@@ -62,8 +62,14 @@ impl HomeState {
         self.summary = Some(summary);
     }
 
+    /// Its history no longer hovered (another page shown: its leaving isn't heard).
+    pub fn clear_hover(&mut self) {
+        self.hover = None;
+    }
+
     /// Another cluster's (or namespaces'): nothing of the last kept.
     pub fn forget(&mut self) {
+        self.hover = None;
         self.key = None;
         self.history.clear();
         self.summary = None;

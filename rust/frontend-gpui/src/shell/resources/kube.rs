@@ -176,8 +176,9 @@ impl Shell {
         if quiet && k.watch.is_some() {
             return;
         }
-        if let Some(k) = self.kube.as_mut() {
-            k.home.fresh = !quiet;
+        // (Refresh: Home read now; a quiet tick leaves a Refresh still owed as it is)
+        if !quiet && let Some(k) = self.kube.as_mut() {
+            k.home.fresh = true;
         }
         let Some(k) = self.kube.as_ref() else { return };
         if k.context.is_some() && k.page.is_some() {
@@ -402,6 +403,11 @@ impl Shell {
         k.watch_fails = 0;
         let seq = k.generation;
         k.frame.clear();
+        // (the last cluster's Home not shown while this one connects)
+        k.home.forget();
+        if matches!(k.frame.body, Body::Own("home")) {
+            k.frame.body = Body::Empty;
+        }
         k.sync_namespaces();
         if !here && let Some(h) = k.host.clone() {
             k.last_context.insert(h, key.clone());
@@ -530,6 +536,7 @@ impl Shell {
         if is_home(&page) {
             return self.kube_read_summary(quiet, switch, seq, cx);
         }
+        k.home.clear_hover();
         k.frame.reading(quiet, switch, &say("kube.reading", &[("kind", page.title.to_lowercase().as_str().into()), ("context", context.as_str().into())]));
         cx.notify();
         self.call_host::<_, KubeReply>(&host, kube_view::list(&context, &server, &page), cx, move |this, reply, cx| {
@@ -752,7 +759,7 @@ impl Shell {
             let mut held: Vec<_> = k.home.history.iter().filter(|h| at(h) >= began).cloned().collect();
             let last = held.last().map(at);
             held.extend(summary.history.iter().flatten().filter(|h| last.is_none_or(|l| at(h) > l)).cloned());
-            let minutes = summary.minutes.as_ref().and_then(|m| m.as_i64()).unwrap_or(0) as f64;
+            let minutes = summary.minutes.as_ref().and_then(|m| m.as_i64()).filter(|m| *m > 0).unwrap_or(30) as f64;
             let edge = held.last().map_or(0., |h| at(h) - 60. * minutes);
             held.retain(|h| at(h) >= edge);
             let metrics = summary.metrics == Some(true);

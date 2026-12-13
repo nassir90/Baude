@@ -73,12 +73,13 @@ impl Skin {
         } else {
             Default::default()
         };
+        // (as the skin's colours are read: #AARRGGBB too)
         let stamp = sk
             .get("postcard")
             .and_then(|p| p.get("stamp"))
             .and_then(|v| v.as_str())
-            .and_then(|hex| u32::from_str_radix(hex.trim_start_matches('#').get(..6)?, 16).ok())
-            .map_or_else(|| gpui::rgb(0xc8261d).into(), |n| gpui::rgb(n).into());
+            .and_then(baude_theme::Color::from_skin)
+            .map_or_else(|| gpui::rgb(0xc8261d).into(), hsla);
         let shelf = look.shelf.as_ref();
         // a present for each page, in turn, its icon on a label on its front (presents.rs, as themeshelf.py)
         let presents = shelf
@@ -627,18 +628,39 @@ impl Skin {
     /// right, gold on greeting and evergreen paper, red on the rest; its rows kept clear of them.
     pub fn bot_card(&self, look: baude_theme::skin::BotLook, key: &str, content: Div) -> Div {
         let (paper, trim, orn) = look;
+        let _ = key;
+        let Some(sheet) = self.look.paper_of(paper) else { return content };
         let tone = if matches!(paper, "greeting" | "evergreen") { "gold" } else { "red" };
         let gold = self.gold();
         let pic = |name: String| self.trims.get(&name).cloned();
-        // (room at its right for the ribbon or stamp, and the ornament left of them)
-        let right = match (trim, orn) {
-            (_, "none") if trim == "rule" => 0.,
-            ("rule", _) => 28.,
-            (_, "none") => 44.,
-            _ => 68.,
+        let texture = match paper {
+            "kraft" | "tag" => "kraft",
+            "evergreen" => "evergreen",
+            "greeting" => "greeting",
+            _ => "postcard",
         };
-        let card = self.card(paper, key, false, content.pr(px(right)));
-        let card = match trim {
+        // (its paper alone, not its kind's own stamp or frame: a Bot look's trims are in their place, as GTK's bot_css's
+        // rules over .card-<kind>'s; room at its right for them, 66 px whatever they are)
+        let mut card = div()
+            .relative()
+            .rounded(px(sheet.radius))
+            .bg(hsla(sheet.paper))
+            .text_color(hsla(sheet.ink))
+            .pl(px(14.))
+            .pr(px(66.))
+            .py(px(9.))
+            .shadow(vec![BoxShadow {
+                inset: false,
+                color: gpui::black().opacity(0.45),
+                offset: point(px(0.), px(3.)),
+                blur_radius: px(5.),
+                spread_radius: px(-1.),
+            }]);
+        if let Some(t) = self.textures.get(texture).cloned() {
+            card = card.child(tile(t, sheet.radius));
+        }
+        // (the trims under the rows, as backgrounds are)
+        card = match trim {
             "stamp" => card
                 .child(
                     div().absolute().top_0().bottom_0().right(px(40.)).w(px(1.)).overflow_hidden().flex().flex_col().children(
@@ -655,24 +677,24 @@ impl Skin {
                         .bottom_0()
                         .right(px(18.))
                         .w(px(10.))
-                        .bg(band)
-                        .border_l_1()
-                        .border_r_1()
-                        .border_color(gpui::black().opacity(0.25)),
+                        .flex()
+                        .child(div().w(px(1.)).h_full().bg(gpui::black().opacity(0.25)))
+                        .child(div().w(px(8.)).h_full().bg(band))
+                        .child(div().w(px(1.)).h_full().bg(gpui::black().opacity(0.25))),
                 )
                 .children(pic(format!("bow-{tone}")).map(|p| gpui::img(p).absolute().top_0().right(px(4.)).w(px(38.)).h(px(26.))))
             }
-            _ => card.child(div().absolute().inset(px(4.)).rounded(px(2.)).border_1().border_color(gold)),
+            _ => card.child(div().absolute().inset(px(4.)).border_1().border_color(gold)),
         };
-        if orn == "none" {
-            return card;
+        if orn != "none" {
+            let (top, right, w, h) = match orn {
+                "bauble" => (0., 46., 18., 32.),
+                "holly" => (4., 44., 24., 20.),
+                _ => (6., 46., 20., 20.),
+            };
+            card = card.children(pic(format!("{orn}-{tone}")).map(|p| gpui::img(p).absolute().top(px(top)).right(px(right)).w(px(w)).h(px(h))));
         }
-        let (top, right, w, h) = match orn {
-            "bauble" => (0., 46., 18., 32.),
-            "holly" => (4., 44., 24., 20.),
-            _ => (6., 46., 20., 20.),
-        };
-        card.children(pic(format!("{orn}-{tone}")).map(|p| gpui::img(p).absolute().top(px(top)).right(px(right)).w(px(w)).h(px(h))))
+        card.child(content.relative())
     }
 
     /// A chat's row on its card (themeskin.css's .card-<kind>): its paper and what's printed on it.

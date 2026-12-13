@@ -3041,8 +3041,11 @@ impl Shell {
         let start_only = text.is_none();
         if !start_only { crate::dialogs::telemetry_turn_sent(self); }
         let text = text.unwrap_or_default();
-        // (what's sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom)
-        self.chat.follow.to_end();
+        // (what's typed and sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom; a
+        // voice call's turns and its start leave the conversation where it's scrolled to: owner, 2026-12-13)
+        if !start_only && call_id.is_none() {
+            self.chat.follow.to_end();
+        }
         let Some(host) = self.selection_host() else {
             return;
         };
@@ -4634,6 +4637,8 @@ fn chat_pane() -> ChatPane {
     actions.append(&work_mic);
     actions.append(&send);
     composer.add_overlay(&voice.bubble);
+    // (the box as tall as what's being said, wrapped)
+    composer.set_measure_overlay(&voice.bubble, true);
     composer.add_overlay(&actions);
     let composer_column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)

@@ -65,6 +65,8 @@ pub(super) struct MetaPage {
     send_after: bool,
     /// Rotated: a new conversation begun with the next message, the last one kept (not taken up again).
     fresh: bool,
+    /// The shell's echo of the last reply: which reply, and whether it's shown whole (Show more).
+    echo: (String, bool),
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
     note: Option<String>,
     pub(super) shown: Shown,
@@ -124,6 +126,7 @@ impl MetaPage {
             starting: false,
             send_after: false,
             fresh: false,
+            echo: (String::new(), false),
             note: None,
             shown: Shown::None,
             marked: Vec::new(),
@@ -882,8 +885,39 @@ impl Shell{
             .pt(px(12.))
             .pb(px(12.))
             .gap(px(4.))
-            .when_some(reply, |el, text| el.child(div().truncate().child(text)))
+            .children(reply.map(|text| self.meta_echo(text, cx)))
             .child(self.meta_composer(cx))
+            .into_any_element()
+    }
+
+    /// Meta's last reply over the shell's box: up to three lines, room above it, the rest behind Show more (a new
+    /// reply three lines again).
+    fn meta_echo(&mut self, text: String, cx: &mut Context<Self>) -> AnyElement {
+        if self.meta.echo.0 != text {
+            self.meta.echo = (text.clone(), false);
+        }
+        let open = self.meta.echo.1;
+        let long = text.lines().count() > 3 || text.chars().count() > 280;
+        let theme = cx.theme().clone();
+        column()
+            .mt(px(8.))
+            .mb(px(6.))
+            .gap(px(2.))
+            .child(div().when(!open, |el| el.line_clamp(3).text_ellipsis()).child(text))
+            .when(long, |el| {
+                el.child(
+                    div()
+                        .id("meta-echo-more")
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .child(say(if open { "inbox.show_less" } else { "git.show_more" }, &[]))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.meta.echo.1 = !this.meta.echo.1;
+                            cx.notify();
+                        })),
+                )
+            })
             .into_any_element()
     }
 

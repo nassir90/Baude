@@ -47,7 +47,7 @@ class VoiceService : Service() {
     private fun channel(): String {
         val nm = getSystemService(android.app.NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL) == null)
-            nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL, Wording.Voice.through,
+            nm.createNotificationChannel(android.app.NotificationChannel(CHANNEL, Wording.Deps.voice,
                 android.app.NotificationManager.IMPORTANCE_LOW))
         return CHANNEL
     }

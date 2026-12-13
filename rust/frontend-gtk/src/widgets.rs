@@ -24,13 +24,13 @@ pub fn token_color(path: &str) -> Option<[u8; 4]> {
     Some(color.0)
 }
 
-/// A popover over a box's text with its left side at x (a typed @'s or /'s place), not centred on it as GTK puts a
-/// popover: the place it points at as wide as it is, starting there (widgets.PickList.over).
-pub fn point_from_left(pop: &gtk::Popover, x: i32, y: i32, height: i32) {
-    // (no wider than what it's over: a long line in it would have GTK push it off its place)
-    let room = pop.parent().map_or(i32::MAX, |p| p.width()).max(1);
-    let (_, width, _, _) = pop.measure(gtk::Orientation::Horizontal, -1);
-    pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, width.clamp(1, room), height)));
+/// A popover over a box's text with its list's (child's) left side on x, a typed @'s or /'s place
+/// (widgets.PickList.over). GTK centres a popover's frame (its padding round the list too) on what it points at, and
+/// on macOS takes no offset: pointed half the list's width past x, the list's left lands on x, whatever the padding.
+pub fn place_popover(pop: &gtk::Popover, child: &gtk::Widget, x: i32, y: i32, height: i32) {
+    let (_, width, _, _) = child.measure(gtk::Orientation::Horizontal, -1);
+    pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x + width / 2, y, 1, height)));
+    pop.popup();
 }
 
 pub fn px(path: &str) -> i32 {

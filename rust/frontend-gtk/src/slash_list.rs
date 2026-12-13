@@ -63,10 +63,11 @@ pub fn attach(shell: &Rc<Shell>, view: &gtk::TextView) {
         .width_request(520)
         .build();
     let count = gtk::Label::builder().xalign(1.0).css_classes(["dim-label", "caption"]).build();
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    // (its count close under the list: no tall sliver at its foot)
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&scroll);
     column.append(&count);
-    let pop = gtk::Popover::builder().child(&column).has_arrow(false).autohide(false).can_focus(false).position(gtk::PositionType::Top).build();
+    let pop = gtk::Popover::builder().child(&column).has_arrow(false).autohide(false).can_focus(false).position(gtk::PositionType::Top).css_classes(["pick-pop"]).build();
     pop.set_parent(view);
     // (a clear gap above the box: chatinput.SlashCompleter)
     pop.set_offset(0, -10);
@@ -97,7 +98,7 @@ pub fn attach(shell: &Rc<Shell>, view: &gtk::TextView) {
         })
     };
     let refresh = {
-        let (shell, list, count, pop, s, word, view) = (shell.clone(), list.clone(), count.clone(), pop.clone(), state.clone(), word.clone(), view.clone());
+        let (shell, list, count, pop, s, word, view, column) = (shell.clone(), list.clone(), count.clone(), pop.clone(), state.clone(), word.clone(), view.clone(), column.clone());
         Rc::new(move || {
             let Some((at, q)) = word() else {
                 pop.popdown();
@@ -129,8 +130,7 @@ pub fn attach(shell: &Rc<Shell>, view: &gtk::TextView) {
             let buffer = view.buffer();
             let rect = view.iter_location(&buffer.iter_at_offset(at));
             let (x, y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, rect.x(), rect.y());
-            crate::widgets::point_from_left(&pop, x, y, rect.height());
-            pop.popup();
+            crate::widgets::place_popover(&pop, column.upcast_ref(), x, y, rect.height());
         })
     };
     let r = refresh.clone();

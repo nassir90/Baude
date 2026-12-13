@@ -1270,6 +1270,9 @@ impl Shell {
         self.sidebar.refresh(self);
         self.inbox.refresh(self);
         self.meta.refresh(self);
+        // (the chats split in beside it, and in its frames)
+        self.main_frame.refresh_chats(self);
+        crate::frames::refresh_chats(self);
         crate::side_panel::signal::window(self);
         self.refresh_transcript(false);
         // (after the transcript: a chat switched to draws its own asks, not the last's rows the new ones)
@@ -3811,8 +3814,10 @@ impl Shell {
             // (split-main:VIEW:SIDE: the window split as Meta's window tool splits it, VIEW beside the chat at SIDE)
             if let Some(spec) = shell.scene.iter().find_map(|s| s.strip_prefix("split-main:")).filter(|_| !md_drawn) {
                 md_drawn = true;
-                let (view, side) = spec.split_once(':').unwrap_or((spec, "right"));
-                if let Err(e) = crate::frames::command(&shell, &serde_json::json!({"action": "split", "view": view, "side": side})) {
+                // (split-main:VIEW:SIDE, a chat pane's chat after: split-main:chat:right:CHAT)
+                let mut parts = spec.splitn(3, ':');
+                let (view, side, chat) = (parts.next().unwrap_or("terminal"), parts.next().unwrap_or("right"), parts.next());
+                if let Err(e) = crate::frames::command(&shell, &serde_json::json!({"action": "split", "view": view, "side": side, "chat": chat})) {
                     eprintln!("baude: split-main: {e}");
                 }
             }

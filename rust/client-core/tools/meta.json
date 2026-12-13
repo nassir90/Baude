@@ -346,7 +346,7 @@
  },
  {
   "name": "frame",
-  "description": "Manage desktop windows and the panes inside them: a Baude window and a frame alike. List first: each window's id and title, and its panes (pane ids: chat, terminal-1, browser-1…). Split a window: a terminal, Emission browser, Kubernetes or Docker pane beside one of its panes (pane: chat by default in a Baude window), on the side asked (side: left, right, above, below), the other panes kept; asked for a layout (a terminal on the left and the chat on the right, four panes), split as many times as it takes. Close a pane (pane: its id; a Baude window's chat stays). Open a new frame window, focus, minimize, maximize, restore or resize windows. No id: the window you're asked in. Only act on explicit requests.",
+  "description": "Manage desktop windows and the panes inside them: a Baude window and a frame alike. List first: each window's id and title, and its panes (pane ids: chat, terminal-1, browser-1…). Split a window: a terminal, Emission browser, Kubernetes, Docker or chat pane beside one of its panes (as many chats as asked, each its own pane: view chat, chat: its id or title, none for the window's own) (pane: chat by default in a Baude window), on the side asked (side: left, right, above, below), the other panes kept; asked for a layout (a terminal on the left and the chat on the right, four panes), split as many times as it takes. Close a pane (pane: its id; a Baude window's chat stays). Open a new frame window, focus, minimize, maximize, restore or resize windows. No id: the window you're asked in. Only act on explicit requests.",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -373,6 +373,10 @@
     "pane": {
      "type": "string",
      "description": "A pane of the window, as list gives it: chat, terminal-1, browser-1…"
+    },
+    "chat": {
+     "type": "string",
+     "description": "With view chat: the chat the new pane shows, its session id or a word of its title (chats lists them); none: the window's own"
     },
     "view": {
      "type": "string",

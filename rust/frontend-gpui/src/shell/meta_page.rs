@@ -352,6 +352,9 @@ impl Shell {
 
     /// text said to Meta (sent from its box, or asked by the meta:TEXT scene).
     pub(super) fn meta_say(&mut self, text: String, cx: &mut Context<Self>) {
+        // (what's said shown at the end, the reply followed as it comes: as the chat's send)
+        self.meta.list.set_follow_mode(gpui::FollowMode::Tail);
+        self.meta.list.scroll_to_end();
         self.meta.note = None;
         self.meta.journal.next_turn();
         self.meta.shown = Shown::None;

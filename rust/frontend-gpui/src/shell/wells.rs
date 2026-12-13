@@ -167,6 +167,14 @@ impl Shell {
             composer.update(cx, |input, cx| input.set_value(draft, window, cx));
         }
         Self::activate_on_focus(&composer, id, window, cx);
+        // (its context usage asked of its host, as the open chat's is: its status line's meter)
+        if let Some(item) = chat.clone()
+            && let Some(client) = self.network.client(&item.host)
+        {
+            self.runtime.spawn(async move {
+                let _ = client.control(&item.id, &client_core::chat::ControlRequest::GetContextUsage).await;
+            });
+        }
         self.wells.push(Well {
             id,
             of,
@@ -227,8 +235,14 @@ impl Shell {
             return;
         }
         let Some(at) = self.wells.iter().position(|w| w.id == id) else { return };
-        // (the one left: its box kept by its host now, as a chat left is)
+        // (the one left: its box kept by its host now, and as its chat's draft, as a chat left is)
         self.leave_draft(cx);
+        if let Some(chat) = self.view.selected_chat.clone() {
+            let text = self.composer.read(cx).value();
+            self.drafts.insert(chat, text);
+        }
+        // (what the window measured for the chat left, asked again for this one's)
+        self.known_agents.clear();
         let mut well = self.wells.remove(at);
         let (left_id, left_frame) = (self.active_well(), self.active_frame);
         self.trade(&mut well);
@@ -257,6 +271,11 @@ impl Shell {
         let ids: Vec<WellId> = self.wells.iter().map(|w| w.id).collect();
         for id in ids {
             self.with_well(id, |this| {
+                // (watched for its turns' news, as the open chat is: said as the window's own are)
+                if let Some(item) = this.view.selected_chat.clone() {
+                    let watch = &mut this.turn_watch;
+                    this.network.read(|app| watch.watch(app, &item));
+                }
                 // (its chat as its host lists it, as refresh finds the window's)
                 this.frame.current = this.view.selected_chat.clone().and_then(|chat| {
                     this.network.read(|state| {

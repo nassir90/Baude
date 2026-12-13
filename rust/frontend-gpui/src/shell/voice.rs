@@ -1074,6 +1074,15 @@ impl Shell {
                 self.voice.stop();
             }
             Route::Meta => {
+                // (handed over in a call: Meta's voice and dictation set up as the call's were, if it has none of its
+                // own, not left to be configured: owner, 2026-12-13, "the meta shell should have dictation configured
+                // already". A handover only: a Meta mic press doesn't come here)
+                if self.voice.call.is_some()
+                    && let Ok(meta_file) = client_core::voice_route::preference(None, true, true)
+                    && !meta_file.is_file()
+                {
+                    let _ = self.voice.settings.save(Ok(meta_file));
+                }
                 // A previous drawer may still belong to another frame. Bring
                 // the call owner's bottom composer forward before audio starts.
                 self.voice.drawer_frame = None;

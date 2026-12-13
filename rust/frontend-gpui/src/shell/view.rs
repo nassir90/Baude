@@ -2208,8 +2208,8 @@ impl Shell {
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
                 this.attach_paths(paths.paths().to_vec(), cx);
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::input::Paste, _, cx| {
-                if this.paste_attach(cx) {
+            .capture_action(cx.listener(|this, _: &gpui_kit::input::Paste, window, cx| {
+                if this.paste_attach(cx) || this.paste_html(window, cx) {
                     cx.stop_propagation();
                 }
             }))

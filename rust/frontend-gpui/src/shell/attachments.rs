@@ -110,6 +110,20 @@ impl Shell {
         true
     }
 
+    /// A paste of a copy with HTML (a web page's, a chat app's, a document's): its lists and marks kept as Markdown,
+    /// which its plain text drops (client_core::paste, as GTK's); true if it took the paste (none of that in its HTML,
+    /// or no HTML: pasted as plain text, as ever).
+    pub(super) fn paste_html(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(markdown) = clipboard_html().and_then(|html| client_core::paste::html_to_markdown(&html)) else {
+            return false;
+        };
+        // (in place of what's selected, as typing it would: undoable, the box told it changed)
+        self.composer.update(cx, |input, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(input, None, &markdown, window, cx);
+        });
+        true
+    }
+
     /// What's picked, read and made ready off the window's thread (an image scaled down takes a while), then attached
     /// to the chat it was picked in, even if another's opened before it's ready.
     fn attach_with(&mut self, pick: impl FnOnce() -> Vec<Result<Picked, String>> + Send + 'static, cx: &mut Context<Self>) {
@@ -237,4 +251,18 @@ pub(super) fn middle(text: &str, n: usize) -> String {
     let head = (n - 1).div_ceil(2);
     let tail = n - 1 - head;
     letters[..head].iter().chain(['…'].iter()).chain(letters[letters.len() - tail..].iter()).collect()
+}
+
+/// The clipboard's HTML, if a copy put some there (macOS's pasteboard: gpui's clipboard reads its plain text only).
+#[cfg(target_os = "macos")]
+fn clipboard_html() -> Option<String> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML};
+    let board = NSPasteboard::generalPasteboard();
+    let html = unsafe { board.stringForType(NSPasteboardTypeHTML) }?;
+    Some(html.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clipboard_html() -> Option<String> {
+    None
 }

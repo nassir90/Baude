@@ -288,14 +288,14 @@ impl FixesPage {
         if self.state.borrow().loading {
             return;
         }
-        let Some(client) = shell.here().and_then(|host| shell.network.client(&host)) else {
-            self.was_read(Err(say("fixes.not_connected_body", &[])), fp::local_notes());
-            return;
-        };
+        let client = shell.here().and_then(|host| shell.network.client(&host));
         self.state.borrow_mut().loading = true;
         self.refresh_btn.set_sensitive(false);
         let task = tokio::spawn(async move {
-            let listed = client.fixes_list().await;
+            let listed = match client {
+                Some(client) => client.fixes_list().await,
+                None => Err(say("fixes.not_connected_body", &[])),
+            };
             let notes = tokio::task::spawn_blocking(fp::local_notes).await.unwrap_or_default();
             Ok::<_, client_core::connection::Error>((listed, notes))
         });
@@ -685,18 +685,24 @@ fn note_card(note: &fp::LocalNote) -> gtk::Box {
             box_.append(&dim(&say("fixes.no_note", &[])));
         }
     }
-    let names: Vec<std::path::PathBuf> = (1..=note.captures)
-        .map(|n| {
-            let marked = note.folder.join(format!("capture-{n}-marked.png"));
-            if marked.exists() { marked } else { note.folder.join(format!("capture-{n}.png")) }
-        })
-        .collect();
+    // (a capture with its marks drawn, if it has them: looked for as it's read, off the main loop)
+    let names: Vec<std::path::PathBuf> = (1..=note.captures).map(|n| note.folder.join(format!("capture-{n}.png"))).collect();
     // (two to a line, as a fix's before and after are)
     for pair in names.chunks(2) {
         let line = gtk::Box::builder().spacing(12).homogeneous(true).build();
         for path in pair {
             let (at, shown) = (path.clone(), path.to_string_lossy().into_owned());
-            line.append(&image_slot(async move { tokio::fs::read(at).await.ok() }, shown.clone(), Some(shown)));
+            let marked = at.with_file_name(at.file_stem().map(|s| format!("{}-marked.png", s.to_string_lossy())).unwrap_or_default());
+            line.append(&image_slot(
+                async move {
+                    match tokio::fs::read(&marked).await {
+                        Ok(data) => Some(data),
+                        Err(_) => tokio::fs::read(at).await.ok(),
+                    }
+                },
+                shown.clone(),
+                Some(shown),
+            ));
         }
         if pair.len() == 1 {
             line.append(&gtk::Box::new(gtk::Orientation::Horizontal, 0));

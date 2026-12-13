@@ -2,14 +2,28 @@
 //! YAML, coloured as its language is, or a log as it comes; monospace, selectable, wrapped or not, with a find bar
 //! (Ctrl+F in it, or its tab's Find).
 
+use std::{cell::RefCell, rc::Rc};
+
 use gtk::{gdk, glib, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
 
 use client_core::copy::say;
 
+/// A link in the text: where it is (its line, column and length, in chars) and what it opens.
+pub struct Link<T> {
+    pub line: i32,
+    pub column: i32,
+    pub length: i32,
+    pub target: T,
+}
+
+type Links = Rc<RefCell<Vec<(i32, i32, Rc<dyn Fn()>)>>>;
+
 pub struct CodeView {
     pub root: gtk::Box,
+    /// The links' char ranges and what each opens.
+    links: Links,
     pub scroll: gtk::ScrolledWindow,
     pub view: gtk::TextView,
     pub buffer: gtk::TextBuffer,
@@ -39,7 +53,34 @@ impl CodeView {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).vexpand(true).hexpand(true).build();
         root.append(&search_bar);
         root.append(&scroll);
-        let code = Self { root, scroll, view, buffer, search_bar, search };
+        buffer.create_tag(Some("link"), &[("underline", &gtk::pango::Underline::Single)]);
+        let links: Links = Rc::new(RefCell::new(Vec::new()));
+        let click = gtk::GestureClick::new();
+        let (l, v) = (Rc::clone(&links), view.clone());
+        click.connect_released(move |g, _, x, y| {
+            let (bx, by) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let Some(at) = v.iter_at_location(bx, by) else { return };
+            // (a drag that selected text isn't a click on a link)
+            if v.buffer().has_selection() {
+                return;
+            }
+            let offset = at.offset();
+            let hit = l.borrow().iter().find(|(a, z, _)| (*a..*z).contains(&offset)).map(|(_, _, f)| Rc::clone(f));
+            if let Some(open) = hit {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                open();
+            }
+        });
+        view.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        let (l, v) = (Rc::clone(&links), view.clone());
+        motion.connect_motion(move |_, x, y| {
+            let (bx, by) = v.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+            let over = v.iter_at_location(bx, by).is_some_and(|at| l.borrow().iter().any(|(a, z, _)| (*a..*z).contains(&at.offset())));
+            v.set_cursor_from_name(Some(if over { "pointer" } else { "text" }));
+        });
+        view.add_controller(motion);
+        let code = Self { root, links, scroll, view, buffer, search_bar, search };
         let (buffer, view) = (code.buffer.clone(), code.view.clone());
         code.search.connect_search_changed(move |e| find(&buffer, &view, &e.text(), true));
         let (buffer, view) = (code.buffer.clone(), code.view.clone());
@@ -57,8 +98,24 @@ impl CodeView {
         code
     }
 
+    /// The names in the text that are other objects, underlined; a click on one opens it.
+    pub fn set_links<T: Clone + 'static>(&self, links: Vec<Link<T>>, open: Rc<dyn Fn(T)>) {
+        let mut ranges = Vec::new();
+        for link in links {
+            let Some(line) = self.buffer.iter_at_line(link.line) else { continue };
+            let start = line.offset() + link.column;
+            let end = start + link.length;
+            let (a, z) = (self.buffer.iter_at_offset(start), self.buffer.iter_at_offset(end));
+            self.buffer.apply_tag_by_name("link", &a, &z);
+            let (open, target) = (Rc::clone(&open), link.target);
+            ranges.push((start, end, Rc::new(move || open(target.clone())) as Rc<dyn Fn()>));
+        }
+        *self.links.borrow_mut() = ranges;
+    }
+
     /// text shown, coloured by its file's language (inspect.yaml, object.json; a log's none).
     pub fn load(&self, text: &str, file: &str) {
+        self.links.borrow_mut().clear();
         self.buffer.set_text(text);
         let lang = client_core::tool_view::lang_of(file);
         if lang.is_empty() || file.ends_with(".log") {

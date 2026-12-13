@@ -22,6 +22,8 @@ pub const LOG_LINES: i32 = 5000;
 pub struct Tab {
     /// What it's found again by (a log's or a shell's of one object).
     pub key: String,
+    /// The context (a cluster's, Docker's) it runs on.
+    pub context: String,
     pub icon: &'static str,
     pub title: String,
     pub tip: String,
@@ -193,6 +195,18 @@ impl Dock {
         let all: Vec<Rc<Tab>> = self.tabs.borrow().iter().map(|(t, _)| Rc::clone(t)).collect();
         for t in all {
             self.close(&t);
+        }
+    }
+
+    /// A context's cluster gone: its tabs' runs stopped, each saying why (kept to read back).
+    pub fn gone(&self, context: &str, said: &str) {
+        for (t, _) in self.tabs.borrow().iter() {
+            if t.context == context {
+                (t.stop)();
+                if let Some(state) = t.controls.first_child().and_downcast::<gtk::Label>() {
+                    state.set_label(said);
+                }
+            }
         }
     }
 

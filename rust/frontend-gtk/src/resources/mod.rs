@@ -62,6 +62,8 @@ pub struct Hooks {
     pub filters: Hook<(String, BTreeMap<String, Vec<String>>)>,
     /// The view closed.
     pub closed: Hook<()>,
+    /// Out to a window of its own, asked for.
+    pub out: Hook<()>,
     /// What's beside the table hidden (its object no longer shown).
     pub hidden: Hook<()>,
     /// A row's last column: its buttons, put in the box for the row.
@@ -177,7 +179,10 @@ impl Frame {
             .tooltip_text(say("images.close", &[]))
             .css_classes(["circular"])
             .build();
+        // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out)
+        let out = gtk::Button::builder().icon_name("window-new-symbolic").tooltip_text(say("common.move_out", &[])).css_classes(["flat"]).build();
         if !embedded {
+            bar.append(&out);
             bar.append(&close);
             root.append(&gtk::WindowHandle::builder().child(&bar).build());
         }
@@ -351,6 +356,15 @@ impl Frame {
         frame.refresh.connect_clicked(move |_| {
             if let Some(f) = weak.upgrade() {
                 f.fire_reload(false);
+            }
+        });
+        let weak = Rc::downgrade(&frame);
+        out.connect_clicked(move |_| {
+            if let Some(f) = weak.upgrade() {
+                let hook = f.hooks.out.borrow().clone();
+                if let Some(hook) = hook {
+                    hook(());
+                }
             }
         });
         let weak = Rc::downgrade(&frame);

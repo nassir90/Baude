@@ -63,9 +63,11 @@ impl Shell {
             };
             // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
             let top = i + 1 == self.area.overlays.len();
+            // (occluding: the wheel and the pointer over a dialog (Settings' pages) go to it, never to the window under it)
             let el = div()
                 .absolute()
                 .inset_0()
+                .occlude()
                 .when(top, |d| d.track_focus(&self.overlay_focus).tab_group())
                 .child(el)
                 .into_any_element();

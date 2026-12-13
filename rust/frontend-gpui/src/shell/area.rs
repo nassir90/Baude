@@ -158,6 +158,17 @@ pub enum Overlay {
     },
     /// Add Host…: another machine's host by where ssh goes (windowremote.ask_add_host), its entry.
     AddHost { name: Entity<InputState> },
+    /// Open a folder on another host (windowremote.ask_host_folder): its host, the chat it moves (none: its New
+    /// session), the path's entry, the host's home, the folder listed and its folders shown, the listing's number.
+    HostFolder {
+        host: String,
+        item: Option<client_core::state::HostItem>,
+        entry: Entity<InputState>,
+        home: String,
+        dir: String,
+        rows: Vec<String>,
+        asked: u64,
+    },
     /// Move to Group's New Group…: the chat put in it, if one's given; the entry.
     NewGroup {
         chat: Option<String>,

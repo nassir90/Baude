@@ -46,6 +46,7 @@ mod fade_text;
 mod find;
 mod host_draft;
 mod host_list;
+mod host_folder;
 mod inbox;
 mod lightbox;
 pub(crate) mod docs_pane;
@@ -555,6 +556,8 @@ struct Shell {
     login: chat_login::Login,
     /// Meta's forms (open_form), open and done (meta_forms.rs).
     meta_forms: Vec<meta_forms::MetaForm>,
+    /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
+    remote_cwd: std::collections::HashMap<String, String>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
     cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
@@ -920,6 +923,7 @@ impl Shell {
             scene_end_lines: launch.scene.iter().any(|s| s == "end-lines"),
             continuing: None,
             meta_forms: Vec::new(),
+            remote_cwd: Default::default(),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
             usage_for: None,
@@ -2097,6 +2101,16 @@ impl Shell {
     /// A New session's is where it starts; a chat's on this machine moves there from its next message on (its host's
     /// set_cwd), the conversation kept. Another machine's chat stays in its folder there; not at a turn.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (another machine's chat, or New session there: its folders, browsed in the app)
+        let host = self.view.selected_chat.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
+            if self.view.selected_chat.is_some() && self.chat_busy() {
+                self.failure = Some(say("slash_commands.cd_busy", &[]));
+                return cx.notify();
+            }
+            return self.ask_host_folder(host, window, cx);
+        }
         if !self.may_move_folder(cx) {
             return;
         }
@@ -2219,6 +2233,11 @@ impl Shell {
         let Some(host) = self.host_for_new() else {
             return;
         };
+        // (on another machine: the folder picked there (Open a folder on <host>), else its home; this machine's folder
+        // isn't one there; a right-click → New session's (its chat's own there) kept)
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        let remote = here.as_deref() != Some(host.as_str());
+        let cwd = if remote && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(&host).cloned() } else { cwd };
         // (the chat left saved first; a new one's box starts empty, not with the last chat's text; one started with a
         // first message keeps it in the box till it's delivered)
         self.leave_draft(cx);
@@ -2234,7 +2253,7 @@ impl Shell {
             self.pending_parent = parent.clone();
             self.pending_title.clear();
         }
-        if let Some(cwd) = &cwd {
+        if let Some(cwd) = cwd.as_ref().filter(|_| !remote) {
             self.cwd = Some(cwd.clone());
         }
         let mut options = self.draft_options.clone();

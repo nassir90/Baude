@@ -707,12 +707,16 @@ impl Pane {
             Ended::Idle => return self.show_idle(),
             Ended::Stopped(why) => why,
         };
-        let again = if self.window {
+        // (a window tries again soon; so does the panel when its host let the watch go without a word: the browser
+        // moved (a hosted Bot browser handed back to the Bot's own Emission), and asked again it's found where it is
+        // now; one that's gone answers idle)
+        let soon = self.window || why.is_none();
+        let again = if soon {
             say("bot_browser.restarts_soon", &[])
         } else {
             say("bot_browser.restarts_on_open", &[])
         };
-        if self.window {
+        if soon {
             self.later(Timer::Retry, Duration::from_secs(RETRY_S));
         }
         match (&why, &self.frame) {

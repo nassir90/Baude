@@ -453,8 +453,6 @@ pub struct Action {
 pub struct Journal {
     actions: RefCell<Vec<Action>>,
     turn: RefCell<u64>,
-    /// The call being answered now (call_key): what its actions are recorded as made by.
-    calling: RefCell<Option<String>>,
 }
 
 /// What a tool call is known by, from the app's side and its card's alike: its tool (without the server's prefix)
@@ -486,11 +484,6 @@ impl Journal {
         self.actions.borrow().clone()
     }
 
-    /// The call answered now (its call_key), or none once it's answered.
-    pub fn calling(&self, key: Option<String>) {
-        *self.calling.borrow_mut() = key;
-    }
-
     /// The actions a call made (its call_key), oldest first.
     pub fn batch(&self, key: &str) -> Vec<Action> {
         self.actions.borrow().iter().filter(|a| a.call.as_deref() == Some(key)).cloned().collect()
@@ -508,10 +501,9 @@ impl Journal {
         }
     }
 
-    fn record(&self, label: String, change: Change) -> String {
+    fn record(&self, call: Option<String>, label: String, change: Change) -> String {
         let mut actions = self.actions.borrow_mut();
         let id = format!("a{}", actions.len() + 1);
-        let call = self.calling.borrow().clone();
         actions.push(Action { id: id.clone(), label, turn: *self.turn.borrow(), undone: false, call, kept: false, change });
         id
     }
@@ -550,6 +542,8 @@ fn error(t: impl Into<String>) -> ToolResult {
 /// A tool call of Meta's, run: its result (said to Meta), its actions recorded in journal.
 pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings: &Settings, tool: &str, args: Value) -> ToolResult {
     if tool=="frame" {return match env.frame(&args){Ok(s)=>text(s),Err(e)=>error(e)}}
+    // (what it changes recorded as this call's, known by its tool and arguments: its card's Keep and Undo)
+    let key = Some(call_key(tool, &args));
     let a: Args = serde_json::from_value(args).unwrap_or_default();
     let chats_of = |names: &[String]| -> Result<Vec<HostItem>, String> {
         network.read(|app| names.iter().map(|n| find_chat(app, n)).collect())
@@ -622,7 +616,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                 "meta_actions.setting_changed",
                 &[("setting", say(def.title, &[]).as_str().into()), ("before", before.as_str().into()), ("after", value.to_string().trim_matches('"').into())],
             );
-            let id = journal.record(label.clone(), Change::Setting { name: def.name, before, after: value });
+            let id = journal.record(key.clone(), label.clone(), Change::Setting { name: def.name, before, after: value });
             env.show(&format!("setting:{}", def.name), &[]);
             text(format!("{id}: {label}"))
         }
@@ -707,7 +701,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             match rename(network, &item, &after).await {
                 Ok(()) => {
                     let label = say("meta_actions.renamed", &[("before", before.as_str().into()), ("after", after.as_str().into())]);
-                    let id = journal.record(label.clone(), Change::Rename { chat: item, before, after });
+                    let id = journal.record(key.clone(), label.clone(), Change::Rename { chat: item, before, after });
                     text(format!("{id}: {label}"))
                 }
                 Err(e) => error(e),
@@ -727,10 +721,10 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             }
             let said = said_chats(network, &items);
             let label = say(if archived { "meta_chats.archived" } else { "meta_chats.unarchived" }, &[("chats", said.as_str().into())]);
-            let id = journal.record(label.clone(), Change::Archive { chats: items, archived });
+            let id = journal.record(key.clone(), label.clone(), Change::Archive { chats: items, archived });
             text(format!("{id}: {label}"))
         }
-        "move_chats" | "make_group" | "rename_group" | "delete_group" | "show_groups" => groups(journal, env, network, tool, &a, chats_of),
+        "move_chats" | "make_group" | "rename_group" | "delete_group" | "show_groups" => groups(journal, key.clone(), env, network, tool, &a, chats_of),
         "undo" | "redo" => {
             let undo = tool == "undo";
             let picked: Vec<Action> = {
@@ -739,6 +733,8 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                 let named = if a.action.trim() == "last" || a.action.trim().is_empty() { last } else { actions.iter().find(|x| x.id == a.action.trim()).cloned() };
                 match named {
                     Some(x) if undo && a.turn => actions.iter().filter(|y| y.turn == x.turn && !y.undone).cloned().collect(),
+                    // (one that's that way already (undone, or done again): nothing to do to it again)
+                    Some(x) if x.undone == undo => return text(say(if undo { "meta_prompt.undid" } else { "meta_prompt.done_again" }, &[("action", x.label.as_str().into())])),
                     Some(x) => vec![x],
                     None => Vec::new(),
                 }
@@ -804,6 +800,7 @@ async fn archive(network: &Network, items: &[HostItem], archived: bool) -> Resul
 /// The groups' tools: groups and which chat's in which are this app's settings (chat_groups, group_names).
 fn groups(
     journal: &Journal,
+    key: Option<String>,
     env: &dyn Env,
     network: &Network,
     tool: &str,
@@ -914,7 +911,7 @@ fn groups(
     }) {
         return error(e);
     }
-    let id = journal.record(label.clone(), touched.unwrap_or(Change::Groups { chats: Vec::new(), made: Vec::new(), gone: Vec::new() }));
+    let id = journal.record(key, label.clone(), touched.unwrap_or(Change::Groups { chats: Vec::new(), made: Vec::new(), gone: Vec::new() }));
     text(format!("{id}: {label}"))
 }
 

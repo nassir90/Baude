@@ -258,10 +258,7 @@ impl MetaPage {
                 }
                 LinkOut::Call { host, conn, id, tool, args } => {
                     let settings = env.settings();
-                    // (what it changes recorded as this call's: its card's Keep and Undo take them together)
-                    me.journal.calling(Some(meta::call_key(&tool, &args)));
                     let result = meta::call(&me.journal, &env, &network, &settings, &tool, args).await;
-                    me.journal.calling(None);
                     let _ = meta::send_line(&network, &host, conn, &meta::result_line(&id, &result)).await;
                     me.draw_actions(&env);
                 }
@@ -551,7 +548,9 @@ impl MetaPage {
         glib::spawn_future_local(async move {
             let settings = env.settings();
             let tool = if undo { "undo" } else { "redo" };
-            for id in ids.iter().rev() {
+            // (undone newest first, done again oldest first: as they were done)
+            let order: Vec<&String> = if undo { ids.iter().rev().collect() } else { ids.iter().collect() };
+            for id in order {
                 let result = meta::call(&me.journal, &env, &network, &settings, tool, serde_json::json!({"action": id})).await;
                 if result.is_error {
                     me.noted(result.content.iter().filter_map(|c| c.as_text()).collect::<Vec<_>>().join(" "));
@@ -599,9 +598,11 @@ fn fill_controls(shell: &Rc<Shell>, holder: &gtk::Box, key: String) {
     };
     if batch.iter().any(|a| !a.undone && !a.kept) {
         let keep = button("object-select-symbolic", say("meta.keep", &[]));
-        let (weak, ids, again) = (Rc::downgrade(shell), done.clone(), Rc::clone(&again));
+        let (weak, k, again) = (Rc::downgrade(shell), key.clone(), Rc::clone(&again));
         keep.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {
+                // (as the journal has them now: one undone since isn't kept)
+                let ids: Vec<String> = shell.meta.journal.batch(&k).into_iter().filter(|a| !a.undone).map(|a| a.id).collect();
                 shell.meta.journal.keep(&ids);
                 shell.meta.draw_actions(&GtkEnv(Rc::downgrade(&shell)));
                 again();
@@ -609,16 +610,19 @@ fn fill_controls(shell: &Rc<Shell>, holder: &gtk::Box, key: String) {
         });
         holder.append(&keep);
     }
-    let (icon, tip, undo, ids) = if done.is_empty() {
-        ("edit-redo-symbolic", say("common.redo", &[]), false, all)
+    let (icon, tip, undo) = if done.is_empty() {
+        ("edit-redo-symbolic", say("common.redo", &[]), false)
     } else {
-        ("edit-undo-symbolic", say("common.undo", &[]), true, done)
+        ("edit-undo-symbolic", say("common.undo", &[]), true)
     };
+    let _ = all;
     let b = button(icon, tip);
-    let weak = Rc::downgrade(shell);
+    let (weak, k) = (Rc::downgrade(shell), key.clone());
     b.connect_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
-            shell.meta.undo_many(&shell, ids.clone(), undo, Some(Rc::clone(&again)));
+            // (as the journal has them now: the bar's Undo may have undone them since this was drawn)
+            let ids: Vec<String> = shell.meta.journal.batch(&k).into_iter().filter(|a| a.undone != undo).map(|a| a.id).collect();
+            shell.meta.undo_many(&shell, ids, undo, Some(Rc::clone(&again)));
         }
     });
     holder.append(&b);

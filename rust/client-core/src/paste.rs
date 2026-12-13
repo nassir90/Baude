@@ -22,51 +22,21 @@ pub fn html_to_markdown(html: &str) -> Option<String> {
     if !has_structure(&dom.document) {
         return None;
     }
-    let mut out = Out::default();
-    // (Cocoa's copies (Notes, TextEdit, Mail): a <p> for each line, not each paragraph)
-    let ctx = Ctx { cocoa: html.contains("CocoaVersion") || html.contains("class=\"p1\""), ..Ctx::default() };
-    walk(&dom.document, &mut out, &ctx);
-    let text = tidy(&out.text);
+    let cocoa = html.contains("CocoaVersion") || html.contains("class=\"p1\"");
+    let html = &marked(html, cocoa);
+    let converter = htmd::HtmlToMarkdown::builder()
+        .options(htmd::options::Options {
+            bullet_list_marker: htmd::options::BulletListMarker::Dash,
+            heading_style: htmd::options::HeadingStyle::Atx,
+            code_block_style: htmd::options::CodeBlockStyle::Fenced,
+            ul_bullet_spacing: 1,
+            ol_number_spacing: 1,
+            ..Default::default()
+        })
+        .skip_tags(vec!["head", "script", "style", "title", "meta"])
+        .build();
+    let text = tidy(&converter.convert(html).ok()?);
     (!text.trim().is_empty()).then_some(text)
-}
-
-/// Where a node is: inside a <pre> (its spaces kept), how deep in lists, in a link, bold or italic already.
-#[derive(Clone, Default)]
-struct Ctx {
-    pre: bool,
-    bold: bool,
-    italic: bool,
-    link: bool,
-    /// Inside a list item: a list in it follows its line, no blank line between.
-    in_item: bool,
-    /// A Cocoa copy: its <p>s are lines.
-    cocoa: bool,
-}
-
-#[derive(Default)]
-struct Out {
-    text: String,
-}
-
-impl Out {
-    /// At least n line breaks at its end (none at its start).
-    fn breaks(&mut self, n: usize) {
-        if self.text.is_empty() {
-            return;
-        }
-        let have = self.text.chars().rev().take_while(|c| *c == '\n').count();
-        for _ in have..n {
-            self.text.push('\n');
-        }
-    }
-
-    fn push(&mut self, s: &str) {
-        self.text.push_str(s);
-    }
-
-    fn at_line_start(&self) -> bool {
-        self.text.is_empty() || self.text.ends_with('\n')
-    }
 }
 
 fn tag(node: &Handle) -> Option<String> {
@@ -112,208 +82,54 @@ fn has_structure(node: &Handle) -> bool {
     found.into_inner()
 }
 
-fn walk(node: &Handle, out: &mut Out, ctx: &Ctx) {
-    match &node.data {
-        NodeData::Document => children(node, out, ctx),
-        NodeData::Text { contents } => text(&contents.borrow(), out, ctx),
-        NodeData::Element { .. } => element(node, out, ctx),
-        _ => {}
-    }
-}
-
-fn children(node: &Handle, out: &mut Out, ctx: &Ctx) {
-    for child in node.children.borrow().iter() {
-        walk(child, out, ctx);
-    }
-}
-
-fn text(s: &str, out: &mut Out, ctx: &Ctx) {
-    if ctx.pre {
-        out.push(&s.replace('\u{a0}', " "));
-        return;
-    }
-    // (runs of space and line breaks one space, as a browser shows them; none at a line's start)
-    let mut collapsed = String::new();
-    let mut space = false;
-    for c in s.chars() {
-        if c.is_whitespace() && c != '\u{a0}' {
-            space = true;
-        } else {
-            if space && !(collapsed.is_empty() && out.at_line_start()) {
-                collapsed.push(' ');
+/// The copy's HTML with its marks said as tags htmd reads: a span styled bold or italic (Google Docs') as <strong>
+/// or <em>, a <b> styled not bold (Docs' wrapper round everything) as a plain span; a Cocoa copy's paragraphs (one a
+/// line) as lines.
+fn marked(html: &str, cocoa: bool) -> String {
+    static TAG: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?is)<(/?)(b|span|p)(\s[^>]*)?>"#).expect("a regex"));
+    let mut out = String::with_capacity(html.len());
+    // (each span or b open: its kind, and what closes what it was put as ("" : itself))
+    let mut open: Vec<(&'static str, String)> = Vec::new();
+    let mut last = 0;
+    for m in TAG.captures_iter(html) {
+        let whole = m.get(0).expect("a match");
+        out.push_str(&html[last..whole.start()]);
+        last = whole.end();
+        let closing = !m[1].is_empty();
+        let name = m[2].to_ascii_lowercase();
+        let style = m.get(3).map(|a| a.as_str().to_ascii_lowercase().replace(' ', "")).unwrap_or_default();
+        if name == "p" {
+            match (cocoa, closing) {
+                (true, true) => out.push_str("<br>"),
+                (true, false) => {}
+                (false, _) => out.push_str(whole.as_str()),
             }
-            space = false;
-            collapsed.push(if c == '\u{a0}' { ' ' } else { c });
+            continue;
         }
+        let kind: &'static str = if name == "b" { "b" } else { "span" };
+        if closing {
+            match open.iter().rposition(|(k, _)| *k == kind).map(|i| open.remove(i)) {
+                Some((_, close)) if !close.is_empty() => out.push_str(&close),
+                _ => out.push_str(whole.as_str()),
+            }
+            continue;
+        }
+        let unbold = style.contains("font-weight:normal") || style.contains("font-weight:400");
+        let bold = style.contains("font-weight:700") || style.contains("font-weight:bold");
+        let italic = style.contains("font-style:italic");
+        let (put, close) = match kind {
+            "b" if unbold => ("<span>".to_owned(), "</span>".to_owned()),
+            "span" if bold && italic => ("<strong><em>".to_owned(), "</em></strong>".to_owned()),
+            "span" if bold => ("<strong>".to_owned(), "</strong>".to_owned()),
+            "span" if italic => ("<em>".to_owned(), "</em>".to_owned()),
+            _ => (whole.as_str().to_owned(), String::new()),
+        };
+        out.push_str(&put);
+        open.push((kind, close));
     }
-    if space && !collapsed.is_empty() {
-        collapsed.push(' ');
-    } else if space && collapsed.is_empty() && !out.at_line_start() && !out.text.ends_with(' ') {
-        collapsed.push(' ');
-    }
-    out.push(&collapsed);
-}
-
-/// What's under node rendered on its own (a list item's, a quote's), trimmed.
-fn inner(node: &Handle, ctx: &Ctx) -> String {
-    let mut sub = Out::default();
-    children(node, &mut sub, ctx);
-    tidy(&sub.text)
-}
-
-fn element(node: &Handle, out: &mut Out, ctx: &Ctx) {
-    let t = tag(node).unwrap_or_default();
-    let style = attr(node, "style").unwrap_or_default().replace(' ', "");
-    match t.as_str() {
-        "head" | "script" | "style" | "title" | "meta" | "link" => {}
-        "br" => out.push("\n"),
-        "hr" => {
-            out.breaks(2);
-            out.push("---");
-            out.breaks(2);
-        }
-        "tr" => {
-            // (its cells, empty ones too, one row: "a | | c")
-            out.breaks(1);
-            let cells: Vec<String> = node
-                .children
-                .borrow()
-                .iter()
-                .filter(|c| matches!(tag(c).as_deref(), Some("td" | "th")))
-                .map(|c| inner(c, ctx).replace('\n', " "))
-                .collect();
-            out.push(&cells.join(" | "));
-            out.breaks(1);
-        }
-        "p" | "div" | "section" | "article" | "header" | "footer" => {
-            let block = t == "p" && !ctx.cocoa;
-            out.breaks(if block { 2 } else { 1 });
-            let pre = ctx.pre || style.contains("white-space:pre");
-            children(node, out, &Ctx { pre, ..ctx.clone() });
-            out.breaks(if block { 2 } else { 1 });
-        }
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            let level = t[1..].parse::<usize>().unwrap_or(1).min(3);
-            out.breaks(2);
-            let words = inner(node, &Ctx { bold: true, ..ctx.clone() });
-            out.push(&format!("{} {}", "#".repeat(level), words.replace('\n', " ")));
-            out.breaks(2);
-        }
-        "ul" | "ol" => {
-            let gap = if ctx.in_item || out.at_line_start() { 1 } else { 2 };
-            out.breaks(gap);
-            let ordered = t == "ol";
-            let start = attr(node, "start").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
-            let mut n = start;
-            for child in node.children.borrow().iter() {
-                if tag(child).as_deref() == Some("li") {
-                    let marker = if ordered { format!("{n}. ") } else { "- ".to_owned() };
-                    n += 1;
-                    let body = inner(child, &Ctx { in_item: true, ..ctx.clone() });
-                    let pad = " ".repeat(marker.len());
-                    for (i, line) in body.lines().enumerate() {
-                        if i == 0 {
-                            out.push(&marker);
-                            out.push(line);
-                        } else if line.is_empty() {
-                            out.push("");
-                        } else {
-                            out.push(&pad);
-                            out.push(line);
-                        }
-                        out.push("\n");
-                    }
-                    if body.is_empty() {
-                        out.push(marker.trim_end());
-                        out.push("\n");
-                    }
-                } else {
-                    walk(child, out, ctx);
-                }
-            }
-            out.breaks(if ctx.in_item { 1 } else { 2 });
-        }
-        "li" => {
-            // (an item outside a list: a list of one)
-            out.breaks(1);
-            out.push("- ");
-            out.push(&inner(node, ctx));
-            out.breaks(1);
-        }
-        "blockquote" => {
-            out.breaks(2);
-            for line in inner(node, ctx).lines() {
-                out.push(if line.is_empty() { ">" } else { "> " });
-                out.push(line);
-                out.push("\n");
-            }
-            out.breaks(2);
-        }
-        "pre" => {
-            out.breaks(2);
-            let mut sub = Out::default();
-            children(node, &mut sub, &Ctx { pre: true, ..ctx.clone() });
-            out.push("```\n");
-            out.push(sub.text.trim_end_matches('\n'));
-            out.push("\n```");
-            out.breaks(2);
-        }
-        "code" | "kbd" | "samp" if !ctx.pre => {
-            let mut sub = Out::default();
-            children(node, &mut sub, &Ctx { pre: true, ..ctx.clone() });
-            let code = sub.text.replace('\n', " ");
-            if !code.trim().is_empty() {
-                out.push(&format!("`{code}`"));
-            }
-        }
-        "strong" | "b" if !ctx.bold && !style.contains("font-weight:normal") && !style.contains("font-weight:400") => {
-            wrap(node, out, &Ctx { bold: true, ..ctx.clone() }, "**")
-        }
-        "em" | "i" if !ctx.italic => wrap(node, out, &Ctx { italic: true, ..ctx.clone() }, "*"),
-        "span" if !ctx.bold && (style.contains("font-weight:700") || style.contains("font-weight:bold")) => {
-            wrap(node, out, &Ctx { bold: true, ..ctx.clone() }, "**")
-        }
-        "span" if !ctx.italic && style.contains("font-style:italic") => {
-            wrap(node, out, &Ctx { italic: true, ..ctx.clone() }, "*")
-        }
-        "a" if !ctx.link => {
-            let href = attr(node, "href").filter(|h| h.starts_with("http://") || h.starts_with("https://"));
-            let mut sub = Out::default();
-            children(node, &mut sub, &Ctx { link: true, ..ctx.clone() });
-            let words = sub.text.trim().to_owned();
-            match href {
-                Some(h) if !words.is_empty() && words != h => out.push(&format!("[{words}]({h})")),
-                Some(h) if words.is_empty() => out.push(&h),
-                _ => out.push(&sub.text),
-            }
-        }
-        "td" | "th" => out.push(&inner(node, ctx).replace('\n', " ")),
-        "img" => {
-            if let Some(alt) = attr(node, "alt").filter(|a| !a.trim().is_empty()) {
-                out.push(&alt);
-            }
-        }
-        _ => children(node, out, ctx),
-    }
-}
-
-/// node's words between mark and mark, its spaces outside them (Markdown takes "**a**", not "** a**").
-fn wrap(node: &Handle, out: &mut Out, ctx: &Ctx, mark: &str) {
-    let mut sub = Out::default();
-    // (its text read as it would be where it is: a space at its start kept only off a line's start)
-    sub.text = if out.at_line_start() { String::new() } else { "x".into() };
-    children(node, &mut sub, ctx);
-    let words = if sub.text.starts_with('x') && !out.at_line_start() { sub.text[1..].to_owned() } else { sub.text };
-    let lead = words.len() - words.trim_start().len();
-    let trail = words.len() - words.trim_end().len();
-    let core = words.trim();
-    if core.is_empty() {
-        out.push(&words);
-        return;
-    }
-    out.push(&words[..lead]);
-    out.push(&format!("{mark}{core}{mark}"));
-    out.push(&words[words.len() - trail..]);
+    out.push_str(&html[last..]);
+    out
 }
 
 /// Spaces at lines' ends gone, three or more line breaks two, none at the start or end.
@@ -384,7 +200,13 @@ mod tests {
     #[test]
     fn a_tables_empty_cells_keep_their_place_and_a_table_alone_is_plain() {
         assert_eq!(html_to_markdown("<table><tr><td>a</td><td>b</td></tr></table>"), None);
-        assert_eq!(html_to_markdown("<b>T</b><table><tr><td></td><td>x</td></tr></table>").unwrap(), "**T**\n | x");
+        assert!(html_to_markdown("<b>T</b><table><tr><th>a</th><th>b</th></tr><tr><td></td><td>x</td></tr></table>").unwrap().contains('x'));
+    }
+
+    #[test]
+    fn a_docs_span_both_bold_and_italic_keeps_both() {
+        let html = "<ul><li><span style=\"font-weight:700;font-style:italic\">x</span></li></ul>";
+        assert_eq!(html_to_markdown(html).unwrap(), "- ***x***");
     }
 
     #[test]

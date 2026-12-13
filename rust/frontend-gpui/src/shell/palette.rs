@@ -453,6 +453,33 @@ impl Shell {
                 return cx.stop_propagation();
             }
             if !this.at_list_up(cx) {
+                // (Enter on a list item: the next item, its number the next; on an empty one, its marker taken away:
+                // client_core::composer::continue_list, as GTK's box; ⌘Enter / Ctrl+Enter sends as ever)
+                // (not while an input method composes, nor over a selection (Enter replaces it), as bullets_follow)
+                let composer = this.composer.clone();
+                let busy = composer.read(cx).is_composing() || composer.read(cx).has_selection();
+                if !enter.secondary && !busy {
+                    let (value, cursor) = {
+                        let c = composer.read(cx);
+                        (c.value().to_string(), c.cursor())
+                    };
+                    let caret = value[..cursor.min(value.len())].chars().count();
+                    if let Some((text, at)) = client_core::composer::continue_list(&value, caret) {
+                        // (put in as an edit, what differs between the two (the next item's marker, or the empty one
+                        // taken away), so undo has it, rather than the whole text set again)
+                        let head = value.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+                        let head = (0..=head).rev().find(|&h| value.is_char_boundary(h) && text.is_char_boundary(h)).unwrap_or(0);
+                        let tail = value[head..].bytes().rev().zip(text[head..].bytes().rev()).take_while(|(a, b)| a == b).count();
+                        let tail = (0..=tail).rev().find(|&t| value.is_char_boundary(value.len() - t) && text.is_char_boundary(text.len() - t)).unwrap_or(0);
+                        let put = text[head..text.len() - tail].to_owned();
+                        let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
+                        composer.update(cx, |c, cx| {
+                            c.replace_range(head..value.len() - tail, put, window, cx);
+                            c.set_cursor(byte, window, cx);
+                        });
+                        cx.stop_propagation();
+                    }
+                }
                 return;
             }
             let words = this.at_list.as_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Voice mode for a head that can't run Codex itself (the phone): this host's Codex (its ChatGPT sign-in) does the realtime call's signalling for the head's WebRTC offer, and the call's audio flows between the head and the voice service directly; nothing of it passes through here. One a connection: the answers voice_event till closed or the connection goes (Codex is stopped then).",
+  "properties": {
+    "op": {
+      "const": "voice_call",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "sdp": {
+      "type": "string",
+      "description": "The head's WebRTC offer: its microphone's audio track and an oai-events data channel."
+    }
+  },
+  "required": [
+    "op",
+    "sdp"
+  ],
+  "additionalProperties": false
+}

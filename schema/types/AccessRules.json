@@ -17,7 +17,7 @@
     },
     "providers": {
       "$ref": "AccessRule.json",
-      "description": "Its inference providers' models, run through the mesh (infer)."
+      "description": "Its inference providers' models, run through the mesh (infer), and voice calls its Codex signals for a head (voice_call, voice_speak)."
     },
     "model_files": {
       "$ref": "AccessRule.json",

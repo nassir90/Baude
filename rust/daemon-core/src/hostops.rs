@@ -26,6 +26,8 @@ pub(crate) fn handles(request: &Request) -> bool {
             | Request::DockerFollow(_)
             | Request::Files(_)
             | Request::McpRelay(_)
+            | Request::VoiceCall(_)
+            | Request::VoiceSpeak(_)
     )
 }
 
@@ -64,6 +66,8 @@ fn rule(request: &Request) -> Option<&'static str> {
         Request::Databases(_) => "databases",
         Request::Files(_) => "model_files",
         Request::ListDir(_) | Request::Git(_) | Request::SignalNames(_) => "manage_read",
+        // (a voice call spends this host's Codex sign-in: its models, used through the mesh)
+        Request::VoiceCall(_) | Request::VoiceSpeak(_) => "providers",
         _ => return None,
     })
 }
@@ -132,6 +136,16 @@ pub(crate) fn handle(
         Request::Files(asked) => {
             crate::modelfiles::serve(server.name(), asked.clone(), tx);
             return None;
+        }
+        Request::VoiceCall(asked) => {
+            crate::voicecall::call(asked, &tx);
+            return None;
+        }
+        Request::VoiceSpeak(asked) => {
+            return Some(match crate::voicecall::speak(asked, &tx) {
+                Ok(spoken) => spoken.into(),
+                Err(said) => failed(req, said).into(),
+            });
         }
         _ => {}
     }

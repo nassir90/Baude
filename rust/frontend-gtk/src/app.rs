@@ -1607,6 +1607,7 @@ impl Shell {
                     let hosts = shell.network.read(|app| client_core::models::ModelChoices::hosts_with(app, &value, here.as_deref()));
                     if let Some(there) = hosts.first().filter(|h| Some(h.as_str()) != here.as_deref()) {
                         shell.sidebar.pick_new_host(there);
+                        shell.refresh();
                     }
                 }
                 shell.control(ChatSetting::Model(value));

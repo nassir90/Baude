@@ -115,7 +115,7 @@ pub fn open_palette(shell: &Rc<Shell>) {
     }
     let (items, host) = space(shell);
     let items = Rc::new(items);
-    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_start(12).margin_end(12).margin_top(12).margin_bottom(8).build();
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_start(6).margin_end(6).margin_top(8).margin_bottom(6).build();
     let entry = gtk::SearchEntry::builder().placeholder_text(say("common.search", &[])).hexpand(true).build();
     column.append(&entry);
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["ref-list", "navigation-sidebar"]).build();

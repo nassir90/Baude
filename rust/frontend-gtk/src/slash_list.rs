@@ -33,17 +33,18 @@ fn agents_commands(shell: &Rc<Shell>) -> Vec<slash::Command> {
 }
 
 fn row(c: &slash::Command) -> gtk::Box {
-    let line = gtk::Box::builder().spacing(8).margin_top(3).margin_bottom(3).margin_start(6).margin_end(6).build();
+    // (as a RefRow: its logo, its name, a dim small line on it; the row's own padding its only margin)
+    let line = gtk::Box::builder().spacing(8).build();
     let icon = gtk::Image::from_icon_name(if c.claude { "baude-claude-symbolic" } else { "utilities-terminal-symbolic" });
     icon.add_css_class("dim-label");
     line.append(&icon);
-    line.append(&gtk::Label::builder().label(format!("/{}", c.name)).xalign(0.0).css_classes(["heading"]).build());
+    line.append(&gtk::Label::builder().label(format!("/{}", c.name)).xalign(0.0).build());
     let about = gtk::Label::builder()
         .label(slash::about(c))
         .xalign(0.0)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["dim-label"])
+        .css_classes(["dim-label", "caption"])
         .build();
     if !c.description.is_empty() {
         about.set_tooltip_text(Some(&c.description));

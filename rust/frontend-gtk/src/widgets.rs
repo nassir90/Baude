@@ -49,6 +49,19 @@ pub fn seconds(path: &str) -> Option<f64> {
     }
 }
 
+/// child in a frame as narrow as it's made, its own width held only as wide as there's room (what's past the edge
+/// cut off): so one part (the find bar, the status line) never holds a chat pane wider than it's split to (owner,
+/// 2026-12-13: "lower the minimum width significantly").
+pub fn shrinkable(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(child)
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .build()
+}
+
 pub fn column(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }

@@ -2754,6 +2754,13 @@ impl Shell {
                 }
             }
             "inbox" => self.show_inbox(cx),
+            // (the Inbox's first ask opened on its own page, once its asks are read)
+            "inbox-ask" => {
+                self.inbox_inputs.open_first = true;
+                // (inbox-ask:history: its earlier versions unfolded)
+                self.inbox_inputs.history = arg.as_deref() == Some("history");
+                self.show_inbox(cx);
+            }
             "shared" => self.show_aside(super::Aside::Shared, cx),
             // (☰ → Ongoing Feedback: fixes_page)
             "fixes" => self.open_fixes(cx),

@@ -41,6 +41,15 @@ pub(super) struct InboxInputs {
     texts: BTreeMap<(String, usize), Entity<InputState>>,
     pub(super) writes: BTreeMap<String, Entity<InputState>>,
     picks: BTreeMap<(String, usize), FormValue>,
+    /// The ask opened on a page of its own (inboxview.AskPage), its place in the list then, and it as last drawn (so
+    /// it's still shown, said to be no longer waiting, once it's gone from the list).
+    pub(super) open: Option<HostItem>,
+    open_at: usize,
+    open_drawn: Option<AskRef>,
+    /// Its page's Show thread history unfolded.
+    pub(super) history: bool,
+    /// The inbox-ask scene: the first ask opened once the asks are read.
+    pub(super) open_first: bool,
 }
 
 impl Shell {
@@ -60,17 +69,28 @@ impl Shell {
         };
         // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
         let inbox = if self.scene_ask_tints { sample_inbox(inbox) } else { inbox };
+        if self.inbox_inputs.open_first {
+            if let Some(first) = inbox.asks.first() {
+                self.inbox_inputs.open_first = false;
+                self.inbox_inputs.open = Some(first.item());
+            }
+        }
+        if let Some(item) = self.inbox_inputs.open.clone() {
+            if let Some(page) = self.ask_page(item, &inbox, window, cx) {
+                return page;
+            }
+        }
         let theme = cx.theme().clone();
         // (as wide as the chat's column, or the window's with Settings → Full-width text on, as the chat is)
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         for ask in &inbox.asks {
-            col = col.child(self.ask_card(ask, window, cx));
+            col = col.child(self.ask_card(ask, false, window, cx));
         }
         if !inbox.replied.is_empty() {
             col = col.child(heading(say("inbox.comment_pending", &[]), &theme));
             for ask in &inbox.replied {
-                col = col.child(self.ask_card(ask, window, cx));
+                col = col.child(self.ask_card(ask, false, window, cx));
             }
         }
         if !inbox.warnings.is_empty() {
@@ -122,14 +142,135 @@ impl Shell {
             .into_any_element()
     }
 
-    fn ask_card(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// An ask opened on a page of its own: a back arrow and its title over it, the ask at the width there is, its
+    /// earlier versions under Show thread history. Gone from the list (answered here, on another head, by a Bot), it's
+    /// still shown as last drawn, said to be no longer waiting, its buttons gone. None: never drawn, the list instead.
+    fn ask_page(&mut self, item: HostItem, inbox: &inbox::Inbox, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let found = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned();
+        let (ask, gone) = match found {
+            Some(ask) => {
+                // (one of those answered and not yet taken: from the list's end, the nearest waiting above)
+                self.inbox_inputs.open_at = inbox.asks.iter().position(|a| a.item() == item).unwrap_or(inbox.asks.len());
+                self.inbox_inputs.open_drawn = Some(ask.clone());
+                (ask, false)
+            }
+            None => match self.inbox_inputs.open_drawn.clone() {
+                Some(mut ask) => {
+                    ask.ask.status = InboxAskStatus::Answered;
+                    (ask, true)
+                }
+                None => {
+                    self.inbox_inputs.open = None;
+                    return None;
+                }
+            },
+        };
+        let theme = cx.theme().clone();
+        let full = self.area.settings.full_width();
+        let bar = div().flex().items_center().gap(px(8.)).px(px(12.)).pt(px(8.)).pb(px(4.))
+            .child(
+                super::view::flat("ask-page-back")
+                    .tooltip(say("inbox.title", &[]))
+                    .child(super::view::icon("adwaita/go-previous-symbolic.svg").text_color(theme.foreground))
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_back(cx))),
+            )
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::BOLD).child(ask.title()));
+        let mut col = div().flex().flex_col().gap(px(14.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(18.));
+        if gone {
+            col = col.child(div().text_color(theme.muted_foreground).child(say("inbox.gone", &[])));
+        }
+        col = col.child(self.ask_card(&ask, true, window, cx));
+        // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
+        let earlier = &ask.ask.versions[..ask.ask.versions.len().saturating_sub(1)];
+        if !earlier.is_empty() {
+            let open = self.inbox_inputs.history;
+            col = col.child(
+                div().id("ask-history").flex().items_center().gap(px(6.)).cursor_pointer()
+                    .child(super::view::icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).text_color(theme.foreground))
+                    .child(say("inbox.thread_history", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.inbox_inputs.history = !this.inbox_inputs.history;
+                        cx.notify();
+                    })),
+            );
+            if open {
+                let now = client_core::rt::now();
+                let mut thread = div().flex().flex_col().gap(px(10.));
+                for (k, v) in earlier.iter().enumerate() {
+                    let n = v.n.as_ref().and_then(|n| n.as_i64()).unwrap_or(0);
+                    thread = thread.child(
+                        div().flex().flex_col().gap(px(8.)).p(px(12.)).rounded(px(10.)).bg(theme.foreground.opacity(0.03))
+                            .child(div().flex().gap(px(8.)).items_baseline()
+                                .child(div().font_weight(FontWeight::BOLD).child(say("inbox.version_n", &[("n", n.into())])))
+                                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(inbox::clock_when(v.at.as_f64().unwrap_or(0.0), now))))
+                            .child(gpui_kit::text::TextView::markdown(
+                                gpui::SharedString::from(format!("ask-v-{}-{k}", ask.ask.id)),
+                                v.body.clone(),
+                                window,
+                                cx,
+                            )),
+                    );
+                }
+                col = col.child(thread);
+            }
+        }
+        Some(
+            div().flex().flex_col().flex_1().min_h_0().w_full()
+                .child(bar)
+                .child(div().id(gpui::SharedString::from(format!("ask-page-{}", ask.ask.id))).flex_1().min_h_0().w_full().overflow_y_scroll()
+                    .child(div().flex().justify_center().w_full().child(col)))
+                .into_any_element(),
+        )
+    }
+
+    /// Back from an ask's page to the list.
+    pub(super) fn ask_back(&mut self, cx: &mut Context<Self>) {
+        self.inbox_inputs.open = None;
+        self.inbox_inputs.open_drawn = None;
+        self.inbox_inputs.history = false;
+        cx.notify();
+    }
+
+    /// The opened ask answered here (a button, or words sent): the next one still waiting opened, as the Inbox is read
+    /// now (inbox::next_open: never the one just answered, nor one answered meanwhile on another head); none, the list.
+    fn ask_answered(&mut self, item: &HostItem, cx: &mut Context<Self>) {
+        if self.inbox_inputs.open.as_ref() != Some(item) {
+            return;
+        }
+        let fresh = {
+            let view = &self.view;
+            let filters = Filters { query: &view.inbox_query, bots: &view.inbox_bots, hosts: &view.inbox_hosts };
+            self.network.read(|app| inbox::inbox(app, &filters, client_core::rt::now()))
+        };
+        match inbox::next_open(&fresh.asks, item, self.inbox_inputs.open_at) {
+            Some(next) => {
+                self.inbox_inputs.open = Some(next);
+                self.inbox_inputs.open_drawn = None;
+                self.inbox_inputs.history = false;
+                cx.notify();
+            }
+            None => self.ask_back(cx),
+        }
+    }
+
+    /// An ask: its title and when, who asked, its body, its thread, its form and buttons, Dismiss, a box to write
+    /// under it. full: on its own page; in the list, its title row opens it there.
+    fn ask_card(&mut self, ask: &AskRef, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = ask.ask.id.clone();
         let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), client_core::rt::now()));
         let chat = HostItem { host: ask.host.clone(), id: ask.ask.session.clone() };
+        let item = ask.item();
+        let opens = item.clone();
         let mut card = div().flex().flex_col().gap(px(8.)).p(px(14.)).rounded(px(12.))
             .bg(theme.foreground.opacity(0.05))
-            .child(div().flex().gap(px(8.))
+            .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
+                .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    this.inbox_inputs.open = Some(opens.clone());
+                    this.inbox_inputs.open_drawn = None;
+                    this.inbox_inputs.history = false;
+                    cx.notify();
+                })))
                 .child(div().flex_1().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground)).child(ask.title()))
                 .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(when)))
             .child(div().id(gpui::SharedString::from(format!("from-{id}"))).cursor_pointer()
@@ -148,6 +289,19 @@ impl Shell {
             self.fetch_ask_picture(&host, &id, number, name, cx);
         }
         card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
+        // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
+        // over its words: inboxview.comment_item)
+        for (k, comment) in ask.ask.comments.iter().flatten().enumerate() {
+            let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx);
+            card = card.child(match comment.by.as_ref() {
+                None => div().flex().justify_end().w_full().child(
+                    div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
+                ),
+                Some(by) => div().flex().flex_col().gap(px(2.))
+                    .child(div().font_weight(FontWeight::BOLD).child(by.clone()))
+                    .child(words),
+            });
+        }
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             return card.into_any_element();
         }
@@ -213,11 +367,14 @@ impl Shell {
                         .when(primary, |d| d.text_color(theme.primary_foreground)),
                 })
                 .child(b.label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let values = this.ask_values(&id2, &fields2, cx);
-                    let id = id2.clone();
-                    this.inbox_act(&host, move |c| async move { c.inbox_press(&id, i, values, n).await }, cx);
-                })));
+                .on_click({
+                    let item = item.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        let values = this.ask_values(&id2, &fields2, cx);
+                        let id = id2.clone();
+                        this.inbox_act_then(&host, move |c| async move { c.inbox_press(&id, i, values, n).await }, Some(item.clone()), cx);
+                    })
+                }));
         }
         let (host, id3) = (ask.host.clone(), id.clone());
         buttons = buttons.child(div().id(gpui::SharedString::from(format!("dismiss-{id}"))).cursor_pointer()
@@ -236,14 +393,15 @@ impl Shell {
                         .placeholder(say("inbox.reply_tip", &[]))
                         .styled(super::markdown_input::styler())
                 });
-                let (host, id4) = (ask.host.clone(), id.clone());
+                let (host, id4, item) = (ask.host.clone(), id.clone(), item.clone());
                 cx.subscribe_in(&w, window, move |this, input, event, window, cx| {
                     if let InputEvent::PressEnter { .. } = event {
                         let text = input.read(cx).value().trim().to_owned();
                         if text.is_empty() { return; }
                         input.update(cx, |s, cx| s.set_value("", window, cx));
                         let id = id4.clone();
-                        this.inbox_act(&host, move |c| async move { c.inbox_say(&id, &text, &[]).await }, cx);
+                        // (words answer it as a button does: on its page, the next one opened)
+                        this.inbox_act_then(&host, move |c| async move { c.inbox_say(&id, &text, &[]).await }, Some(item.clone()), cx);
                     }
                 }).detach();
                 self.inbox_inputs.writes.insert(id.clone(), w.clone());
@@ -365,6 +523,15 @@ impl Shell {
         F: FnOnce(Client) -> Fut + Send + 'static,
         Fut: Future<Output = Result<(), Error>> + Send + 'static,
     {
+        self.inbox_act_then(host, f, None, cx);
+    }
+
+    /// inbox_act, and once it's done, the ask answered (on its page, the next one opened).
+    fn inbox_act_then<F, Fut>(&mut self, host: &str, f: F, answered: Option<HostItem>, cx: &mut Context<Self>)
+    where
+        F: FnOnce(Client) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<(), Error>> + Send + 'static,
+    {
         let client = self.network.client(host);
         let task = self.runtime.spawn(async move {
             match client {
@@ -374,9 +541,14 @@ impl Shell {
         });
         cx.spawn(async move |weak, cx| {
             let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            if let Err(why) = done {
-                let _ = weak.update(cx, |this, cx| this.toast(why, cx));
-            }
+            let _ = weak.update(cx, |this, cx| match done {
+                Err(why) => this.toast(why, cx),
+                Ok(()) => {
+                    if let Some(item) = &answered {
+                        this.ask_answered(item, cx);
+                    }
+                }
+            });
         })
         .detach();
     }

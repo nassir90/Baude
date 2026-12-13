@@ -183,9 +183,11 @@ impl Shell {
         let banner = gone.then(|| div().w_full().px(px(16.)).py(px(8.)).text_center().bg(theme.primary.opacity(0.18)).child(say("inbox.gone", &[])));
         // (the box you answer in at the page's foot, out of the scroll; the cursor in it as it opens)
         let waiting = !gone && !matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn);
+        // (taken as the page is drawn, the box there or not: never left to take the cursor later)
+        let focus = std::mem::take(&mut self.inbox_inputs.focus_write);
         let foot = waiting.then(|| {
             let write = self.ask_write(&ask, window, cx);
-            if std::mem::take(&mut self.inbox_inputs.focus_write) {
+            if focus {
                 write.update(cx, |s, cx| s.focus(window, cx));
             }
             div().flex().justify_center().w_full().border_t_1().border_color(theme.border.opacity(0.5))
@@ -240,6 +242,7 @@ impl Shell {
     /// Back from an ask's page to the list.
     pub(super) fn ask_back(&mut self, cx: &mut Context<Self>) {
         self.inbox_inputs.open = None;
+        self.inbox_inputs.focus_write = false;
         self.inbox_inputs.open_drawn = None;
         self.inbox_inputs.history = false;
         cx.notify();

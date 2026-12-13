@@ -302,6 +302,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
     let answered = c.asks.answered.contains(&ask.request_id);
     let label = history::tool_label(&tool.name);
     let asked_tool = ask.tool.clone().flatten().unwrap_or_else(|| tool.name.clone());
+    let destructive = frontend_gpui::theme::token("accent.red", cx).unwrap_or(theme.danger);
     // (Allow suggested, Deny destructive, Always plain)
     let button = |id: &str, word: String, how: fn(String) -> AskHow, look: Option<bool>| {
         let (shell, request, chat, asked_tool) = (c.shell.clone(), ask.request_id.clone(), c.asks.chat.clone(), asked_tool.clone());
@@ -316,7 +317,8 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
             .rounded(px(6.))
             .map(|el| match look {
                 Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
-                Some(false) => el.bg(theme.danger).text_color(gpui::white()).font_weight(FontWeight::BOLD),
+                // (Adwaita's destructive-action: its red filled, white words; the theme's danger is the paler text red)
+                Some(false) => el.bg(destructive).text_color(gpui::white()).font_weight(FontWeight::BOLD),
                 None => el.bg(theme.foreground.opacity(0.08)).when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.14)))),
             })
             .when(answered, |el| el.opacity(0.5))

@@ -1701,13 +1701,23 @@ impl Shell {
             return;
         }
         let mut asking = std::collections::HashSet::new();
+        // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
+        let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (ix, block) in self.shown.iter().enumerate() {
-            let client_core::history::ChatBlock::Tools(run) = block.as_ref() else { continue };
+            // (a run's calls, its own fold opened for one that asks; or a call on its own)
+            let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
+                client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
+                client_core::history::ChatBlock::Tool(t) => (None, vec![t]),
+                _ => continue,
+            };
             let mut changed = false;
-            for t in run.calls() {
+            for t in calls {
+                rows.insert(t.id.clone(), ix);
                 let permission = tool_view::ask_for(t, &asks.list).is_some();
-                if permission || tool_view::question_ask_for(t, &asks.list).is_some() {
-                    changed |= self.disclosed.insert((tool_view::run_key(run), false));
+                if (permission || tool_view::question_ask_for(t, &asks.list).is_some())
+                    && let Some(key) = &run_key
+                {
+                    changed |= self.disclosed.insert((key.clone(), false));
                 }
                 // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
                 // folded again once it's answered unless you'd opened it: toolcards' opened_to_ask)
@@ -1724,15 +1734,13 @@ impl Shell {
                 self.list.remeasure_items(ix..ix + 1);
             }
         }
-        let answered: Vec<String> = self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).cloned().collect();
-        let mut folded = false;
-        for id in answered {
-            if self.opened_to_ask.remove(&id) == Some(true) {
-                folded |= self.disclosed.remove(&(id, false));
+        // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
+        let answered: Vec<(String, usize)> =
+            self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
+        for (id, ix) in answered {
+            if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
+                self.list.remeasure_items(ix..ix + 1);
             }
-        }
-        if folded {
-            self.list.remeasure();
         }
     }
 
@@ -2051,7 +2059,6 @@ impl Shell {
 
     /// A new chat on the host picked beside New session, in cwd; prompt sent once it's there.
     fn start(&mut self, cwd: Option<String>, prompt: Option<SharedString>, cx: &mut Context<Self>) {
-        self.focus_box = true;
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
@@ -2124,6 +2131,8 @@ impl Shell {
                         let inbox = launch && this.view.inbox_open;
                         this.view.open_chat(chat.clone());
                         this.view.inbox_open |= inbox;
+                        // (the new chat there: the cursor in its box)
+                        this.focus_box = true;
                         if !launch {
                             this.aside = None;
                         }

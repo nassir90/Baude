@@ -309,7 +309,11 @@ impl Shell {
         self.meta.note = None;
         self.meta.journal.next_turn();
         self.meta.shown = Shown::None;
-        let chat = self.meta.chat();
+        let chat = self.meta.chat().filter(|item| {
+            self.network.read(|app| client_core::meta_settings::compatible(
+                &self.area.settings, app.session(item).and_then(|c| c.model.as_ref()?.as_deref()),
+            ))
+        });
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.frame.local.clone()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
             return cx.notify();
@@ -498,7 +502,7 @@ impl Shell {
 
     /// A start or a send that failed: said under the conversation; a start's first message not shown as said.
     fn meta_failed(&mut self, why: String) {
-        self.meta.note = Some(why);
+        self.meta.note = Some(meta::start_error(why));
         if self.meta.chat().is_none() && self.meta.first_said.take().is_some() {
             let n = self.meta.blocks.len();
             self.meta.blocks = Rc::default();

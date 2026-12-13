@@ -73,8 +73,7 @@ pub fn system_prompt(app: &str, commands: bool) -> String {
 /// another chat, said to it as from Meta, not from its user.)
 pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -> Result<wire::Start, String> {
     let model = crate::meta_settings::model(settings);
-    // (the app's tools come to a Claude chat only: its host runs them as claude's MCP servers)
-    if crate::models::runs_on(&model) != "claude" {
+    if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
         return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
     }
     let commands = crate::meta_settings::commands_on(settings);
@@ -91,6 +90,17 @@ pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -
         attach: Some(true),
         ..Default::default()
     })
+}
+
+/// Older hosts reject the app relay before the agent sees the message.
+pub fn start_error(error: String) -> String {
+    if error.contains("app_tools require a provider adapter")
+        || error.contains("app_tools are a head's, for a claude here")
+    {
+        "Update and restart the Baude daemon on this host to use Meta with this model.".into()
+    } else {
+        error
+    }
 }
 
 /// The user's first message to a new conversation: what they said, then the index (after it: a message that starts
@@ -1017,6 +1027,20 @@ mod tests {
         assert!(matches!(&link.take("host",&call)[..],[LinkOut::Call{tool,..}] if tool=="frame"));
         let other=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_setting","arguments":{}}}"#);
         assert!(!matches!(&link.take("host",&other)[..],[LinkOut::Call{..}]));
+    }
+
+    #[test]
+    fn codex_meta_uses_the_app_relay() {
+        for (picked, value) in [("codex", "codex/default"), ("gpt-5.5","codex/gpt-5.5"), ("codex/gpt-5.5","codex/gpt-5.5")] {
+            let settings = Settings { meta_model: Some(picked.into()), ..Default::default() };
+            assert!(crate::meta_settings::uses_codex(&settings));
+            assert!(!crate::meta_settings::compatible(&settings,Some("opus")));
+            let start = start(&settings,&AppState::default(),"/","hello").unwrap();
+            assert_eq!(start.model.flatten().as_deref(),Some(value));
+            assert_eq!(start.app_tools, Some(vec![SERVER.to_owned()]));
+            assert!(start.system.is_some());
+        }
+        assert!(!crate::meta_settings::uses_codex(&Settings::default()));
     }
 
     #[test]

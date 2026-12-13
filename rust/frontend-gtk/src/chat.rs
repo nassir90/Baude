@@ -1910,10 +1910,12 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
     }
     // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live under its line;
     // once it's answered or gone from the Inbox, Answered in its place: toolcards.show_ask, inboxview.AskInChat)
+    // (the open chat read first: its borrow let go before the ask's drawn)
+    let open = shell.as_ref().and_then(|s| s.view.borrow().selected_chat.clone());
     if client_core::inboxask::ASKS_PERSON.contains(&name)
         && let Some(id) = tool.output.as_deref().and_then(client_core::inboxask::ask_made)
         && let Some(shell) = shell.as_ref()
-        && let Some(item) = shell.view.borrow().selected_chat.clone()
+        && let Some(item) = open
     {
         let holder = column(0);
         holder.add_css_class("ask-in-chat");
@@ -1947,6 +1949,11 @@ pub(crate) mod asks_in_chat {
         refresh(shell);
     }
 
+    /// Each drawn again at the next refresh, whatever it was (a picture of one fetched since).
+    pub fn forget_drawn() {
+        SHOWN.with_borrow_mut(|shown| shown.iter_mut().for_each(|s| s.drawn = None));
+    }
+
     /// Each one drawn again if the Inbox has it otherwise now; those whose cards are gone forgotten.
     pub fn refresh(shell: &Rc<crate::app::Shell>) {
         let mut redraw = Vec::new();
@@ -1955,8 +1962,15 @@ pub(crate) mod asks_in_chat {
             if shown.is_empty() {
                 return;
             }
-            let asks = shell.network.read(client_core::inboxask::live_asks);
+            let (asks, listed) = shell.network.read(|app| {
+                let listed: Vec<String> = app.hosts.remotes.iter().filter(|(_, r)| r.inbox_listed).map(|(k, _)| k.clone()).collect();
+                (client_core::inboxask::live_asks(app), listed)
+            });
             for s in shown.iter_mut() {
+                // (its host's Inbox not come yet: not known to be answered, the call's own line kept meanwhile)
+                if !listed.contains(&s.host) {
+                    continue;
+                }
                 let live = asks.iter().find(|a| a.host == s.host && a.ask.id == s.id).cloned();
                 let key = live.as_ref().map_or_else(
                     || "answered".to_owned(),

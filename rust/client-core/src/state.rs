@@ -48,6 +48,8 @@ pub struct HostState {
     /// The order supplied by the host is newest first.
     pub chats: Vec<Session>,
     pub inbox: Vec<InboxAsk>,
+    /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
+    pub inbox_listed: bool,
     pub ask_drafts: BTreeMap<String, Option<ChatDraft>>,
     pub chat_drafts: BTreeMap<String, Option<ChatDraft>>,
     pub queues: BTreeMap<String, Option<ChatQueue>>,
@@ -298,6 +300,7 @@ impl HostState {
                     }
                 }
                 self.inbox = frame.asks;
+                self.inbox_listed = true;
             }
             DesktopUpdate::InboxDropped { id } => {
                 self.ask_drafts.remove(&id);

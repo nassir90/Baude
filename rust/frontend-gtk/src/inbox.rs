@@ -327,6 +327,9 @@ impl InboxPage {
                 me.shown.borrow_mut().take();
                 me.open_drawn.borrow_mut().take();
                 me.refresh(&shell);
+                // (and the asks shown in the chat, with it)
+                crate::chat::asks_in_chat::forget_drawn();
+                crate::chat::asks_in_chat::refresh(&shell);
             } else {
                 me.fetching.borrow_mut().insert(key, Some(std::time::Instant::now()));
             }

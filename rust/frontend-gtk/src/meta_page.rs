@@ -42,6 +42,8 @@ pub struct MetaPage {
     pub(crate) below: gtk::Box,
     pub(crate) echo:gtk::Label,
     pub(crate) statusbar:gtk::Box,
+    /// Rotated: a new conversation begun with the next message, the last one kept (not taken up again).
+    fresh: Cell<bool>,
     pending: RefCell<meta::PendingPrompt>,
     hint: gtk::Label,
     pub(crate) hold: crate::review_bar::HoldHint,
@@ -163,7 +165,14 @@ impl MetaPage {
         let model = gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["dim-label", "caption"]).build();
         let cost = gtk::Label::builder().xalign(1.0).tooltip_text(say("status_bar.cost_tip", &[])).build();
         let (context_box, context_bar, context_count) = crate::app::context_meter();
-        for w in [dots.upcast_ref::<gtk::Widget>(), model.upcast_ref(), cost.upcast_ref(), context_box.upcast_ref()] {
+        // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left: metachat's foot)
+        let rotate = gtk::Button::builder()
+            .label(say("sidebar.rotate", &[]))
+            .tooltip_text(say("meta.rotate_tip", &[]))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "meta-rotate"])
+            .build();
+        for w in [rotate.upcast_ref::<gtk::Widget>(), dots.upcast_ref(), model.upcast_ref(), cost.upcast_ref(), context_box.upcast_ref()] {
             statusbar.append(w);
         }
         root.append(&below);
@@ -189,6 +198,7 @@ impl MetaPage {
             resuming: Cell::new(false),
             starting: Cell::new(false),
             first_said: RefCell::new(None),
+            fresh: Cell::new(false),
             send_after: Cell::new(false),
             model,
             cost,
@@ -196,7 +206,40 @@ impl MetaPage {
             context_count,
         })
         .wired(write.send);
+        let weak = Rc::downgrade(&page);
+        rotate.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                page.rotate();
+            }
+        });
         page
+    }
+
+    /// Rotate (metachat's _clear(keep)): a new conversation begun with the next message; this one kept (listed in
+    /// Meta's past conversations, never taken up again unasked), what's shown for it let go of.
+    pub(crate) fn rotate(self: &Rc<Self>) {
+        if self.starting.get() {
+            return;
+        }
+        self.fresh.set(true);
+        self.send_after.set(false);
+        self.link.chat.borrow_mut().take();
+        self.first_said.borrow_mut().take();
+        self.drawn.set(u64::MAX);
+        self.spent.set(None);
+        self.shown_clear();
+        self.note.set_visible(false);
+        while let Some(child) = self.actions.first_child() {
+            self.actions.remove(&child);
+        }
+        self.answers.borrow_mut().clear();
+        self.echo.set_text("");
+        self.transcript.sync(&Vec::new(), false, &self.stick, &self.scroller);
+        if let Some(shell) = shell_of(self) {
+            self.draw_meters(&shell, None);
+            shell.sidebar.fill(&shell);
+        }
+        self.input.grab_focus();
     }
 
     fn wired(self: Rc<Self>, send: gtk::Button) -> Rc<Self> {
@@ -292,6 +335,11 @@ impl MetaPage {
     fn send(self: &Rc<Self>) {
         let text = crate::markdown_input::text(&self.input).trim().to_owned();
         if text.is_empty() { return; }
+        // ("clear" or "/clear": a new conversation, as Rotate, never sent: its box's tip says so)
+        if matches!(text.to_lowercase().as_str(), "clear" | "/clear") {
+            self.input.buffer().set_text("");
+            return self.rotate();
+        }
         self.send_text(text);
     }
 
@@ -352,6 +400,7 @@ impl MetaPage {
                             });
                         }
                         *me.link.chat.borrow_mut() = Some(HostItem { host: host.clone(), id: session.id });
+                        me.fresh.set(false);
                     }
                 }),
                 // (shown at once, as the host tells its other windows: it doesn't tell the one that sent it)
@@ -399,7 +448,7 @@ impl MetaPage {
     fn resume(self: &Rc<Self>, shell: &Rc<Shell>) {
         // (only the window that answers Meta's tools, once its page is looked at: not every window at its start)
         // (not while a new conversation's starting: it's the one, not the last)
-        if self.link.chat.borrow().is_some() || self.resuming.get() || self.starting.get() || !self.below.is_mapped() || !answers(self) {
+        if self.fresh.get() || self.link.chat.borrow().is_some() || self.resuming.get() || self.starting.get() || !self.below.is_mapped() || !answers(self) {
             return;
         }
         let (Some(last), Some(host)) = (shell.settings.current().meta_chats.and_then(|c| c.last().cloned()), shell.here()) else {

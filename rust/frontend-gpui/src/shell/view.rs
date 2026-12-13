@@ -1413,7 +1413,7 @@ impl Shell {
                     .child(hang(
                         {
                             // (a right-click: Activate or Deactivate another machine's host, and Add Host…: sessionsidebar.host_menu)
-                            let (shell, network, key) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new());
+                            let (shell, network, key, runtime) = (cx.entity().downgrade(), self.network.clone(), self.host_for_new(), self.runtime.clone());
                             use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
                             div().id("new-host-menu").child(flat("new-host")
                             .tooltip(say("sidebar.host_picker_tip", &[]))
@@ -1431,8 +1431,11 @@ impl Shell {
                                 });
                                 let menu = match other {
                                     Some((key, deactivated, name)) => {
-                                        let (shell, network) = (shell.clone(), network.clone());
+                                        let (shell, network, runtime) = (shell.clone(), network.clone(), runtime.clone());
                                         menu.item(PopupMenuItem::new(say(if deactivated { "hosts.activate" } else { "hosts.deactivate" }, &[])).on_click(move |_, _, cx| {
+                                            // (as it is when it's picked; activating starts its connection: inside the runtime)
+                                            let deactivated = network.read(|app| app.hosts.remotes.get(&key).map(|r| r.deactivated)).unwrap_or(deactivated);
+                                            let _inside = runtime.enter();
                                             network.deactivate(&key, !deactivated);
                                             let said = if deactivated { "hosts.now_activated" } else { "hosts.now_deactivated" };
                                             let _ = shell.update(cx, |this, cx| this.toast(say(said, &[("host", name.as_str().into())]), cx));

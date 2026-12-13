@@ -557,6 +557,8 @@ impl Shell {
 
     fn add_host(&mut self, dest: &str, cx: &mut Context<Self>) {
         let Some(address) = client_core::hosts::ssh_where(dest) else { return };
+        // (its connection started as it's kept: inside the runtime)
+        let _inside = self.runtime.enter();
         self.network.add(address, true);
         self.toast(say("hosts.looking_for_baude", &[("dest", dest.into())]), cx);
     }

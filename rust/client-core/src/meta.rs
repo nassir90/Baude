@@ -1168,6 +1168,8 @@ pub struct PendingPrompt {
     sequence: u64,
     replies: usize,
     saw_work: bool,
+    /// When it was sent: stopped with no turn seen ends it only once STALL_S has gone (its agent never started).
+    begun: Option<std::time::Instant>,
 }
 
 impl PendingPrompt {
@@ -1176,6 +1178,7 @@ impl PendingPrompt {
         self.text = text.lines().collect::<Vec<_>>().join(" ");
         self.replies = replies;
         self.saw_work = false;
+        self.begun = Some(std::time::Instant::now());
         self.sequence
     }
 
@@ -1186,10 +1189,22 @@ impl PendingPrompt {
     }
 
     pub fn update(&mut self, state: Option<wire::SessionState>, replies: usize) {
-        use wire::SessionState::{Working, Waiting, Stopped};
+        self.update_at(state, replies, std::time::Instant::now());
+    }
+
+    /// How long a message to a stopped conversation waits for its turn before it's taken as never started.
+    pub const STALL_S: u64 = 45;
+
+    fn update_at(&mut self, state: Option<wire::SessionState>, replies: usize, now: std::time::Instant) {
+        use wire::SessionState::{Stopped, Waiting, Working};
+        // (sent to a conversation whose agent isn't running (rotated, the host restarted): stopped till it's started
+        // for this message, which isn't its end: the message stays shown till its turn's worked and ended, or
+        // something's answered; a start that never comes, given up on after STALL_S)
+        let stalled = state == Some(Stopped)
+            && self.begun.is_some_and(|b| now.duration_since(b) >= std::time::Duration::from_secs(Self::STALL_S));
         if matches!(state, Some(Working | Waiting)) {
             self.saw_work = true;
-        } else if self.saw_work || replies > self.replies || state == Some(Stopped) {
+        } else if self.saw_work || replies > self.replies || stalled {
             self.text.clear();
         }
     }
@@ -1217,5 +1232,27 @@ fn pending_meta_prompt_follows_the_turn() {
     let last = prompt.begin("again", 2);
     prompt.failed(next);
     prompt.failed(last);
+    assert!(prompt.text().is_empty());
+}
+
+#[test]
+fn a_prompt_to_a_stopped_conversation_stays_till_its_turn() {
+    use wire::SessionState::{Idle, Stopped, Working};
+    let mut prompt = PendingPrompt::default();
+    prompt.begin("split my window", 3);
+    prompt.update(Some(Stopped), 3);
+    prompt.update(Some(Idle), 3);
+    prompt.update(Some(Stopped), 3);
+    assert_eq!(prompt.text(), "split my window");
+    prompt.update(Some(Working), 3);
+    assert_eq!(prompt.text(), "split my window");
+    prompt.update(Some(Idle), 4);
+    assert!(prompt.text().is_empty());
+    // (its agent never started: given up on once STALL_S has gone, not before)
+    prompt.begin("again", 4);
+    let begun = prompt.begun.unwrap();
+    prompt.update_at(Some(Stopped), 4, begun + std::time::Duration::from_secs(5));
+    assert_eq!(prompt.text(), "again");
+    prompt.update_at(Some(Stopped), 4, begun + std::time::Duration::from_secs(PendingPrompt::STALL_S));
     assert!(prompt.text().is_empty());
 }

@@ -77,7 +77,7 @@ struct State {
 }
 
 pub struct KubeView {
-    frame: Rc<Frame>,
+    pub(super) frame: Rc<Frame>,
     shell: Weak<Shell>,
     context_dd: gtk::DropDown,
     removed_dd: gtk::DropDown,
@@ -94,7 +94,7 @@ thread_local! {
 
 /// ☰ → Kubernetes (and its host caret) opens the view on this window.
 pub fn register(shell: &Rc<Shell>) {
-    let view = KubeView::new(shell);
+    let view = KubeView::new(shell, false);
     shell.host.add_overlay(&view.frame.root);
     VIEW.with(|v| *v.borrow_mut() = Some(Rc::clone(&view)));
     let weak = Rc::downgrade(&view);
@@ -163,8 +163,8 @@ fn searchable_dropdown(tip: &str) -> gtk::DropDown {
 }
 
 impl KubeView {
-    fn new(shell: &Rc<Shell>) -> Rc<Self> {
-        let frame = Frame::new("window.kubernetes", "kube.kubectl_output", false);
+    pub(super) fn new(shell: &Rc<Shell>, embedded: bool) -> Rc<Self> {
+        let frame = Frame::new("window.kubernetes", "kube.kubectl_output", false, embedded);
         let context_dd = searchable_dropdown(&say("kube.context_tip", &[]));
         frame.add_picker(&context_dd);
         let ns_label = gtk::Label::builder().label(say("kube.all_namespaces", &[])).ellipsize(pango::EllipsizeMode::End).max_width_chars(24).build();

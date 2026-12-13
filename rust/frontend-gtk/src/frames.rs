@@ -18,6 +18,7 @@ struct Frame {
     host: Option<String>,
     kinds: RefCell<Vec<String>>,
     browsers: RefCell<Vec<Rc<emission_gtk::Window>>>,
+    resources: RefCell<Vec<crate::resources::Pane>>,
     #[cfg(not(windows))]
     terminals: RefCell<Vec<Rc<crate::terminal::view::TerminalView>>>,
 }
@@ -161,6 +162,7 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         headers,
         host: host.or_else(|| shell.here()),
         kinds: RefCell::default(),
+        resources: Default::default(),
         browsers: RefCell::default(),
         #[cfg(not(windows))]
         terminals: RefCell::default(),
@@ -308,11 +310,21 @@ impl Frame {
                 self.browsers.borrow_mut().push(browser);
                 (content, header.upcast())
             }
-            "docker" | "kubernetes" => resources(
-                shell,
-                self.host.clone().ok_or("Choose a connected host first")?,
-                kind == "docker",
-            ),
+            "docker" | "kubernetes" => {
+                let host = self.host.clone().ok_or("Choose a connected host first")?;
+                let pane = crate::resources::Pane::open(shell, host, kind == "docker");
+                let content = pane.frame().root.clone();
+                let header = adw::HeaderBar::new();
+                let controls = gtk::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk::PolicyType::Never)
+                    .hexpand(true)
+                    .child(pane.frame().bar())
+                    .build();
+                header.set_title_widget(Some(&controls));
+                self.resources.borrow_mut().push(pane);
+                (content.upcast(), header.upcast())
+            }
             _ => return Err("Unsupported frame view".into()),
         };
         self.headers.add_child(&header);
@@ -404,94 +416,6 @@ pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
         _ => return Err("Unknown frame action".into()),
     }
     Ok(format!("{action} requested for frame {id}"))
-}
-
-fn resources(shell: &Rc<Shell>, host: String, docker: bool) -> (gtk::Widget, gtk::Widget) {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    controls.set_margin_start(12);
-    controls.set_margin_end(12);
-    let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&controls));
-    let pages = client_core::frame::pages(docker);
-    let page = gtk::DropDown::from_strings(pages);
-    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-    controls.append(&gtk::Label::new(Some(&shell.host_name(&host))));
-    controls.append(&page);
-    controls.append(&refresh);
-
-    let scroll = gtk::ScrolledWindow::builder().vexpand(true).build();
-    root.append(&scroll);
-    let network = shell.network.clone();
-    let version = Rc::new(Cell::new(0));
-    let load = move |index: u32| {
-        let Some(&key) = pages.get(index as usize) else {
-            return;
-        };
-        let client = network.client(&host);
-        let seq = version.get() + 1;
-        version.set(seq);
-        let spinner = gtk::Spinner::new();
-        spinner.start();
-        scroll.set_child(Some(&spinner));
-        let (scroll, version) = (scroll.downgrade(), version.clone());
-        glib::spawn_future_local(async move {
-            let response = tokio::spawn(client_core::frame::resources(client, docker, key))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            let Some(scroll) = scroll.upgrade().filter(|_| version.get() == seq) else {
-                return;
-            };
-            let data = response.unwrap_or_else(|e| json!({"error":e}));
-            let table = gtk::Grid::builder()
-                .column_spacing(20)
-                .row_spacing(8)
-                .margin_top(12)
-                .margin_start(12)
-                .margin_end(12)
-                .build();
-            let cell = |text: &str, col: i32, row: i32| {
-                let label = gtk::Label::builder()
-                    .label(text)
-                    .selectable(true)
-                    .xalign(0.)
-                    .build();
-                if row == 0 {
-                    label.add_css_class("heading")
-                }
-                table.attach(&label, col, row, 1, 1);
-            };
-            if let Some(rows) = data["rows"].as_array()
-                && !rows.is_empty()
-            {
-                for (i, c) in data["columns"].as_array().into_iter().flatten().enumerate() {
-                    cell(c["title"].as_str().unwrap_or_default(), i as i32, 0)
-                }
-                for (j, row) in rows.iter().enumerate() {
-                    if let Some(cells) = row["cells"].as_array() {
-                        for (i, c) in cells.iter().enumerate() {
-                            cell(c.as_str().unwrap_or("—"), i as i32, j as i32 + 1)
-                        }
-                    } else {
-                        cell(row["name"].as_str().unwrap_or("—"), 0, j as i32 + 1)
-                    }
-                }
-            } else {
-                let msg = data["error"]
-                    .as_str()
-                    .or_else(|| data["fault"]["message"].as_str())
-                    .or_else(|| data["missing"]["name"].as_str())
-                    .unwrap_or("No resources");
-                cell(msg, 0, 0)
-            }
-            scroll.set_child(Some(&table));
-        });
-    };
-    load(0);
-    let run = load.clone();
-    page.connect_selected_notify(move |p| run(p.selected()));
-    refresh.connect_clicked(move |_| load(page.selected()));
-    (root.upcast(), header.upcast())
 }
 
 /// Exercise the same commands as the MCP relay without a live model or microphone.
@@ -617,6 +541,7 @@ pub fn quad(shell: &Rc<Shell>, url: Option<&str>) -> Result<(), String> {
         host: shell.here(),
         body: gtk::Box::new(gtk::Orientation::Vertical, 0),
         kinds: Default::default(),
+        resources: Default::default(),
         browsers: Default::default(),
         #[cfg(not(windows))]
         terminals: Default::default(),

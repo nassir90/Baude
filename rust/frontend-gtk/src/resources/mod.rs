@@ -140,16 +140,17 @@ pub struct Frame {
     timer: RefCell<Option<glib::SourceId>>,
     /// Its widest cells' characters (a name's, another's).
     docker: bool,
+    embedded: bool,
 }
 
 impl Frame {
     /// title, output: the view's name and what its tool wrote (copy keys). docker: Docker's cell widths.
-    pub fn new(title: &str, output: &str, docker: bool) -> Rc<Self> {
+    pub fn new(title: &str, output: &str, docker: bool, embedded: bool) -> Rc<Self> {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).visible(false).focusable(true).build();
         root.add_css_class("baude-frame");
         root.add_css_class("over-scene");
         let bar = gtk::Box::builder().spacing(6).margin_start(12).margin_end(10).margin_top(6).margin_bottom(6).build();
-        if cfg!(target_os = "macos") {
+        if !embedded && cfg!(target_os = "macos") {
             bar.append(&gtk::Box::builder().width_request(80).build());
         }
         let heading = gtk::Label::new(Some(&say(title, &[])));
@@ -176,8 +177,10 @@ impl Frame {
             .tooltip_text(say("images.close", &[]))
             .css_classes(["circular"])
             .build();
-        bar.append(&close);
-        root.append(&gtk::WindowHandle::builder().child(&bar).build());
+        if !embedded {
+            bar.append(&close);
+            root.append(&gtk::WindowHandle::builder().child(&bar).build());
+        }
 
         let side = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["navigation-sidebar", "kube-side"]).build();
         let side_scroll = gtk::ScrolledWindow::builder()
@@ -328,6 +331,7 @@ impl Frame {
             focus_back: RefCell::new(None),
             timer: RefCell::new(None),
             docker,
+            embedded,
         });
         let weak = Rc::downgrade(&frame);
         frame.search.connect_search_changed(move |_| {
@@ -480,7 +484,7 @@ impl Frame {
         if let Some(hook) = hook {
             hook(());
         }
-        if let Some(back) = &*self.focus_back.borrow() {
+        if !self.embedded && let Some(back) = &*self.focus_back.borrow() {
             back();
         }
     }
@@ -490,7 +494,7 @@ impl Frame {
             self.dock.close_current();
         } else if self.details_box.is_visible() {
             self.hide_details();
-        } else {
+        } else if !self.embedded {
             self.close();
         }
     }
@@ -1239,4 +1243,37 @@ fn row_of(obj: &impl IsA<glib::Object>) -> Option<Rc<Row>> {
 
 fn row_at(selection: &gtk::SingleSelection, i: u32) -> Option<Rc<Row>> {
     selection.item(i).as_ref().and_then(row_of)
+}
+
+/// Each pane owns its view and refresh timer independently of the menu overlay.
+pub(crate) enum Pane {
+    Docker(Rc<docker::DockerView>),
+    Kubernetes(Rc<kube::KubeView>),
+}
+
+impl Pane {
+    pub fn open(shell: &Rc<crate::app::Shell>, host: String, docker: bool) -> Self {
+        if docker {
+            let view = docker::DockerView::new(shell, true);
+            view.open(Some(host), None);
+            Self::Docker(view)
+        } else {
+            let view = kube::KubeView::new(shell, true);
+            view.open(Some(host), None);
+            Self::Kubernetes(view)
+        }
+    }
+
+    pub fn frame(&self) -> &Frame {
+        match self {
+            Self::Docker(v) => &v.frame,
+            Self::Kubernetes(v) => &v.frame,
+        }
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        self.frame().close();
+    }
 }

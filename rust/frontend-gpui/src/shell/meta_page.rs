@@ -531,7 +531,7 @@ impl Shell {
 
     /// A Meta call's card's Keep and Undo (Redo, once all undone), for what it changed, together
     /// (metacards.batch_controls); none for a call that changed nothing.
-    fn meta_batch_controls(&self, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn meta_batch_controls(&self, key: &str, card: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let batch = self.meta.journal.batch(key);
         if batch.is_empty() {
             return None;
@@ -554,14 +554,13 @@ impl Shell {
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         };
         let (k1, k2) = (key.to_owned(), key.to_owned());
+        let tip = tip.clone();
         Some(
             row()
                 .gap(px(2.))
                 .flex_shrink_0()
-                .id(SharedString::from(format!("batch-{key}")))
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .when(unkept, |el| {
-                    el.child(button(format!("batch-keep-{key}"), "adwaita/object-select-symbolic.svg", say("meta.keep", &[])).on_click(cx.listener(move |this, _, _, cx| {
+                    el.child(button(format!("batch-keep-{card}"), "adwaita/object-select-symbolic.svg", format!("{}\n{tip}", say("meta.keep", &[]))).on_click(cx.listener(move |this, _, _, cx| {
                         // (as the journal has them now: one undone since isn't kept)
                         let ids: Vec<String> = this.meta.journal.batch(&k1).into_iter().filter(|a| !a.undone).map(|a| a.id).collect();
                         this.meta.journal.keep(&ids);
@@ -569,8 +568,8 @@ impl Shell {
                     })))
                 })
                 .child({
-                    let (path, tip) = if any_done { ("adwaita/edit-undo-symbolic.svg", say("common.undo", &[])) } else { ("adwaita/edit-redo-symbolic.svg", say("common.redo", &[])) };
-                    button(format!("batch-undo-{key}"), path, tip).on_click(cx.listener(move |this, _, _, cx| {
+                    let (path, word) = if any_done { ("adwaita/edit-undo-symbolic.svg", say("common.undo", &[])) } else { ("adwaita/edit-redo-symbolic.svg", say("common.redo", &[])) };
+                    button(format!("batch-undo-{card}"), path, format!("{word}\n{tip}")).on_click(cx.listener(move |this, _, _, cx| {
                         // (as the journal has them now: the bar's Undo may have undone them since this was drawn)
                         let batch = this.meta.journal.batch(&k2);
                         let undo = batch.iter().any(|a| !a.undone);
@@ -698,9 +697,14 @@ impl Shell {
             let word = |id: &'static str, text: String| {
                 div().id(id).px(px(10.)).py(px(4.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).child(text)
             };
+            // (a faint bar: the accent's changes-bar-alpha, changes-bar-radius)
             row()
                 .gap(px(8.))
                 .items_center()
+                .px(px(10.))
+                .py(px(2.))
+                .rounded(px(frontend_gpui::theme::number_or("changes-bar-radius", 8., cx)))
+                .bg(theme.primary.opacity(frontend_gpui::theme::number_or("changes-bar-alpha", 0.12, cx)))
                 .text_size(px(metrics.caption))
                 .child(div().flex_1().min_w_0().child(say("meta.changes", &[("n", client_core::copy::Arg::Number(unkept.len() as f64))])))
                 .child(word("meta-keep-all", say("meta.keep", &[])).on_click(cx.listener(move |this, _, _, cx| {
@@ -872,13 +876,15 @@ impl Shell{
 pub(super) struct BatchSlot {
     shell: gpui::WeakEntity<Shell>,
     key: String,
+    /// Its card's call's id: its buttons' own.
+    card: String,
 }
 
 impl gpui::Render for BatchSlot {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let key = self.key.clone();
+        let (key, card) = (self.key.clone(), self.card.clone());
         self.shell
-            .update(cx, |shell, cx| shell.meta_batch_controls(&key, cx))
+            .update(cx, |shell, cx| shell.meta_batch_controls(&key, &card, cx))
             .ok()
             .flatten()
             .unwrap_or_else(|| div().into_any_element())
@@ -895,9 +901,14 @@ pub(super) fn batch_slot(tool: &client_core::history::ToolCall, shell: &gpui::We
         return None;
     }
     let key = meta::call_key(&tool.name, &tool.input);
+    // (none for a call that changed nothing: no room taken on its line)
+    if shell.upgrade()?.read(cx).meta.journal.batch(&key).is_empty() {
+        return None;
+    }
+    // (a card's own: two calls alike each theirs, the journal's batch the same)
     Some(BATCHES.with_borrow_mut(|b| {
-        b.entry((shell.entity_id(), key.clone()))
-            .or_insert_with(|| gpui::AppContext::new(cx, |_| BatchSlot { shell: shell.clone(), key }))
+        b.entry((shell.entity_id(), tool.id.clone()))
+            .or_insert_with(|| gpui::AppContext::new(cx, |_| BatchSlot { shell: shell.clone(), key, card: tool.id.clone() }))
             .clone()
     }))
 }

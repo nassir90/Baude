@@ -971,6 +971,7 @@ fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
             session: selected.map(|item| item.id),
             size: Some((s.window.width(), s.window.height())),
             panel: s.panel.root.is_visible(),
+            ..Default::default()
         });
     }
     restart::RestartState { windows, drafts: drafts.into_iter().collect() }

@@ -215,6 +215,11 @@ pub struct WindowState {
     pub session: Option<String>,
     pub size: Option<(i32, i32)>,
     pub panel: bool,
+    /// Its other chat wells, each split beside another (crate::wells), and which well was active (0: its first).
+    #[serde(default)]
+    pub wells: Vec<crate::wells::WellState>,
+    #[serde(default)]
+    pub active: crate::wells::WellId,
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -446,7 +451,7 @@ mod rebuilt_tests {
 
 #[test]
 fn every_window_after_the_first_is_opened_again() {
-    let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false };
+    let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
     let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![] };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);

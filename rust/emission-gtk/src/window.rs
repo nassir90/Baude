@@ -19,6 +19,7 @@ use client_core::{
         address::{HOME_PAGE, address, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
+        passwords, route,
         profiles::{
             self, DEFAULT, Profile, add_profile, blocks_tracking, data_home, forget_profile,
             hand_over, keep_pages, lock_profile, note_leftover, open_pages, pending_note,
@@ -73,6 +74,7 @@ pub struct Window {
     banner_gen: Cell<u32>,
     agent: bool,
     profile: RefCell<String>,
+    routing: RefCell<route::Routing>,
     profile_id: RefCell<String>,
     tabs: RefCell<Vec<Rc<Tab>>>,
     made: Cell<u32>,
@@ -181,6 +183,7 @@ impl Window {
             banner_gen: Cell::new(0),
             agent: launch.agent,
             profile: RefCell::new(profile.clone()),
+            routing: RefCell::default(),
             profile_id: RefCell::new(pid.clone()),
             tabs: RefCell::new(Vec::new()),
             made: Cell::new(0),
@@ -346,6 +349,18 @@ impl Window {
                 .unwrap_or_default()
         }));
         let weak = Rc::downgrade(self);
+        let owner = weak.clone();
+        let select = weak.clone();
+        crate::host_list::picker(&c.exit_node, move || {
+            let picked = owner.upgrade().map(|me| me.routing.borrow().label().to_string()).unwrap_or_default();
+            let items = route::nodes().into_iter().map(|(key, name)| crate::host_list::Item {
+                icon: if key == route::LOCAL { "computer-symbolic" } else { "network-server-symbolic" }.into(),
+                key, name,
+            }).collect();
+            (items, picked)
+        }, move |key| {
+            if let Some(me) = select.upgrade() { me.change_route(key, None); }
+        });
         c.who.set_create_popup_func(move |b| {
             if let Some(me) = weak.upgrade() {
                 b.set_menu_model(Some(&me.profile_menu()));
@@ -390,7 +405,7 @@ impl Window {
             }
         });
         type Act = fn(&Rc<Window>);
-        let acts: [(&str, &[&str], Act); 5] = [
+        let acts: [(&str, &[&str], Act); 9] = [
             ("new-tab", &["<Meta>t", "<Control>t"], |me| {
                 me.open(Some(HOME_PAGE), None);
             }),
@@ -407,6 +422,10 @@ impl Window {
                 }
             }),
             ("save-pdf", &[], |me| me.ask_pdf()),
+            ("import-credentials", &[], |me| me.import_browser()),
+            ("import-password-csv", &[], |me| me.import_passwords()),
+            ("fill-password", &[], |me| me.fill_password()),
+            ("clear-history", &[], |me| me.clear_history()),
         ];
         for (name, keys, run) in acts {
             let act = gio::SimpleAction::new(name, None);
@@ -549,6 +568,15 @@ impl Window {
         let own = pid == *self.profile_id.borrow() && !self.agent && head.from_pane;
         if !own && !listed.as_ref().is_some_and(|p| p.bot.is_some()) {
             return asked.fail("Emission takes tools' requests for a Bot's own profile only");
+        }
+        if own && pid == profile_id(DEFAULT).as_deref().unwrap_or("") {
+            if head.op == "exit_nodes" { return self.routing.borrow().reply(asked); }
+            if head.op == "exit_node" {
+                let key = asked.parse::<serde_json::Value>().ok()
+                    .and_then(|v| v.get("node")?.as_str().map(str::to_owned));
+                let Some(key) = key else { return asked.fail("Missing Exit Node") };
+                return self.change_route(key, Some(asked));
+            }
         }
         if head.op == "watch" {
             // (watched as it is: never moved to another profile for it)
@@ -847,6 +875,204 @@ impl Window {
 
     // ---- profiles
 
+    fn route_title(&self) {
+        self.chrome.who.set_label(&self.profile.borrow());
+        self.chrome.exit_node.set_label(&self.routing.borrow().title("Exit Node"));
+    }
+
+    fn change_route(self: &Rc<Self>, name: String, request: Option<Asked>) {
+        if self.routing.borrow().pending {
+            if let Some(req) = request { req.fail("Already connecting"); }
+            return;
+        }
+        self.routing.borrow_mut().pending = true;
+        self.route_title();
+        let weak = Rc::downgrade(self);
+        let pid = self.profile_id.borrow().clone();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || route::Route::connect(name))
+                .await
+                .unwrap_or_else(|_| Err("SSH route failed".into()));
+            let Some(me) = weak.upgrade() else { return };
+            if me.done.get() || *me.profile_id.borrow() != pid || !me.routing.borrow().pending {
+                if let Some(req) = request { req.fail("Profile changed"); }
+                return;
+            }
+            let status = me
+                .routing
+                .borrow_mut()
+                .apply(result, |port| web::set_proxy(&pid, port));
+            me.route_title();
+            if let Some(req) = request {
+                match &status {
+                    Ok(()) => me.routing.borrow().reply(req),
+                    Err(e) => req.fail(e.clone()),
+                }
+            }
+            match status {
+                Err(e) => me.tell(&e, None),
+                Ok(()) => {
+                    if let Some(t) = me.current() {
+                        t.web.reload()
+                    }
+                }
+            }
+        });
+    }
+
+    fn import_browser(self: &Rc<Self>) {
+        let weak=Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let profiles=gio::spawn_blocking(client_core::emission::credentials::discover).await.unwrap_or_default();
+            let Some(me)=weak.upgrade() else{return};
+            let rows=gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+            let dialog=adw::AlertDialog::builder().heading("Import Credentials").body("Choose a browser profile on this device.").extra_child(&rows).close_response("cancel").build();
+            dialog.add_response("cancel","Cancel");
+            if profiles.is_empty(){rows.append(&adw::ActionRow::builder().title("No supported profiles found").subtitle("Open Chrome, Chromium, Brave, Edge or Firefox on this device first.").build());}
+            for profile in profiles {
+                let row=adw::ActionRow::builder().title(&profile.browser).subtitle(&profile.name).activatable(true).build();
+                row.add_prefix(&gtk::Image::from_icon_name("web-browser-symbolic"));
+                row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+                let (weak,dialog)=(Rc::downgrade(&me),dialog.clone());
+                row.connect_activated(move |_|{dialog.close();if let Some(me)=weak.upgrade(){me.ask_credentials(profile.clone());}});
+                rows.append(&row);
+            }
+            dialog.present(Some(&me.window));
+        });
+    }
+
+    fn ask_credentials(self:&Rc<Self>, profile:client_core::emission::credentials::Profile) {
+        let rows=gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        let passwords=adw::SwitchRow::builder().title("Include passwords").subtitle("Only HTTPS passwords are imported. Your system may ask to unlock them.").active(false).build();
+        rows.append(&passwords);
+        let dialog=adw::AlertDialog::builder().heading("Import Credentials").body(format!("From {} \"{}\" into \"{}\"",profile.browser,profile.name,self.profile.borrow())).extra_child(&rows).close_response("cancel").default_response("import").build();
+        dialog.add_responses(&[("cancel","Cancel"),("import","Import")]);
+        dialog.set_response_appearance("import",adw::ResponseAppearance::Suggested);
+        let weak=Rc::downgrade(self);
+        dialog.connect_response(None,move |_,response|{
+            if response!="import"{return;}
+            let Some(me)=weak.upgrade() else{return};
+            let profile=profile.clone();
+            let include=passwords.is_active();
+            let pid=me.profile_id.borrow().clone();
+            let progress=adw::AlertDialog::builder().heading("Importing credentials…").body("Reading the selected browser profile.").build();
+            progress.present(Some(&me.window));
+            let weak=Rc::downgrade(&me);
+            glib::spawn_future_local(async move {
+                let prepared=gio::spawn_blocking(move || client_core::emission::credentials::prepare(&profile,include)).await;
+                let Some(me)=weak.upgrade() else{return};
+                if *me.profile_id.borrow()!=pid {progress.close();return;}
+                let message=match prepared {
+                    Ok(Ok(mut prepared))=>{
+                        let skipped=prepared.cookies.skipped;
+                        let cookies=std::mem::take(&mut prepared.cookies.cookies);
+                        match me.engine_add_cookies(&pid,cookies).await {
+                            Err(e)=>e,
+                            Ok(count)=>{
+                                let saved=gio::spawn_blocking(move || prepared.save_passwords(&pid)).await;
+                                match saved {
+                                    Ok(Ok(saved))=>format!("Imported {count} sign-in cookies. {}{skipped} partitioned or container cookies skipped.",saved.map(|n|format!("Imported {n} passwords. ")).unwrap_or_else(||"Passwords were not imported. ".into())),
+                                    Ok(Err(e))=>format!("Imported {count} sign-in cookies. Passwords could not be saved: {e}"),
+                                    Err(_)=>format!("Imported {count} sign-in cookies. Password import could not finish."),
+                                }
+                            }
+                        }
+                    },
+                    Ok(Err(e))=>e,
+                    Err(_)=>"Browser import could not finish".into(),
+                };
+                progress.close();
+                let result=adw::AlertDialog::builder().heading("Credential import").body(&message).close_response("done").build();
+                result.add_response("done","Done");
+                result.present(Some(&me.window));
+            });
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn clear_history(self:&Rc<Self>) {
+        let pid=self.profile_id.borrow().clone();
+        let dialog=adw::AlertDialog::builder().heading(format!("Clear history for {}?",self.profile.borrow())).body("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain.").close_response("cancel").default_response("cancel").build();
+        dialog.add_responses(&[("cancel","Cancel"),("clear","Clear history")]);
+        dialog.set_response_appearance("clear",adw::ResponseAppearance::Destructive);
+        let weak=Rc::downgrade(self);
+        dialog.connect_response(None,move |_,response|{
+            if response!="clear"{return;}
+            let Some(me)=weak.upgrade() else{return};
+            if *me.profile_id.borrow()!=pid{return;}
+            let message=match me.history.borrow_mut().clear(){Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")};
+            me.chrome.clear_suggestions();
+            me.tell(&message,None);
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    fn import_passwords(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let pid = self.profile_id.borrow().clone();
+        let dialog = gtk::FileDialog::builder()
+            .title(passwords::IMPORT)
+            .modal(true)
+            .build();
+        dialog.open(Some(&self.window), None::<&gio::Cancellable>, move |result| {
+            let Some(path) = result.ok().and_then(|f| f.path()) else {
+                return;
+            };
+            glib::spawn_future_local(async move {
+                let msg = gio::spawn_blocking(move || passwords::import(&pid, &path))
+                    .await
+                    .ok()
+                    .map(|r| r.unwrap_or_else(|e| e));
+                if let (Some(me), Some(msg)) = (weak.upgrade(), msg) {
+                    me.tell(&msg, None)
+                }
+            });
+        });
+    }
+
+    fn fill_password(self: &Rc<Self>) {
+        let Some(tab) = self.current() else { return };
+        let url = tab.web.state().url;
+        let pid = self.profile_id.borrow().clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || passwords::choices(&pid, &url)).await;
+            let Some(me) = weak.upgrade() else { return };
+            let choices = match result {
+                Ok(Ok(c)) => c,
+                Ok(Err(e)) => return me.tell(&e, None),
+                Err(_) => return me.tell("Cannot read passwords", None),
+            };
+            let dlg = adw::AlertDialog::builder()
+                .heading(format!("Fill on {}?", choices.site))
+                .body(passwords::WARNING)
+                .close_response("cancel")
+                .build();
+            dlg.add_response("cancel", "Cancel");
+            for (i, label) in choices.labels().iter().enumerate() {
+                dlg.add_response(&i.to_string(), label)
+            }
+            dlg.connect_response(None, move |_, id| {
+                let Some(me) = weak.upgrade() else { return };
+                let Some(js) = id.parse().ok().and_then(|i| choices.script(i)) else {
+                    return;
+                };
+                if !me.current().is_some_and(|t| Rc::ptr_eq(&t, &tab))
+                    || passwords::origin(&tab.web.state().url).as_ref() != Some(&choices.site)
+                {
+                    return;
+                }
+                let done = tab.web.run_js(js, false);
+                glib::spawn_future_local(async move {
+                    if done.await.as_deref() != Ok("true") {
+                        me.tell("No matching login form", None)
+                    }
+                });
+            });
+            dlg.present(Some(&me.window));
+        });
+    }
+
     fn profile_menu(self: &Rc<Self>) -> gio::Menu {
         let menu = gio::Menu::new();
         let group = gio::SimpleActionGroup::new();
@@ -856,7 +1082,7 @@ impl Window {
             *self.profile.borrow_mut() = p.name.clone(); // (renamed elsewhere)
         }
         let profile = self.profile.borrow().clone();
-        self.chrome.who.set_label(&profile);
+        self.route_title();
         let (people, bots) = (gio::Menu::new(), gio::Menu::new());
         for (i, p) in listed.iter().enumerate() {
             let act = gio::SimpleAction::new(&format!("p{i}"), None);
@@ -1241,6 +1467,7 @@ impl Window {
                 return;
             }
             note_leftover(&gone, true); // (deleted again next time: its closed pages may still write here)
+            passwords::forget(&gone);
             forget_profile(&name);
             keep_pages(&gone, &[], 0, None);
             client_core::emission::history::forget(&data_home(), &gone);
@@ -1285,6 +1512,10 @@ impl Window {
             return false;
         }
         self.keep(false);
+        if self.routing.borrow().active.is_some() {
+            let _ = web::set_proxy(&self.profile_id.borrow(), None);
+        }
+        self.routing.take();
         self.switching.set(true);
         for t in self.ordered() {
             self.view.close_page(&t.page);
@@ -1294,7 +1525,7 @@ impl Window {
         *self.profile.borrow_mut() = name.to_string();
         *self.open_said.borrow_mut() = None;
         *self.history.borrow_mut() = History::new(&data_home(), &pid);
-        self.chrome.who.set_label(name);
+        self.route_title();
         self.show_body(None);
         if !self.agent
             && profiles::profiles()
@@ -1780,6 +2011,10 @@ impl Window {
             t.web.close();
         }
         self.tabs.borrow_mut().clear();
+        if self.routing.borrow().active.is_some() {
+            let _ = web::set_proxy(&self.profile_id.borrow(), None);
+        }
+        self.routing.take();
         self.done.set(true);
     }
 
@@ -1790,6 +2025,9 @@ impl Window {
     }
 
     fn tick(self: &Rc<Self>) -> bool {
+        if self.routing.borrow_mut().check() {
+            self.route_title();
+        }
         if self.done.get() {
             return false;
         }
@@ -1982,6 +2220,16 @@ fn _profile_kept(_p: &Profile) {}
 struct Events(std::rc::Weak<Window>);
 
 impl PageEvents for Events {
+    #[cfg(target_os = "macos")]
+    fn allow_navigation(&self, url: &str) -> bool {
+        let Some(me) = self.0.upgrade() else { return false };
+        let result = me.routing.borrow_mut().navigation(url);
+        if let Err(e) = result {
+            me.tell(&e, None);
+            return false;
+        }
+        true
+    }
     fn opened(&self, opener: web::Opener) -> Option<Rc<Page>> {
         let me = self.0.upgrade()?;
         Some(Rc::clone(&me.open(None, Some(opener)).web))

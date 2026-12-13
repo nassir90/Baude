@@ -418,6 +418,12 @@ open class Connection(
     private class NoRoute(why: String) : Exception(why)
 
     /** Another CONNECT on this host's ssh, for a member reached through it (null if it isn't up). */
+    internal fun browserChannel(): com.jcraft.jsch.ChannelDirectTCPIP? {
+        val s = session ?: return null
+        if (host == null || !s.isConnected) return null
+        return s.openChannel("direct-tcpip") as com.jcraft.jsch.ChannelDirectTCPIP
+    }
+
     fun exec(): ChannelExec? {
         val s = session ?: return null
         if (host == null || state != "up" || !s.isConnected) return null

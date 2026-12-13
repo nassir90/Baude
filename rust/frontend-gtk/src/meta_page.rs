@@ -35,6 +35,8 @@ pub struct MetaPage {
     actions: gtk::Box,
     /// What a tool showed (show): a setting's row, chats to open.
     shown: gtk::Box,
+    /// The forms Meta brought up (open_form), pinned over the box till they're done (crate::meta_forms).
+    forms: gtk::Box,
     pub(crate) input: gtk::TextView,
     pub(crate) mic: gtk::Button,
     pub(crate) below: gtk::Box,
@@ -84,7 +86,9 @@ impl MetaPage {
         margins(&below, 12, 0);
         below.set_margin_bottom(6);
         let shown = column(4);
+        let forms = column(6);
         let actions = column(2);
+        below.append(&forms);
         below.append(&shown);
         below.append(&actions);
         let note = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["error", "caption"]).visible(false).build();
@@ -155,6 +159,7 @@ impl MetaPage {
             stick: Cell::new(true),
             actions,
             shown,
+            forms,
             input: write.input.clone(),
             note,
             link: Link::default(),
@@ -552,6 +557,13 @@ impl GtkEnv {
     }
 }
 
+impl MetaPage {
+    /// Where its forms go (a scene's, open_form's).
+    pub(crate) fn forms_box(&self) -> gtk::Box {
+        self.forms.clone()
+    }
+}
+
 impl meta::Env for GtkEnv {
     fn frame(&self,args:&serde_json::Value)->Result<String,String>{
         let shell=self.0.upgrade().ok_or("Window closed")?;
@@ -567,6 +579,16 @@ impl meta::Env for GtkEnv {
             *shell.meta.marked.borrow_mut() = chats.to_vec();
             shell.sidebar.mark(chats);
         }
+    }
+
+    fn open_form(&self, id: &str, name: &str, values: &client_core::meta_forms::Values) -> Result<(), String> {
+        let shell = self.0.upgrade().ok_or("the window's gone")?;
+        crate::meta_forms::open(&shell, &shell.meta.forms, id, name, values)
+    }
+
+    fn fill_form(&self, id: &str, values: &client_core::meta_forms::Values) -> Result<(String, client_core::meta_forms::Values), String> {
+        let shell = self.0.upgrade().ok_or("the window's gone")?;
+        crate::meta_forms::fill(&shell, id, values)
     }
 
     fn show(&self, what: &str, items: &[HostItem]) {

@@ -263,6 +263,8 @@ pub fn unreached(why: &str) -> bool {
 /// Typed fields the Browser pane reads from an `EmissionReply.result`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct CallResult {
+    pub exit_nodes: Option<Vec<(String,String)>>,
+    pub exit_node: Option<String>,
     pub error: Option<String>,
     pub text: Option<String>,
     pub handled: Option<bool>,

@@ -673,3 +673,18 @@ fn futures_channel_once<T>() -> (
 pub fn is_pdf_path(path: &Path) -> bool {
     client_core::emission::address::is_pdf(path)
 }
+
+pub fn set_proxy(profile: &str, port: Option<u16>) -> Result<(), String> {
+    use webkit6::{NetworkProxyMode, NetworkProxySettings};
+    SESSIONS.with(|s| {
+        let sessions = s.borrow();
+        let net = sessions.get(profile).ok_or("No active browser session")?;
+        if let Some(port) = port {
+            let settings = NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{port}")), &[]);
+            net.set_proxy_settings(NetworkProxyMode::Custom, Some(&settings));
+        } else {
+            net.set_proxy_settings(NetworkProxyMode::Default, None)
+        }
+        Ok(())
+    })
+}

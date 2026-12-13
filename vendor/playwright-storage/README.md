@@ -1,0 +1,9 @@
+# Playwright storage adapter
+
+The TypeScript files, LICENSE and NOTICE come from [Microsoft Playwright](https://github.com/microsoft/playwright). REVISION records the exact source commit. Run `node vendor/playwright-storage/build.mjs` to regenerate storage.js using Node's built-in TypeScript stripper. The generator removes module imports and exports and supplies the coverage-key prefix for the isolated function body.
+
+Emission's Rust adapter runs this code through the Web interface, in WKWebView's named content world on macOS and the corresponding WebKitGTK evaluation interface on Linux. It validates the destination origin before restoring. Cookies stay on the native cookie-store path so HttpOnly cookies remain available.
+
+The included implementation covers localStorage, IndexedDB and origin-private filesystem entries. It does not export service-worker registrations or CacheStorage. The Emission adapter preserves service workers, CacheStorage and sessionStorage because they are not included in the snapshot. It also waits for IndexedDB transaction commits, preserves cyclic records, and rejects unsupported Blob/File/CryptoKey values explicitly. Rust keeps a pre-restore snapshot for rollback on failure. It is an origin snapshot, and does not merge concurrent changes or discover all origins in a profile. These limitations must remain visible until the profile transport and remaining storage categories are implemented.
+
+`adapter.js` contains Emission's changes and is appended by the generator. Existing databases must have matching versions and schemas. Imported stores are replaced within transactions, and databases absent from the snapshot are preserved. Run `python3 tests/emission-storage/run-webkit.py` on macOS to validate the generated bundle against WKWebView, including cyclic values and explicit rejection of unsupported blobs.

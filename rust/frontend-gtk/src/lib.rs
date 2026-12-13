@@ -10,6 +10,7 @@ mod frame_grid;
 #[cfg(feature = "gtk")]
 mod attachments;
 mod chat_login;
+mod meta_forms;
 #[cfg(all(feature = "gtk", target_os = "macos"))]
 mod emission_host;
 #[cfg(feature = "gtk")]
@@ -17,7 +18,7 @@ mod fade_label;
 #[cfg(feature = "gtk")]
 mod fit_picture;
 #[cfg(feature = "gtk")]
-mod host_list;
+use emission_gtk::host_list;
 #[cfg(feature = "gtk")]
 mod fixes_page;
 #[cfg(feature = "gtk")]

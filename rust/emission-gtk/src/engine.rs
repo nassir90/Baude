@@ -52,6 +52,8 @@ pub struct Files {
 
 /// What a page tells its window. Each FnOnce is called once, whatever happens (an engine waits on its answer).
 pub trait PageEvents {
+    #[cfg(target_os = "macos")]
+    fn allow_navigation(&self, url: &str) -> bool;
     /// The page asks for a page of its own (window.open, a link to a new window): the new page, made in a tab of
     /// its own on what the engine gives (opener), or None to refuse.
     fn opened(&self, opener: Opener) -> Option<Rc<Page>>;

@@ -21,7 +21,6 @@ use client_core::{
         input::{Button, Mods},
         pointer,
     },
-    state::HostItem,
 };
 use gtk::{cairo, gdk, glib};
 use gtk4 as gtk;
@@ -40,8 +39,8 @@ pub struct Inner {
     reload: gtk::Button,
     address: gtk::Entry,
     gap: gtk::Box,
-    host_pick: gtk::DropDown,
-    hosts: RefCell<Vec<String>>,
+    host_pick: gtk::MenuButton,
+    exit_pick: gtk::MenuButton,
     new: gtk::Button,
     out: gtk::ToggleButton,
     read_only: gtk::ToggleButton,
@@ -105,33 +104,12 @@ impl Inner {
             .width_request(core::ADDRESS_PX)
             .build();
         let gap = gtk::Box::builder().hexpand(true).visible(false).build();
-        let host_pick = gtk::DropDown::builder()
+        let exit_pick = gtk::MenuButton::builder().label("Exit Node").visible(false).build();
+        let host_pick = gtk::MenuButton::builder()
             .tooltip_text(core::HOST)
-            .show_arrow(false)
+            .icon_name("network-server-symbolic")
             .visible(false)
             .build();
-        let shown = gtk::SignalListItemFactory::new();
-        shown.connect_setup(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                item.set_child(Some(&gtk::Image::from_icon_name("network-server-symbolic")));
-            }
-        });
-        host_pick.set_factory(Some(&shown));
-        let named = gtk::SignalListItemFactory::new();
-        named.connect_setup(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-                item.set_child(Some(&gtk::Label::builder().xalign(0.).build()));
-            }
-        });
-        named.connect_bind(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk::ListItem>()
-                && let Some(label) = item.child().and_downcast::<gtk::Label>()
-                && let Some(s) = item.item().and_downcast::<gtk::StringObject>()
-            {
-                label.set_label(&s.string());
-            }
-        });
-        host_pick.set_list_factory(Some(&named));
         let new = flat("tab-new-symbolic", &say("browser.new_tab", &[]));
         let out = gtk::ToggleButton::builder()
             .icon_name("window-new-symbolic")
@@ -225,6 +203,8 @@ impl Inner {
             address.set_width_request(300);
             head.set_title_widget(Some(&address));
             head.pack_end(&read_only);
+            head.pack_end(&exit_pick);
+            head.pack_end(&host_pick);
             head.pack_end(&profile);
             head.pack_end(&new);
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -280,7 +260,7 @@ impl Inner {
             address,
             gap,
             host_pick,
-            hosts: RefCell::default(),
+            exit_pick,
             new,
             out,
             read_only,
@@ -447,13 +427,31 @@ impl Inner {
             self.address.add_controller(focus);
         }
         let weak = Rc::downgrade(self);
-        self.host_pick.connect_selected_notify(move |dd| {
-            let Some(inner) = weak.upgrade() else { return };
-            if inner.setting.get() {
-                return;
-            }
-            let i = dd.selected() as usize;
-            inner.with(|p| p.pick_host(i));
+        let exits = weak.clone();
+        let choose = weak.clone();
+        crate::host_list::picker(&self.exit_pick, move || {
+            exits.upgrade().and_then(|inner| inner.with(|p| {
+                let items = p.exit_nodes.iter().map(|(key,name)| crate::host_list::Item {
+                    key:key.clone(), name:name.clone(), icon:"network-server-symbolic".into(),
+                }).collect();
+                (items,p.exit_node.clone())
+            })).unwrap_or_default()
+        }, move |key| {
+            if let Some(inner) = choose.upgrade() { inner.with(|p|p.choose_exit(key)); }
+        });
+        let select = weak.clone();
+        crate::host_list::picker(&self.host_pick, move || {
+            weak.upgrade().and_then(|inner| inner.with(|p| {
+                let items = p.hosts.iter().map(|(key, name)| crate::host_list::Item {
+                    key: key.clone(), name: name.clone(), icon: "network-server-symbolic".into(),
+                }).collect();
+                (items, p.remote.clone().unwrap_or_default())
+            })).unwrap_or_default()
+        }, move |key| {
+            let Some(inner) = select.upgrade() else { return };
+            inner.with(|p| {
+                if let Some(i) = p.hosts.iter().position(|(id,_)| id == &key) { p.pick_host(i); }
+            });
             inner.draw();
         });
         let weak = Rc::downgrade(self);
@@ -694,7 +692,7 @@ impl Inner {
         let chat = self.with(|p| p.chat.clone()).flatten();
         let Some(chat) = chat else { return };
         self.with(|p| p.set_out(true));
-        let (window, pane) = open_window(&shell, chat, Rc::downgrade(self));
+        let (window, pane) = open_window(&shell, core::ProfileTarget::Chat(chat), Rc::downgrade(self));
         *self.out_window.borrow_mut() = Some((window, pane));
         self.draw();
     }
@@ -744,21 +742,7 @@ impl Inner {
         let has = pane.whose.is_some();
         let out = pane.is_out();
         // (the hosts there are: picked from when there's more than one)
-        let keys: Vec<String> = pane.hosts.iter().map(|(k, _)| k.clone()).collect();
-        if *self.hosts.borrow() != keys {
-            let names: Vec<&str> = pane.hosts.iter().map(|(_, n)| n.as_str()).collect();
-            self.host_pick
-                .set_model(Some(&gtk::StringList::new(&names)));
-            *self.hosts.borrow_mut() = keys;
-        }
-        let at = pane
-            .remote
-            .as_ref()
-            .and_then(|r| self.hosts.borrow().iter().position(|k| k == r))
-            .unwrap_or(0);
-        if self.host_pick.selected() as usize != at {
-            self.host_pick.set_selected(at as u32);
-        }
+        self.host_pick.set_visible(!out && pane.hosts.len() > 1);
         self.host_pick.set_tooltip_text(Some(&pane.host_tip()));
         if !self.window {
             self.out.set_visible(has);
@@ -776,11 +760,13 @@ impl Inner {
                 w.set_visible(!out);
             }
             self.gap.set_visible(out);
-            self.host_pick.set_visible(!out && pane.hosts.len() > 1);
             self.tab_bar.set_visible(!out);
             self.prompts.set_visible(!out);
         } else {
-            self.profile.set_label(&pane.profile());
+            self.exit_pick.set_visible(!pane.exit_nodes.is_empty());
+            self.exit_pick.set_sensitive(!pane.read_only);
+            self.exit_pick.set_label(&pane.exit_label());
+            self.profile.set_label(&format!("{} · {}", pane.profile(), pane.owner()));
         }
         self.read_only.set_active(pane.read_only);
         let drives = pane.drives();
@@ -1189,11 +1175,16 @@ fn mods(state: gdk::ModifierType) -> Mods {
 
 /// The browser out in a window of its own (BrowserWindow): Emission's bar and tab strip over the same page, 1180 by 820,
 /// titled "<page> — <Bot>"; closed, its browser back in the panel.
-fn open_window(shell: &Rc<Shell>, chat: HostItem, panel: Weak<Inner>) -> (adw::Window, Rc<Inner>) {
+pub(crate) fn remote_profile(shell: &Rc<Shell>, host: String) {
+    let (window, pane) = open_window(shell, core::ProfileTarget::Default(host), Weak::new());
+    window.connect_destroy(move |_| { pane.with(|p| p.set_shown(false)); });
+}
+
+fn open_window(shell: &Rc<Shell>, target: core::ProfileTarget, panel: Weak<Inner>) -> (adw::Window, Rc<Inner>) {
     let inner = Inner::build(true);
     inner.start(shell.network.clone());
     *inner.shell.borrow_mut() = Rc::downgrade(shell);
-    inner.with(|p| p.show_chat(Some(chat)));
+    inner.with(|p| p.show_profile(target));
     let window = adw::Window::builder()
         .name("browser-window")
         .default_width(1180)

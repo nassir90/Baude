@@ -59,7 +59,7 @@ import androidx.compose.ui.unit.sp
 
 /** The bar: emissiongtk.Chrome's bar, its parts in its order. go: the address typed (activated, as its entry is). */
 @Composable
-fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
+fun EmissionBar(b: Browser, profile: String, profileMenu: () -> Unit, exitNode: @Composable () -> Unit, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
     val c = LocalBaude.current
     Row(
         Modifier.fillMaxWidth().background(c.frame).statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp),
@@ -71,7 +71,8 @@ fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String)
         else IconButton(Adwaita.ViewRefresh, Wording.Browser.reload) { nav("reload") }
         AddressField(b.shownUrl.value, go, Modifier.weight(1f))
         IconButton(Adwaita.TabNew, Wording.Browser.newTab, onClick = newTab)
-        Row(Modifier.heightIn(min = Gap.barButton).padding(horizontal = 8.dp), // (who: the profile's, the Bot's
+        exitNode()
+        Row(Modifier.heightIn(min = Gap.barButton).clickable(onClick = profileMenu).padding(horizontal = 8.dp), // (who: the profile's, the Bot's
             verticalAlignment = Alignment.CenterVertically) {                        // own, shown not changed here)
             Text(profile, style = Type.bold, color = c.fg.copy(alpha = c.fg.alpha * 0.5f), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 96.dp))

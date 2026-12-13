@@ -135,6 +135,7 @@ abstract class EmissionJs : DefaultTask() {
         val dir = outputDir.get().asFile.resolve("emission")
         dir.mkdirs()
         dir.resolve("page.js").writeText(page)
+        dir.resolve("fill-password.js").writeText(script("fill-password.js"))
         dir.resolve("repl.js").writeText(script("repl.js"))
         dir.resolve("frame.js").writeText(script("frame.js"))
         dir.resolve("frame-page.js").writeText(script("frame-page.js"))
@@ -1599,6 +1600,8 @@ androidComponents {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation("androidx.webkit:webkit:1.13.0")
+    implementation("org.apache.commons:commons-csv:1.10.0")
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(platform(libs.androidx.compose.bom))

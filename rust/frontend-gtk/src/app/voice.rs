@@ -46,7 +46,7 @@ impl Voice {
         // (what's being said, wrapped whole in the box (it grows to hold it), never cut to its last words: owner,
         // 2026-12-13, "I want to see the full paragraph before it enters into the model")
         let bubble = gtk::Label::builder().xalign(0.).yalign(0.).can_target(false)
-            .wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar)
+            .wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(1).hexpand(true)
             .valign(gtk::Align::Start)
             .css_classes(["dim-label", "zoomable"]).margin_start(COMPOSER_PAD)
             .margin_top(COMPOSER_PAD).margin_bottom(COMPOSER_PAD)
@@ -694,13 +694,23 @@ impl Shell {
 
     fn stop_voice(&self) {
         // (words heard but not yet sent when the call ends: put in the box, after anything typed, never lost)
+        // (the call's own chat's: its box if it's the one open, else its kept draft, never another chat's box)
         let heard = self.chat.voice.controls.borrow().preview.unsent().unwrap_or_default().trim().to_owned();
+        let owner = self.chat.voice.owner.borrow().clone();
         if !heard.is_empty() && !self.chat.voice.meta.get() {
-            let buffer = self.chat.input.buffer();
-            let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).trim_end().to_owned();
-            if !typed.ends_with(heard.as_str()) {
-                buffer.set_text(&if typed.is_empty() { heard.clone() } else { format!("{typed} {heard}") });
+            let joined = |typed: &str| {
+                let typed = typed.trim_end();
+                if typed.is_empty() { heard.clone() } else { format!("{typed} {heard}") }
+            };
+            if owner == self.view.borrow().selected_chat {
+                let buffer = self.chat.input.buffer();
+                let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+                buffer.set_text(&joined(&typed));
                 buffer.place_cursor(&buffer.end_iter());
+            } else {
+                let mut drafts = self.drafts.borrow_mut();
+                let typed = drafts.get(&owner).cloned().unwrap_or_default();
+                drafts.insert(owner.clone(), joined(&typed));
             }
         }
         self.show_connection(None);

@@ -284,7 +284,10 @@ impl KubeView {
             if quiet && view.state.borrow().watch.is_some() {
                 return;
             }
-            view.state.borrow_mut().fresh = !quiet;
+            // (Refresh owed: kept till it's read, not wiped by a quiet tick meanwhile)
+            if !quiet {
+                view.state.borrow_mut().fresh = true;
+            }
             let connected = view.state.borrow().context.is_some() && view.state.borrow().page.is_some();
             if connected {
                 view.load(quiet, false);
@@ -1107,7 +1110,7 @@ impl KubeView {
                 let mut held: Vec<_> = s.home_history.iter().filter(|h| at(h) >= began).cloned().collect();
                 let last = held.last().map(at);
                 held.extend(summary.history.iter().flatten().filter(|h| last.is_none_or(|l| at(h) > l)).cloned());
-                let minutes = summary.minutes.as_ref().and_then(|m| m.as_i64()).unwrap_or(0) as f64;
+                let minutes = summary.minutes.as_ref().and_then(|m| m.as_i64()).filter(|m| *m > 0).unwrap_or(30) as f64;
                 let edge = held.last().map_or(0., |h| at(h) - 60. * minutes);
                 held.retain(|h| at(h) >= edge);
                 s.home_history = held.clone();

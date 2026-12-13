@@ -280,10 +280,21 @@ impl Shell {
                             || (!editor && !meta && (this.box_key() != *owner || this.read_only().0
                                 || this.attachments.get(owner).is_some_and(|a| !a.is_empty())));
                         let pending = if editor { false } else if meta { this.meta.starting || this.meta.resuming } else { this.pending };
-                        let input = this.voice.dictation.as_ref().filter(|d| d.started() == started && d.needs_input())
+                        let moved = !editor && !meta && this.box_key() != *owner;
+                        let calling = this.voice.call.is_some();
+                        let wanted = this.voice.dictation.as_ref().filter(|d| d.started() == started && d.needs_input())
                             .map(|_| Settings::load(if editor { preference() } else if meta {
                                 client_core::voice_route::preference(None, true, false)
-                            } else { this.voice_preference(false) }).input);
+                            } else { this.voice_preference(false) }));
+                        // (a hold, its audio about to start: its local models not installed, said where to install them,
+                        // nothing started to fail quietly)
+                        if let Some(Err(why)) = wanted.clone().map(baude_voice::models_ready) {
+                            this.voice.dictation = None;
+                            this.toast(why.to_string(), cx);
+                            cx.notify();
+                            return false;
+                        }
+                        let input = wanted.map(|s| s.input);
                         let Some(d) = this.voice.dictation.as_mut() else {
                             return false;
                         };
@@ -294,7 +305,12 @@ impl Shell {
                         let showing = !d.label.is_empty();
                         let current = composer.read(cx).value();
                         let done = if cancel || (!focused && (!d.recording() || meta || editor)) {
-                            Some(Ok(SpaceAction::Draft(String::new())))
+                            // (stopped by focus or the window going: what's been heard kept in the box, never dropped;
+                            // not when the box is another chat's now, or typed in since (its own text stays as it is))
+                            let forced = !focused || !window.is_window_active();
+                            let heard = d.rendered();
+                            let keep = forced && !moved && !calling && heard.starts_with(current.as_ref());
+                            Some(Ok(SpaceAction::Draft(if keep { heard.to_owned() } else { String::new() })))
                         } else if pending && d.recording() && d.receiving() {
                             return true;
                         } else {
@@ -928,7 +944,29 @@ impl Shell {
                     .child(say("model_picker.none", &[])),
             )
         }
+        // (the local models its voices need not installed: said at its top, and where to install them)
+        let missing = baude_voice::models_ready(self.voice.settings.clone()).err().map(|why| {
+            view::column()
+                .gap(px(4.))
+                .px(px(8.))
+                .pt(px(6.))
+                .pb(px(4.))
+                .child(div().text_xs().child(why.to_string()))
+                .child(
+                    div()
+                        .id("voice-deps")
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(theme.link)
+                        .child(say("deps.title", &[]))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.voice.menu = false;
+                            this.open_settings(Some("dependencies"), window, cx);
+                        })),
+                )
+        });
         view::column()
+            .children(missing)
             .id("voice-menu")
             .w(px(290.))
             .p_1()

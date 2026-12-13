@@ -24,6 +24,13 @@ pub fn token_color(path: &str) -> Option<[u8; 4]> {
     Some(color.0)
 }
 
+/// A popover over a box's text with its left side at x (a typed @'s or /'s place), not centred on it as GTK puts a
+/// popover: the place it points at as wide as it is, starting there (widgets.PickList.over).
+pub fn point_from_left(pop: &gtk::Popover, x: i32, y: i32, height: i32) {
+    let (_, width, _, _) = pop.measure(gtk::Orientation::Horizontal, -1);
+    pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, width.max(1), height)));
+}
+
 pub fn px(path: &str) -> i32 {
     baude_theme::css_template(&format!("{{{path}}}"))
         .ok()

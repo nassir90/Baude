@@ -8,6 +8,11 @@ use std::rc::Rc;
 use gtk::{gdk, prelude::*};
 use gtk4 as gtk;
 
+/// The popover a list goes in, as the Hosts filter's is (its background, its padding).
+pub fn popover() -> gtk::Popover {
+    gtk::Popover::builder().css_classes(["model-palette"]).build()
+}
+
 /// One host (or a filter's item): its key, its name, its icon.
 pub struct Item {
     pub key: String,

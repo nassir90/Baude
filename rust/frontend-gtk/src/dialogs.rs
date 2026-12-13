@@ -52,6 +52,8 @@ pub fn install(shell: &Rc<Shell>) {
     crate::terminal::view::register(shell);
     #[cfg(not(windows))]
     crate::resources::docker::register(shell);
+    #[cfg(not(windows))]
+    crate::resources::kube::register(shell);
     restored(shell);
     feedback::keep_filing();
 }
@@ -2293,6 +2295,10 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             // "logs" (its log in the dock), "filter" (a column's filter opened), "remove" (its remove asked))
             #[cfg(not(windows))]
             "docker" => crate::resources::docker::scene(arg.as_deref()),
+            // (☰ → Kubernetes on this machine's host; arg: the context, then the page's resource, then select, logs,
+            // shell, delete or owner on its first row)
+            #[cfg(not(windows))]
+            "kube" => crate::resources::kube::scene(arg.as_deref()),
             // (a message box with Markdown typed in: the chat's, a side question's, an Inbox ask's reply, the
             // feedback note)
             "compose" => {

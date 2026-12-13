@@ -331,11 +331,11 @@ impl DockerView {
             let single = pages.len() == 1 && pages[0].title == s.title;
             let icon = s.icon.clone().unwrap_or_default();
             if !single {
-                rows.push(Side::Head { title: s.title.clone(), icon: icon.clone() });
+                rows.push(Side::Head { title: s.title.clone(), icon: icon.clone(), folds: None });
             }
             for p in pages {
                 first.get_or_insert_with(|| p.clone());
-                rows.push(Side::Page { key: p.key.clone(), title: p.title.clone(), icon: single.then(|| icon.clone()), nested: !single });
+                rows.push(Side::Page { key: p.key.clone(), title: p.title.clone(), icon: single.then(|| icon.clone()), nested: !single, section: None, off: None });
             }
         }
         let mut state = self.state.borrow_mut();
@@ -535,62 +535,33 @@ impl DockerView {
         });
         logs.restart();
         logs.state.set_label(&say("kube.following", &[]));
-        // (the follow runs on the tokio side; its lines come here; aborted as the tab closes)
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<String, (i64, String)>>();
-        let client = self.client();
-        let request = resources::docker_follow(&context, &page, id);
-        let task = tokio::spawn(async move {
-            let Some(client) = client else {
-                let _ = tx.send(Err((1, say("host_status.no_answer", &[]))));
-                return;
-            };
-            let mut replies = match client.stream(&request).await {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = tx.send(Err((1, e.to_string())));
-                    return;
-                }
-            };
-            loop {
-                match replies.recv().await {
-                    Ok(frame) if frame.op == "docker_text" => {
-                        if let Ok(t) = frame.decode::<DockerText>() {
-                            let _ = tx.send(Ok(t.text.unwrap_or_default()));
-                        }
-                    }
-                    Ok(frame) if frame.op == "docker_end" => {
-                        let end = frame.decode::<DockerEnd>().ok();
-                        let code = end.as_ref().and_then(|e| e.code.as_ref()).and_then(|c| c.as_number().as_i64()).unwrap_or(0);
-                        let said = end.and_then(|e| e.said).unwrap_or_default();
-                        let _ = tx.send(Err((code, said)));
-                        return;
-                    }
-                    Ok(frame) => {
-                        let said = frame.decode_error().map(|e| e.error).unwrap_or_else(|| frame.op.clone());
-                        let _ = tx.send(Err((1, said)));
-                        return;
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err((1, client_core::host_ask::conn_error(e))));
-                        return;
-                    }
-                }
-            }
-        });
         let reader = Rc::downgrade(&logs);
-        glib::spawn_future_local(async move {
-            while let Some(item) = rx.recv().await {
-                let Some(logs) = reader.upgrade() else { return };
-                match item {
-                    Ok(text) => logs.text(&text),
-                    Err((code, said)) => {
-                        logs.state.set_label(&resources::docker_log_ended(code, &said));
-                        return;
+        let abort = super::follow(self.client(), resources::docker_follow(&context, &page, id), move |item| {
+            let Some(logs) = reader.upgrade() else { return false };
+            match item {
+                Ok(frame) if frame.op == "docker_text" => {
+                    if let Ok(t) = frame.decode::<DockerText>() {
+                        logs.text(&t.text.unwrap_or_default());
                     }
+                    true
+                }
+                Ok(frame) if frame.op == "docker_end" => {
+                    let end = frame.decode::<DockerEnd>().ok();
+                    let code = end.as_ref().and_then(|e| e.code.as_ref()).and_then(|c| c.as_i64()).unwrap_or(0);
+                    logs.state.set_label(&resources::docker_log_ended(code, &end.and_then(|e| e.said).unwrap_or_default()));
+                    false
+                }
+                Ok(frame) => {
+                    let said = frame.decode_error().map(|e| e.error).unwrap_or_else(|| frame.op.clone());
+                    logs.state.set_label(&resources::docker_log_ended(1, &said));
+                    false
+                }
+                Err(said) => {
+                    logs.state.set_label(&resources::docker_log_ended(1, &said));
+                    false
                 }
             }
         });
-        let abort = task.abort_handle();
         let focus = Rc::downgrade(&logs);
         self.frame.dock.add(Tab {
             key,
@@ -701,7 +672,7 @@ impl DockerView {
 }
 
 /// What the window calls a host by its key: this machine's name, else its label.
-fn host_name(shell: &Shell, key: &str) -> String {
+pub(crate) fn host_name(shell: &Shell, key: &str) -> String {
     shell
         .network
         .read(|app| {

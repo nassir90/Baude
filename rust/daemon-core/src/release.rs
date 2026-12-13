@@ -46,21 +46,11 @@ fn installed() -> u64 {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(300)))
-        .user_agent("baude-daemon")
-        .build()
-        .new_agent()
+    baude_sitefeed::agent("baude-daemon")
 }
 
 /// The feed's daemon for this target: its version code and name, its tarball's address, size and SHA-256 (hex).
-struct Found {
-    code: u64,
-    name: String,
-    url: String,
-    size: u64,
-    sha256: String,
-}
+type Found = baude_sitefeed::Package;
 
 /// The feed's daemon for this target (the highest version code, if it lists more than one).
 fn newest() -> Option<Found> {
@@ -68,46 +58,8 @@ fn newest() -> Option<Found> {
         .ok()
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| FEED.into());
-    let list: Value = agent()
-        .get(&feed)
-        .header("Cache-Control", "no-cache")
-        .call()
-        .ok()?
-        .body_mut()
-        .read_json()
-        .ok()?;
-    let base = url::Url::parse(&feed).ok()?;
-    list["daemons"]
-        .as_array()?
-        .iter()
-        .filter(|d| d["target"] == install::TARGET)
-        .filter_map(|d| {
-            let sha256 = d["sha256"].as_str()?.to_ascii_lowercase();
-            (sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())).then_some(())?;
-            Some(Found {
-                code: d["versionCode"].as_u64()?,
-                name: d["versionName"].as_str().unwrap_or_default().to_owned(),
-                url: base.join(d["file"].as_str()?).ok()?.to_string(),
-                size: d["size"].as_u64()?,
-                sha256,
-            })
-        })
-        .max_by_key(|f| f.code)
-}
-
-fn sha256_of(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buf = vec![0; 1 << 16];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        context.update(&buf[..n]);
-    }
-    Ok(hex::encode(context.finish()))
+    let list = baude_sitefeed::read(&agent(), &feed)?;
+    baude_sitefeed::newest(&list, &feed, "daemons", |_| true)
 }
 
 /// What became of a version fetched: its binary, in folder/new-<code>/, if it's what the feed says and runs.
@@ -119,108 +71,23 @@ enum Fetched {
     NotNow,
 }
 
-/// The baude-daemon a package unpacked into dir holds: at its top, in `<top>/`, or in `<top>/bin/`.
-fn unpacked_exe(dir: &Path) -> Option<PathBuf> {
-    let bin = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
-    for candidate in [dir.join(&bin), dir.join("bin").join(&bin)] {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .flat_map(|e| [e.path().join(&bin), e.path().join("bin").join(&bin)])
-        .find(|p| p.is_file())
-}
-
-fn unpack_zip(archive: &Path, dir: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(archive) else {
-        return false;
-    };
-    let Ok(mut zip) = zip::ZipArchive::new(file) else {
-        return false;
-    };
-    for i in 0..zip.len() {
-        let Ok(mut entry) = zip.by_index(i) else {
-            return false;
-        };
-        let Some(rel) = entry.enclosed_name() else {
-            continue;
-        };
-        let out = dir.join(rel);
-        if entry.is_dir() {
-            if std::fs::create_dir_all(&out).is_err() {
-                return false;
-            }
-        } else {
-            if let Some(parent) = out.parent()
-                && std::fs::create_dir_all(parent).is_err()
-            {
-                return false;
-            }
-            let Ok(mut dst) = std::fs::File::create(&out) else {
-                return false;
-            };
-            if std::io::copy(&mut entry, &mut dst).is_err() {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 /// Download, check, unpack and try it.
 fn fetch(found: &Found, folder: &Path) -> Fetched {
     let dir = folder.join(format!("new-{}", found.code));
-    let _ = std::fs::remove_dir_all(&dir);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return Fetched::NotNow;
+    match baude_sitefeed::download(&agent(), found, &dir) {
+        baude_sitefeed::Got::Unpacked => {}
+        baude_sitefeed::Got::NotNow => return Fetched::NotNow,
+        baude_sitefeed::Got::Unreadable => return Fetched::Broken,
+        baude_sitefeed::Got::Mismatched => {
+            // (a download cut short reads as one: tried again at the next looks, then taken as not the feed's)
+            let mut mismatched = MISMATCHED.lock().unwrap();
+            let n = mismatched.entry(found.code).or_default();
+            *n += 1;
+            return if *n >= MISMATCHES { Fetched::Broken } else { Fetched::NotNow };
+        }
     }
-    let is_zip = found.url.ends_with(".zip");
-    let archive = dir.join(if is_zip {
-        "daemon.zip"
-    } else {
-        "daemon.tar.gz"
-    });
-    let downloaded = (|| {
-        use std::io::Read;
-        let mut body = agent().get(&found.url).call().ok()?.into_body();
-        let mut file = std::fs::File::create(&archive).ok()?;
-        // (no more than the feed says, and one byte: a bigger one's caught without reading it all)
-        std::io::copy(&mut body.as_reader().take(found.size + 1), &mut file).ok()?;
-        file.sync_all().ok()
-    })();
-    if downloaded.is_none() {
-        return Fetched::NotNow;
-    }
-    let size = std::fs::metadata(&archive).map_or(0, |m| m.len());
-    if size != found.size || sha256_of(&archive).ok().as_deref() != Some(found.sha256.as_str()) {
-        // (a download cut short reads as one: tried again at the next looks, then taken as not the feed's)
-        let mut mismatched = MISMATCHED.lock().unwrap();
-        let n = mismatched.entry(found.code).or_default();
-        *n += 1;
-        return if *n >= MISMATCHES {
-            Fetched::Broken
-        } else {
-            Fetched::NotNow
-        };
-    }
-    let unpacked = if is_zip {
-        unpack_zip(&archive, &dir)
-    } else {
-        Command::new("tar")
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    match unpacked.then(|| unpacked_exe(&dir)).flatten() {
+    let bin = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
+    match baude_sitefeed::find(&dir, &bin) {
         Some(exe) if runs(&exe) && serves(&exe) => Fetched::Ready(exe),
         _ => Fetched::Broken,
     }

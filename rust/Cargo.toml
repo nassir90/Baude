@@ -24,6 +24,7 @@ members = [
     "emission-gtk",
     "providers",
     "scene",
+    "sitefeed",
     "telemetry",
     "theme",
     "web",
@@ -40,6 +41,7 @@ publish = false
 [workspace.dependencies]
 baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
+baude-sitefeed = { path = "sitefeed" }
 baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }
 baude-tokens = { path = "baude-tokens" }

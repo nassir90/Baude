@@ -60,6 +60,8 @@ pub struct Sidebar {
     folded: RefCell<BTreeSet<String>>,
     /// The rows listed, each with what it was drawn from and its tree-line anchor: a change redraws only what changed.
     shown: Rc<RefCell<Vec<ShownRow>>>,
+    /// Update, at its foot, while a new version's there to restart onto (crate::app_update).
+    pub(crate) update_bar: crate::app_update::Bar,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: Rc<RefCell<HashMap<BotPictureKey, gdk::Texture>>>,
     /// In-flight `bot_picture` requests so a picture is asked of its host once while coming.
@@ -196,7 +198,10 @@ impl Sidebar {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         root.append(&scroller);
+        let update_bar = crate::app_update::Bar::new();
+        root.append(&update_bar.root);
         Self {
+            update_bar,
             root,
             new_btn,
             scroller,

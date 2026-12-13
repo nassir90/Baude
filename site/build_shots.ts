@@ -33,6 +33,10 @@ export const THEMES_DIR = process.env.BAUDE_SITE_THEMES || path.join(os.homedir(
 export const DAEMON_DIR = process.env.BAUDE_SITE_DAEMON || path.join(os.homedir(), "projects", "baude-site-daemon");
 export const DAEMON_FEED = "https://mpts.ie/apps/baude/baude-daemon.json"; // what installed daemons look at, as it's live
 export const RELEASES = "https://github.com/nassir90/Baude/releases/download";
+// the desktop apps published (baude-apps.json: client-core app_update.rs reads it), staged here by --daemon; their
+// packages stay on GitHub's release (each over the site's 25 MiB file limit), the feed pointing at them
+export const APPS_DIR = process.env.BAUDE_SITE_APPS || path.join(os.homedir(), "projects", "baude-site-apps");
+export const RELEASES_API = "https://api.github.com/repos/nassir90/Baude/releases/tags";
 export const DAEMON_TARGETS = [
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
@@ -430,6 +434,69 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
   console.log(`${what}: versionCode ${code} (${name}), ${targetCount} targets -> ${folder}; the site's next build publishes it`);
 }
 
+interface AppEntry {
+  app: string;
+  target: string;
+  versionCode: number;
+  versionName: string;
+  file: string;
+  size: number;
+  sha256: string;
+}
+
+/** The desktop apps of release tag (rust-v0.1.N): each baude-<gtk|gpui>-<version>-<target> package with its .sha256
+ * beside it, listed in APPS_DIR/baude-apps.json, its file the release's address. versionCode: the version as one
+ * number (0.1.N: 1000 + N), rising with each release. */
+export async function stageApps(tag: string, folder: string = APPS_DIR, api: string = RELEASES_API): Promise<number> {
+  const m = /^rust-v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+  if (!m) die(`not publishing the apps of ${tag}: give a release of rust-next's, rust-v0.1.N`);
+  const version = `${m[1]}.${m[2]}.${m[3]}`;
+  const versionCode = Number(m[1]) * 1_000_000 + Number(m[2]) * 1_000 + Number(m[3]);
+  let assets: { name: string; size: number; browser_download_url: string }[];
+  try {
+    const res = await fetch(`${api}/${tag}`, { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    assets = ((await res.json()) as { assets: typeof assets }).assets;
+  } catch (e) {
+    die(`not publishing the apps of ${tag}: couldn't list its packages: ${e}`);
+  }
+  const named = new Map(assets.map((a) => [a.name, a]));
+  const apps: AppEntry[] = [];
+  const pattern = new RegExp(`^baude-(gtk|gpui)-${version.replace(/\./g, "\\.")}-(.+?)\\.(zip|tar\\.gz)$`);
+  for (const a of assets) {
+    const found = pattern.exec(a.name);
+    const sums = named.get(`${a.name}.sha256`);
+    if (!found || !sums) continue;
+    let sha256: string;
+    try {
+      const res = await fetch(sums.browser_download_url, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+      sha256 = ((await res.text()).trim().split(/\s+/)[0] ?? "").toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("not a sha256");
+    } catch (e) {
+      die(`not publishing the apps of ${tag}: ${a.name}.sha256: ${e}`);
+    }
+    apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256 });
+  }
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "baude-apps.json"), `${JSON.stringify({ apps }, null, 1)}\n`, "utf8");
+  console.log(`the apps of ${tag}: ${apps.length} packages -> ${folder}; the site's next build publishes them`);
+  return apps.length;
+}
+
+/** The staged apps' feed onto the site (their packages stay on GitHub). */
+export function publishApps(folder: string, out: string): number {
+  const feed = path.join(folder, "baude-apps.json");
+  const dest = path.join(out, "baude-apps.json");
+  if (!fs.existsSync(feed)) {
+    if (fs.existsSync(dest)) fs.unlinkSync(dest);
+    return 0;
+  }
+  const apps = (JSON.parse(fs.readFileSync(feed, "utf8")) as { apps: AppEntry[] }).apps;
+  fs.copyFileSync(feed, dest);
+  return apps.length;
+}
+
 export async function publishDaemon(
   folder: string,
   out: string,
@@ -535,6 +602,7 @@ export interface BuildOptions {
   daemonDir?: string;
   daemonLive?: string | null;
   themesDir?: string;
+  appsDir?: string;
 }
 
 export async function main(options: BuildOptions = {}): Promise<void> {
@@ -601,6 +669,9 @@ export async function main(options: BuildOptions = {}): Promise<void> {
       : `no Rust daemon published (none staged in ${daemonDir}: node build_shots.ts --daemon rust-v0.1.N)`,
   );
 
+  const apps = publishApps(options.appsDir ?? APPS_DIR, out);
+  console.log(`${apps} desktop app packages -> baude-apps.json`);
+
   const themes = publishThemes(themesDir, out);
   console.log(`${themes.length} theme packages -> themes.json`);
 
@@ -626,6 +697,7 @@ if (isMain) {
   const args = process.argv.slice(2);
   if (args.length === 2 && args[0] === "--daemon") {
     await stageDaemon(args[1]);
+    await stageApps(args[1]);
   } else if (args.length === 4 && args[0] === "--daemon" && args[2] === "--built") {
     await stageDaemon(args[1], { built: args[3] });
   } else if (args.length > 0) {

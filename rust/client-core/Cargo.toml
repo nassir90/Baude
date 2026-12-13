@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+baude-sitefeed.workspace = true
 # (a paste's HTML: looked at with the parser gpui-kit uses, made Markdown by htmd (owner's pick, 2026-12-13))
 html5ever = "0.27"
 markup5ever_rcdom = "0.3.0"

@@ -160,7 +160,10 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     };
     for block in blocks {
         match block.as_ref() {
-            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) => run.push(std::sync::Arc::clone(block)),
+            // (an ask of the person's, and Meta's open_form, whose form is in its place under it: never in a run)
+            ChatBlock::Tool(t) if !ASKS_PERSON.contains(&t.name.as_str()) && t.name.rsplit("__").next() != Some("open_form") => {
+                run.push(std::sync::Arc::clone(block))
+            }
             _ => {
                 flush(&mut run, &mut out);
                 out.push(std::sync::Arc::clone(block));

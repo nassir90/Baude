@@ -69,17 +69,46 @@ pub struct FormCard {
     over: RefCell<Option<String>>,
     /// Putting values in itself (fill_form, a rebuild): not the user's typing.
     putting: std::cell::Cell<bool>,
+    /// Its id (open_form's), to find its place by.
+    id: RefCell<String>,
 }
 
 thread_local! {
     /// The forms up (and done), by id.
     static FORMS: RefCell<HashMap<String, Rc<FormCard>>> = RefCell::default();
+    /// Each form's place in Meta's conversation: under the open_form call that brought it up (its card's, made
+    /// again as the conversation's drawn again: the latest).
+    static SLOTS: RefCell<HashMap<String, gtk::glib::WeakRef<gtk::Box>>> = RefCell::default();
+}
+
+/// A form's place in the conversation, under the call that brought it up (metachat.form_slot): it's there once it's
+/// done, interleaved with what was said; while it's open it's pinned over the box, where it's worked on.
+pub fn slot(holder: &gtk::Box, id: &str) {
+    SLOTS.with_borrow_mut(|s| s.insert(id.to_owned(), holder.downgrade()));
+    place(id);
+}
+
+/// A form put where it goes now: done, in its slot (if it has one yet); open, pinned.
+fn place(id: &str) {
+    let Some(card) = FORMS.with_borrow(|f| f.get(id).cloned()) else { return };
+    if card.over.borrow().is_none() {
+        return;
+    }
+    let Some(slot) = SLOTS.with_borrow(|s| s.get(id).and_then(gtk::glib::WeakRef::upgrade)) else { return };
+    if card.root.parent().as_ref() == Some(slot.upcast_ref()) {
+        return;
+    }
+    if let Some(parent) = card.root.parent().and_downcast::<gtk::Box>() {
+        parent.remove(&card.root);
+    }
+    slot.append(&card.root);
 }
 
 /// open_form: the form made and pinned over the box.
 pub fn open(shell: &Rc<Shell>, holder: &gtk::Box, id: &str, name: &str, values: &Values) -> Result<(), String> {
     let card = FormCard::new(shell, name, values.clone()).ok_or_else(|| format!("No form {name}"))?;
     holder.append(&card.root);
+    *card.id.borrow_mut() = id.to_owned();
     FORMS.with_borrow_mut(|f| f.insert(id.to_owned(), card));
     Ok(())
 }
@@ -140,6 +169,7 @@ impl FormCard {
             cancel: cancel.clone(),
             over: RefCell::default(),
             putting: std::cell::Cell::new(false),
+            id: RefCell::default(),
         });
         card.rebuild(shell);
         let (weak, me) = (Rc::downgrade(shell), Rc::downgrade(&card));
@@ -335,5 +365,8 @@ impl FormCard {
         self.cancel.set_visible(false);
         self.problem.set_text(&said);
         self.problem.set_visible(true);
+        // (done: back in its place in the conversation, under the reply that brought it up)
+        let id = self.id.borrow().clone();
+        glib::idle_add_local_once(move || place(&id));
     }
 }

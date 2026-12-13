@@ -1930,6 +1930,15 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
         crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
         grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
+    // (Meta's open_form: the form it brought up, in its place here once it's done (pinned over the box till then):
+    // metachat.form_slot)
+    if name.rsplit("__").next() == Some("open_form")
+        && let Some(id) = tool.output.as_deref().and_then(|o| o.strip_prefix("Form ")).and_then(|o| o.split_whitespace().next())
+    {
+        let holder = column(0);
+        grid.attach(&holder, 0, 4095, 1, 1);
+        crate::meta_forms::slot(&holder, id);
+    }
     // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live under its line;
     // once it's answered or gone from the Inbox, Answered in its place: toolcards.show_ask, inboxview.AskInChat)
     // (the open chat read first: its borrow let go before the ask's drawn)

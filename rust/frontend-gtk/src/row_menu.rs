@@ -464,7 +464,7 @@ fn rename(shell: &Rc<Shell>, info: &Info) {
     dialog.present(Some(&shell.window));
 }
 
-fn ask_trash(shell: &Rc<Shell>, item: &HostItem, title: &str) {
+pub(crate) fn ask_trash(shell: &Rc<Shell>, item: &HostItem, title: &str) {
     let mine = shell.here().as_deref() == Some(item.host.as_str());
     let host = host_name(shell, &item.host);
     let place = if mine { say("trash.yours", &[]) } else { say("trash.on_host", &[("host", host.as_str().into())]) };

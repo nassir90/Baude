@@ -332,6 +332,29 @@ pub fn active_shell() -> Option<Rc<Shell>> {
     })
 }
 
+/// A window a restart kept (restart::others), opened again as it was: its folder, its chat, its size, its panel.
+pub(crate) fn reopen_window(app: &adw::Application, window: &client_core::restart::WindowState) -> Option<Rc<Shell>> {
+    let launch = Launch {
+        theme: active_shell().and_then(|s| s.theme_given.clone()),
+        cwd: Some(PathBuf::from(&window.cwd)).filter(|c| !c.as_os_str().is_empty()),
+        session: window.session.clone(),
+        size: window.size,
+        panel: window.panel,
+        ..Launch::default()
+    };
+    match Shell::new(app, &launch) {
+        Ok(shell) => {
+            shell.watch();
+            shell.window.present();
+            Some(shell)
+        }
+        Err(e) => {
+            eprintln!("baude: a window kept by the restart didn't open again: {e}");
+            None
+        }
+    }
+}
+
 /// A new Baude window (⌘N on a Mac, Ctrl+Shift+N elsewhere): the same hosts and chats, a new chat in it.
 pub fn new_window(app: &adw::Application) {
     // (the theme the window it's opened from has, so a theme given at launch isn't undone by Settings' in a second

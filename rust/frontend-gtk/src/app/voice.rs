@@ -831,6 +831,14 @@ impl Shell {
                 Ok(Event::Failed(e)) => return Err(e),
                 Ok(Event::SpeechStarted | Event::Status(_) | Event::Caption(_)) => {}
                 Ok(Event::Partial(text)) => voice.controls.borrow_mut().preview.partial(text),
+                Ok(Event::Transcript(text)) => {
+                    if let Some(route) = self.network.read(|app| client_core::voice_route::route(app, &text)) {
+                        drop(session);
+                        self.route_voice(route);
+                        return Ok(());
+                    }
+                    voice.controls.borrow_mut().preview.sent(&text);
+                }
                 Ok(Event::Said(text)) => {
                     if text.trim().is_empty() {
                         continue;
@@ -1345,6 +1353,14 @@ impl Shell {
                 Ok(Event::Status(msg)) if msg.starts_with("No microphone") => self.noted(msg),
                 Ok(Event::Failed(e)) => return Err(e),
                 Ok(Event::Partial(text)) => v.controls.borrow_mut().preview.partial(text),
+                Ok(Event::Transcript(text)) => {
+                    if let Some(route) = self.network.read(|app| client_core::voice_route::route(app, &text)) {
+                        drop(session);
+                        self.route_voice(route);
+                        return Ok(());
+                    }
+                    v.controls.borrow_mut().preview.sent(&text);
+                }
                 Ok(Event::Said(text)) => {
                     v.controls.borrow_mut().preview.clear();
                     if let Some(route) = self

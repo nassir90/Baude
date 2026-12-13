@@ -562,6 +562,10 @@ impl Shell {
                 Event::Status(msg) if msg.starts_with("No microphone") => self.toast(msg,cx),
                 Event::SpeechStarted | Event::Status(_) | Event::Caption(_) => {}
                 Event::Partial(text) => self.voice.controls.preview.partial(text),
+                Event::Transcript(text) => {
+                    if self.route_voice(&text, cx) { return; }
+                    self.voice.controls.preview.sent(&text);
+                }
                 Event::Said(text) => self.voice_said(text, cx),
             }
             cx.notify()
@@ -987,6 +991,10 @@ impl Shell {
                     break;
                 }
                 Ok(Event::Partial(s)) => self.voice.controls.preview.partial(s),
+                Ok(Event::Transcript(text)) => {
+                    if self.route_voice(&text, cx) { return; }
+                    self.voice.controls.preview.sent(&text);
+                }
                 Ok(Event::Said(text)) => {
                     if self.route_voice(&text, cx) {
                         return;

@@ -65,9 +65,9 @@ pub struct TrustAsk {
 /// (the folder, the .claude.json to say it in, how many rules are ignored) for Claude's line saying a workspace isn't
 /// trusted, else None (claudetrust.untrusted).
 pub fn untrusted(text: &str) -> Option<(String, String, u64)> {
-    static SAID: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static SAID: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let said = SAID.get_or_init(|| {
-        regex::Regex::new(r#"(?s)Ignoring (\d+) permissions?\.\w+ entr(?:y|ies) from .*?this workspace has not been trusted.*?projects\["([^"]+)"\]\.hasTrustDialogAccepted: true in (\S+?\.claude\.json)"#)
+        regex_lite::Regex::new(r#"(?s)Ignoring (\d+) permissions?\.\w+ entr(?:y|ies) from .*?this workspace has not been trusted.*?projects\["([^"]+)"\]\.hasTrustDialogAccepted: true in (\S+?\.claude\.json)"#)
             .expect("a regex")
     });
     let m = said.captures(text)?;

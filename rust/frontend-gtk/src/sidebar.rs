@@ -329,7 +329,8 @@ impl Sidebar {
             at(x, y);
         });
         self.new_host.add_controller(right);
-        let hold = gtk::GestureLongPress::builder().touch_only(false).build();
+        // (touch only: a slow click with the mouse is a click, its list opened)
+        let hold = gtk::GestureLongPress::builder().touch_only(true).build();
         hold.set_propagation_phase(gtk::PropagationPhase::Capture);
         let at = Rc::clone(&menu_at);
         hold.connect_pressed(move |g, x, y| {

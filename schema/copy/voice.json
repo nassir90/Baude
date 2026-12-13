@@ -8,6 +8,8 @@
     "microphone_denied": "Voice needs the microphone. Allow it in Android's settings for Baude.",
     "start_tip": "Voice (hold: the host whose Codex it goes through)",
     "stop_tip": "End voice",
-    "through": "Voice through"
+    "through": "Voice through",
+    "on_title": "Voice on {$chat}",
+    "on_body": "Listening, through {$host}"
   }
 }

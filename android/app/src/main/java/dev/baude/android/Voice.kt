@@ -38,6 +38,7 @@ object Voice {
     fun start(ctx: Context, chat: Chat, host: String) {
         call?.stop()
         call = VoiceCall(ctx.applicationContext, chat, host).also { it.start() }
+        VoiceService.keep(ctx, Mesh.session(chat.hostId, chat.sid)?.let { chatName(it) } ?: Wording.Common.untitled, Mesh.label(host))
     }
 
     fun stop() {
@@ -46,7 +47,10 @@ object Voice {
     }
 
     internal fun ended(c: VoiceCall) {
-        if (call === c) call = null
+        if (call === c) {
+            call = null
+            VoiceService.drop(Mesh.app)
+        }
     }
 
     /** What the voice says of a reply: its prose (code blocks out, markdown's marks gone), at most 1000 characters

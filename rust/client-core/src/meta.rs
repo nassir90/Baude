@@ -1168,6 +1168,8 @@ pub struct PendingPrompt {
     sequence: u64,
     replies: usize,
     saw_work: bool,
+    /// Its agent seen running since it was sent (idle, working, waiting): only then does stopped mean it's over.
+    saw_running: bool,
 }
 
 impl PendingPrompt {
@@ -1176,6 +1178,7 @@ impl PendingPrompt {
         self.text = text.lines().collect::<Vec<_>>().join(" ");
         self.replies = replies;
         self.saw_work = false;
+        self.saw_running = false;
         self.sequence
     }
 
@@ -1186,11 +1189,16 @@ impl PendingPrompt {
     }
 
     pub fn update(&mut self, state: Option<wire::SessionState>, replies: usize) {
-        use wire::SessionState::{Working, Waiting, Stopped};
+        use wire::SessionState::{Idle, Stopped, Waiting, Working};
+        // (sent to a conversation whose agent isn't running (rotated, the host restarted): stopped till it's started
+        // for this message, which isn't its end: the message stays shown till it is)
         if matches!(state, Some(Working | Waiting)) {
             self.saw_work = true;
-        } else if self.saw_work || replies > self.replies || state == Some(Stopped) {
+            self.saw_running = true;
+        } else if self.saw_work || replies > self.replies || (state == Some(Stopped) && self.saw_running) {
             self.text.clear();
+        } else if state == Some(Idle) {
+            self.saw_running = true;
         }
     }
 
@@ -1217,5 +1225,23 @@ fn pending_meta_prompt_follows_the_turn() {
     let last = prompt.begin("again", 2);
     prompt.failed(next);
     prompt.failed(last);
+    assert!(prompt.text().is_empty());
+}
+
+#[test]
+fn a_prompt_to_a_stopped_conversation_stays_till_its_turn() {
+    use wire::SessionState::{Idle, Stopped, Working};
+    let mut prompt = PendingPrompt::default();
+    prompt.begin("split my window", 3);
+    prompt.update(Some(Stopped), 3);
+    assert_eq!(prompt.text(), "split my window");
+    prompt.update(Some(Idle), 3);
+    prompt.update(Some(Working), 3);
+    assert_eq!(prompt.text(), "split my window");
+    prompt.update(Some(Idle), 4);
+    assert!(prompt.text().is_empty());
+    prompt.begin("again", 4);
+    prompt.update(Some(Idle), 4);
+    prompt.update(Some(Stopped), 4);
     assert!(prompt.text().is_empty());
 }

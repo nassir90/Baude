@@ -9,6 +9,7 @@ mod frames;
 mod frame_grid;
 #[cfg(feature = "gtk")]
 mod attachments;
+mod app_update;
 mod chat_login;
 mod chat_tile;
 mod meta_forms;

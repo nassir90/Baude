@@ -285,6 +285,11 @@ pub fn exec_self(args: &[String]) -> std::io::Error {
     let Some(exe) = program_path() else {
         return std::io::Error::other("no executable");
     };
+    exec_at(&exe, args)
+}
+
+/// This process replaced by program (an update's) with args, the way exec_self does it.
+pub fn exec_at(exe: &std::path::Path, args: &[String]) -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

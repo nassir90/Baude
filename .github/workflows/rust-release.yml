@@ -244,8 +244,9 @@ jobs:
       - name: Publish pre-release
         run: |
           ls dist/* >/dev/null || { echo "::error::No package built"; exit 1; }
-          # (each daemon package's SHA-256 beside it: what site/build_shots.ts --daemon checks it against before the site publishes it)
-          (cd dist && for f in baude-daemon-*.tar.gz baude-daemon-*.zip; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
+          # (each package's SHA-256 beside it: what site/build_shots.ts --daemon checks a daemon against before the site
+          # publishes it, and what its baude-apps.json gives the desktop apps (app_update.rs checks their downloads))
+          (cd dist && for f in baude-*.tar.gz baude-*.zip; do [ -e "$f" ] && sha256sum "$f" > "$f.sha256"; done; true)
           gh release create "rust-v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --latest=false --title "$(cat title.txt)" --notes-file notes.md
 

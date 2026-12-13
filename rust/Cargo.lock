@@ -1158,6 +1158,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-sitefeed"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "ring",
+ "serde_json",
+ "ureq 3.6.0",
+ "url",
+ "zip 2.6.1",
+]
+
+[[package]]
 name = "baude-telemetry"
 version = "0.1.0"
 dependencies = [
@@ -1892,6 +1904,7 @@ dependencies = [
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
+ "baude-sitefeed",
  "baude-tokens",
  "baude-wire",
  "cbc 0.1.2",
@@ -2660,6 +2673,7 @@ dependencies = [
  "baude-mcp",
  "baude-notesync",
  "baude-pipe",
+ "baude-sitefeed",
  "baude-voice",
  "baude-wire",
  "bytes",

@@ -962,6 +962,11 @@ fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
 
 /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back as it was, drafts too.
 pub fn restart_app(shell: &Rc<Shell>) {
+    restart_onto(shell, None);
+}
+
+/// Restarted onto program (an update's; None: this one's own file), every window put back.
+pub fn restart_onto(shell: &Rc<Shell>, program: Option<&std::path::Path>) {
     let state = restart_state(shell);
     if let Err(error) = restart::keep(&state) {
         toast(&shell.window, &error.to_string());
@@ -972,7 +977,10 @@ pub fn restart_app(shell: &Rc<Shell>) {
         .first()
         .map(restart::window_args)
         .unwrap_or_default();
-    let error = restart::exec_self(&args);
+    let error = match program {
+        Some(program) => restart::exec_at(program, &args),
+        None => restart::exec_self(&args),
+    };
     toast(&shell.window, &error.to_string());
 }
 

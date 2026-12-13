@@ -742,6 +742,8 @@ impl Shell {
         // (not a scene's or a snapshot's run: a build landing mid-run would restart it without them)
         if launch.snapshot.is_none() && launch.scene.is_empty() && launch.open.is_none() && launch.fuzz.is_none() {
             watch_rebuilds(&shell);
+            crate::app_update::start(&shell);
+            crate::app_update::attach(&shell);
         }
         let weak = Rc::downgrade(&shell);
         crate::skin::on_change(move || {
@@ -3350,6 +3352,7 @@ impl Shell {
                     "picker" => shell.open_voice_picker(),
                     "hold-configure" => shell.configure_while_working(),
                     "meta-shell" => shell.meta_shell(true),
+                    "update-bar" => crate::app_update::preview(&shell),
                     "meta-page" => shell.show_main("meta"),
                     "meta-working" => {
                         shell.sidebar.root.set_visible(false);

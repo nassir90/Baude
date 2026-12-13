@@ -400,6 +400,7 @@ pub struct Shell {
     pub inbox: Rc<crate::inbox::InboxPage>,
     /// Meta's page: its conversation, actions and box (meta_page.rs).
     pub meta: Rc<crate::meta_page::MetaPage>,
+    pub fixes: Rc<crate::fixes_page::FixesPage>,
     /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
     pub scene: Vec<String>,
     /// The header's Signal button (side_panel::signal::header), and the window's toasts.
@@ -552,6 +553,9 @@ impl Shell {
         // (Meta: its conversation, its actions and its box: meta_page.rs)
         let meta = crate::meta_page::MetaPage::new();
         main_stack.add_named(&inside(&meta.root, true), Some("meta"));
+        // (☰ → Ongoing Feedback: fixes_page.rs)
+        let fixes = crate::fixes_page::FixesPage::new();
+        main_stack.add_named(&inside(&fixes.root, true), Some("fixes"));
         let main_column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
@@ -636,6 +640,7 @@ impl Shell {
             main_stack,
             shared,
             meta,
+            fixes,
             shared_looking: Cell::new(0),
             shared_target: RefCell::default(),
             chat,

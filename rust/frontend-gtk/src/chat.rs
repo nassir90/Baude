@@ -942,7 +942,7 @@ thread_local! {
 
 /// Markdown from a tool or the web (a subagent's prompt or report, a search's results): drawn as a reply is, but its
 /// links only to the web: no path linked, no [link](…) to a file or one of the app's own (Signal's, a file's).
-fn untrusted_markdown(source: &str) -> gtk::Box {
+pub(crate) fn untrusted_markdown(source: &str) -> gtk::Box {
     UNTRUSTED.set(true);
     let view = markdown(source);
     UNTRUSTED.set(false);

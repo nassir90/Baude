@@ -38,6 +38,8 @@ pub mod emission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod feedback;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod fixes_page;
+#[cfg(not(target_arch = "wasm32"))]
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod find;

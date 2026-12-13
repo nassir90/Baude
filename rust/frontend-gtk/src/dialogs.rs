@@ -2268,6 +2268,7 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 }
             }
             "meta" => shell.show_main("meta"),
+            "fixes" => shell.show_main("fixes"),
             "find" => shell.chat.find.open_with(&shell, arg.as_deref().unwrap_or_default()),
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),

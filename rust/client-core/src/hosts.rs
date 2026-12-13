@@ -193,6 +193,21 @@ impl Remote {
     }
 }
 
+/// Another machine's host by where ssh goes (an alias in ~/.ssh/config, a host, or user@host), as Add Host… takes
+/// it (windowremote.host_form); None for what ssh can't be given.
+pub fn ssh_where(destination: &str) -> Option<Where> {
+    let destination = destination.trim();
+    let address = Where {
+        url: None,
+        via: WhereVia::Ssh,
+        dest: Some(destination.to_owned()),
+        host: None,
+        path: None,
+        strict: None,
+    };
+    valid_where(&address).then_some(address)
+}
+
 /// Does this say somewhere a connection can go?
 pub fn valid_where(address: &Where) -> bool {
     match address.via {

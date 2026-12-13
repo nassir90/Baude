@@ -327,6 +327,9 @@ impl InboxPage {
                 me.shown.borrow_mut().take();
                 me.open_drawn.borrow_mut().take();
                 me.refresh(&shell);
+                // (and the asks shown in the chat, with it)
+                crate::chat::asks_in_chat::forget_drawn();
+                crate::chat::asks_in_chat::refresh(&shell);
             } else {
                 me.fetching.borrow_mut().insert(key, Some(std::time::Instant::now()));
             }
@@ -335,7 +338,7 @@ impl InboxPage {
 
     /// An ask: its title and when, who asked, its body, its form and buttons, a box to write under it, Dismiss.
     /// full: on its own page; in the list, its title opens it there.
-    fn ask_card(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef, full: bool) -> gtk::Widget {
+    pub(crate) fn ask_card(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef, full: bool) -> gtk::Widget {
         let card = column(8);
         // (on its own page: laid out on the page, not a card; in the list, a card)
         if full {

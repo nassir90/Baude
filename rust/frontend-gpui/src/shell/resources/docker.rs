@@ -492,8 +492,12 @@ impl Shell {
         let pickers = if d.contexts.is_empty() {
             Vec::new()
         } else {
+            let out = self.res_list_out(Which::Docker, "docker-context", cx);
             vec![super::bar_picker("docker-context", context, say("docker.context_tip", &[]), list, &theme, move |_, window, cx| {
                 let _ = entity.update(cx, |this, cx| {
+                    if this.res_list_just_closed(Which::Docker, "docker-context") {
+                        return;
+                    }
                     let open = this.docker.as_ref().is_some_and(|d| !d.context_open);
                     if open {
                         this.list_opened(&say("kube.filter", &[]), window, cx);
@@ -503,7 +507,7 @@ impl Shell {
                     }
                     cx.notify();
                 });
-            })]
+            }, out)]
         };
         let format = |label: &'static str, on: bool, value: &'static str| {
             div()

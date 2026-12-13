@@ -143,6 +143,9 @@ pub(in crate::shell) struct Frame {
     pub dock: dock::Dock,
     /// A row's ⋮ open.
     pub row_menu: Option<String>,
+    /// When a bar picker's list was last closed by a click outside it: that click on its own button doesn't open it
+    /// again.
+    pub lists_closed_at: Option<(&'static str, Instant)>,
     /// The filter box to be emptied as it's next drawn (asked where the window can't be had: a reply, a link's click).
     pub clear_filter: bool,
     pub filter: Entity<InputState>,
@@ -194,6 +197,7 @@ impl Frame {
             details: None,
             dock: dock::Dock::default(),
             row_menu: None,
+            lists_closed_at: None,
             clear_filter: false,
             filter,
             find,
@@ -696,6 +700,30 @@ impl Shell {
             Which::Docker => self.docker.as_ref().is_some_and(|d| d.context_open),
             Which::Kube => self.kube.as_ref().is_some_and(|k| k.open_list.is_some()),
         }
+    }
+
+    /// A bar picker's list (its id's) closing on a click outside it.
+    pub(in crate::shell) fn res_list_out(&self, w: Which, id: &'static str, cx: &Context<Self>) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        let entity = cx.entity().downgrade();
+        move |_, window, cx| {
+            let _ = entity.update(cx, |this, cx| {
+                if this.res_view_list_open(w) {
+                    this.res_close_view_lists(w);
+                    // (typing goes back to the box, unless the click itself puts the focus somewhere: it's after this)
+                    this.host_list_closed(window, cx);
+                    if let Some(f) = this.res_mut(w) {
+                        f.lists_closed_at = Some((id, Instant::now()));
+                    }
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    /// The click that closed a bar picker's list on its own button shouldn't open it again (another picker's opens
+    /// its own).
+    pub(in crate::shell) fn res_list_just_closed(&mut self, w: Which, id: &'static str) -> bool {
+        self.res_mut(w).and_then(|f| f.lists_closed_at.take()).is_some_and(|(was, at)| was == id && at.elapsed() < std::time::Duration::from_millis(250))
     }
 
     fn res_close_view_lists(&mut self, w: Which) {
@@ -1737,7 +1765,15 @@ pub(in crate::shell) fn popup(content: impl IntoElement, theme: &gpui_kit::Theme
 }
 
 /// A picker button in the bar: its words, a caret, its list under it while open.
-pub(in crate::shell) fn bar_picker(id: &'static str, words: String, tip: String, list: Option<AnyElement>, theme: &gpui_kit::Theme, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> AnyElement {
+pub(in crate::shell) fn bar_picker(
+    id: &'static str,
+    words: String,
+    tip: String,
+    list: Option<AnyElement>,
+    theme: &gpui_kit::Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_out: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
     div()
         .relative()
         .child(
@@ -1757,6 +1793,6 @@ pub(in crate::shell) fn bar_picker(id: &'static str, words: String, tip: String,
                 .child(svg().path("adwaita/pan-down-symbolic.svg").size(px(12.)).text_color(theme.foreground))
                 .on_click(on_click),
         )
-        .children(list.map(|l| deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(30.)).child(l))).with_priority(3)))
+        .children(list.map(|l| deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(30.)).on_mouse_down_out(on_out).child(l))).with_priority(3)))
         .into_any_element()
 }

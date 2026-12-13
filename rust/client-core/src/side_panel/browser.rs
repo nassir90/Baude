@@ -309,6 +309,9 @@ pub struct Pane {
     pub phoned: bool,
     /// Started though it'd be blank (an address typed): #484.
     woken: bool,
+    /// Watches the host let go of quietly since the last frame: the panel asks again after the first only (one that
+    /// keeps closing at once isn't asked forever).
+    quiet_ends: u8,
     idle: bool,
     /// The Bot's turn is at Emission's tools: the glow and pointer drawn.
     pub acting: bool,
@@ -389,6 +392,7 @@ impl Pane {
             read_only: false,
             phoned: false,
             woken: false,
+            quiet_ends: 0,
             idle: false,
             acting: false,
             pointer: pointer::BotPointer::default(),
@@ -426,6 +430,9 @@ impl Pane {
     /// The open chat (None: none, or not a host's): its browser watched while the page is shown, on its chat's host
     /// to begin with (BrowserPane.show).
     pub fn show_chat(&mut self, chat: Option<HostItem>) {
+        if self.chat != chat {
+            self.quiet_ends = 0;
+        }
         let session = chat
             .as_ref()
             .and_then(|item| self.network.read(|app| app.session(item).cloned()));
@@ -577,6 +584,8 @@ impl Pane {
         }
         self.shown = shown;
         if shown {
+            // (shown again: asked afresh, a quiet end asked again once more)
+            self.quiet_ends = 0;
             self.watch_if_shown();
             self.presence_check();
         } else {
@@ -707,12 +716,19 @@ impl Pane {
             Ended::Idle => return self.show_idle(),
             Ended::Stopped(why) => why,
         };
-        let again = if self.window {
+        // (a window tries again soon; so does the panel when its host let the watch go without a word: the browser
+        // moved (a hosted Bot browser handed back to the Bot's own Emission), and asked again it's found where it is
+        // now; one that's gone answers idle (or, once it's been used, closes again: asked once only till a frame comes))
+        if why.is_none() {
+            self.quiet_ends = self.quiet_ends.saturating_add(1);
+        }
+        let soon = self.window || why.is_none() && self.quiet_ends <= 1;
+        let again = if soon {
             say("bot_browser.restarts_soon", &[])
         } else {
             say("bot_browser.restarts_on_open", &[])
         };
-        if self.window {
+        if soon {
             self.later(Timer::Retry, Duration::from_secs(RETRY_S));
         }
         match (&why, &self.frame) {
@@ -807,6 +823,7 @@ impl Pane {
     }
 
     fn got_frame(&mut self, frame: Frame) {
+        self.quiet_ends = 0;
         let first = self.frame.is_none();
         if !self.scene_stepping && !self.scene_steps.is_empty() {
             self.scene_stepping = true;

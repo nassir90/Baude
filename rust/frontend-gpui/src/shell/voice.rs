@@ -49,7 +49,6 @@ pub(super) struct Voice {
     request: u64,
     pub menu: bool,
     pub call: Option<Call>,
-    pub(super) shown_caption: String,
     pub(super) scene_connection: Option<baude_voice::Connection>,
     pub(super) dictating_meta: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
@@ -166,6 +165,53 @@ impl Shell {
         cx.notify();
     }
 
+    /// The call hung up. Words heard and not yet sent go to the call's own chat: its box if a well shows it (after
+    /// anything typed: put as the window's next drawn), else its kept draft; never another chat's box. (Cancelling a
+    /// reply only interrupts: voice_cancel.)
+    pub(super) fn hang_up(&mut self, cx: &mut Context<Self>) {
+        self.keep_heard();
+        self.voice.stop();
+        cx.notify();
+    }
+
+    /// A call ending however (hung up, failed, its chat archived, ended by Meta): what it heard and hadn't sent kept
+    /// in its chat, as hang_up says (GTK's stop_voice, its one stop point, does the same).
+    pub(super) fn keep_heard(&mut self) {
+        let heard = self.voice.controls.preview.unsent().unwrap_or_default().trim().to_owned();
+        // (no chat yet, the call's being made: the one it's being made for, the window's open chat)
+        let owner = self.voice.owner.clone().or_else(|| self.view.selected_chat.clone());
+        if !heard.is_empty() && !self.voice.meta {
+            let shown = match &owner {
+                Some(chat) => self.with_chat_well(chat, |_| ()).is_some(),
+                None => self.view.selected_chat.is_none(),
+            };
+            if shown {
+                self.put_in_box = Some((owner.clone(), heard));
+            } else if let Some(chat) = owner.clone() {
+                let typed = self.drafts.get(&chat).map(|t| t.to_string()).unwrap_or_default();
+                self.drafts.insert(chat, joined_words(&typed, &heard).into());
+            }
+        }
+    }
+
+    /// Words put in a box: what's put after what's typed.
+    pub(super) fn put_heard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((owner, heard)) = self.put_in_box.take() else { return };
+        let mut put = |this: &mut Self| {
+            let composer = this.composer.clone();
+            composer.update(cx, |input, cx| {
+                let text = joined_words(&input.value(), &heard);
+                input.set_value(text, window, cx);
+            });
+        };
+        match &owner {
+            Some(chat) => {
+                let _ = self.with_chat_well(chat, put);
+            }
+            None => put(self),
+        }
+    }
+
     pub(super) fn voice_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(call) = self.voice.call.as_mut() {
             call.cancel();
@@ -247,6 +293,7 @@ impl Shell {
         if !editor && self.voice.call.is_some() && (if meta { self.voice.meta } else { self.voice_here() })
             && gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
             && composer.read(cx).value().is_empty() {
+            self.keep_heard();
             self.voice.stop();
             cx.notify();
             return true;
@@ -414,8 +461,7 @@ impl Shell {
             return;
         }
         if self.voice_here() || self.voice.meta {
-            self.voice.stop();
-            cx.notify();
+            self.hang_up(cx);
             return;
         }
         self.start_voice(false, cx);
@@ -593,6 +639,7 @@ impl Shell {
         if self.voice.call.as_ref().is_some_and(|call| call.engine == Engine::Codex)
             && codex == Some(false) {
             self.failure = Some("Codex Realtime stopped because the chat changed models.".into());
+            self.keep_heard();
             self.voice.stop();
             cx.notify();
             return;
@@ -603,6 +650,7 @@ impl Shell {
                 client_core::main_menu::read_only(&self.area.settings, &owner.id)
             })
         {
+            self.keep_heard();
             self.voice.stop();
             cx.notify();
             return;
@@ -612,6 +660,7 @@ impl Shell {
                 Ok(e) => e,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
                     self.failure = Some("Voice disconnected. Restart voice to reconnect.".into());
+                    self.keep_heard();
                     self.voice.stop();
                     cx.notify();
                     return;
@@ -621,6 +670,7 @@ impl Shell {
             match event {
                 Event::Failed(error) => {
                     let codex = call.engine == Engine::Codex;
+                    self.keep_heard();
                     self.voice.stop();
                     if codex { self.toast(error, cx); } else { self.failure = Some(error); }
                 }
@@ -1019,7 +1069,10 @@ impl Shell {
     fn apply_voice_route(&mut self, route: client_core::voice_route::Route, cx: &mut Context<Self>) {
         use client_core::voice_route::Route;
         match route {
-            Route::End => self.voice.stop(),
+            Route::End => {
+                self.keep_heard();
+                self.voice.stop();
+            }
             Route::Meta => {
                 // A previous drawer may still belong to another frame. Bring
                 // the call owner's bottom composer forward before audio starts.
@@ -1221,6 +1274,7 @@ impl Shell {
                 if working {
                     this.voice_cancel(cx)
                 } else {
+                    this.keep_heard();
                     this.voice.stop();
                     cx.notify()
                 }
@@ -1389,4 +1443,10 @@ impl Shell {
             }
         })).into_any_element()
     }
+}
+
+/// Heard words after what's typed (a space between).
+fn joined_words(typed: &str, heard: &str) -> String {
+    let typed = typed.trim_end();
+    if typed.is_empty() { heard.to_owned() } else { format!("{typed} {heard}") }
 }

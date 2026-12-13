@@ -71,6 +71,13 @@ pub(super) struct Well {
     pending: bool,
 }
 
+impl Well {
+    /// An older page's fetch let go of (it failed after no well showed its chat any more).
+    pub(super) fn forget_older(&mut self, key: &(HostItem, u64)) {
+        self.fetching_older.remove(key);
+    }
+}
+
 impl Shell {
     /// The active well: its state the window's own.
     pub(super) fn active_well(&self) -> WellId {
@@ -135,6 +142,14 @@ impl Shell {
         self.network.read(|app| client_core::chat_tiles::named(app, selected.as_ref(), named))
     }
 
+    /// f run with the state of the well that shows chat (the active one first), if one does.
+    pub(super) fn with_chat_well<R>(&mut self, chat: &HostItem, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let mut ids = vec![self.active_well()];
+        ids.extend(self.well_ids.inactive());
+        let id = ids.into_iter().find(|id| self.well_chat(*id).as_ref() == Some(chat))?;
+        self.with_well(id, f)
+    }
+
     /// The chat a well shows (the active one's: the window's).
     pub(super) fn well_chat(&self, id: WellId) -> Option<HostItem> {
         if id == self.active_well() {
@@ -151,6 +166,7 @@ impl Shell {
         if let Some(draft) = chat.as_ref().and_then(|c| self.drafts.get(c)).cloned() {
             composer.update(cx, |input, cx| input.set_value(draft, window, cx));
         }
+        Self::activate_on_focus(&composer, id, window, cx);
         self.wells.push(Well {
             id,
             of,
@@ -196,6 +212,12 @@ impl Shell {
         let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(markdown_input::styler()));
         Self::watch_composer(&composer, window, cx);
         composer
+    }
+
+    /// A well's box focused however (a press, Tab, a shortcut): its well made the active one.
+    pub(super) fn activate_on_focus(composer: &Entity<InputState>, id: WellId, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = gpui::Focusable::focus_handle(composer.read(cx), cx);
+        cx.on_focus_in(&handle, window, move |this, window, cx| this.activate_well(id, false, window, cx)).detach();
     }
 
     /// Well id made the active one: its chat the window's open chat (the top bar, the right panel and the left bar's
@@ -336,7 +358,14 @@ impl Shell {
         let skin = Rc::clone(&self.skin);
         let metrics = Metrics::of(&self.package);
         let drawn = self
-            .with_well(id, |this| this.chat(&skin, metrics, window, cx).into_any_element())
+            .with_well(id, |this| {
+                let drawn = this.chat(&skin, metrics, window, cx).into_any_element();
+                // (another well's older pages fetched as it's scrolled to its top, as the window's are as it's drawn)
+                if this.drawing_inactive {
+                    this.older_if_near_top(cx);
+                }
+                drawn
+            })
             .unwrap_or_else(|| div().into_any_element());
         div()
             .id(("well", id))

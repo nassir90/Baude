@@ -144,12 +144,9 @@ impl Render for Shell {
             let composer = self.composer.clone();
             composer.update(cx, |s, cx| s.focus(window, cx));
         }
-        // An interim transcript is local to this composer. Only the final text syncs as a draft.
-        let caption = self.caption(false);
-        if caption != self.voice.shown_caption {
-            let text = caption.to_owned();
-            self.voice.shown_caption = text.clone();
-            self.composer.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        // (a hung-up call's unsent words put in its chat's box)
+        if self.put_in_box.is_some() {
+            self.put_heard(window, cx);
         }
         if let Some(path) = self.scene_path.take() {
             self.area_ready(path, window, cx);
@@ -2368,13 +2365,26 @@ impl Shell {
             })
             // (one line of text exactly the buttons' height, so line and buttons are centred on each other with the
             // inset above and below, as GTK's box (composer.inset); more lines grow it, the buttons kept at its foot)
-            .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.composer)
-                        .appearance(false)
-                        .py(px(((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.))),
-                ),
-            )
+            // (what's being said, wrapped whole in the box (it grows to hold it), never cut to its last words: owner,
+            // 2026-12-13, "I want to see the full paragraph before it enters into the model"; an interim transcript is
+            // the box's own, only the final text's sent. The box over it, empty, keeps the cursor)
+            .child({
+                let inset = ((button_side - f32::from(window.rem_size()) * 1.25) / 2.).max(0.);
+                let saying = (!self.drawing_inactive && self.composer.read(cx).value().is_empty())
+                    .then(|| self.caption(false).to_owned())
+                    .filter(|c| !c.trim().is_empty());
+                let input = Input::new(&self.composer).appearance(false).py(px(inset));
+                match saying {
+                    Some(text) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .relative()
+                        .child(div().py(px(inset)).text_color(theme.muted_foreground).child(text))
+                        // (over it: empty, its caret at the start shows the box is where words go)
+                        .child(div().absolute().inset_0().child(input)),
+                    None => div().flex_1().min_w_0().child(input),
+                }
+            })
             .child(row().gap(px(4.)).child(attach).children(hold).when(placement == MicPlacement::Alongside,|el|{
                 let active=self.voice_here() || self.voice.dictation.is_some();
                 let color=if self.receiving(false) {theme.primary} else {theme.muted_foreground};

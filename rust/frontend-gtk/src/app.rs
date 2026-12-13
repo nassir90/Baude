@@ -595,7 +595,8 @@ impl Shell {
 
         // the chat and the main area
         let chat = chat_pane();
-        let main_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        // (as narrow as the page shown needs, not the widest of them all: a page it isn't showing never holds a split chat open)
+        let main_stack = gtk::Stack::builder().hexpand(true).vexpand(true).hhomogeneous(false).build();
         main_stack.add_named(&inside(&chat.root, true), Some("chat"));
         let inbox = crate::inbox::InboxPage::new();
         main_stack.add_named(&inside(&inbox.root, true), Some("inbox"));
@@ -4518,10 +4519,11 @@ fn chat_pane() -> ChatPane {
         .child(&over)
         .scroll_to_focus(false)
         .build();
+    // (as narrow as the pane's split to: a row wider than that (a bubble's buttons) cut at the edge, not holding it)
     let scroller = gtk::ScrolledWindow::builder()
         .child(&viewport)
         .vexpand(true)
-        .hscrollbar_policy(gtk::PolicyType::Never)
+        .hscrollbar_policy(gtk::PolicyType::External)
         .build();
     transcript.attach_scroller(&scroller);
     crate::chat_select::attach(&scroller, conversation.upcast_ref(), &marks);
@@ -4542,7 +4544,7 @@ fn chat_pane() -> ChatPane {
     });
     let root = column(0);
     let find = crate::find::FindBar::new();
-    root.append(&find.bar);
+    root.append(&crate::widgets::shrinkable(&find.bar));
     // (the conversation under a skin's greeting while it's empty: themeskin.dress_window)
     let greeting = crate::skin::Greeting::new();
     let over_chat = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
@@ -4706,7 +4708,7 @@ fn chat_pane() -> ChatPane {
     ] {
         statusbar.append(widget);
     }
-    root.append(&statusbar);
+    root.append(&crate::widgets::shrinkable(&statusbar));
     ChatPane {
         voice,
         root,

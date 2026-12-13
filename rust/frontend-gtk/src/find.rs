@@ -27,6 +27,7 @@ impl FindBar {
         let entry = gtk::SearchEntry::builder()
             .placeholder_text(say("find.placeholder", &[]))
             .hexpand(true)
+            .width_chars(4)
             .build();
         let count = gtk::Label::builder().css_classes(["dim-label", "caption", "numeric"]).build();
         let previous = gtk::Button::builder()
@@ -39,7 +40,7 @@ impl FindBar {
             .tooltip_text(say("find.next", &[]))
             .css_classes(["flat"])
             .build();
-        let line = gtk::Box::builder().spacing(6).width_request(360).build();
+        let line = gtk::Box::builder().spacing(6).build();
         line.append(&entry);
         line.append(&count);
         line.append(&previous);

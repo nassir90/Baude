@@ -893,6 +893,29 @@ impl Window {
         });
     }
 
+    fn import_browser(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let pid = self.profile_id.borrow().clone();
+        let dialog = gtk::FileDialog::builder().title("Choose a Chrome or Firefox profile folder").modal(true).build();
+        dialog.select_folder(Some(&self.window), None::<&gio::Cancellable>, move |result| {
+            let Some(path) = result.ok().and_then(|f| f.path()) else { return };
+            glib::spawn_future_local(async move {
+                let imported = gio::spawn_blocking(move || client_core::emission::import::read(&path)).await;
+                let Some(me) = weak.upgrade() else { return };
+                if *me.profile_id.borrow() != pid { return; }
+                let message = match imported {
+                    Ok(Ok(imported)) => match me.engine_add_cookies(&pid, imported.cookies).await {
+                        Ok(count) => format!("Imported {count} sign-in cookies. {} partitioned or container cookies skipped. Passwords and other profile data are separate.", imported.skipped),
+                        Err(error) => error,
+                    },
+                    Ok(Err(error)) => error,
+                    Err(_) => "Browser import could not finish".into(),
+                };
+                me.tell(&message, None);
+            });
+        });
+    }
+
     fn import_passwords(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         let pid = self.profile_id.borrow().clone();
@@ -988,12 +1011,14 @@ impl Window {
             menu.append_section(Some(&say("common.bots", &[])), &bots);
         }
         let passwords_menu = gio::Menu::new();
-        for (key, label) in [("import", passwords::IMPORT), ("fill", passwords::FILL)] {
+        for (key, label) in [("browser-import", "Import Chrome or Firefox sign-ins…"), ("import", passwords::IMPORT), ("fill", passwords::FILL)] {
             let act = gio::SimpleAction::new(key, None);
             let weak = Rc::downgrade(self);
             act.connect_activate(move |_, _| {
                 if let Some(me) = weak.upgrade() {
-                    if key == "import" {
+                    if key == "browser-import" {
+                        me.import_browser()
+                    } else if key == "import" {
                         me.import_passwords()
                     } else {
                         me.fill_password()

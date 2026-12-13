@@ -722,6 +722,57 @@ impl Browser for Model {
         self.downloads.borrow().clone()
     }
 
+    fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
+        let view = self.current().and_then(|tab| tab.web.view());
+        Box::pin(async move {
+            let view = view.ok_or("Open a tab before reading this profile")?;
+            view.cookies().map_err(|error| error.to_string()).map(|cookies| {
+                cookies.into_iter().map(|cookie| client_core::emission::protocol::Cookie {
+                    name: cookie.name().to_owned(),
+                    value: cookie.value().to_owned(),
+                    domain: cookie.domain().unwrap_or_default().to_owned(),
+                    path: cookie.path().unwrap_or("/").to_owned(),
+                    expires: cookie.expires_datetime().map(|date| date.unix_timestamp()),
+                    secure: cookie.secure().unwrap_or(false),
+                    http_only: cookie.http_only().unwrap_or(false),
+                    same_site: cookie.same_site().map(|policy| policy.to_string()),
+                }).collect()
+            })
+        })
+    }
+
+    fn add_cookies(&self, cookies: Vec<client_core::emission::protocol::Cookie>) -> Fut<Result<usize, String>> {
+        let view = self.current().and_then(|tab| tab.web.view());
+        Box::pin(async move {
+            let view = view.ok_or("Open a tab before importing this profile")?;
+            let mut added = 0;
+            for cookie in cookies {
+                let mut builder = wry::cookie::Cookie::build((cookie.name, cookie.value))
+                    .domain(cookie.domain)
+                    .path(if cookie.path.is_empty() { "/".to_owned() } else { cookie.path })
+                    .secure(cookie.secure)
+                    .http_only(cookie.http_only);
+                if let Some(expires) = cookie.expires {
+                    let date = wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires)
+                        .map_err(|_| "Cookie expiry is outside the supported range")?;
+                    builder = builder.expires(date);
+                }
+                if let Some(policy) = cookie.same_site {
+                    let policy = match policy.to_ascii_lowercase().as_str() {
+                        "strict" => wry::cookie::SameSite::Strict,
+                        "lax" => wry::cookie::SameSite::Lax,
+                        "none" => wry::cookie::SameSite::None,
+                        _ => return Err("Unrecognized cookie SameSite policy".into()),
+                    };
+                    builder = builder.same_site(policy);
+                }
+                view.set_cookie(&builder.build()).map_err(|error| error.to_string())?;
+                added += 1;
+            }
+            Ok(added)
+        })
+    }
+
     fn sleep(&self, d: Duration) -> Fut<()> {
         let cx = self.cx.borrow().clone();
         Box::pin(async move {
@@ -837,6 +888,27 @@ impl EmissionView {
             });
         })
         .detach();
+    }
+
+    fn import_browser(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false, directories: true, multiple: false,
+            prompt: Some("Choose a Chrome or Firefox profile folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let result = cx.background_spawn(async move { client_core::emission::import::read(&path) }).await;
+            let message = match result {
+                Ok(imported) => match client_core::emission::control::Browser::add_cookies(&*model, imported.cookies).await {
+                    Ok(count) => format!("Imported {count} sign-in cookies. {} partitioned or container cookies skipped. Passwords and other profile data are separate.", imported.skipped),
+                    Err(error) => error,
+                },
+                Err(error) => error,
+            };
+            let _ = this.update(cx, |this, cx| { this.told = Some((message, None)); cx.notify(); });
+        }).detach();
     }
 
     fn import_passwords(&mut self, cx: &mut Context<Self>) {
@@ -1107,9 +1179,15 @@ impl Render for EmissionView {
                         }));
                     }
                 }
+                let browser_importing = importing.clone();
                 let importing = importing.clone();
                 let filling = filling.clone();
                 menu.separator()
+                    .item(PopupMenuItem::new("Import Chrome or Firefox sign-ins…").on_click(move |_, _, cx| {
+                        if let Some(me) = browser_importing.upgrade() {
+                            me.update(cx, |this, cx| this.import_browser(cx));
+                        }
+                    }))
                     .item(PopupMenuItem::new(passwords::IMPORT).on_click(move |_, _, cx| {
                         if let Some(me) = importing.upgrade() {
                             me.update(cx, |this, cx| this.import_passwords(cx))

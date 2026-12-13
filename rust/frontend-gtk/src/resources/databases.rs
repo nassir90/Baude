@@ -569,7 +569,7 @@ impl DatabasesView {
                 while let Some(c) = view.missing.first_child() {
                     view.missing.remove(&c);
                 }
-                view.missing.append(&crate::settings::telemetry::missing(dep));
+                view.missing.append(&crate::settings::telemetry::missing(dep, "window.database_schemas"));
                 view.missing.set_visible(true);
                 return view.say("");
             }

@@ -9,7 +9,7 @@
     },
     "line_profiler": {
       "type": "boolean",
-      "description": "line_profiler is installed for the host's Python."
+      "description": "Kept for apps that read it: always true (the host samples its own code; nothing to install)."
     },
     "line_profiling": {
       "type": "boolean",

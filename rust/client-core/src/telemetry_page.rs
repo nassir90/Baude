@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use baude_wire::{
     Integer,
     types::{
-        Dep, DepsReply, TelemetryCount, TelemetryCountApp, TelemetryCountKind,
+        TelemetryCount, TelemetryCountApp, TelemetryCountKind,
         TelemetryCrumbAction, TelemetryError, TelemetryErrorApp, TelemetryErrorCode, TelemetryLink,
         TelemetryLinkApp, TelemetryLinkKind, TelemetryLocalModelProvider, TelemetryMemoryApp,
         TelemetryProc, TelemetryProcApp, TelemetryProfile, TelemetryProfileApp,
@@ -335,8 +335,6 @@ pub enum Row {
     Grid { days: Vec<Day> },
     /// The processes' table.
     Procs(ProcTable),
-    /// A feature without what it needs (Missing): its dep.
-    Missing(Dep),
     /// A boxed list of rows (Tokens by Day's: the grid, then rows).
     Boxed(Vec<Row>),
 }
@@ -597,7 +595,6 @@ pub struct Telemetry {
     pub procs_at: Option<f64>,
     pub proc_sort: String,
     pub profiles: Vec<TelemetryProfile>,
-    pub line_profiler_dep: Option<Dep>,
     pub host_models: Vec<RawModel>,
     pub ticks: u64,
 }
@@ -720,15 +717,13 @@ impl Telemetry {
         self.groups.remove(key);
     }
 
-    /// An answer taken: what it read drawn into its group. Returns whether a deps answer is wanted (Line Profiling
-    /// without line_profiler).
-    pub fn took(&mut self, req: &TelemetryRequest, reply: &TelemetryReply) -> bool {
+    /// An answer taken: what it read drawn into its group.
+    pub fn took(&mut self, req: &TelemetryRequest, reply: &TelemetryReply) {
         match (req, reply) {
             (TelemetryRequest::Set(_), TelemetryReply::Set(r)) => {
                 self.took_state(&r.state);
-                self.wants_deps()
             }
-            (TelemetryRequest::Set(_), _) => self.wants_deps(),
+            (TelemetryRequest::Set(_), _) => {}
             (TelemetryRequest::Read(read_req), TelemetryReply::Error(error)) => {
                 let what = read_req.what.as_deref().and_then(|w| w.first().copied());
                 if matches!(
@@ -743,7 +738,6 @@ impl Telemetry {
                 ) {
                     self.group("error", None, vec![dim(error)]);
                 }
-                false
             }
             (TelemetryRequest::Read(read_req), TelemetryReply::Read(r)) => {
                 self.took_state(&r.state);
@@ -762,17 +756,11 @@ impl Telemetry {
                     Some(TelemetryReadWhatItem::Memory) => self.took_memory(r),
                     _ => {}
                 }
-                self.wants_deps()
             }
             (TelemetryRequest::Read(_), TelemetryReply::Set(r)) => {
                 self.took_state(&r.state);
-                self.wants_deps()
             }
         }
-    }
-
-    fn wants_deps(&self) -> bool {
-        self.state.as_ref().is_some_and(|s| !s.line_profiler) && self.line_profiler_dep.is_none()
     }
 
     pub fn took_state(&mut self, state: &TelemetryState) {
@@ -1492,18 +1480,11 @@ impl Telemetry {
         self.group("memory", Some(say("bot_memory.title", &[])), rows);
     }
 
-    /// Line Profiling: its switch and each process's error; or, without line_profiler, what's missing.
+    /// Line Profiling (the host sampling its own code: nothing to install): its switch and each process's error.
     fn show_profiling(&mut self) {
         let Some(state) = self.state.clone() else {
             return;
         };
-        if !state.line_profiler {
-            if let Some(dep) = self.line_profiler_dep.clone().filter(|d| !d.present) {
-                self.group("profiling", None, vec![Row::Missing(dep)]);
-                self.drop("lines");
-            }
-            return;
-        }
         let on = state.on;
         let mut rows = vec![Row::Switch {
             title: say("telemetry.line_profiling", &[]),
@@ -1603,34 +1584,6 @@ impl Telemetry {
             .collect();
         let title = (!rows.is_empty()).then(|| say("telemetry.top_lines", &[]));
         self.group("lines", title, rows);
-    }
-
-    /// A deps answer: line_profiler's row, for Line Profiling's Missing.
-    pub fn took_deps(&mut self, reply: Result<&DepsReply, &str>) {
-        self.line_profiler_dep = reply
-            .ok()
-            .and_then(|r| {
-                r.deps
-                    .iter()
-                    .flatten()
-                    .find(|d| d.dep == "line_profiler")
-                    .cloned()
-            })
-            .or_else(|| {
-                Some(Dep {
-                    dep: "line_profiler".into(),
-                    name: "line_profiler".into(),
-                    r#where: None,
-                    present: true,
-                    fix: None,
-                    link: None,
-                    group: None,
-                    check: None,
-                    ready: None,
-                    path: None,
-                })
-            });
-        self.show_profiling();
     }
 
     /// The groups in the page's order: (key, title, rows).

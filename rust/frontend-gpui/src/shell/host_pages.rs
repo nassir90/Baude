@@ -825,18 +825,7 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let Ok(reply) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
-                if this.area.telemetry.took(&m, &reply) {
-                    this.call_host::<_, DepsReply>(
-                        &remote,
-                        deps_page::deps_msg(),
-                        cx,
-                        |this, reply, _| {
-                            this.area
-                                .telemetry
-                                .took_deps(reply.as_ref().map_err(String::as_str))
-                        },
-                    );
-                }
+                this.area.telemetry.took(&m, &reply);
                 cx.notify();
             });
         })
@@ -1019,26 +1008,6 @@ impl Shell {
             }
             Row::Grid { days } => token_grid(days, look).into_any_element(),
             Row::Procs(table) => self.proc_table(table, look, cx),
-            Row::Missing(dep) => kit::column()
-                .items_center()
-                .gap(px(10.))
-                .p(px(24.))
-                .child(
-                    kit::icon("adwaita/package-x-generic-symbolic.svg", 32.).text_color(look.dim),
-                )
-                .child(
-                    div()
-                        .text_size(px(20.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(deps_page::title(dep, "telemetry.line_profiling")),
-                )
-                .children(
-                    dep.fix
-                        .as_ref()
-                        .and_then(Option::as_deref)
-                        .map(|f| div().font_family("monospace").child(f.to_owned())),
-                )
-                .into_any_element(),
         })
     }
 

@@ -295,7 +295,7 @@ impl DockerView {
 
     fn got_contexts(self: &Rc<Self>, r: DockerReply, asked: Option<String>) {
         if let Some(dep) = &r.missing {
-            return self.frame.show_missing(dep);
+            return self.frame.show_missing(dep, "window.docker");
         }
         self.fill_side(r.sections.as_deref().unwrap_or_default());
         let contexts = r.contexts.unwrap_or_default();
@@ -413,7 +413,7 @@ impl DockerView {
             Ok(r) => r,
         };
         if let Some(dep) = &r.missing {
-            return self.frame.show_missing(dep);
+            return self.frame.show_missing(dep, "window.docker");
         }
         if let Some(fault) = r.fault {
             self.state.borrow_mut().faulted = true;

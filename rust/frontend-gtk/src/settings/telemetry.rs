@@ -136,17 +136,8 @@ impl Page {
         glib::spawn_future_local(async move {
             let reply = msg.send(client.clone()).await;
             let Some(page) = weak.upgrade() else { return };
-            let wants_deps = page.model.borrow_mut().took(&msg, &reply);
+            page.model.borrow_mut().took(&msg, &reply);
             page.draw();
-            if wants_deps {
-                let reply = tokio_call::<_, DepsReply>(client, deps_page::deps_msg()).await;
-                if let Some(page) = weak.upgrade() {
-                    page.model
-                        .borrow_mut()
-                        .took_deps(reply.as_ref().map_err(String::as_str));
-                    page.draw();
-                }
-            }
         });
     }
 
@@ -358,7 +349,6 @@ impl Page {
                 .build()
                 .upcast(),
             Row::Procs(table) => self.proc_table(table),
-            Row::Missing(dep) => missing(dep),
         }
     }
 
@@ -613,8 +603,9 @@ fn spark(points: Vec<Option<(f64, f64)>>) -> gtk::DrawingArea {
     area
 }
 
-/// A feature without what it needs (depsview.Missing): its icon, "<feature> needs <dep>", its command with Copy.
-pub fn missing(dep: &Dep) -> gtk::Widget {
+/// A feature without what it needs (depsview.Missing): its icon, "<feature> needs <dep>" (feature: its copy key,
+/// window.docker…), its command with Copy.
+pub fn missing(dep: &Dep, feature: &str) -> gtk::Widget {
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(10)
@@ -635,7 +626,7 @@ pub fn missing(dep: &Dep) -> gtk::Widget {
     );
     column.append(
         &gtk::Label::builder()
-            .label(deps_page::title(dep, "telemetry.line_profiling"))
+            .label(deps_page::title(dep, feature))
             .wrap(true)
             .justify(gtk::Justification::Center)
             .css_classes(["title-3"])

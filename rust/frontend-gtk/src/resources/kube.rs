@@ -493,7 +493,7 @@ impl KubeView {
             }
             match reply {
                 Err(e) => view.frame.show_error(&host_name, &e, "", "", ""),
-                Ok(r) if r.missing.is_some() => view.frame.show_missing(r.missing.as_ref().expect("missing")),
+                Ok(r) if r.missing.is_some() => view.frame.show_missing(r.missing.as_ref().expect("missing"), "window.kubernetes"),
                 Ok(r) => {
                     view.frame.read();
                     view.got_contexts(r.contexts.unwrap_or_default(), r.r#where.unwrap_or_default(), asked, r.error);
@@ -727,7 +727,7 @@ impl KubeView {
                 Err(e) => view.frame.show_error(&name, &e, "", "", ""),
                 Ok(r) => {
                     if let Some(dep) = &r.missing {
-                        return view.frame.show_missing(dep);
+                        return view.frame.show_missing(dep, "window.kubernetes");
                     }
                     if r.removed == Some(true) {
                         return view.cluster_removed();
@@ -953,7 +953,7 @@ impl KubeView {
 
     fn listed(self: &Rc<Self>, context: &str, mut page: KubePage, seq: u64, r: KubeReply) {
         if let Some(dep) = &r.missing {
-            return self.frame.show_missing(dep);
+            return self.frame.show_missing(dep, "window.kubernetes");
         }
         if r.removed == Some(true) {
             return self.cluster_removed();
@@ -1103,7 +1103,7 @@ impl KubeView {
                 Ok(r) => r,
             };
             if let Some(dep) = &r.missing {
-                return view.frame.show_missing(dep);
+                return view.frame.show_missing(dep, "window.kubernetes");
             }
             if r.removed == Some(true) {
                 return view.cluster_removed();

@@ -305,8 +305,12 @@ impl Render for Shell {
         let scened = skin.scened();
         // (a theme's ui font; its label font is only for the presents' tags)
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
-        let header = self.header(&skin, metrics, window.is_fullscreen(), cx);
-        let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
+        if self.quad_scene.is_some() && self.frame.local.is_some(){
+            let scene=self.quad_scene.take().unwrap();
+            if let Err(e)=self.toggle_quad(Some(&scene),window,cx){eprintln!("Quad: {e}")}
+        }
+        let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
+        let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
         let body = if let Some(aside) = self.aside {
@@ -321,7 +325,7 @@ impl Render for Shell {
         let split = f32::from(window.viewport_size().width)
             - if self.sidebar { SIDEBAR_WIDTH } else { 0. }
             - 8.;
-        let panel = self.side_panel_column(split, &skin, metrics, window, cx);
+        let panel = if self.quad.is_some(){None}else{self.side_panel_column(split, &skin, metrics, window, cx)};
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
         let dismiss = self.menu.map(|_| {
@@ -334,6 +338,23 @@ impl Render for Shell {
                     cx.notify();
                 }))
         });
+        let chat=column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .pb(px(if self.quad.is_some(){0.}else{8.}))
+                                    .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { 8. }))
+                                    .child(body)
+                                    .when(self.voice.drawer && self.aside!=Some(super::Aside::Meta), |el| {
+                                        let reply=self.meta.blocks.iter().rev().find_map(|b|if let ChatBlock::Reply(s)=b.as_ref(){Some(s.clone())}else{None});
+                                        el.child(column().px(px(12.)).py(px(4.)).gap(px(4.))
+                                            .when_some(reply,|el,text|el.child(div().truncate().child(text)))
+                                            .child(self.meta_composer(cx)))
+                                    });
+        let workspace=if self.quad.is_some(){
+            self.quad_view(chat.into_any_element(),window,cx)
+        }else{
+            div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(chat).children(panel).into_any_element()
+        };
         Self::panel_frame_listeners(div(), cx)
             .relative()
             .size_full()
@@ -377,24 +398,7 @@ impl Render for Shell {
                     .absolute()
                     .inset_0()
                     .child(header)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .children(sidebar)
-                            .child(
-                                column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .pb(px(8.))
-                                    .pr(px(if panel.is_some() { 0. } else { 8. }))
-                                    .child(body),
-                            )
-                            .children(panel),
-                    )
+                    .child(workspace)
                     .children(capture),
             )
             .children(dismiss)
@@ -404,6 +408,7 @@ impl Render for Shell {
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
+            .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_find))
             .on_action(cx.listener(Self::on_zoom_in))
@@ -417,7 +422,20 @@ impl Render for Shell {
             .key_context("BaudeShell")
             // (a mouse press or a key in this window: its own page state read by what it does)
             .capture_any_mouse_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
-            .capture_key_down(cx.listener(|_, _, _, cx| super::side_panel::signal::enter(cx.entity_id())))
+            .capture_key_down(cx.listener(|this,ev:&gpui::KeyDownEvent,window,cx|{
+                super::side_panel::signal::enter(cx.entity_id());
+                let key=&ev.keystroke;
+                if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
+                if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
+                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && this.voice.drawer) {
+                    this.voice.drawer=!this.voice.drawer;
+                    if this.voice.drawer{
+                        this.meta_refresh(cx);
+                        this.meta.input.update(cx,|i,cx|i.focus(window,cx));
+                    }else{this.composer.update(cx,|i,cx|i.focus(window,cx));}
+                    cx.stop_propagation();cx.notify()
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &super::main_menu::DialogTab, window, cx| {
                     this.dialog_tab(true, window, cx)
@@ -1897,7 +1915,7 @@ impl Shell {
             w if w > 0. => w,
             _ => 8.,
         };
-        let room = f32::from(window.viewport_size().width) - left - right - 2.;
+        let room = self.quad.as_ref().map(|q|q.chat_width(window)).unwrap_or_else(||f32::from(window.viewport_size().width) - left - right - 2.);
         // (Settings → Full-width text: the chat's column as wide as the window, not at most gap.chat-max)
         metrics.chat_max = if self.area.settings.full_width() {
             room.max(200.)
@@ -2043,8 +2061,7 @@ impl Shell {
         let home = glass.is_some() && self.history.blocks.is_empty();
         let mut inside = column()
             .flex_1()
-            .rounded(px(4.))
-            .border_1()
+            .when(self.quad.is_none(),|el|el.rounded(px(4.)).border_1())
             .overflow_hidden();
         inside = match glass {
             _ if home => inside.border_color(gpui::transparent_black()),
@@ -2063,8 +2080,8 @@ impl Shell {
         );
         // (the box's send button, GTK's .composer-send: a button's 28 px square, filled as a plain button is; while
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
-        let stopping = if self.voice.call.is_some() {self.voice.controls.stopping} else {working || self.scene_busy};
-        let voice = !stopping && (!self.pending || self.voice.call.is_some()) && self.composer.read(cx).value().trim().is_empty()
+        let stopping = if self.voice_here() {self.voice.controls.stopping} else {working || self.scene_busy};
+        let voice = !stopping && (!self.pending || self.voice_here()) && self.composer.read(cx).value().trim().is_empty()
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
         let send = div()
@@ -2086,14 +2103,14 @@ impl Shell {
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.voice_cancel(cx)))
                 } else if voice {
-                    let active = self.voice.call.is_some();
+                    let active = self.voice_here();
                     let color = if active { theme.primary } else { theme.muted_foreground };
-                    let strength = if active { self.voice.controls.pulse() } else { 1. };
+                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse() } else { 1. };
                     el.bg(color.opacity(0.14 * strength))
                         .hover(move |s| s.bg(color.opacity(0.22)))
                         .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color.opacity(strength)))
                         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(if active { "Turn microphone off" } else { "Start voice · Hold to choose default" }).build(window, cx))
-                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.voice_press(window,cx)))
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.voice_press(false,window,cx)))
                         .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.voice_release()))
                         .on_click(cx.listener(|this, _, _, cx| this.voice_click(cx)))
@@ -2161,7 +2178,7 @@ impl Shell {
                 ),
             )
             .child(row().gap(px(4.)).child(attach).child(
-                div().relative().child(send).when(self.voice.menu && voice, |el| {
+                div().relative().child(send).when(self.voice.menu && !self.voice.pick_meta && voice, |el| {
                     el.child(div().absolute().bottom(px(button_side)).right_0().child(
                         deferred(anchored().anchor(Anchor::BottomRight).snap_to_window_with_margin(px(8.))
                             .child(self.voice_picker(cx))).with_priority(2)
@@ -2323,7 +2340,7 @@ impl Shell {
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .child(transcript),
                     )
-                    .when(!self.voice.controls.preview.text().is_empty(), |el| {
+                    .when(self.voice_here() && !self.voice.controls.preview.text().is_empty(), |el| {
                         el.child(row().w_full().justify_center().px(px(12.)).pb(px(8.)).child(
                             row().w_full().max_w(px(metrics.chat_max)).justify_end().child(
                                 div().max_w(relative(0.86)).rounded(px(metrics.bubble))

@@ -20,8 +20,7 @@ impl Shell {
             Some(view) => view,
             None => {
                 // (what a terminal on a host runs on: its address, its name, this machine's as the terminals say it)
-                let (network, runtime) = (self.network.clone(), self.runtime.handle().clone());
-                let runs: Runs = Rc::new(move |key, _| hosted_run(&network, &runtime, key, None));
+                let runs = self.terminal_runs();
                 let view = cx.new(|cx| TermView::new(runs, "baude", cx));
                 cx.subscribe(&view, |this, _, event: &TermViewEvent, cx| match event {
                     TermViewEvent::Changed => cx.notify(),
@@ -37,6 +36,11 @@ impl Shell {
         let me = window.window_handle();
         view.update(cx, |v, cx| v.open(host, me, cx));
         cx.notify();
+    }
+
+    pub(super) fn terminal_runs(&self) -> Runs {
+        let (network, runtime) = (self.network.clone(), self.runtime.handle().clone());
+        Rc::new(move |key, _| hosted_run(&network, &runtime, key, None))
     }
 }
 

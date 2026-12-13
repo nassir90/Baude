@@ -21,7 +21,7 @@ use alacritty_terminal::{
 };
 use client_core::{
     copy::{Arg, say},
-    glow::{Glow, GlowTokens, glow_frame},
+    glow::{Glow, GlowTokens, glow_at},
     terminal::{
         link::{BotInfo, SCROLLBACK, Screen},
         hosted::{HostedOpen, HostedPty},
@@ -31,7 +31,7 @@ use client_core::{
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks, FontStyle,
     FontWeight, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render,
-    RenderImage, ScrollEvent, SharedString, TextRun, Window, canvas, div, fill, img, point, prelude::*, px, rgb,
+    ScrollEvent, SharedString, TextRun, Window, canvas, div, fill, point, prelude::*, px, rgb,
     size,
 };
 use gpui_kit::ActiveTheme;
@@ -126,7 +126,6 @@ pub struct Terminal {
     pub output_from: Option<i64>,
     size: (u16, u16),
     pub glow: Glow,
-    glow_image: Option<((u32, u32), Arc<RenderImage>)>,
     layout: std::rc::Rc<StdCell<Layout>>,
     selecting: bool,
 }
@@ -140,19 +139,7 @@ impl Focusable for Terminal {
 }
 
 pub fn glow_tokens() -> GlowTokens {
-    let number = |path: &str| {
-        baude_theme::css_template(&format!("{{{path}}}"))
-            .ok()
-            .and_then(|v| v.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<f64>().ok())
-    };
-    let d = GlowTokens::default();
-    GlowTokens {
-        fade_in: number("pointer.glow-in").unwrap_or(d.fade_in),
-        fade_out: number("pointer.glow-out").unwrap_or(d.fade_out),
-        hold: number("pointer.glow-hold").unwrap_or(d.hold),
-        reach: number("pointer.glow-reach").unwrap_or(d.reach),
-        strength: number("pointer.glow-strength").unwrap_or(d.strength),
-    }
+    GlowTokens::default()
 }
 
 pub fn font() -> Font {
@@ -213,7 +200,6 @@ impl Terminal {
             output_from: None,
             size: (80, 24),
             glow: Glow::new(glow_tokens()),
-            glow_image: None,
             layout: Default::default(),
             selecting: false,
         };
@@ -401,8 +387,9 @@ impl Terminal {
         if let Some(bot) = bot {
             self.bot = Some(bot.clone());
             self.bot_at = Some(Instant::now());
-            self.glow_on(None, cx);
         }
+        // Tool calls may omit bot identity. Typing in the terminal never calls touched.
+        self.glow_on(None, cx);
     }
 
     pub fn glow_on(&mut self, hold: Option<f64>, cx: &mut Context<Self>) {
@@ -617,25 +604,7 @@ impl Terminal {
         }
     }
 
-    fn glow_picture(&mut self, w: u32, h: u32, accent: Hsla) -> Option<Arc<RenderImage>> {
-        if w == 0 || h == 0 {
-            return None;
-        }
-        if let Some((key, image)) = &self.glow_image
-            && *key == (w, h)
-        {
-            return Some(Arc::clone(image));
-        }
-        let c = accent.to_rgb();
-        let mut data = glow_frame(&self.glow.tokens, w as usize, h as usize, (c.r as f64, c.g as f64, c.b as f64), 1.0);
-        for px in data.chunks_exact_mut(4) {
-            px.swap(0, 2);
-        }
-        let buffer = image::RgbaImage::from_raw(w, h, data)?;
-        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]));
-        self.glow_image = Some(((w, h), Arc::clone(&image)));
-        Some(image)
-    }
+
 }
 
 /// A key as the terminal's program gets it.
@@ -839,6 +808,7 @@ impl Render for Terminal {
         let layout = std::rc::Rc::clone(&self.layout);
         let font_size = font_size();
         let glow_level = self.glow.level;
+        let glow = self.glow.tokens;
         let fg_for_cursor = palette.fg;
         let bg_for_cursor = palette.bg;
         let bg = palette.bg;
@@ -891,15 +861,25 @@ impl Render for Terminal {
                     let shaped = window.text_system().shape_line(text, font_size, &[run], Some(cell_w));
                     let _ = shaped.paint(at(line, col), cell_h, gpui::TextAlign::Left, None, window, cx);
                 }
+                // Draw in pane coordinates. No window-sized texture to scale or rebuild on resize.
+                if glow_level > 0.0 {
+                    let (x, y) = (bounds.origin.x, bounds.origin.y);
+                    let (w, h) = (bounds.size.width, bounds.size.height);
+                    for i in 0..glow.reach.ceil() as usize {
+                        let d = px(i as f32);
+                        let mut color = accent;
+                        color.a *= (glow_level * glow_at(&glow, i as f64)) as f32;
+                        for left in [x + d, x + w - d - px(1.)] {
+                            window.paint_quad(fill(Bounds::new(point(left, y), size(px(1.), h)), color));
+                        }
+                        for top in [y + d, y + h - d - px(1.)] {
+                            window.paint_quad(fill(Bounds::new(point(x, top), size(w, px(1.))), color));
+                        }
+                    }
+                }
             },
         )
         .size_full();
-        let picture = if glow_level > 0.0 {
-            let b = window.bounds().size;
-            self.glow_picture(f32::from(b.width) as u32, f32::from(b.height) as u32, accent)
-        } else {
-            None
-        };
         div()
             .id(SharedString::from(self.id.clone()))
             .track_focus(&self.focus)
@@ -914,15 +894,6 @@ impl Render for Terminal {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
             .child(grid)
-            .when_some(picture, |el, picture| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(glow_level as f32)
-                        .child(img(picture).size_full().object_fit(gpui::ObjectFit::Fill)),
-                )
-            })
     }
 }
 

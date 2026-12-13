@@ -310,6 +310,9 @@ pub fn shell_for(w: &impl IsA<gtk::Widget>) -> Option<Rc<Shell>> {
 }
 
 /// The window being used, as its shell; else the first.
+pub(crate) fn desktops()->Vec<Rc<Shell>> {
+    SHELLS.with_borrow(|shells|shells.iter().filter_map(std::rc::Weak::upgrade).collect())
+}
 pub fn active_shell() -> Option<Rc<Shell>> {
     SHELLS.with_borrow(|shells| {
         let live: Vec<Rc<Shell>> = shells.iter().filter_map(std::rc::Weak::upgrade).collect();
@@ -393,6 +396,7 @@ pub struct Shell {
     controls: Controls,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
+    pub frame_headers: gtk::Stack,
     /// The Shared page: the Shared notebook, from the host that keeps it.
     shared: Rc<crate::docs_pane::DocsPane>,
     /// Which look for that host is the latest (an older one's answer let go).
@@ -594,7 +598,10 @@ impl Shell {
             .build();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
-        toolbar.add_top_bar(&header);
+        let frame_headers = crate::frames::headers();
+        frame_headers.add_named(&header, Some("chat"));
+        crate::frames::track(&main_column, &frame_headers, &header);
+        toolbar.add_top_bar(&frame_headers);
         toasts.set_child(Some(&outer));
         toolbar.set_content(Some(&toasts));
         // (an overlay over the whole window: a theme's scene goes under it, main_scene)
@@ -643,6 +650,7 @@ impl Shell {
             controls,
             sidebar,
             main_stack,
+            frame_headers,
             shared,
             meta,
             fixes,
@@ -732,10 +740,27 @@ impl Shell {
             shell.panel.show_panel(shell, true, None);
         });
         shell.wire_voice();
+        let escape=gtk::EventControllerKey::new();
+        escape.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak=Rc::downgrade(&shell);
+        escape.connect_key_pressed(move|_,key,_,state|{
+            if let Some(shell)=weak.upgrade() {
+                if key==gdk::Key::Escape && shell.chat.voice.drawer.get(){
+                    shell.meta_shell(false);
+                    return glib::Propagation::Stop
+                }
+                if key==gdk::Key::slash && state.intersects(gdk::ModifierType::CONTROL_MASK|gdk::ModifierType::META_MASK){
+                    shell.meta_shell(!shell.chat.voice.drawer.get());
+                    return glib::Propagation::Stop
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        shell.window.add_controller(escape);
         clicked(&shell.chat.send, &shell, |shell| {
-            if shell.chat.voice.active() && shell.chat.voice.stopping() {
+            if shell.voice_here() && shell.chat.voice.stopping() {
                 shell.cancel_voice_reply();
-            } else if !shell.chat.voice.active() && shell.is_busy() {
+            } else if !shell.voice_here() && shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
             } else if shell.voice_button() {
                 shell.toggle_voice();
@@ -771,7 +796,7 @@ impl Shell {
                             && state.contains(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)) =>
                 {
                     if let Some(app) = shell.window.application().and_downcast::<adw::Application>() {
-                        new_window(&app);
+                        if state.contains(gdk::ModifierType::SHIFT_MASK){crate::frames::choose(&shell,&app);}else{new_window(&app)}
                     }
                 }
                 gdk::Key::n => {
@@ -2079,6 +2104,7 @@ impl Shell {
         self.main_stack.set_visible_child_name(page);
         // (Meta's page looked at: its last conversation taken up, drawn)
         if page == "meta" {
+            self.meta_shell(false);
             self.meta.refresh(self);
         }
         self.sidebar.main_shown(page);
@@ -2761,6 +2787,8 @@ impl Shell {
         let mut palette_scene = false;
         let mut meta_asked = false;
         let (mut sent, mut sent_at) = (false, None::<std::time::Instant>);
+        let mut quad_at = None;
+        let mut quad_step = 0;
         let mut churned = false;
         let mut churn_until = None::<std::time::Instant>;
         glib::timeout_add_local(Duration::from_millis(100), move || {
@@ -2809,7 +2837,30 @@ impl Shell {
             }
             // Voice snapshots exercise the composer without opening an audio device.
             if let Some(state) = shell.scene.iter().find_map(|s| s.strip_prefix("voice:")).filter(|_| !sent) {
-                if state=="picker" {shell.open_voice_picker()} else {shell.voice_scene(state)}
+                match state {
+                    "picker" => shell.open_voice_picker(),
+                    "meta-shell" => shell.meta_shell(true),
+                    "widget"|"widget-speaking"|"widget-working"=>shell.widget_scene(state),
+                    "quad" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {
+                        // Never include an unsent draft in preview exports.
+                        shell.chat.input.set_opacity(0.);
+                        if let Err(e) = crate::frames::quad(&shell, Some("https://openai.com/")) {
+                            eprintln!("Quad failed: {e}");
+                        } else {
+                            crate::frames::snapshot_select(&shell, state);
+                        }
+                        quad_at = Some(std::time::Instant::now());
+                    }
+                    "frame-split" => {
+                        if let Err(e)=crate::frames::snapshot_frame(&shell){eprintln!("Frame snapshot failed: {e}")}
+                    }
+                    "frames" => {
+                        if let Some(app)=shell.window.application().and_downcast::<adw::Application>(){
+                            crate::frames::choose(&shell,&app);
+                        }
+                    }
+                    _ => shell.voice_scene(state),
+                }
                 sent = true;
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
@@ -3594,9 +3645,19 @@ impl Shell {
             // (the Browser page's scenes: its live page settled, or the browser's own window drawn instead)
             let own = shell.scene.iter().any(|s| s == "browser-window");
             let own_terminal = shell.scene.iter().any(|s| s == "terminal-window");
+            let frame_scene=shell.scene.iter().any(|s|s=="voice:frame-split");
+            if quad_at.is_some_and(|at| at.elapsed()>=Duration::from_secs(12)) && shell.scene.iter().any(|s|s=="voice:quad-activity"){
+                crate::frames::preview_activity(&shell);
+            }
+            if quad_at.is_some_and(|at| at.elapsed() < Duration::from_secs(if quad_step == 0 { 14 } else { 2 })) {
+                return glib::ControlFlow::Continue;
+            }
+            let widget=shell.scene.iter().any(|s|s.starts_with("voice:widget"));
             let browser = own
                 .then(crate::side_panel::browser::window_shown)
                 .flatten()
+                .or_else(||widget.then(||shell.widget_window()).flatten())
+                .or_else(||frame_scene.then(crate::frames::snapshot_window).flatten())
                 .or_else(|| {
                     #[cfg(not(windows))]
                     return own_terminal.then(crate::terminal::view::out_window).flatten();
@@ -3612,6 +3673,23 @@ impl Shell {
                 .clone()
                 .unwrap_or_else(|| shell.window.clone().upcast());
             let window = &window;
+            #[cfg(target_os="macos")]
+            if quad_at.is_some() && shell.scene.iter().any(|s| s=="voice:quad-series") && quad_step < 2 {
+                let (suffix, next) = if quad_step == 0 { ("chat.png","quad-browser") } else { ("browser.png","quad-terminal") };
+                if emission_gtk::snapshot_window(window.upcast_ref(), &path.with_extension(suffix)).is_none() {
+                    result.set(ExitCode::FAILURE);
+                }
+                crate::frames::snapshot_select(&shell, next);
+                quad_step += 1;
+                quad_at = Some(std::time::Instant::now());
+                return glib::ControlFlow::Continue;
+            }
+            #[cfg(target_os="macos")]
+            if quad_at.is_some() && emission_gtk::snapshot_window(window.upcast_ref(),&path).is_some(){
+                window.close();
+                app.quit();
+                return glib::ControlFlow::Break;
+            }
             if std::env::var_os("BAUDE_GRAB_SCREEN").is_some() {
                 // (a menu's popover is a surface of its own, not in the window's snapshot: the screen grabbed)
                 let size = format!("{}x{}", window.width(), window.height());
@@ -3635,6 +3713,7 @@ impl Shell {
                 }
             }
             let shot = gtk::Snapshot::new();
+            if widget {shot.scale(3.,3.)}
             gtk::WidgetPaintable::new(Some(window)).snapshot(
                 &shot,
                 f64::from(window.width()),

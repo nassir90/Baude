@@ -3,15 +3,21 @@ use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::{Call, Controls, Engine, Event, decision};
 
 struct SessionVoice {
+    background: Option<client_core::voice_route::BackgroundHistory>,
+    active: client_core::voice_route::Active,
     call: Call,
     owner: Option<HostItem>,
     cursor: usize,
     rebuilds: u64,
     request: Option<String>,
     answered: Option<String>,
+    queued_meta: Vec<String>,
 }
 
 pub(super) struct Voice {
+    pub drawer: Cell<bool>,
+    floating: RefCell<Option<(gtk::Window, gtk::Image)>>,
+    pub meta: Cell<bool>,
     pub bubble: gtk::Label,
     pub codex: Cell<bool>,
     controls: RefCell<Controls>,
@@ -39,6 +45,9 @@ impl Voice {
             .visible(false)
             .build();
         Self {
+            drawer: Cell::new(false),
+            floating: RefCell::default(),
+            meta: Cell::new(false),
             bubble,
             codex: Cell::new(false),
             controls: RefCell::default(),
@@ -65,11 +74,33 @@ impl Voice {
         self.controls.borrow().stopping
     }
     fn selected(&self) -> Settings {
-        self.settings.get().effective(self.codex.get())
+        self.settings
+            .get()
+            .effective(!self.meta.get() && self.codex.get())
     }
 }
 
 impl Shell {
+    fn voice_preference(&self, write: bool) -> std::io::Result<PathBuf> {
+        let owner = self.view.borrow().selected_chat.clone();
+        let bot = owner.as_ref().filter(|item| {
+            self.network.read(|app| {
+                app.session(item)
+                    .is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some))
+            })
+        });
+        client_core::voice_route::preference(bot, self.chat.voice.meta.get(), write)
+    }
+    pub(super) fn voice_here(&self) -> bool {
+        let v = &self.chat.voice;
+        v.active()
+            && !v.meta.get()
+            && v.session.try_borrow().is_ok_and(|session| {
+                session
+                    .as_ref()
+                    .is_none_or(|s| s.owner == self.view.borrow().selected_chat)
+            })
+    }
     pub(super) fn voice_button(&self) -> bool {
         self.chat.input.buffer().char_count() == 0 && !self.chat.attached.get_visible()
     }
@@ -77,6 +108,7 @@ impl Shell {
     pub(super) fn refresh_voice_button(&self, busy: bool) {
         let send = &self.chat.send;
         let v = &self.chat.voice;
+        let here = self.voice_here();
         send.set_opacity(1.);
         for class in [
             "voice-listening",
@@ -86,19 +118,19 @@ impl Shell {
         ] {
             send.remove_css_class(class)
         }
-        if v.active() && v.stopping() {
+        if here && v.stopping() {
             set_send_button(send, true);
             send.add_css_class("voice-stop");
-        } else if (!v.active() && busy) || !self.voice_button() {
-            set_send_button(send, !v.active() && busy);
+        } else if (!here && busy) || !self.voice_button() {
+            set_send_button(send, !here && busy);
         } else {
             send.set_icon_name("audio-input-microphone-symbolic");
-            send.add_css_class(if v.active() {
+            send.add_css_class(if here {
                 "voice-listening"
             } else {
                 "voice-idle"
             });
-            send.set_tooltip_text(Some(if v.active() {
+            send.set_tooltip_text(Some(if here {
                 "Turn microphone off"
             } else {
                 "Start voice · Hold to choose default"
@@ -113,8 +145,25 @@ impl Shell {
         }
         v.controls.borrow_mut().cancel();
         self.refresh_voice_button(false);
-        if self.is_busy() {
-            self.control(ChatSetting::Interrupt)
+        if v.meta.get() {
+            if let Some(item) = self.meta.chat()
+                && let Some(client) = self.network.client(&item.host)
+            {
+                self.finish(
+                    tokio::spawn(async move {
+                        client.control_chat(&item.id, &ChatSetting::Interrupt).await
+                    }),
+                    |_, _| {},
+                );
+            }
+        } else if let Some(owner) = v.session.borrow().as_ref().and_then(|s| s.owner.clone())
+            && let Some(client) = self.network.client(&owner.host)
+        {
+            tokio::spawn(async move {
+                let _ = client
+                    .control_chat(&owner.id, &ChatSetting::Interrupt)
+                    .await;
+            });
         }
     }
 
@@ -151,6 +200,33 @@ impl Shell {
 
     pub(super) fn wire_voice(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
+        self.meta.mic.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                if shell.chat.voice.meta.get() && shell.chat.voice.active() {
+                    if shell.chat.voice.stopping() {
+                        shell.cancel_voice_reply()
+                    } else {
+                        shell.stop_voice()
+                    }
+                } else {
+                    shell.switch_voice(None)
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let press = gtk::GestureLongPress::new();
+        press.set_propagation_phase(gtk::PropagationPhase::Capture);
+        press.connect_pressed(move |g, _, _| {
+            if let Some(shell) = weak.upgrade()
+                && !shell.chat.voice.active()
+            {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                shell.chat.voice.meta.set(true);
+                shell.open_voice_picker();
+            }
+        });
+        self.meta.mic.add_controller(press);
+        let weak = Rc::downgrade(self);
         self.chat.input.buffer().connect_changed(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.refresh_voice_button(shell.is_busy());
@@ -184,15 +260,35 @@ impl Shell {
     }
 
     pub(super) fn open_voice_picker(self: &Rc<Self>) {
+        self.chat
+            .voice
+            .settings
+            .set(Settings::load(self.voice_preference(false)));
         use crate::model_palette;
         let (menu, search, list, none) = model_palette::widgets();
-        menu.set_parent(&self.chat.send);
+        let meta = self.chat.voice.meta.get();
+        let button = if meta {
+            &self.meta.mic
+        } else {
+            &self.chat.send
+        };
+        menu.set_parent(button);
         menu.set_position(gtk::PositionType::Top);
         menu.add_css_class("voice-palette");
         // Anchor inside the button so the tail sits just above the mic glyph.
-        let button = &self.chat.send;
+        let weak = Rc::downgrade(self);
+        menu.connect_closed(move |_| {
+            if let Some(shell) = weak.upgrade()
+                && !shell.chat.voice.active()
+            {
+                shell.chat.voice.meta.set(false)
+            }
+        });
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
-            0, 9, button.width(), (button.height() - 9).max(1),
+            0,
+            9,
+            button.width(),
+            (button.height() - 9).max(1),
         )));
         menu.connect_closed(|menu| menu.unparent());
         search.set_placeholder_text(Some("Search voices and models"));
@@ -226,6 +322,18 @@ impl Shell {
     }
     fn stop_voice(&self) {
         self.chat.voice.session.borrow_mut().take();
+        self.chat.voice.meta.set(false);
+        self.meta.caption.set_visible(false);
+        self.meta.mic.remove_css_class("voice-listening");
+        self.meta.mic.remove_css_class("voice-stop");
+        self.meta.mic.add_css_class("voice-idle");
+        self.meta
+            .mic
+            .set_icon_name("audio-input-microphone-symbolic");
+        self.meta.mic.set_opacity(1.);
+        if let Some((w, _)) = self.chat.voice.floating.take() {
+            w.destroy()
+        }
         self.chat.voice.active.set(false);
         self.chat.voice.controls.replace(Controls::default());
         self.show_preview("");
@@ -243,15 +351,35 @@ impl Shell {
 
     pub(super) fn toggle_voice(self: &Rc<Self>) {
         let voice = &self.chat.voice;
+        if voice.active() && !self.voice_here() {
+            self.stop_voice();
+            self.begin_voice(None);
+            return;
+        }
         if voice.active() {
             self.stop_voice();
             return;
         }
-        let owner = self.view.borrow().selected_chat.clone();
-        if self.pending.get() || !self.voice_allowed(&owner) {
+        self.begin_voice(None);
+    }
+    fn begin_voice(self: &Rc<Self>, previous: Option<Call>) {
+        let voice = &self.chat.voice;
+        let owner = if voice.meta.get() {
+            self.meta.chat()
+        } else {
+            self.view.borrow().selected_chat.clone()
+        };
+        if !voice.meta.get() && (self.pending.get() || !self.voice_allowed(&owner)) {
             return;
         }
-        let call = match Call::start(&tokio::runtime::Handle::current(), voice.selected()) {
+        voice
+            .settings
+            .set(Settings::load(self.voice_preference(false)));
+        let call = match Call::handoff(
+            previous,
+            &tokio::runtime::Handle::current(),
+            voice.selected(),
+        ) {
             Ok(call) => call,
             Err(e) => {
                 self.noted(e.to_string());
@@ -261,16 +389,38 @@ impl Shell {
         let id = voice.id.get() + 1;
         voice.id.set(id);
         let history = self.history.borrow();
+        let bot = owner.clone().filter(|_| {
+            !voice.meta.get()
+                && self
+                    .current_chat()
+                    .is_some_and(|c| c.bot.flatten().is_some())
+        });
+        if let Some(item) = bot.clone()
+            && let Some(client) = self.network.client(&item.host)
+        {
+            tokio::spawn(async move {
+                let _ = client.attach_frame_tools(&item.id).await;
+            });
+        }
         voice.session.replace(Some(SessionVoice {
+            background: None,
+            active: client_core::voice_route::Active::claim(bot),
             call,
             owner,
-            cursor: history.1.settled(),
+            cursor: if voice.meta.get() {
+                self.meta.answers.borrow().len()
+            } else {
+                history.1.settled()
+            },
             rebuilds: history.1.rebuilds,
             request: None,
             answered: None,
+            queued_meta: Vec::new(),
         }));
         voice.controls.borrow_mut().start();
         voice.active.set(true);
+        drop(history);
+        self.float_voice();
         self.refresh_voice_button(false);
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(25), move || {
@@ -293,15 +443,35 @@ impl Shell {
 
     fn voice_tick(self: &Rc<Self>, id: u64) -> Result<(), String> {
         let voice = &self.chat.voice;
-        let item = self.view.borrow().selected_chat.clone();
+        let selected = self.view.borrow().selected_chat.clone();
         let mut session = voice.session.borrow_mut();
         let Some(s) = session.as_mut() else {
             return Err(String::new());
         };
-        if !s.call.engine.available(voice.codex.get())
-            || item != s.owner
+        if !s.active.current() {
+            return Err(String::new());
+        }
+        let item = s.owner.clone();
+        let same = selected == item;
+        self.sync_widget(same);
+        if voice.meta.get() {
+            drop(session);
+            return self.meta_tick();
+        }
+        let (working, codex) = self.network.read(|app| {
+            let chat = item.as_ref().and_then(|i| app.session(i));
+            (
+                chat.is_some_and(busy),
+                chat.and_then(|c| c.model.as_ref()?.as_deref())
+                    .is_some_and(|m| client_core::models::program(m) == "codex"),
+            )
+        });
+        if !s
+            .call
+            .engine
+            .available(if same { voice.codex.get() } else { codex })
+            || (!same && item.is_none())
             || !self.voice_allowed(&item)
-            || self.view.borrow().inbox_open
         {
             return Err(String::new());
         }
@@ -333,6 +503,14 @@ impl Shell {
                     }
                     voice.controls.borrow_mut().next_turn();
                     voice.controls.borrow_mut().preview.clear();
+                    if let Some(route) = self
+                        .network
+                        .read(|app| client_core::voice_route::route(app, &text))
+                    {
+                        drop(session);
+                        self.route_voice(route);
+                        return Ok(());
+                    }
                     if let Some(allow) = decision(&text) {
                         if let (Some(key), Some(chat)) = (&request, &item)
                             && request == s.request
@@ -350,7 +528,7 @@ impl Shell {
                         } else {
                             self.noted("No single request to answer".into())
                         }
-                    } else if let Some(chat) = item.clone().filter(|_| self.is_busy()) {
+                    } else if let Some(chat) = item.clone().filter(|_| working) {
                         self.show_preview("");
                         drop(session);
                         if !self.enqueue_message(chat, text) {
@@ -360,6 +538,22 @@ impl Shell {
                     } else if !blocked {
                         s.call.resume();
                         voice.controls.borrow_mut().preview.sent(&text);
+                        if !same && let Some(chat) = item.as_ref() {
+                            let client = self
+                                .network
+                                .client(&chat.host)
+                                .ok_or("Voice host is offline")?;
+                            let network = self.network.clone();
+                            let chat = chat.clone();
+                            let task = tokio::spawn(async move {
+                                let uuid = client.send_chat_with(&chat.id, &text, &[]).await?;
+                                network.said(&chat.host, &chat.id, &uuid, &text);
+                                Ok(())
+                            });
+                            drop(session);
+                            self.finish(task, |shell, ()| shell.refresh());
+                            return Ok(());
+                        }
                         self.show_preview(&text);
                         drop(session);
                         self.send_message(String::new(), text, item, Some(id));
@@ -381,19 +575,20 @@ impl Shell {
                     .say("A tool needs permission. Review the request on screen.".into())
             }
         }
-        let busy = self.is_busy();
+        let busy = working;
         let mut controls = voice.controls.borrow_mut();
         let was_stopping = controls.stopping;
         controls.update(busy, s.call.speaking());
-        if let Some(ChatBlock::User(text)) = self
-            .history
-            .borrow()
-            .1
-            .blocks
-            .iter()
-            .rev()
-            .take(6)
-            .find(|b| matches!(b, ChatBlock::User(_)))
+        if same
+            && let Some(ChatBlock::User(text)) = self
+                .history
+                .borrow()
+                .1
+                .blocks
+                .iter()
+                .rev()
+                .take(6)
+                .find(|b| matches!(b, ChatBlock::User(_)))
         {
             controls.preview.acknowledged(text);
         }
@@ -401,20 +596,35 @@ impl Shell {
         let opacity = if controls.stopping || !self.voice_button() {
             1.
         } else {
-            controls.pulse()
+            if s.call.hearing() {
+                controls.pulse()
+            } else {
+                1.
+            }
         };
         let preview = controls.preview.text().to_owned();
         drop(controls);
-        self.show_preview(&preview);
-        if changed {
-            self.refresh_voice_button(busy)
-        }
-        self.chat.send.set_opacity(opacity.into());
-        let history = self.history.borrow();
-        if item.is_some() && history.0 == item {
-            let end = history.1.settled();
-            if history.1.rebuilds == s.rebuilds && s.cursor < end {
-                for block in &history.1.blocks[s.cursor..end] {
+        self.show_preview(if same { &preview } else { "" });
+        self.chat
+            .send
+            .set_opacity(if same { opacity.into() } else { 1. });
+        self.indicate(s.call.speaking(), busy, opacity);
+        let shown = self.history.borrow();
+        if let Some(chat) = item.as_ref() {
+            let history = if shown.0 == item && s.background.is_none() {
+                &*shown.1
+            } else {
+                let first = s.background.is_none();
+                let bg = s.background.get_or_insert_with(Default::default);
+                bg.update(&self.network, chat);
+                if first {
+                    s.rebuilds = bg.history.rebuilds;
+                }
+                &bg.history
+            };
+            let end = history.settled();
+            if history.rebuilds == s.rebuilds && s.cursor < end {
+                for block in &history.blocks[s.cursor..end] {
                     match block {
                         ChatBlock::User(_) => s.call.user_turn(),
                         ChatBlock::Reply(text) => s.call.reply(text, true),
@@ -422,17 +632,19 @@ impl Shell {
                     }
                 }
             }
-            if let Some(text) = history.1.blocks[end..]
-                .iter()
-                .find_map(|block| match block {
-                    ChatBlock::Reply(text) => Some(text),
-                    _ => None,
-                })
-            {
+            if let Some(text) = history.blocks[end..].iter().find_map(|block| match block {
+                ChatBlock::Reply(text) => Some(text),
+                _ => None,
+            }) {
                 s.call.reply(text, false);
             }
             s.cursor = end;
-            s.rebuilds = history.1.rebuilds;
+            s.rebuilds = history.rebuilds;
+        }
+        drop(shown);
+        drop(session);
+        if changed && same {
+            self.refresh_voice_button(busy)
         }
         Ok(())
     }
@@ -471,7 +683,7 @@ impl VoicePicker {
         let mut rows = self.options.borrow_mut();
         rows.clear();
         list.remove_all();
-        for row in selected.rows(v.codex.get(), &self.account.borrow()) {
+        for row in selected.rows(!v.meta.get() && v.codex.get(), &self.account.borrow()) {
             let haystack = format!("{} {}", row.group, row.label).to_lowercase();
             if !query.split_whitespace().all(|w| haystack.contains(w)) {
                 continue;
@@ -500,7 +712,7 @@ impl VoicePicker {
             return;
         };
         let v = &shell.chat.voice;
-        let codex = v.codex.get();
+        let codex = v.codex.get() && !v.meta.get();
         if let Choice::Account(id) = choice {
             if codex && v.selected().output == Engine::Codex && !self.loading.get() {
                 self.fetch(Some(id));
@@ -511,7 +723,7 @@ impl VoicePicker {
         let close = matches!(choice, Choice::Voice(_));
         let mut settings = v.settings.get();
         settings.choose(choice, codex);
-        if let Err(e) = settings.save(preference()) {
+        if let Err(e) = settings.save(shell.voice_preference(true)) {
             shell.noted(e.to_string());
             return;
         }
@@ -547,5 +759,299 @@ impl VoicePicker {
             p.loading.set(false);
             p.render();
         });
+    }
+}
+
+impl Shell {
+    pub(crate) fn meta_shell(self: &Rc<Self>, open: bool) {
+        let page = &self.meta;
+        if open && self.main_stack.visible_child_name().as_deref() == Some("meta") {
+            page.input.grab_focus();
+            return;
+        }
+        if self.chat.voice.drawer.replace(open) == open {
+            return;
+        }
+        if let Some(parent) = page.below.parent().and_downcast::<gtk::Box>() {
+            parent.remove(&page.below)
+        }
+        page.statusbar.set_visible(!open);
+        page.echo.set_visible(open && !page.echo.text().is_empty());
+        if open {
+            let column = self.main_stack.parent().and_downcast::<gtk::Box>().unwrap();
+            column.append(&page.below);
+            page.below.add_css_class("meta-shell");
+            page.refresh(self);
+            page.input.grab_focus();
+        } else {
+            page.below.remove_css_class("meta-shell");
+            page.root.append(&page.below);
+            self.chat.input.grab_focus();
+        }
+    }
+
+    fn switch_voice(self: &Rc<Self>, bot: Option<HostItem>) {
+        let previous = self.chat.voice.session.take().map(|s| s.call);
+        self.stop_voice();
+        if let Some(item) = bot {
+            self.meta_shell(false);
+            self.open(item);
+        } else {
+            self.meta_shell(true);
+            self.chat.voice.meta.set(true);
+        }
+        self.begin_voice(previous);
+        if !self.chat.voice.active() {
+            self.chat.voice.meta.set(false)
+        }
+    }
+    fn route_voice(self: &Rc<Self>, route: client_core::voice_route::Route) {
+        use client_core::voice_route::Route;
+        match route {
+            Route::End => self.stop_voice(),
+            Route::Bot(item) => self.switch_voice(Some(item)),
+            Route::Meta => self.switch_voice(None),
+            Route::Unknown(msg) => {
+                self.show_preview("");
+                self.noted(msg)
+            }
+        }
+    }
+    pub(super) fn widget_scene(self: &Rc<Self>, state: &str) {
+        self.voice_scene(if state == "widget-working" {
+            "reply"
+        } else {
+            "listening"
+        });
+        self.float_voice();
+        self.indicate(state == "widget-speaking", state == "widget-working", 1.);
+    }
+    pub(super) fn widget_window(&self) -> Option<gtk::Window> {
+        self.chat
+            .voice
+            .floating
+            .borrow()
+            .as_ref()
+            .map(|(w, _)| w.clone())
+    }
+    fn sync_widget(&self, same: bool) {
+        let v = &self.chat.voice;
+        let showing = if v.meta.get() {
+            self.meta.input.is_mapped()
+        } else {
+            same && self.chat.input.is_mapped()
+        };
+        let mut covered = false;
+        #[cfg(not(windows))]
+        if let Some(view) = crate::terminal::view::view() {
+            covered = view.root.is_mapped()
+                && view.root.root().as_ref() == Some(self.window.upcast_ref());
+        }
+        let visible = covered
+            || !showing
+            || !self.window.is_active()
+            || !self.window.is_mapped()
+            || self.frame_headers.visible_child_name().as_deref() != Some("chat");
+        if let Some((w, _)) = v.floating.borrow().as_ref()
+            && w.is_visible() != visible
+        {
+            w.set_visible(visible);
+        }
+    }
+    fn float_voice(self: &Rc<Self>) {
+        let v = &self.chat.voice;
+        let item = self.view.borrow().selected_chat.clone();
+        let bot = if v.meta.get() {
+            None
+        } else {
+            self.current_chat().and_then(|c| c.bot.flatten())
+        };
+        let name = if v.meta.get() {
+            "Meta"
+        } else {
+            bot.as_ref().map(|b| b.name.as_str()).unwrap_or("Baude")
+        };
+        let avatar = adw::Avatar::builder()
+            .size(52)
+            .text(name)
+            .show_initials(true)
+            .build();
+        if let (Some(item), Some(stamp)) =
+            (item, bot.as_ref().and_then(|b| b.picture.clone().flatten()))
+        {
+            self.sidebar
+                .load_bot_picture(self, &item.host, &item.id, &stamp.to_string(), &avatar);
+        }
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&avatar));
+        let icon = gtk::Image::builder()
+            .icon_name("audio-input-microphone-symbolic")
+            .css_classes(["voice-badge", "voice-listening"])
+            .build();
+        // Keep the composer surface opaque behind the translucent accent.
+        let surface = gtk::Box::builder()
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .css_classes(["card", "voice-surface"])
+            .build();
+        surface.append(&icon);
+        overlay.add_overlay(&surface);
+        let button = gtk::Button::builder()
+            .child(&overlay)
+            .tooltip_text(format!("Talking to {name} · Stop reply or turn off voice"))
+            .css_classes(["flat", "circular"])
+            .build();
+        let handle = gtk::WindowHandle::new();
+        handle.set_child(Some(&button));
+        let w = gtk::Window::builder()
+            .title(format!("Voice · {name}"))
+            .focusable(false)
+            .decorated(false)
+            .resizable(false)
+            .css_classes(["voice-widget"])
+            .child(&handle)
+            .build();
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                if shell.chat.voice.stopping() {
+                    shell.cancel_voice_reply()
+                } else {
+                    shell.stop_voice()
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        w.connect_close_request(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.stop_voice()
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = w.downgrade();
+        self.window.connect_destroy(move |_| {
+            if let Some(w) = weak.upgrade() {
+                w.destroy()
+            }
+        });
+        #[cfg(target_os = "macos")]
+        w.connect_realize(|w| emission_gtk::float_above(w.upcast_ref()));
+        v.floating.replace(Some((w, icon)));
+        if v.session.borrow().is_none() {
+            self.widget_window().unwrap().set_visible(true)
+        } else {
+            self.sync_widget(true)
+        }
+    }
+    fn indicate(&self, speaking: bool, working: bool, opacity: f32) {
+        let v = &self.chat.voice;
+        let key = if speaking {
+            "audio-volume-high-symbolic"
+        } else if working && v.stopping() {
+            "media-playback-stop-symbolic"
+        } else {
+            "audio-input-microphone-symbolic"
+        };
+        if let Some((_, icon)) = v.floating.borrow().as_ref() {
+            if icon.icon_name().as_deref() != Some(key) {
+                icon.set_icon_name(Some(key))
+            }
+            if key == "media-playback-stop-symbolic" {
+                icon.remove_css_class("voice-listening");
+                icon.add_css_class("voice-stop")
+            } else {
+                icon.remove_css_class("voice-stop");
+                icon.add_css_class("voice-listening")
+            }
+            icon.set_opacity(opacity.into());
+        }
+        if v.meta.get() {
+            self.meta.mic.remove_css_class("voice-idle");
+            if key == "media-playback-stop-symbolic" {
+                self.meta.mic.remove_css_class("voice-listening");
+                self.meta.mic.add_css_class("voice-stop");
+            } else {
+                self.meta.mic.remove_css_class("voice-stop");
+                self.meta.mic.add_css_class("voice-listening");
+            }
+            if self.meta.mic.icon_name().as_deref() != Some(key) {
+                self.meta.mic.set_icon_name(key)
+            }
+            self.meta.mic.set_opacity(opacity.into());
+        }
+    }
+    fn meta_tick(self: &Rc<Self>) -> Result<(), String> {
+        let v = &self.chat.voice;
+        let mut session = v.session.borrow_mut();
+        let s = session.as_mut().unwrap();
+        let chat = self.meta.chat();
+        let working = chat
+            .as_ref()
+            .is_some_and(|item| self.network.read(|app| app.session(item).is_some_and(busy)));
+        let wait = !self.meta.ready_for_voice() || working;
+        loop {
+            match s.call.try_event(false, None) {
+                Ok(Event::Failed(e)) => return Err(e),
+                Ok(Event::Partial(text)) => v.controls.borrow_mut().preview.partial(text),
+                Ok(Event::Said(text)) => {
+                    v.controls.borrow_mut().preview.clear();
+                    if let Some(route) = self
+                        .network
+                        .read(|app| client_core::voice_route::route(app, &text))
+                    {
+                        drop(session);
+                        self.route_voice(route);
+                        return Ok(());
+                    }
+                    s.queued_meta.push(text);
+                    break;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    return Err("Voice disconnected".into());
+                }
+                Err(_) => break,
+            }
+        }
+        // Voice navigation is immediate even while Meta works. Never overwrite
+        // a typed draft, or carry a pending utterance through a handoff.
+        if !wait && !s.queued_meta.is_empty() {
+            let text = std::mem::take(&mut s.queued_meta).join(" ");
+            s.call.resume();
+            s.request = Some(text.clone());
+            s.cursor = self.meta.answers.borrow().len();
+            drop(session);
+            self.meta.ask(&text);
+            return Ok(());
+        }
+        let replies = self.meta.answers.borrow();
+        if s.request.is_some() && replies.len() > s.cursor {
+            s.call.reply(replies.last().unwrap(), !working);
+            if !working {
+                s.cursor = replies.len();
+                s.request = None
+            }
+        }
+        let speaking = s.call.speaking();
+        let mut controls = v.controls.borrow_mut();
+        let changed = controls.stopping;
+        controls.update(working, speaking);
+        let changed = changed != controls.stopping;
+        let opacity = if s.call.hearing() {
+            controls.pulse()
+        } else {
+            1.
+        };
+        let preview = controls.preview.text();
+        if self.meta.caption.text().as_str() != preview {
+            self.meta.caption.set_text(preview);
+        }
+        self.meta.caption.set_visible(!preview.is_empty());
+        drop(controls);
+        self.indicate(speaking, working, opacity);
+        if changed {
+            self.refresh_voice_button(false)
+        }
+        Ok(())
     }
 }

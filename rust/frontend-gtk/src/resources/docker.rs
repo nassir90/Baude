@@ -55,7 +55,7 @@ struct State {
 }
 
 pub struct DockerView {
-    frame: Rc<Frame>,
+    pub(super) frame: Rc<Frame>,
     shell: Weak<Shell>,
     context_dd: gtk::DropDown,
     format_dd: gtk::DropDown,
@@ -69,7 +69,7 @@ thread_local! {
 
 /// ☰ → Docker (and its host caret) opens the view on this window.
 pub fn register(shell: &Rc<Shell>) {
-    let view = DockerView::new(shell);
+    let view = DockerView::new(shell, false);
     shell.host.add_overlay(&view.frame.root);
     VIEW.with(|v| *v.borrow_mut() = Some(Rc::clone(&view)));
     let weak = Rc::downgrade(&view);
@@ -125,8 +125,8 @@ pub fn scene(arg: Option<&str>) {
 }
 
 impl DockerView {
-    fn new(shell: &Rc<Shell>) -> Rc<Self> {
-        let frame = Frame::new("window.docker", "docker.output", true);
+    pub(super) fn new(shell: &Rc<Shell>, embedded: bool) -> Rc<Self> {
+        let frame = Frame::new("window.docker", "docker.output", true, embedded);
         let context_dd = gtk::DropDown::from_strings(&[]);
         context_dd.set_tooltip_text(Some(&say("docker.context_tip", &[])));
         frame.add_picker(&context_dd);

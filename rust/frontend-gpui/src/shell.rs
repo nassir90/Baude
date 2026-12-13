@@ -53,6 +53,7 @@ mod main_menu;
 mod fixes_page;
 mod terminal_view;
 mod meta_page;
+mod frames;
 mod model_palette;
 mod markdown_input;
 mod md_links;
@@ -273,6 +274,10 @@ fn snapshot_once_settled(
             .timer(Duration::from_millis(500))
             .await;
         draw(cx);
+        #[cfg(target_os="macos")]
+        if cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
+            return cx.update(|cx|cx.quit());
+        }
         let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
         match drawn {
             Ok(Ok(image)) => {
@@ -411,6 +416,9 @@ struct Shell {
     /// This shell's entity (its window's Signal state is kept by it: let go of as it's dropped).
     me: Option<gpui::EntityId>,
     /// The new-window scene: ⌘N pressed once the window's settled.
+    pick_frame:bool,
+    quad:Option<frames::Quad>,
+    quad_scene:Option<String>,
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
@@ -750,6 +758,9 @@ impl Shell {
             undoing: false,
             bullets_making: false,
             me: Some(cx.entity_id()),
+            pick_frame:false,
+            quad:None,
+            quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad")).map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
@@ -2555,4 +2566,13 @@ impl Shell {
         let cwd = self.cwd.clone();
         self.start(cwd, None, cx);
     }
+}
+
+#[cfg(target_os="macos")]
+fn capture_native(window:&Window,path:&std::path::Path)->Option<()>{
+    use raw_window_handle::{HasWindowHandle,RawWindowHandle};
+    let RawWindowHandle::AppKit(raw)=HasWindowHandle::window_handle(window).ok()?.as_raw() else{return None};
+    // The view is borrowed from this live GPUI window on the main thread.
+    let view=unsafe{&*raw.ns_view.as_ptr().cast::<objc2_app_kit::NSView>()};
+    client_core::frame::snapshot_window(&*view.window()?,path)
 }

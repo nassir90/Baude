@@ -37,6 +37,7 @@ pub fn tools() -> Vec<Tool> {
 
 /// What a head does for Meta that only it can: draw.
 pub trait Env {
+    fn frame(&self, _args:&Value)->Result<String,String>{Err("This frontend does not support frames".into())}
     /// Settings changed by Meta: written (the file's watched: every window takes it).
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String>;
     /// The chats pointed out in the left bar, changing nothing (none: the highlight let go of).
@@ -136,14 +137,22 @@ impl Link {
                     name.as_deref() == Some(SERVER)
                         && self.chat.borrow().as_ref().is_some_and(|c| c.host == host && Some(&c.id) == session.as_ref())
                 });
-                if !ours {
-                    return Vec::new();
-                }
-                let tools = self.tools.get_or_init(tools);
-                let server = baude_mcp::server::Server { name: SERVER, title: "Baude", tools };
+                let frames=self.open.borrow().get(&(host.to_owned(), event.conn)).and_then(|(session,name)|{
+                    if name.as_deref()==Some("frames"){session.clone()}else{None}
+                });
+                if !ours && frames.is_none(){return Vec::new()}
+                let all=self.tools.get_or_init(tools);
+                let tools=if frames.is_some(){
+                    let Some(frame)=all.iter().find(|t|t.name=="frame") else{return Vec::new()};
+                    std::slice::from_ref(frame)
+                }else{all.as_slice()};
+                let server = baude_mcp::server::Server { name: if ours{SERVER}else{"frames"}, title: "Baude", tools };
                 match server.step(event.line.as_deref().unwrap_or_default().as_bytes()) {
                     baude_mcp::server::Step::Reply(line) => vec![LinkOut::Send { host: host.to_owned(), conn: event.conn, line }],
                     baude_mcp::server::Step::Call { id, tool, args } => {
+                        if let Some(session)=frames && (tool!="frame" || !crate::voice_route::controls_frames(host,&session)){
+                            return vec![LinkOut::Send{host:host.to_owned(),conn:event.conn,line:result_line(&id,&error("Only the active voice bot can control frames"))}]
+                        }
                         vec![LinkOut::Call { host: host.to_owned(), conn: event.conn, id, tool, args }]
                     }
                     baude_mcp::server::Step::Cancel(_) | baude_mcp::server::Step::Nothing => Vec::new(),
@@ -473,6 +482,7 @@ fn error(t: impl Into<String>) -> ToolResult {
 
 /// A tool call of Meta's, run: its result (said to Meta), its actions recorded in journal.
 pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings: &Settings, tool: &str, args: Value) -> ToolResult {
+    if tool=="frame" {return match env.frame(&args){Ok(s)=>text(s),Err(e)=>error(e)}}
     let a: Args = serde_json::from_value(args).unwrap_or_default();
     let chats_of = |names: &[String]| -> Result<Vec<HostItem>, String> {
         network.read(|app| names.iter().map(|n| find_chat(app, n)).collect())
@@ -801,7 +811,7 @@ mod tests {
     #[test]
     fn its_tools_are_listed() {
         let names: Vec<String> = tools().into_iter().map(|t| t.name).collect();
-        for want in ["app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
+        for want in ["frame","app_index", "set_setting", "read_chat", "rename_chat", "undo", "redo", "move_chats", "archive_chats"] {
             assert!(names.iter().any(|n| n == want), "{want}");
         }
     }
@@ -846,6 +856,22 @@ mod tests {
         assert!(matches!(&link.take("h", &call)[..], [LinkOut::Call { tool, .. }] if tool == "app_index"));
         link.take("h", &ev(AppToolKind::Close, None, None));
         assert!(link.take("h", &list).is_empty(), "closed");
+    }
+
+    #[test]
+    fn frame_relay_only_exposes_frame_to_the_active_bot(){
+        use crate::state::{AppToolEvent, AppToolKind};
+        let link=Link::default();
+        let event=|kind,line:&str|AppToolEvent{kind,conn:42,name:Some("frames".into()),session:Some("bot".into()),line:Some(line.into())};
+        link.take("host",&event(AppToolKind::Open,""));
+        let list=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+        assert!(matches!(&link.take("host",&list)[..],[LinkOut::Send{line,..}] if line.contains("frame") && !line.contains("set_setting")));
+        let call=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"frame","arguments":{"action":"list"}}}"#);
+        assert!(matches!(&link.take("host",&call)[..],[LinkOut::Send{..}]));
+        let _active=crate::voice_route::Active::claim(Some(HostItem{host:"host".into(),id:"bot".into()}));
+        assert!(matches!(&link.take("host",&call)[..],[LinkOut::Call{tool,..}] if tool=="frame"));
+        let other=event(AppToolKind::Line,r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_setting","arguments":{}}}"#);
+        assert!(!matches!(&link.take("host",&other)[..],[LinkOut::Call{..}]));
     }
 
     #[test]

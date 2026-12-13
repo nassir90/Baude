@@ -7,8 +7,7 @@ Pocket outputs support NeMo streaming, CPU Whisper and MLX Whisper.
 Codex Realtime handles input and output together. Selecting a Codex
 voice updates the signed-in Codex account across sessions.
 
-The accent-colored microphone pulses while
-listening. Your words appear in a translucent message as you speak.
+The active microphone stays steady in silence and pulses when speech is detected. Your words appear in a translucent message as you speak.
 Only the final transcript goes to the chat.
 
 Talking over a reply silences playback immediately. The host continues its
@@ -17,7 +16,7 @@ red square to interrupt the host task as well. Short pauses are merged
 before sending. The grace period is 260 ms after the recognizer finishes,
 or 850 ms for likely unfinished phrases.
 The microphone stays steady for two seconds before pulsing again.
-Click the microphone to turn voice off. Switching chats ends voice.
+Click the microphone to turn voice off. Manually switching chats ends an ordinary chat call.
 In a new chat the first utterance starts a session on the selected host.
 
 * **Codex Voice** is available only with a Codex model selected. If it is
@@ -45,6 +44,46 @@ Use headphones to avoid microphone feedback. The app does not verify the
 speaker's identity. With exactly one eligible tool request pending, review
 the action on screen and say “approve request” or “deny request”. Use the
 existing controls for multiple requests or a question.
+
+## Talking to Meta and bots
+
+Open Meta Shell with Ctrl+/ or ⌘/. Esc hides the shell. Its composer,
+conversation, model and tools are shared with the Meta page. Click its mic
+to talk to Meta, or hold to pick its local speech settings. Meta still
+requires a Claude model for the app tool server.
+
+While talking, say a complete phrase such as “Let me talk to the Stack
+Slicer bot”, “Let me talk to Meta”, or “Okay, that's all for now”.
+Baude resolves these locally before sending any text. A short name can
+omit a trailing parenthesized qualifier when it identifies just one
+unarchived bot. No match or multiple matches leave the current target in
+place. The active call owns the floating avatar. Its badge shows the mic
+while ready, a pulsating mic during detected speech, a speaker during
+playback and a stop square while the model works.
+
+Hold the mic in a bot's chat to save settings for that host and bot.
+A bot inherits the default until you choose a setting. Pocket speaker
+choices are independent. Changing a Codex account voice still changes it
+for the entire account. Handoffs reuse local recognition and synthesis
+when both models match, with a new playback ticket and fresh turn state.
+A different backend or a Codex session starts a new call.
+
+## Frames
+
+Use ⌘N on macOS to pick a Baude window, Multiplex terminal, Emission,
+Kubernetes or Docker. The plus control splits a content frame.
+GTK embeds Emission's native tabs in a separate profile per frame slot.
+GPUI opens Emission in its own window. Docker and Kubernetes are read-only
+views using the chosen host's current context. Use the resource selector
+or refresh to reload.
+
+Meta can call `frame` to list, open, focus, split, resize, minimize,
+maximize and restore windows. For example, ask “Open a terminal frame
+and split it vertically with Docker.” A voice bot on an updated daemon
+can also get this single tool through the frames relay when its agent
+starts with the updated tool list. An already-running agent may need a
+new turn or restart to discover it. The relay checks the active host and
+bot before dispatching and does not expose Meta's other tools.
 
 ## Dependencies
 

@@ -9,8 +9,35 @@ use gpui::{
     div,
 };
 
+struct VoiceLease(
+    HostItem,
+    client_core::network::Network,
+    tokio::runtime::Handle,
+);
+impl Drop for VoiceLease {
+    fn drop(&mut self) {
+        if held_attach(&self.0, -1) == 0
+            && let Some(client) = self.1.client(&self.0.host)
+        {
+            let id = self.0.id.clone();
+            self.2.spawn(async move {
+                let _ = client.detach_chat(&id).await;
+            });
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Voice {
+    lease: Option<VoiceLease>,
+    background: Option<client_core::voice_route::BackgroundHistory>,
+    active: Option<client_core::voice_route::Active>,
+    pub(super) meta: bool,
+    pub(super) drawer: bool,
+    pub(super) pick_meta: bool,
+    pub(super) floating: bool,
+    responding: bool,
+    queued_meta: Vec<String>,
     settings: Settings,
     account: Account,
     request: u64,
@@ -19,7 +46,7 @@ pub(super) struct Voice {
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,
-    held: bool,
+    pub(super) held: bool,
     pub controls: Controls,
     ask: Option<String>,
     cursor: usize,
@@ -37,7 +64,14 @@ impl Voice {
         }
     }
     fn stop(&mut self) {
+        self.lease = None;
+        self.background = None;
+        self.active = None;
         self.call = None;
+        self.meta = false;
+        self.floating = false;
+        self.responding = false;
+        self.queued_meta.clear();
         self.owner = None;
         self.epoch += 1;
         self.menu = false;
@@ -63,7 +97,24 @@ impl Voice {
     }
 }
 impl Shell {
+    pub(super) fn voice_here(&self) -> bool {
+        self.voice.call.is_some() && !self.voice.meta && self.voice.owner == self.box_key()
+    }
+    fn voice_preference(&self, write: bool) -> std::io::Result<PathBuf> {
+        let bot = self.box_key().filter(|_| {
+            self.current()
+                .is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some))
+        });
+        client_core::voice_route::preference(
+            bot.as_ref(),
+            self.voice.meta || (self.voice.menu && self.voice.pick_meta),
+            write,
+        )
+    }
     fn voice_codex(&self) -> bool {
+        if self.voice.meta || (self.voice.menu && self.voice.pick_meta) {
+            return false;
+        }
         self.model_value()
             .is_some_and(|model| client_core::models::program(&model) == "codex")
     }
@@ -72,17 +123,29 @@ impl Shell {
             call.cancel();
             self.voice.controls.cancel();
         }
-        if self.scene_busy
-            || self.current().is_some_and(|c| {
-                matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
-            })
+        if self.voice.meta {
+            if let Some(item) = self.meta.chat()
+                && let Some(client) = self.network.client(&item.host)
+            {
+                self.runtime.spawn(async move {
+                    let _ = client.control_chat(&item.id, &ChatSetting::Interrupt).await;
+                });
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(chat) = self.voice.owner.as_ref()
+            && let Some(client) = self.network.client(&chat.host)
         {
-            self.setting(ChatSetting::Interrupt, cx);
+            let id = chat.id.clone();
+            self.runtime.spawn(async move {
+                let _ = client.control_chat(&id, &ChatSetting::Interrupt).await;
+            });
         }
         cx.notify();
     }
 
-    pub(super) fn voice_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.voice.held = false;
         self.voice.press += 1;
         let press = self.voice.press;
@@ -91,8 +154,11 @@ impl Shell {
             timer.await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 if this.voice.press == press && this.voice.call.is_none() {
-                    this.voice.held = true;
+                    this.voice.pick_meta = meta;
                     this.voice.menu = true;
+                    this.voice.settings = Settings::load(this.voice_preference(false));
+                    this.voice.held = true;
+
                     this.menu = None;
                     this.model_search.update(cx, |input, cx| {
                         input.set_value("", window, cx);
@@ -116,16 +182,23 @@ impl Shell {
             self.voice.held = false;
             return;
         }
-        if self.voice.call.is_some() {
+        if self.voice_here() || self.voice.meta {
             self.voice.stop();
             cx.notify();
             return;
         }
-        if self.pending || self.read_only().0 {
+        self.start_voice(false, cx);
+    }
+    pub(super) fn start_voice(&mut self, meta: bool, cx: &mut Context<Self>) {
+        if !meta && (self.pending || self.read_only().0) {
             return;
         }
+        let previous = self.voice.call.take();
         self.voice.stop();
-        let call = match Call::start(
+        self.voice.meta = meta;
+        self.voice.settings = Settings::load(self.voice_preference(false));
+        let call = match Call::handoff(
+            previous,
             self.runtime.handle(),
             self.voice.settings.effective(self.voice_codex()),
         ) {
@@ -137,20 +210,72 @@ impl Shell {
             }
         };
         self.voice.owner = self.box_key();
-        self.voice.cursor = self.history.settled();
+        let bot = self.voice.owner.clone().filter(|_| {
+            !meta
+                && self
+                    .current()
+                    .is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some))
+        });
+        if let Some(item) = bot.clone()
+            && let Some(client) = self.network.client(&item.host)
+        {
+            self.runtime.spawn(async move {
+                let _ = client.attach_frame_tools(&item.id).await;
+            });
+        }
+        self.voice.active = Some(client_core::voice_route::Active::claim(bot));
+        self.voice.cursor = if meta {
+            self.meta.blocks.len()
+        } else {
+            self.history.settled()
+        };
         self.voice.rebuilds = self.history.rebuilds;
         self.voice.call = Some(call);
         self.voice.controls.start();
         let epoch = self.voice.epoch;
+        let handle = self.window;
         cx.spawn(async move |weak, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
+                let active = handle
+                    .update(cx, |_, w, _| w.is_window_active())
+                    .unwrap_or(false);
                 if !weak
                     .update(cx, |this, cx| {
                         if this.voice.epoch != epoch || this.voice.call.is_none() {
                             return false;
+                        }
+                        if !this.voice.meta
+                            && this.voice.lease.is_none()
+                            && let Some(owner) = this.voice.owner.clone()
+                        {
+                            held_attach(&owner, 1);
+                            this.voice.lease = Some(VoiceLease(
+                                owner,
+                                this.network.clone(),
+                                this.runtime.handle().clone(),
+                            ));
+                        }
+                        let here = if this.voice.meta {
+                            this.voice.drawer || this.aside == Some(Aside::Meta)
+                        } else {
+                            this.voice_here() && !this.view.inbox_open && this.aside.is_none()
+                        };
+                        let float = !(active
+                            && this.quad.as_ref().is_none_or(|q|q.active==0)
+                            && here
+                            && !this
+                                .terminal
+                                .as_ref()
+                                .is_some_and(|t| t.read(cx).over_window()));
+                        if this.voice.floating != float {
+                            this.voice.floating = float;
+                            if float {
+                                this.show_voice_widget(epoch, cx)
+                            }
+                            cx.notify();
                         }
                         this.voice_tick(cx);
                         true
@@ -165,15 +290,40 @@ impl Shell {
         cx.notify();
     }
     fn voice_tick(&mut self, cx: &mut Context<Self>) {
-        if self
-            .voice
-            .call
-            .as_ref()
-            .is_some_and(|call| !call.engine.available(self.voice_codex()))
-            || self.voice.owner != self.box_key()
-            || self.view.inbox_open
-            || self.aside.is_some()
-            || self.read_only().0
+        if self.voice.active.as_ref().is_none_or(|a| !a.current()) {
+            self.voice.stop();
+            cx.notify();
+            return;
+        }
+        if self.voice.meta {
+            self.meta_voice_tick(cx);
+            return;
+        }
+        let here = self.voice_here();
+        let (working, codex, archived) = self.network.read(|app| {
+            let chat = self
+                .voice
+                .owner
+                .as_ref()
+                .and_then(|owner| app.session(owner));
+            (
+                chat.is_some_and(|c| {
+                    matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
+                }),
+                chat.and_then(|c| c.model.as_ref()?.as_deref())
+                    .is_some_and(|m| client_core::models::program(m) == "codex"),
+                chat.is_some_and(|c| c.archived == Some(true)),
+            )
+        });
+        if self.voice.call.as_ref().is_some_and(|call| {
+            !call
+                .engine
+                .available(if here { self.voice_codex() } else { codex })
+        }) || archived
+            || (!here && self.voice.owner.is_none())
+            || self.voice.owner.as_ref().is_some_and(|owner| {
+                client_core::main_menu::read_only(&self.area.settings, &owner.id)
+            })
         {
             self.voice.stop();
             cx.notify();
@@ -203,57 +353,70 @@ impl Shell {
         if self.voice.call.is_none() {
             return;
         }
-        let working = self.current().is_some_and(|c| {
-            matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
-        });
         let speaking = self.voice.call.as_ref().is_some_and(Call::speaking);
         self.voice.controls.update(working, speaking);
-        if let Some(ChatBlock::User(text)) = self
-            .history
-            .blocks
-            .iter()
-            .rev()
-            .take(6)
-            .find(|b| matches!(b, ChatBlock::User(_)))
+        if here
+            && let Some(ChatBlock::User(text)) = self
+                .history
+                .blocks
+                .iter()
+                .rev()
+                .take(6)
+                .find(|b| matches!(b, ChatBlock::User(_)))
         {
             self.voice.controls.preview.acknowledged(text);
         }
         cx.notify();
-        let asks = self.chat_asks();
-        let next = match asks.list.as_slice() {
-            [ask]
-                if !asks.answered.contains(&ask.request_id)
-                    && ask.tool.as_ref().and_then(Option::as_deref) != Some("AskUserQuestion") =>
-            {
-                Some(ask)
+        if here {
+            let asks = self.chat_asks();
+            let next = match asks.list.as_slice() {
+                [ask]
+                    if !asks.answered.contains(&ask.request_id)
+                        && ask.tool.as_ref().and_then(Option::as_deref)
+                            != Some("AskUserQuestion") =>
+                {
+                    Some(ask)
+                }
+                _ => None,
+            };
+            let key = next.map(|a| a.request_id.clone());
+            if self.voice.ask != key {
+                self.voice.ask = key;
+                if let Some(ask) = next {
+                    let tool = ask
+                        .tool
+                        .as_ref()
+                        .and_then(Option::as_deref)
+                        .unwrap_or("a tool");
+                    let prompt = format!("{tool} needs permission. Review the request on screen.");
+                    self.voice.call.as_ref().unwrap().say(prompt);
+                }
+                cx.notify();
             }
-            _ => None,
-        };
-        let key = next.map(|a| a.request_id.clone());
-        if self.voice.ask != key {
-            self.voice.ask = key;
-            if let Some(ask) = next {
-                let tool = ask
-                    .tool
-                    .as_ref()
-                    .and_then(Option::as_deref)
-                    .unwrap_or("a tool");
-                let prompt = format!("{tool} needs permission. Review the request on screen.");
-                self.voice.call.as_ref().unwrap().say(prompt);
-            }
-            cx.notify();
         }
-        if self.voice.owner.is_none() || self.history_key != self.voice.owner {
+        let Some(owner) = self.voice.owner.as_ref() else {
             return;
-        }
-        let end = self.history.settled();
+        };
+        let history = if self.history_key.as_ref() == Some(owner) && self.voice.background.is_none()
+        {
+            &*self.history
+        } else {
+            let first = self.voice.background.is_none();
+            let bg = self.voice.background.get_or_insert_with(Default::default);
+            bg.update(&self.network, owner);
+            if first {
+                self.voice.rebuilds = bg.history.rebuilds;
+            }
+            &bg.history
+        };
+        let end = history.settled();
         // Pagination and transcript replacement invalidate block offsets.
-        if self.voice.rebuilds != self.history.rebuilds || self.voice.cursor > end {
+        if self.voice.rebuilds != history.rebuilds || self.voice.cursor > end {
             self.voice.cursor = end;
-            self.voice.rebuilds = self.history.rebuilds;
+            self.voice.rebuilds = history.rebuilds;
         }
         if self.voice.cursor < end {
-            for block in &self.history.blocks[self.voice.cursor..end] {
+            for block in &history.blocks[self.voice.cursor..end] {
                 let call = self.voice.call.as_mut().unwrap();
                 match block {
                     ChatBlock::User(_) => call.user_turn(),
@@ -263,13 +426,10 @@ impl Shell {
             }
             self.voice.cursor = end;
         }
-        if let Some(text) = self.history.blocks[end..]
-            .iter()
-            .find_map(|block| match block {
-                ChatBlock::Reply(text) => Some(text),
-                _ => None,
-            })
-        {
+        if let Some(text) = history.blocks[end..].iter().find_map(|block| match block {
+            ChatBlock::Reply(text) => Some(text),
+            _ => None,
+        }) {
             self.voice.call.as_mut().unwrap().reply(text, false);
         }
     }
@@ -278,8 +438,35 @@ impl Shell {
         if text.is_empty() {
             return;
         }
+        if self.route_voice(&text, cx) {
+            return;
+        }
         self.voice.controls.next_turn();
         self.voice.controls.preview.clear();
+        if !self.voice_here()
+            && let Some(owner) = self.voice.owner.clone()
+        {
+            let (busy, blocked) = self.network.read(|app| {
+                let chat = app.session(&owner);
+                (
+                    chat.is_some_and(|c| {
+                        matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
+                    }),
+                    chat.is_some_and(|c| c.asks.as_ref().is_some_and(|a| !a.is_empty())),
+                )
+            });
+            if blocked || decision(&text).is_some() {
+                self.failure = Some("Review the request in the voice chat".into());
+            } else if busy {
+                self.queue_change(owner, QueueChange::Add(text), cx);
+            } else {
+                if let Some(call) = self.voice.call.as_mut() {
+                    call.resume();
+                }
+                self.send_spoken(Some(owner), text, cx);
+            }
+            return;
+        }
         if let Some(allow) = decision(&text) {
             let asks = self.chat_asks();
             if let ([ask], Some(chat)) = (asks.list.as_slice(), self.voice.owner.clone())
@@ -290,7 +477,11 @@ impl Shell {
                     call.resume()
                 }
                 self.voice.ask = None;
-                let how = if allow { super::tool_cards::AskHow::Allow } else { super::tool_cards::AskHow::Deny };
+                let how = if allow {
+                    super::tool_cards::AskHow::Allow
+                } else {
+                    super::tool_cards::AskHow::Deny
+                };
                 self.answer_ask(chat, ask.request_id.clone(), how, cx);
             } else {
                 self.failure = Some("No single pending request to answer".into())
@@ -385,7 +576,7 @@ impl Shell {
         let close = matches!(choice, Choice::Voice(_));
         let mut settings = self.voice.settings;
         settings.choose(choice, codex);
-        if let Err(e) = settings.save(preference()) {
+        if let Err(e) = settings.save(self.voice_preference(true)) {
             self.failure = Some(e.to_string());
             cx.notify();
             return;
@@ -441,7 +632,8 @@ impl Shell {
                 &r.label,
                 r.checked,
                 fg,
-            ).font_weight(FontWeight::NORMAL);
+            )
+            .font_weight(FontWeight::NORMAL);
             if let Some(choice) = r.choice {
                 list = list.child(
                     row.cursor_pointer()
@@ -510,5 +702,291 @@ mod tests {
     #[test]
     fn skips_code() {
         assert_eq!(baude_voice::prose("Done.\n```sh\ncommand\n```"), "Done.")
+    }
+}
+
+impl Shell {
+    fn route_voice(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        use client_core::voice_route::Route;
+        let Some(route) = self
+            .network
+            .read(|app| client_core::voice_route::route(app, text))
+        else {
+            return false;
+        };
+        match route {
+            Route::End => self.voice.stop(),
+            Route::Unknown(msg) => {
+                self.voice.controls.preview.clear();
+                self.failure = Some(msg)
+            }
+            Route::Meta => {
+                self.voice.drawer = true;
+                self.meta_refresh(cx);
+                self.start_voice(true, cx);
+            }
+            Route::Bot(item) => {
+                let previous = self.voice.call.take();
+                self.voice.stop();
+                self.voice.drawer = false;
+                let handle = self.window;
+                let weak = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.open_chat(item, window, cx);
+                            if this.pending || this.read_only().0 {
+                                return;
+                            }
+                            this.voice.call = previous;
+                            this.start_voice(false, cx);
+                        });
+                    });
+                });
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn meta_voice_tick(&mut self, cx: &mut Context<Self>) {
+        let working = self.meta.chat().is_some_and(|item| {
+            self.network.read(|app| {
+                app.session(&item).is_some_and(|c| {
+                    matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
+                })
+            })
+        });
+        let pending = working
+            || self.meta.starting
+            || self.meta.resuming
+            || !self.meta.input.read(cx).value().is_empty();
+        while let Some(call) = self.voice.call.as_mut() {
+            match call.try_event(false, None) {
+                Ok(Event::Failed(e)) => {
+                    self.failure = Some(e);
+                    self.voice.stop();
+                    break;
+                }
+                Ok(Event::Partial(s)) => self.voice.controls.preview.partial(s),
+                Ok(Event::Said(text)) => {
+                    if self.route_voice(&text, cx) {
+                        return;
+                    }
+                    self.voice.controls.preview.clear();
+                    self.voice.queued_meta.push(text);
+                    break;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    self.voice.stop();
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        if !pending
+            && !self.voice.queued_meta.is_empty()
+            && let Some(call) = self.voice.call.as_mut()
+        {
+            let text = std::mem::take(&mut self.voice.queued_meta).join(" ");
+            self.voice.cursor = self.meta.blocks.len();
+            self.voice.responding = true;
+            call.resume();
+            self.meta_say(text, cx);
+            return;
+        }
+        if let Some(call) = self.voice.call.as_mut() {
+            self.voice.controls.update(working, call.speaking());
+            if self.voice.responding
+                && let Some(answer) = self
+                    .meta
+                    .blocks
+                    .iter()
+                    .skip(self.voice.cursor)
+                    .rev()
+                    .find_map(|b| match b.as_ref() {
+                        ChatBlock::Reply(s) => Some(s),
+                        _ => None,
+                    })
+            {
+                call.reply(answer, !working);
+                if !working {
+                    self.voice.responding = false
+                }
+            }
+        }
+        cx.notify()
+    }
+
+    pub(super) fn voice_badge(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = self
+            .network
+            .read(|app| app.session(self.voice.owner.as_ref()?).cloned());
+        let name = if self.voice.meta {
+            "Meta".into()
+        } else {
+            owner
+                .as_ref()
+                .map(client_core::desktop::chat_title)
+                .unwrap_or_else(|| "Baude".into())
+        };
+        let picture = self
+            .voice
+            .owner
+            .as_ref()
+            .filter(|_| !self.voice.meta)
+            .and_then(|item| {
+                let bot = owner.as_ref()?.bot.as_ref()?.as_ref()?;
+                let stamp = bot.picture.as_ref()?.as_ref()?.to_string();
+                self.bot_pictures
+                    .get(&(item.host.clone(), item.id.clone(), stamp))
+                    .cloned()
+            });
+        let avatar = if let Some(picture) = picture {
+            use gpui::StyledImage;
+            super::side_panel::git::shaded(
+                gpui::img(picture)
+                    .size_full()
+                    .rounded_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+                48.,
+            )
+        } else {
+            prefs_kit::avatar(&name, 48.)
+        };
+        let call = self.voice.call.as_ref().unwrap();
+        let working = self.voice.controls.stopping;
+        let stop = working && !call.speaking();
+        let color = if stop {
+            cx.theme().danger
+        } else {
+            cx.theme().primary
+        };
+        let symbol = if call.speaking() {
+            "adwaita/audio-volume-high-symbolic.svg"
+        } else if working {
+            "adwaita/media-playback-stop-symbolic.svg"
+        } else {
+            "adwaita/audio-input-microphone-symbolic.svg"
+        };
+        div()
+            .id("voice-badge")
+            .absolute()
+            .top(px(if self.voice.floating { 6. } else { 56. }))
+            .right(px(if self.voice.floating { 6. } else { 18. }))
+            .size(px(50.))
+            .cursor_pointer()
+            .child(avatar)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right_0()
+                    .rounded(px(6.))
+                    .bg(cx.theme().list)
+                    .child(
+                        div()
+                            .rounded(px(6.))
+                            .p(px(3.))
+                            .bg(color.opacity(if stop { 0.22 } else { 0.14 }))
+                            .opacity(if call.hearing() {
+                                self.voice.controls.pulse()
+                            } else {
+                                1.
+                            })
+                            .child(prefs_kit::icon(symbol, 16.).text_color(color)),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if working {
+                    this.voice_cancel(cx)
+                } else {
+                    this.voice.stop();
+                    cx.notify()
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+struct VoiceWidget {
+    owner: gpui::WeakEntity<Shell>,
+    epoch: u64,
+}
+impl gpui::Render for VoiceWidget {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let badge = self
+            .owner
+            .update(cx, |shell, cx| {
+                (shell.voice.epoch == self.epoch
+                    && shell.voice.call.is_some()
+                    && shell.voice.floating)
+                    .then(|| shell.voice_badge(cx))
+            })
+            .ok()
+            .flatten();
+        if badge.is_none() {
+            window.remove_window()
+        }
+        div().size_full().relative().children(badge)
+    }
+}
+impl Shell {
+    fn show_voice_widget(&self, epoch: u64, cx: &mut Context<Self>) {
+        use gpui::{
+            AppContext, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+        };
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            let owner = weak.clone();
+            let Ok(bounds) = handle.update(cx, |_, w, _| w.bounds()) else {
+                return;
+            };
+            let mut bounds = bounds;
+            bounds.origin.x += bounds.size.width - px(90.);
+            bounds.origin.y += px(80.);
+            bounds.size = gpui::size(px(62.), px(62.));
+            let out = cx
+                .open_window(
+                    WindowOptions {
+                        kind: WindowKind::Floating,
+                        focus: false,
+                        titlebar: None,
+                        is_resizable: false,
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_background: WindowBackgroundAppearance::Transparent,
+                        ..Default::default()
+                    },
+                    move |_, cx| {
+                        cx.new(|cx| {
+                            if let Some(shell) = owner.upgrade() {
+                                cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+                                cx.observe_release(&shell, |_, _, cx| cx.notify()).detach();
+                            }
+                            let source = owner.clone();
+                            cx.on_release(move |_, cx| {
+                                let _ = source.update(cx, |s, cx| {
+                                    if s.voice.epoch == epoch && s.voice.floating {
+                                        s.voice.floating = false;
+                                        cx.notify()
+                                    }
+                                });
+                            })
+                            .detach();
+                            VoiceWidget { owner, epoch }
+                        })
+                    },
+                )
+                .await;
+            if out.is_err() {
+                let _ = weak.update(cx, |s, _| {
+                    if s.voice.epoch == epoch {
+                        s.voice.floating = false
+                    }
+                });
+            }
+        })
+        .detach();
     }
 }

@@ -753,7 +753,12 @@ fn session_request(
             if writes && attach.app_tools == Some(true) {
                 // (none here for it, the host having restarted since it started: made again from what it keeps)
                 if !crate::apptools::has(server, session.session_id()) {
-                    let names = session.meta.app_tools.clone();
+                    let mut names = session.meta.app_tools.clone();
+                    // A desktop attaching to talk to a bot may serve its frame tool.
+                    // Keep this out of the persisted agent config and Meta's server.
+                    if names.is_empty() && session.meta.bot.is_some() && server.allowed(conn,"shell",Some(session)){
+                        names.push("frames".into());
+                    }
                     crate::apptools::begin(server, conn, session.session_id(), &names);
                 }
                 crate::apptools::bind(server, conn, session.session_id());

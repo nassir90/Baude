@@ -35,6 +35,7 @@ pub enum TermViewEvent {
 
 pub struct TermView {
     pub pane: Entity<Pane>,
+    pub embedded: bool,
     /// Over the window (else hidden, its terminals still running).
     pub shown: bool,
     /// Out in a window of its own (moving: that window asked for, not open yet).
@@ -61,7 +62,7 @@ impl TermView {
             PaneEvent::Empty => this.hide(cx),
             PaneEvent::Changed => cx.notify(),
         });
-        Self { pane, shown: false, out: None, moving: false, host: None, over: None, runs, app_id, _sub: sub }
+        Self { pane, embedded: false, shown: false, out: None, moving: false, host: None, over: None, runs, app_id, _sub: sub }
     }
 
     /// Whether it's drawn over the window now.
@@ -203,6 +204,7 @@ impl Render for TermView {
     /// Over the window: its bar ("Terminal" over the host, New tab, Move to Its Own Window, ×), the tabs, the
     /// terminal picked; nothing while it's hidden or out.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.embedded { return pane_body(&self.pane, cx, true); }
         if !self.over_window() {
             return div().into_any_element();
         }
@@ -245,7 +247,7 @@ impl Render for TermView {
                     .end(move_out)
                     .end(div().pl(px(6.)).child(close)),
             )
-            .child(pane_body(&self.pane, cx))
+            .child(pane_body(&self.pane, cx, false))
             .into_any_element()
     }
 }
@@ -265,7 +267,7 @@ fn heading(pane: &Entity<Pane>, cx: &App) -> AnyElement {
 }
 
 /// The tabs' strip (more than one) and the picked terminal, in a bordered box as Multiplex has them.
-fn pane_body(pane: &Entity<Pane>, cx: &App) -> AnyElement {
+fn pane_body(pane: &Entity<Pane>, cx: &App, embedded: bool) -> AnyElement {
     let theme = cx.theme();
     let (strip, current) =
         term_pane::view(pane, term_pane::StripLook { ink: theme.foreground, font: None, size: theme.font_size }, cx);
@@ -274,10 +276,7 @@ fn pane_body(pane: &Entity<Pane>, cx: &App) -> AnyElement {
         .min_h_0()
         .flex()
         .flex_col()
-        .mx(px(8.))
-        .mb(px(8.))
-        .border_1()
-        .border_color(theme.border)
+        .when(!embedded, |el| el.mx(px(8.)).mb(px(8.)).border_1().border_color(theme.border))
         .bg(theme.list)
         .overflow_hidden()
         .children(strip)
@@ -309,6 +308,6 @@ impl Render for OutWindow {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(crate::header::Header::new().start(new_tab).title(heading(&self.pane, cx)))
-            .child(pane_body(&self.pane, cx))
+            .child(pane_body(&self.pane, cx, false))
     }
 }

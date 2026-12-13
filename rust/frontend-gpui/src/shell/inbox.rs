@@ -149,9 +149,8 @@ impl Shell {
         let found = inbox.asks.iter().chain(&inbox.replied).find(|a| a.item() == item).cloned();
         let (ask, gone) = match found {
             Some(ask) => {
-                if let Some(at) = inbox.asks.iter().position(|a| a.item() == item) {
-                    self.inbox_inputs.open_at = at;
-                }
+                // (one of those answered and not yet taken: from the list's end, the nearest waiting above)
+                self.inbox_inputs.open_at = inbox.asks.iter().position(|a| a.item() == item).unwrap_or(inbox.asks.len());
                 self.inbox_inputs.open_drawn = Some(ask.clone());
                 (ask, false)
             }
@@ -218,7 +217,7 @@ impl Shell {
         Some(
             div().flex().flex_col().flex_1().min_h_0().w_full()
                 .child(bar)
-                .child(div().id("ask-page").flex_1().min_h_0().w_full().overflow_y_scroll()
+                .child(div().id(gpui::SharedString::from(format!("ask-page-{}", ask.ask.id))).flex_1().min_h_0().w_full().overflow_y_scroll()
                     .child(div().flex().justify_center().w_full().child(col)))
                 .into_any_element(),
         )

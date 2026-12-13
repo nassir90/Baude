@@ -26,8 +26,12 @@ impl Shell {
         // (as the window last said: refresh runs inside the window's own updates too, where it can't be asked)
         let active = self.window_active;
         let chat_shown = !self.view.inbox_open && self.aside.is_none();
+        // (a chat shown in another of the window's wells is looked at too)
+        let mut panes = self.wells_in(None);
+        panes.push(super::wells::MAIN);
+        let in_pane: Vec<_> = panes.into_iter().filter(|id| *id != self.active_well()).filter_map(|id| self.well_chat(id)).collect();
         for tell in tells {
-            if active && chat_shown && open.as_ref() == Some(&tell.item) {
+            if active && ((chat_shown && open.as_ref() == Some(&tell.item)) || in_pane.contains(&tell.item)) {
                 continue;
             }
             let body = notify::body_line(&tell.body);

@@ -1034,13 +1034,7 @@ impl DocsPane {
                         )),
                 )
                 .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .bottom_0()
-                        .w(relative(fill))
-                        .bg(gpui::hsla(0., 0., 1., 0.32)),
+                    hold_fill(fill),
                 )
         };
         let actions = row()
@@ -1512,4 +1506,9 @@ pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
         .and_then(|path| client_core::review::diff_number(path.trim_start_matches("diff.")))
         .unwrap_or(1.) as f32;
     (client_core::review::diff_color(kind), a)
+}
+
+pub(super) fn hold_fill(fill: f32) -> gpui::Div {
+    div().absolute().top_0().left_0().bottom_0()
+        .w(relative(fill)).bg(gpui::hsla(0., 0., 1., 0.32))
 }

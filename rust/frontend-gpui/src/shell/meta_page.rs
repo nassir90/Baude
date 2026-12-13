@@ -718,14 +718,16 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 
 impl Shell{
     fn meta_hint(&mut self, drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = if drawer { self.meta.pending.text() } else { "" };
+        let spoken = self.caption(true);
+        let prompt = if !spoken.is_empty() { spoken } else if drawer { self.meta.pending.text() } else { "" };
+        let prompt = prompt.to_owned();
         let clear = std::mem::take(&mut self.meta.input_clear);
         if clear || prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
             let hint = if prompt.is_empty() {
                 say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
                     .lines().next().unwrap_or_default().to_owned()
-            } else { prompt.to_owned() };
+            } else { prompt };
             self.meta.input.update(cx, |input,cx| {
                 if clear { input.set_value("", window, cx); }
                 input.set_placeholder(hint, window, cx);
@@ -756,7 +758,7 @@ impl Shell{
         let stop=active && self.voice.controls.stopping;
         let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
         let theme = cx.theme().clone();
-        let ink = if stop { theme.danger } else if active { theme.primary } else { theme.muted_foreground };
+        let ink = if stop { theme.danger } else if self.receiving(true) { theme.primary } else { theme.muted_foreground };
         let icon = if stop { "adwaita/media-playback-stop-symbolic.svg" } else { "adwaita/audio-input-microphone-symbolic.svg" };
         let button = |id: &'static str| div().id(id).size(px(28.)).flex_shrink_0()
             .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
@@ -777,7 +779,7 @@ impl Shell{
                     }
                 }).detach();
             }));
-        let action = if !self.meta.input.read(cx).value().trim().is_empty() {
+        let action = if !self.meta.input.read(cx).value().trim().is_empty() && !(self.voice.dictating_meta && self.voice.dictation.is_some()) {
             button("meta-send")
                 .bg(theme.foreground.opacity(0.1))
                 .hover(|s| s.bg(theme.foreground.opacity(0.15)))
@@ -801,6 +803,7 @@ impl Shell{
                 }))
         };
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
+        let action = self.hold_hint(true, cx).unwrap_or_else(|| action.into_any_element());
         row().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)

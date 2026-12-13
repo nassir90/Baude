@@ -156,6 +156,10 @@ impl Call {
             self.say(part);
         }
     }
+    /// The input device has delivered real samples, even if nobody is speaking yet.
+    pub fn receiving(&self) -> bool {
+        self.output.received.load(Ordering::Relaxed)
+    }
     pub fn hearing(&self) -> bool {
         self.output.hearing.load(Ordering::Relaxed)
     }
@@ -188,6 +192,7 @@ impl Drop for Call {
 #[derive(Default, Clone)]
 struct Playback {
     voice: Arc<Mutex<Option<&'static str>>>,
+    received: Arc<std::sync::atomic::AtomicBool>,
     hearing: Arc<std::sync::atomic::AtomicBool>,
     buffer: Arc<Mutex<VecDeque<f32>>>,
     epoch: Arc<AtomicU64>,
@@ -236,7 +241,7 @@ fn devices(
     output: Playback,
     events: Events,
 ) -> Result<(cpal::Stream, cpal::Stream)> {
-    let capture = microphone(mic, events.clone())?;
+    let capture = microphone(mic, events.clone(), output.received.clone())?;
     let speaker = cpal::default_host()
         .default_output_device()
         .context("No audio output")?;
@@ -312,7 +317,7 @@ pub fn prose(text: &str) -> String {
         .collect()
 }
 
-fn microphone(mic: mpsc::Sender<Vec<f32>>, events: Events) -> Result<cpal::Stream> {
+fn microphone(mic: mpsc::Sender<Vec<f32>>, events: Events, received: Arc<std::sync::atomic::AtomicBool>) -> Result<cpal::Stream> {
     #[cfg(target_os = "macos")]
     microphone_macos::authorize()?;
     if events.is_closed() {
@@ -331,7 +336,6 @@ fn microphone(mic: mpsc::Sender<Vec<f32>>, events: Events) -> Result<cpal::Strea
     let err = move |e: cpal::StreamError| {
         let _ = events.send(Event::Failed(e.to_string()));
     };
-    let received = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let heard = received.clone();
     let mut pending = Vec::with_capacity(960);
     let mut phase = 0;

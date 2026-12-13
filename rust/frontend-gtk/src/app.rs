@@ -1730,8 +1730,10 @@ impl Shell {
             let Some(choice) = shell.controls.account_choices.borrow().get(dropdown.selected() as usize).cloned() else {
                 return;
             };
+            // (taken up once the dropdown's done with the click: its list redrawn from inside its own signal is a
+            // crash waiting to happen)
             if !choice.gone {
-                shell.use_account(choice);
+                glib::idle_add_local_once(move || shell.use_account(choice));
             }
         });
         let weak = Rc::downgrade(self);
@@ -2837,6 +2839,8 @@ impl Shell {
         let mut outputs_opened = false;
         let mut md_drawn = false;
         let mut row_menu_opened = false;
+        let mut model_picked = false;
+        let mut account_picked = false;
         let mut menu_probed = false;
         let mut pane_probed = false;
         let mut settings_scene = false;
@@ -3159,6 +3163,16 @@ impl Shell {
                     glib::idle_add_local_once(move || shell.new_child_chat(&parent, folder));
                 }
                 quiet_since = Some(std::time::Instant::now());
+            }
+            // (pick-model:VALUE then pick-account:N, after new-child: a model picked in the header, then the Nth
+            // subscription in its dropdown, as clicks pick them)
+            if let Some(value) = shell.scene.iter().find_map(|s| s.strip_prefix("pick-model:")).filter(|_| !model_picked && start.elapsed() > Duration::from_millis(6000)) {
+                model_picked = true;
+                shell.control(ChatSetting::Model(value.to_owned()));
+            }
+            if let Some(n) = shell.scene.iter().find_map(|s| s.strip_prefix("pick-account:")).and_then(|n| n.parse::<u32>().ok()).filter(|_| !account_picked && start.elapsed() > Duration::from_millis(8000)) {
+                account_picked = true;
+                shell.controls.account.set_selected(n);
             }
             // (meta:TEXT: Meta's page opened and TEXT asked of it)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("meta:")).filter(|_| !meta_asked && start.elapsed() > Duration::from_millis(3000)) {

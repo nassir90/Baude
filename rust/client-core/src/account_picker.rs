@@ -14,7 +14,7 @@ use crate::{
 pub struct Choice {
     pub id: String,
     pub label: String,
-    /// Disabled on its host (nothing's started on it): dimmed in the list.
+    /// Disabled on its host (nothing's started on it), or its limits used up: dimmed in the list, still pickable.
     pub dimmed: bool,
     /// The removed one the chat's on: shown, not to be picked.
     pub gone: bool,
@@ -55,8 +55,16 @@ pub fn picker(program: &str, chat: Option<&Session>, draft_pick: Option<&str>, a
             choices.push(Choice { id: a.id.clone(), label: a.name.clone(), dimmed: false, gone: false });
         }
     }
+    // (disabled on its host, or its limits used up as its host last read them: greyed, as pre-Sayonara's were;
+    // still there to pick)
+    let used_up = |key: &str| {
+        accounts.last_usage.as_ref().and_then(|last| last.get(key)).is_some_and(|reading| {
+            crate::subscriptions::exhausted(&crate::subscriptions::limits_of(&reading.usage), program)
+        })
+    };
     for c in &mut choices {
-        c.dimmed = disabled.contains(&key_of(program, &c.id));
+        let key = key_of(program, &c.id);
+        c.dimmed = disabled.contains(&key) || used_up(&key);
     }
     let gone = chat.is_some_and(|c| c.account_gone == Some(true));
     let on = match chat {
@@ -133,5 +141,18 @@ mod tests {
         assert_eq!(program_of(""), None);
         assert_eq!(program_of("codex/gpt-6"), Some("codex"));
         assert_eq!(program_of("opus"), Some("claude"));
+    }
+
+    #[test]
+    fn a_used_up_subscription_is_greyed_as_a_disabled_one_is() {
+        let r = reply(serde_json::json!({"op": "accounts", "what": "list", "accounts": [
+            {"id": "a1", "provider": "claude", "name": "Fun Account", "kind": "token"}
+        ], "last_usage": {
+            "": {"read": 1, "usage": [{"key": "five_hour", "name": "5 hours", "percent": 40}]},
+            "a1": {"read": 1, "usage": [{"key": "seven_day", "name": "7 days", "percent": 100}]}
+        }}));
+        let p = picker("claude", None, Some(""), &r).unwrap();
+        assert!(!p.choices[0].dimmed, "the CLI's own, 40% used");
+        assert!(p.choices[1].dimmed, "Fun Account, its week used up");
     }
 }

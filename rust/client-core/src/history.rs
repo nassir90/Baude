@@ -51,6 +51,27 @@ pub enum ChatBlock {
 pub struct Note {
     pub text: String,
     pub git: Option<GitAt>,
+    /// Claude ignoring the chat's folder's permission rules as it isn't trusted: what Trust This Folder trusts.
+    pub trust: Option<TrustAsk>,
+}
+
+/// A folder Claude doesn't trust yet, and the .claude.json its trust is written to (claudetrust.untrusted).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrustAsk {
+    pub folder: String,
+    pub config: String,
+}
+
+/// (the folder, the .claude.json to say it in, how many rules are ignored) for Claude's line saying a workspace isn't
+/// trusted, else None (claudetrust.untrusted).
+pub fn untrusted(text: &str) -> Option<(String, String, u64)> {
+    static SAID: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let said = SAID.get_or_init(|| {
+        regex::Regex::new(r#"(?s)Ignoring (\d+) permissions?\.\w+ entr(?:y|ies) from .*?this workspace has not been trusted.*?projects\["([^"]+)"\]\.hasTrustDialogAccepted: true in (\S+?\.claude\.json)"#)
+            .expect("a regex")
+    });
+    let m = said.captures(text)?;
+    Some((m[2].to_owned(), m[3].trim_end_matches(['.', ',']).to_owned(), m[1].parse().ok()?))
 }
 
 /// Where the Git page shows a repository change: its branch ("" none said), and its folder if it isn't the chat's.
@@ -907,7 +928,7 @@ impl ChatHistory {
                 ),
                 _ => say("chat_banner.retrying", &[("what", what.as_str().into())]),
             };
-            let note = ChatBlock::Note(Note { text, git: None });
+            let note = ChatBlock::Note(Note { text, git: None, trust: None });
             match self.retry_at.filter(|&at| at + 1 == self.blocks.len()) {
                 Some(at) => {
                     self.blocks[at] = note;
@@ -929,7 +950,7 @@ impl ChatHistory {
             );
             // (the folder it was in, if not the chat's: chatwindow's repository_changed)
             let folder = row.cwd.as_deref().map(|c| c.trim_end_matches('/')).filter(|c| !c.is_empty() && self.cwd.as_deref() != Some(c)).map(str::to_owned);
-            self.blocks.push(ChatBlock::Note(Note { text, git: Some(GitAt { branch, folder }) }));
+            self.blocks.push(ChatBlock::Note(Note { text, git: Some(GitAt { branch, folder }), trust: None }));
             return true;
         }
         let words = row.content.clone().or_else(|| row.text.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_default();
@@ -942,7 +963,7 @@ impl ChatHistory {
             ],
         );
         if !text.trim().is_empty() {
-            self.blocks.push(ChatBlock::Note(Note { text, git: None }));
+            self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
         }
         true
     }
@@ -1088,8 +1109,17 @@ impl ChatHistory {
         // (Claude Code's own said as its stderr; another program's, and the host's own notes, as they are)
         if row.kind == "_stderr" {
             if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                // (Claude ignoring the folder's rules as it isn't trusted: said plainly, Trust This Folder beside it,
+                // not a line telling you to edit JSON: windowdrafts' untrusted_note)
+                if row.claude == Some(true)
+                    && let Some((folder, config, n)) = untrusted(text)
+                {
+                    let said = say("chat_notes.untrusted", &[("folder", folder.as_str().into()), ("n", (n as i64).into())]);
+                    self.blocks.push(ChatBlock::Note(Note { text: said, git: None, trust: Some(TrustAsk { folder, config }) }));
+                    return;
+                }
                 let text = if row.claude == Some(true) { say("chat_notes.stderr", &[("text", text.into())]) } else { text.to_owned() };
-                self.blocks.push(ChatBlock::Note(Note { text, git: None }));
+                self.blocks.push(ChatBlock::Note(Note { text, git: None, trust: None }));
             }
             return;
         }
@@ -1221,7 +1251,7 @@ impl ChatHistory {
                 _ => false,
             };
             if !why.is_empty() && !repeats {
-                self.blocks.push(ChatBlock::Note(Note { text: say("chat_notes.turn_error", &[("why", why.as_str().into())]), git: None }));
+                self.blocks.push(ChatBlock::Note(Note { text: say("chat_notes.turn_error", &[("why", why.as_str().into())]), git: None, trust: None }));
             }
         }
         if !matches!(role, "assistant" | "user") {
@@ -1897,6 +1927,18 @@ mod turn_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn an_untrusted_folder_is_said_with_its_trust() {
+        let line = "Ignoring 2 permissions.allow entries from /p/.claude/settings.json: this workspace has not been trusted. Set projects[\"/p\"].hasTrustDialogAccepted: true in /Users/n/.claude.json.";
+        assert_eq!(untrusted(line), Some(("/p".into(), "/Users/n/.claude.json".into(), 2)));
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::json!({"type": "_stderr", "text": line, "claude": true}));
+        let history = ChatHistory::read(&transcript);
+        let Some(ChatBlock::Note(note)) = history.blocks.last() else { panic!("{:?}", history.blocks) };
+        assert_eq!(note.trust, Some(TrustAsk { folder: "/p".into(), config: "/Users/n/.claude.json".into() }));
+        assert!(note.text.contains("/p"), "{}", note.text);
     }
 
     #[test]

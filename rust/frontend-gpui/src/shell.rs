@@ -206,6 +206,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
+            // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel)
+            let others = if snapshot.is_none() { app_dialogs::take_restored() } else { Vec::new() };
+            let theme_path = launch.theme.clone();
+            for (n, other) in others.into_iter().enumerate() {
+                let Ok(package) = load_theme(theme_path.as_deref()) else { continue };
+                let (w, h) = other.size.map_or((width, height), |(w, h)| (w as f32, h as f32));
+                let step = px(28. * (n + 1) as f32);
+                let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+                bounds.origin = bounds.origin + point(step, step);
+                let launch = Launch {
+                    chat: other.session.clone(),
+                    cwd: Some(other.cwd.clone()).filter(|c| !c.is_empty()),
+                    panel: other.panel,
+                    ..Launch::default()
+                };
+                open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
+            }
             let opening = open_shell(launch, package, runtime, network, bounds, cx);
             // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
             // accent changed, so with none the app had no icon of its own)

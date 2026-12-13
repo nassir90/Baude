@@ -758,12 +758,9 @@ impl Shell {
         self.restart_onto(None, window, cx);
     }
 
-    /// Restarted, onto program if given (an update's, app_update.rs), else this one: its window, chat and drafts put
-    /// back, as ☰ → Restart Baude does.
-    pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, _window: &mut Window, cx: &mut Context<Self>) {
-        // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
-        self.leave_draft(cx);
-        // (what's in the box first, as GTK's restart_state: the open chat's own isn't in drafts till it's left)
+    /// What this window keeps across a restart: its folder, chat, size and side panel, and its drafts (the box's
+    /// first: the open chat's own isn't in drafts till it's left).
+    fn restart_part(&self, size: Option<(i32, i32)>, cx: &gpui::App) -> (restart::WindowState, Vec<(Option<client_core::state::HostItem>, String)>) {
         let typed = self.composer.read(cx).value().to_string();
         let mut drafts: Vec<_> = (!typed.trim().is_empty())
             .then(|| (self.view.selected_chat.clone(), typed))
@@ -780,25 +777,41 @@ impl Shell {
         let window = restart::WindowState {
             cwd: self.cwd.clone().unwrap_or_default(),
             session: self.view.selected_chat.as_ref().map(|c| c.id.clone()),
-            size: None,
+            size,
             panel: self.view.side_panel_open,
         };
-        let state = restart::RestartState {
-            windows: vec![window.clone()],
-            drafts,
-        };
+        (window, drafts)
+    }
+
+    /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
+    /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
+    /// and every draft, as ☰ → Restart Baude does.
+    pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
+        self.leave_draft(cx);
+        let size_of = |b: gpui::Bounds<gpui::Pixels>| Some((f32::from(b.size.width) as i32, f32::from(b.size.height) as i32));
+        let (first, mut drafts) = self.restart_part(size_of(window.bounds()), cx);
+        let mut windows = vec![first];
+        let me = cx.entity_id();
+        for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
+            let handle = other.read(cx).window;
+            let size = handle.update(cx, |_, w, _| size_of(w.bounds())).ok().flatten();
+            let (state, theirs) = other.read(cx).restart_part(size, cx);
+            windows.push(state);
+            // (a chat's draft once: the first window's, if two have it)
+            for (k, v) in theirs {
+                if !drafts.iter().any(|(d, _)| *d == k) {
+                    drafts.push((k, v));
+                }
+            }
+        }
+        let window = windows[0].clone();
+        let state = restart::RestartState { windows, drafts };
         if let Err(e) = restart::keep(&state) {
             self.toast(e.to_string(), cx);
             return;
         }
-        let mut args = vec![];
-        args.extend(["--cwd".to_owned(), window.cwd.clone()]);
-        if let Some(s) = &window.session {
-            args.extend(["--chat".to_owned(), s.clone()]);
-        }
-        if window.panel {
-            args.push("--panel".to_owned());
-        }
+        let args = restart::window_args(&window);
         let error = match &program {
             Some(program) => restart::exec_at(program, &args),
             None => restart::exec_self(&args),
@@ -808,7 +821,7 @@ impl Shell {
 
     /// A restart's drafts put back.
     pub(super) fn restored_drafts(&mut self) {
-        if let Some(state) = restart::take() {
+        if let Some(state) = restored() {
             for (k, v) in restart::drafts(&state) {
                 if let Some(k) = k {
                     self.drafts.insert(k, v.into());
@@ -3031,4 +3044,22 @@ pub(super) fn launch_record<T: 'static>(
             .detach();
         }
     }
+}
+
+thread_local! {
+    /// What the last process kept across its restart, taken once as the app starts (every window it opens gets its
+    /// drafts; the windows after the first are opened from it: restart::others).
+    static RESTORED: std::cell::RefCell<Option<restart::RestartState>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The last process's kept state taken (as the app starts, before its windows): the windows after the first.
+pub(super) fn take_restored() -> Vec<restart::WindowState> {
+    let state = restart::take();
+    let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
+    RESTORED.with_borrow_mut(|r| *r = state);
+    others
+}
+
+fn restored() -> Option<restart::RestartState> {
+    RESTORED.with_borrow(Clone::clone)
 }

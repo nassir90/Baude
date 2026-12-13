@@ -321,7 +321,7 @@ impl Shell {
             .filter(|p| p.is_file())
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
-        ask_pictures(window, cx.entity().downgrade(), &id, kept);
+        ask_pictures(window, cx.entity().downgrade(), &format!("{host}\u{0}{id}"), kept);
         card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
@@ -677,7 +677,7 @@ impl Shell {
 }
 
 thread_local! {
-    /// Each window's Inbox items' pictures (as drawn last), by ask, and its Shell: what a picture clicked in one opens
+    /// Each window's Inbox items' pictures (as drawn last), by ask (its host's and its id), and its Shell: what a picture clicked in one opens
     /// among (gpui-kit's picture opener is the app's, not a window's).
     static ASK_PICTURES: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, (gpui::WeakEntity<Shell>, BTreeMap<String, Vec<String>>)>> =
         std::cell::RefCell::default();

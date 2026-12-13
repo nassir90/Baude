@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-                                                                                                                 
+
 
 // Name prefix of the page bindings backing the functions passed to evaluate()
 // as arguments. Only functions carrying this prefix serialize as { fn },
@@ -32,28 +32,28 @@ const kBindingsControllerProperty = '__playwright__binding__controller__';
 //   - ['s', item1, item2, ...] is a set.
 // Each of them gets the next number, starting with 1, in the order of serialization,
 // and { ref: number } refers to the one that was serialized before.
-                             
-                                           
-                                                                           
-                   
-                   
-                    
-                                                
-                                     
-                                                   
-                     
-                   
-                    
-                                              
-                          
 
-                                                                           
 
-                    
-                               
-                 
-                                  
-  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 function isRegExp(obj     )                {
   try {
@@ -424,7 +424,7 @@ const kCoverageStashPrefix = '__playwright_coverage_';
 
 
 
-                                                              
+
 
 class StorageScript {
           _isFirefox         ;

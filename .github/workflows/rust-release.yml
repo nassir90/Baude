@@ -61,7 +61,8 @@ jobs:
           - { app: daemon, os: windows-2025, target: x86_64-pc-windows-msvc }
           # gtk-rs. It needs GTK 4.16 and libadwaita 1.6: Ubuntu 26.04 has them, 24.04 doesn't.
           - { app: gtk, os: macos-15, target: aarch64-apple-darwin }
-          - { app: gtk, os: macos-15-intel, target: x86_64-apple-darwin }
+          # (no gtk-rs build for Intel Macs: Homebrew builds GTK there from source, over 90 minutes, holding every
+          # release back; GPUI's build below serves them)
           - { app: gtk, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, container: "ubuntu:26.04" }
           - { app: gtk, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, container: "ubuntu:26.04" }
           - { app: gtk, os: windows-2025, target: x86_64-pc-windows-msvc }

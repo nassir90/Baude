@@ -386,6 +386,8 @@ list.filter-list > row:focus-visible { outline-offset: -2px; }
    (#1d1d20 in dark) read as navy beside the rest; its header row shaded; no rules between rows, a little more room
    in each instead (the theme's hover tint and selection stay) */
 columnview.kube-table { background: none; }
+/* (what's beside the table: its heading the table's heading's colour, as the tabs' are) */
+.resource-details-head { background: @baude_raised; padding: 4px 6px 4px 10px; }
 columnview.kube-table > header { background: @baude_raised;
                                  box-shadow: inset 0 -1px @baude_rule; }
 columnview.kube-table > listview > row > cell { padding-top: {kube.row-pad}; padding-bottom: {kube.row-pad}; }

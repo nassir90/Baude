@@ -764,6 +764,13 @@ settings! {
     docker_filters: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
     /// ☰ → Kubernetes's and Docker's logs wrap their lines.
     kube_log_wrap: bool,
+    /// ☰ → Kubernetes: the context shown last on this machine, and its server (the same cluster, not one made again).
+    kube_context: String,
+    kube_context_server: String,
+    /// ☰ → Kubernetes's sidebar categories folded away.
+    kube_folded: Vec<String>,
+    /// ☰ → Kubernetes's column filters: {page: {column title: [the values shown]}} (none: all).
+    kube_filters: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 /// One chat's Signal switches.

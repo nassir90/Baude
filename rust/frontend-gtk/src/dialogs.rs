@@ -951,7 +951,7 @@ fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
     let typed: Vec<_> = shells
         .iter()
         .map(|s| {
-            let buffer = s.chat.input.buffer();
+            let buffer = s.chat().input.buffer();
             (s.view.borrow().selected_chat.clone(), buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string())
         })
         .collect();
@@ -1210,7 +1210,7 @@ pub fn apply_read_only(shell: &Rc<Shell>) {
         action.set_state(&on.to_variant());
         action.set_enabled(!archived);
     }
-    if let Some(composer) = shell.chat.input.ancestor(gtk::Overlay::static_type()) {
+    if let Some(composer) = shell.chat().input.ancestor(gtk::Overlay::static_type()) {
         let column = composer.parent().unwrap_or(composer);
         column.set_visible(!on);
     }
@@ -2341,7 +2341,7 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
             }
             "meta" => shell.show_main("meta"),
             "fixes" => shell.show_main("fixes"),
-            "find" => shell.chat.find.open_with(&shell, arg.as_deref().unwrap_or_default()),
+            "find" => shell.chat().find.open_with(&shell, arg.as_deref().unwrap_or_default()),
             "changelog" => changelog(&shell, None),
             "mesh" => mesh(&shell),
             "health" => shell.open_health(),
@@ -2384,8 +2384,8 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                         open_feedback(&shell);
                     }
                     _ => {
-                        shell.chat.input.buffer().set_text(sample);
-                        shell.chat.input.grab_focus();
+                        shell.chat().input.buffer().set_text(sample);
+                        shell.chat().input.grab_focus();
                     }
                 }
             }

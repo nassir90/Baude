@@ -27,7 +27,7 @@ pub fn strip() -> gtk::Box {
 /// The + button, pasting into the box and dropping on it, made to attach.
 pub fn wire(shell: &Rc<Shell>) {
     let weak = Rc::downgrade(shell);
-    shell.chat.attach.connect_clicked(move |button| {
+    shell.chat().attach.connect_clicked(move |button| {
         let Some(shell) = weak.upgrade() else { return };
         let dialog = gtk::FileDialog::builder().title(say("attachments.attach_tip", &[])).modal(true).build();
         let window = button.root().and_downcast::<gtk::Window>();
@@ -42,7 +42,7 @@ pub fn wire(shell: &Rc<Shell>) {
     });
     // (an image pasted: attached, not pasted as text; files copied in Finder: attached as dropped ones are)
     let weak = Rc::downgrade(shell);
-    shell.chat.input.connect_paste_clipboard(move |view| {
+    shell.chat().input.connect_paste_clipboard(move |view| {
         let Some(shell) = weak.upgrade() else { return };
         let clipboard = view.clipboard();
         let formats = clipboard.formats();
@@ -117,7 +117,7 @@ pub fn wire(shell: &Rc<Shell>) {
         add_paths(&shell, files.files().iter().filter_map(|f| f.path()).collect());
         true
     });
-    shell.chat.composer.add_controller(drop);
+    shell.chat().composer.add_controller(drop);
 }
 
 pub(crate) fn add_paths(shell: &Rc<Shell>, paths: Vec<PathBuf>) {
@@ -151,7 +151,7 @@ fn add(shell: &Rc<Shell>, pick: impl FnOnce() -> Vec<Result<Picked, String>> + S
                 }
                 // (a file that isn't one: its path in what's written, at the caret, while its chat's still open)
                 Ok(Picked::Path(path)) if here => {
-                    let buffer = shell.chat.input.buffer();
+                    let buffer = shell.chat().input.buffer();
                     buffer.insert_at_cursor(&format!("{} ", path.display()));
                 }
                 Ok(Picked::Path(_)) => {}
@@ -178,7 +178,7 @@ pub fn sent(shell: &Rc<Shell>, chat: &Option<HostItem>, count: usize) {
 
 /// The chips drawn again from what's attached.
 pub fn redraw(shell: &Rc<Shell>) {
-    let strip = &shell.chat.attached;
+    let strip = &shell.chat().attached;
     while let Some(child) = strip.first_child() {
         strip.remove(&child);
     }

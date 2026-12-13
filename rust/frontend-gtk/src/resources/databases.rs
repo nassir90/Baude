@@ -545,7 +545,7 @@ impl DatabasesView {
     pub fn close(&self) {
         self.root.set_visible(false);
         if let Some(shell) = self.shell.upgrade() {
-            shell.chat.input.grab_focus();
+            shell.chat().input.grab_focus();
         }
     }
 

@@ -227,6 +227,13 @@ thread_local! {
 
 /// The chat's widgets: its conversation, its box and its status line (chatview.ChatView.build).
 
+/// A chat well of the window's beside the active one: its well (drawn by the same code as the active one's, as it's
+/// made active for a moment) and the chat it shows.
+pub(crate) struct Well {
+    pub(crate) pane: Rc<ChatPane>,
+    pub(crate) chat: Option<HostItem>,
+}
+
 pub struct ChatPane {
     voice: voice::Voice,
     pub root: gtk::Box,
@@ -446,7 +453,12 @@ pub struct Shell {
     /// Which look for that host is the latest (an older one's answer let go).
     shared_looking: Cell<u32>,
     shared_target: RefCell<Option<client_core::docs::DocsTarget>>,
-    pub chat: ChatPane,
+    /// The active chat well: the window's open chat, what its header, side panel and left bar follow (wells).
+    chat: RefCell<Rc<ChatPane>>,
+    /// The window's chat wells (the chat column, as many times as it's split to hold: owner, 2026-12-13), each with
+    /// the chat it shows; which is active (client_core::wells).
+    pub(crate) wells: RefCell<client_core::wells::Wells>,
+    pub(crate) well_panes: RefCell<std::collections::HashMap<client_core::wells::WellId, Well>>,
     pub panel: SidePanel,
     /// The Inbox page (inbox.rs).
     pub inbox: Rc<crate::inbox::InboxPage>,
@@ -461,6 +473,11 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// The active chat well.
+    pub(crate) fn chat(&self) -> Rc<ChatPane> {
+        Rc::clone(&self.chat.borrow())
+    }
+
     fn new(
         app: &adw::Application,
         launch: &Launch,
@@ -714,7 +731,9 @@ impl Shell {
             fixes,
             shared_looking: Cell::new(0),
             shared_target: RefCell::default(),
-            chat,
+            chat: RefCell::new(Rc::new(chat)),
+            wells: RefCell::default(),
+            well_panes: RefCell::default(),
             panel,
             inbox,
             scene: launch.scene.clone(),
@@ -742,12 +761,12 @@ impl Shell {
         });
         shell.actions();
         shell.meta.connect(&shell);
-        shell.chat.find.connect(&shell);
+        shell.chat().find.connect(&shell);
         // (a right-click → New session being written: its grey row in the sidebar titled as it's typed)
         let weak = Rc::downgrade(&shell);
         // (drawn again only as its would-be title changes: a word typed, not each letter)
         let titled = RefCell::new(None::<String>);
-        shell.chat.input.buffer().connect_changed(move |_| {
+        shell.chat().input.buffer().connect_changed(move |_| {
             let Some(shell) = weak.upgrade() else { return };
             crate::host_draft::changed(&shell);
             let Some((_, typed)) = shell.pending_child() else {
@@ -795,13 +814,13 @@ impl Shell {
         );
         // (the folder at its foot, a button of just its text: lit as the pointer's over it, a click to work in
         // another, as ☰'s Open folder did)
-        clicked(&shell.chat.folder, &shell, |shell| shell.change_folder());
-        clicked(&shell.chat.tasks, &shell, |shell| {
+        clicked(&shell.chat().folder, &shell, |shell| shell.change_folder());
+        clicked(&shell.chat().tasks, &shell, |shell| {
             shell.panel.show_panel(shell, true, None);
         });
         // The first chat can be selected before the window maps, when GTK otherwise
         // gives Space to the first sidebar action.
-        let input = shell.chat.input.clone();
+        let input = shell.chat().input.clone();
         shell.window.connect_map(move |_| {
             if input.is_mapped() { input.grab_focus(); }
         });
@@ -823,8 +842,8 @@ impl Shell {
         });
         shell.window.add_controller(escape);
         shell.wire_voice();
-        clicked(&shell.chat.send, &shell, |shell| {
-            if shell.voice_here() && (shell.chat.voice.stopping() || shell.is_busy()) {
+        clicked(&shell.chat().send, &shell, |shell| {
+            if shell.voice_here() && (shell.chat().voice.stopping() || shell.is_busy()) {
                 shell.cancel_voice_reply();
             } else if !shell.voice_here() && shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
@@ -838,9 +857,9 @@ impl Shell {
         });
         shell.connect_controls();
         crate::attachments::wire(&shell);
-        crate::palette::attach_at_list(&shell, &shell.chat.input);
+        crate::palette::attach_at_list(&shell, &shell.chat().input);
         // (the / list: Baude's own commands and the agent's)
-        crate::slash_list::attach(&shell, &shell.chat.input);
+        crate::slash_list::attach(&shell, &shell.chat().input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
         keys.connect_key_pressed(move |_, key, _, state| {
@@ -881,13 +900,13 @@ impl Shell {
         });
         shell.window.add_controller(keys);
         let weak = Rc::downgrade(&shell);
-        crate::widgets::on_submit(&shell.chat.input, move || {
+        crate::widgets::on_submit(&shell.chat().input, move || {
             if let Some(shell) = weak.upgrade() {
                 shell.send();
             }
         });
         let weak = Rc::downgrade(&shell);
-        shell.chat.transcript.set_on_top(move || {
+        shell.chat().transcript.set_on_top(move || {
             if let Some(shell) = weak.upgrade() {
                 shell.fetch_older();
             }
@@ -912,7 +931,8 @@ impl Shell {
             ];
         }
         let continuing = {
-            let mut going = self.chat.continuing.borrow_mut();
+            let pane = self.chat();
+            let mut going = pane.continuing.borrow_mut();
             // (its host lists it as carried on: Continue's done)
             // (kept while another chat's open: back on it before its host's said, still Continuing…, not a second Continue)
             if going.is_some() && going.as_ref() == item.as_ref() && !lines.contains(&client_core::chat::EndLine::Cut) {
@@ -921,11 +941,11 @@ impl Shell {
             going.is_some() && going.as_ref() == item.as_ref()
         };
         let state = item.clone().map(|i| (i, lines.clone(), continuing));
-        if *self.chat.end_drawn.borrow() == state {
+        if *self.chat().end_drawn.borrow() == state {
             return;
         }
-        *self.chat.end_drawn.borrow_mut() = state;
-        let holder = &self.chat.end_lines;
+        *self.chat().end_drawn.borrow_mut() = state;
+        let holder = &self.chat().end_lines;
         while let Some(child) = holder.first_child() {
             holder.remove(&child);
         }
@@ -949,13 +969,13 @@ impl Shell {
                     go.connect_clicked(move |_| {
                         let Some(shell) = weak.upgrade() else { return };
                         let Some(client) = shell.network.client(&item.host) else { return };
-                        *shell.chat.continuing.borrow_mut() = Some(item.clone());
+                        *shell.chat().continuing.borrow_mut() = Some(item.clone());
                         shell.refresh_end_lines();
                         let (id, message) = (item.id.clone(), message.clone());
                         let task = tokio::spawn(async move { client.send_chat(&id, &message).await.map(drop) });
                         // (it couldn't be sent: the line back, its Continue to press again)
                         shell.finish_or(task, |_, ()| {}, |shell| {
-                            shell.chat.continuing.borrow_mut().take();
+                            shell.chat().continuing.borrow_mut().take();
                             shell.refresh_end_lines();
                         });
                     });
@@ -1006,7 +1026,7 @@ impl Shell {
     /// its host told its last turn's end is seen, once for each end (the host then clears every head's dot).
     pub fn tell_seen(self: &Rc<Self>) {
         let Some(item) = self.view.borrow().selected_chat.clone() else { return };
-        if !self.window.is_active() || self.main_stack.visible_child_name().as_deref() != Some("chat") || !self.chat.follow.at_end() {
+        if !self.window.is_active() || self.main_stack.visible_child_name().as_deref() != Some("chat") || !self.chat().follow.at_end() {
             return;
         }
         let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
@@ -1115,17 +1135,17 @@ impl Shell {
                 shell.tell_seen();
             }
         });
-        self.chat.login_card.wire(self);
+        self.chat().login_card.wire(self);
         // (scrolled to its end: seen, if the rest holds)
         let weak = Rc::downgrade(self);
-        self.chat.follow.adjustment().connect_value_changed(move |_| {
+        self.chat().follow.adjustment().connect_value_changed(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.tell_seen();
             }
         });
         // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
         let weak = Rc::downgrade(self);
-        self.chat.follow.adjustment().connect_upper_notify(move |_| {
+        self.chat().follow.adjustment().connect_upper_notify(move |_| {
             if let Some(shell) = weak.upgrade() {
                 shell.tell_seen();
             }
@@ -1159,7 +1179,7 @@ impl Shell {
         let weak = Rc::downgrade(self);
         find.connect_activate(move |_, _| {
             if let Some(shell) = weak.upgrade() {
-                shell.chat.find.open(&shell);
+                shell.chat().find.open(&shell);
             }
         });
         for action in [theme, default_theme, scheme, find] {
@@ -1271,7 +1291,7 @@ impl Shell {
         self.tell_desktop();
         crate::chat::asks_in_chat::refresh(self);
         self.refresh_end_lines();
-        self.chat.login_card.refresh(self);
+        self.chat().login_card.refresh(self);
         // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
@@ -1289,7 +1309,7 @@ impl Shell {
             Some(_) => None,
             None => Some(self.cwd.borrow().clone()),
         };
-        self.chat.transcript.set_link_base(base);
+        self.chat().transcript.set_link_base(base);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();
@@ -1308,7 +1328,7 @@ impl Shell {
         self.refresh_queue();
         self.refresh_status();
         self.panel.refresh(self);
-        self.chat.greeting.follow(self.chat_len() == 0 && !self.chat.voice.bubble.get_visible());
+        self.chat().greeting.follow(self.chat_len() == 0 && !self.chat().voice.bubble.get_visible());
     }
 
     /// The open chat's history as last read (Signal's reader reads it; its tool cards' calls).
@@ -1329,13 +1349,13 @@ impl Shell {
 
     /// The visible replies whose links changed drawn again, where they are (Signal's links changed: WindowSignal's relink).
     pub fn relink(&self) {
-        self.chat.transcript.relink();
+        self.chat().transcript.relink();
     }
 
     /// A theme's skin drawn (or taken away): the parts it dresses dressed again, its scene behind the window or not.
     fn dress(self: &Rc<Self>) {
         self.sidebar.dress();
-        self.chat.greeting.follow(self.chat_len() == 0 && !self.chat.voice.bubble.get_visible());
+        self.chat().greeting.follow(self.chat_len() == 0 && !self.chat().voice.bubble.get_visible());
         crate::main_scene::apply(self, self.style.path());
     }
 
@@ -1362,7 +1382,7 @@ impl Shell {
     pub fn jump_to_tool(&self, id: &str) -> bool {
         // (among what's drawn: a call folded into a run is its run's)
         let at = self
-            .chat
+            .chat()
             .transcript
             .blocks()
             .iter()
@@ -1376,9 +1396,9 @@ impl Shell {
         let Some(at) = at else {
             return false;
         };
-        self.chat.stick.set(false);
-        self.chat.transcript.open_run(at);
-        self.chat.transcript.jump_to(at)
+        self.chat().stick.set(false);
+        self.chat().transcript.open_run(at);
+        self.chat().transcript.jump_to(at)
     }
 
     /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
@@ -1427,11 +1447,11 @@ impl Shell {
         if !self.changed("width", full) {
             return;
         }
-        self.chat.transcript.set_full_width(full);
+        self.chat().transcript.set_full_width(full);
         // (the lines at its end (cut short by a restart, resumes at…) at its rows' left edge, as wide as they are)
         let (most, tighten) = chat::clamp_sizes(full);
-        self.chat.ends_clamp.set_maximum_size(most);
-        self.chat.ends_clamp.set_tightening_threshold(tighten);
+        self.chat().ends_clamp.set_maximum_size(most);
+        self.chat().ends_clamp.set_tightening_threshold(tighten);
         self.inbox.set_full_width(full);
         self.meta.set_full_width(full);
     }
@@ -1479,7 +1499,7 @@ impl Shell {
             return;
         }
         let (weak, asked_in) = (Rc::downgrade(self), item.clone());
-        self.chat.transcript.set_asks(
+        self.chat().transcript.set_asks(
             asks,
             Rc::new(move |request: String, tool: String, how: crate::chat::AskAnswer| {
                 use client_core::inbox::PermissionAnswer;
@@ -1509,7 +1529,7 @@ impl Shell {
                 shell.finish(task, |shell, ()| shell.refresh());
             }),
         );
-        self.chat.transcript.redraw_running();
+        self.chat().transcript.redraw_running();
     }
 
     /// The chat's text drawn at the zoom the settings keep (.zoomable's font size: widgets' text zoom).
@@ -1598,7 +1618,7 @@ impl Shell {
             return None;
         }
         let child = self.new_child.borrow().clone()?;
-        let buffer = self.chat.input.buffer();
+        let buffer = self.chat().input.buffer();
         let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
         Some((HostItem { host: child.host, id: child.spawned_by }, typed))
     }
@@ -1707,7 +1727,7 @@ impl Shell {
         let model = options.model.as_deref()
             .or_else(|| listing.as_ref()?.model.as_ref()?.as_deref())
             .or_else(|| shown.as_ref().map(|m| m.value.as_str()));
-        self.chat.voice.codex.set(model.is_some_and(|m| client_core::models::program(m) == "codex"));
+        self.chat().voice.codex.set(model.is_some_and(|m| client_core::models::program(m) == "codex"));
         let mut models = choices.models.clone();
         if let Some(shown) = shown
             .as_ref()
@@ -2054,16 +2074,16 @@ impl Shell {
         let model = self
             .network
             .read(|app| item.as_ref().and_then(|i| app.session(i)).and_then(|s| s.model.clone().flatten()));
-        self.chat
+        self.chat()
             .cost
             .set_text(&client_core::chat::cost_text(history.cost, model.as_deref()));
         let drawn_at = std::time::Instant::now();
         let block_count = blocks.len();
         *self.history.borrow_mut() = (item, history);
         *self.parts.borrow_mut() = Arc::clone(&blocks);
-        self.chat
+        self.chat()
             .transcript
-            .sync(&blocks, reset, &self.chat.stick, &self.chat.scroller);
+            .sync(&blocks, reset, &self.chat().stick, &self.chat().scroller);
         if std::env::var_os("BAUDE_STALLS").is_some() {
             eprintln!(
                 "drawn {block_count} blocks at {} ms, in {} ms",
@@ -2138,9 +2158,9 @@ impl Shell {
             let empty_blocks = Arc::new(Vec::new());
             *self.history.borrow_mut() = (Some(item_key.clone()), empty_hist);
             *self.parts.borrow_mut() = Arc::clone(&empty_blocks);
-            self.chat
+            self.chat()
                 .transcript
-                .sync(&empty_blocks, true, &self.chat.stick, &self.chat.scroller);
+                .sync(&empty_blocks, true, &self.chat().stick, &self.chat().scroller);
         }
         let prev_history = {
             let cur = self.history.borrow();
@@ -2207,7 +2227,7 @@ impl Shell {
         if !self.changed("dots", format!("{dots:?}")) {
             return;
         }
-        let label = &self.chat.dots;
+        let label = &self.chat().dots;
         label.set_visible(dots != client_core::dots::Dots::None);
         label.set_markup(&dots.markup());
         for class in ["dots-asking", "dots-quiet"] {
@@ -2297,30 +2317,30 @@ impl Shell {
         if self.was_busy.replace(busy) && !busy {
             self.ask_usage(); // (a turn's over: what it's used now, windowproc.refresh_context)
         }
-        self.chat.host.set_text(&if mine || name.is_none() {
+        self.chat().host.set_text(&if mine || name.is_none() {
             say("senders.local", &[])
         } else {
             name.unwrap_or_default()
         });
-        self.chat
+        self.chat()
             .status
             .set_text(&desktop::pretty_path(&path, home.as_deref()));
         self.refresh_dots();
         self.refresh_voice_button(busy);
-        self.chat
+        self.chat()
             .send
-            .set_sensitive(self.chat.voice.active() || busy || (!self.pending.get() && host.is_some() && !exhausted));
-        self.chat.exhausted.set_visible(exhausted);
+            .set_sensitive(self.chat().voice.active() || busy || (!self.pending.get() && host.is_some() && !exhausted));
+        self.chat().exhausted.set_visible(exhausted);
         let (count, fill, tip) = context;
-        self.chat.context_count.set_text(&count);
-        self.chat.context_bar.set_value(fill);
+        self.chat().context_count.set_text(&count);
+        self.chat().context_bar.set_value(fill);
         // (the share used and what the tokens are, or the model's window till its session says: P239-1, P286-1)
-        self.chat.context_count.set_tooltip_text(Some(&tip));
-        self.chat.context_bar.set_tooltip_text(Some(&tip));
-        self.chat.tasks.set_visible(commands.is_some());
+        self.chat().context_count.set_tooltip_text(Some(&tip));
+        self.chat().context_bar.set_tooltip_text(Some(&tip));
+        self.chat().tasks.set_visible(commands.is_some());
         let (said, tip) = commands.unwrap_or_default();
-        self.chat.tasks_label.set_text(&said);
-        self.chat
+        self.chat().tasks_label.set_text(&said);
+        self.chat()
             .tasks
             .set_tooltip_text((!tip.is_empty()).then_some(tip.as_str()));
     }
@@ -2346,7 +2366,7 @@ impl Shell {
     }
 
     fn draft(&self) -> String {
-        let buffer = self.chat.input.buffer();
+        let buffer = self.chat().input.buffer();
         buffer
             .text(&buffer.start_iter(), &buffer.end_iter(), true)
             .to_string()
@@ -2374,14 +2394,14 @@ impl Shell {
         crate::attachments::redraw(self);
         self.show_main("chat");
         // (its box ready to write in: no click to start)
-        let input = self.chat.input.clone();
+        let input = self.chat().input.clone();
         glib::idle_add_local_once(move || {
             input.grab_focus();
         });
-        self.chat.transcript.clear_disclosed();
+        self.chat().transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.refresh();
-        self.chat.input.grab_focus();
+        self.chat().input.grab_focus();
     }
 
     pub fn show_main(self: &Rc<Self>, page: &str) {
@@ -2684,7 +2704,7 @@ impl Shell {
     pub fn open(self: &Rc<Self>, item: HostItem) {
         if self.view.borrow().selected_chat.as_ref() == Some(&item) {
             self.show_main("chat");
-            self.chat.input.grab_focus();
+            self.chat().input.grab_focus();
             return;
         }
         self.save_draft();
@@ -2712,11 +2732,11 @@ impl Shell {
         crate::attachments::redraw(self);
         self.show_main("chat");
         // (its box ready to write in: no click to start)
-        let input = self.chat.input.clone();
+        let input = self.chat().input.clone();
         glib::idle_add_local_once(move || {
             input.grab_focus();
         });
-        self.chat.transcript.clear_disclosed();
+        self.chat().transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.redraw("sidebar");
         self.refresh();
@@ -2833,7 +2853,7 @@ impl Shell {
             let weak = Rc::downgrade(shell);
             glib::timeout_add_local_once(Duration::from_millis(150), move || {
                 let Some(shell) = weak.upgrade() else { return };
-                let adj = shell.chat.scroller.vadjustment();
+                let adj = shell.chat().scroller.vadjustment();
                 let still = shell.view.borrow().selected_chat.as_ref() == Some(&item);
                 if still && (adj.upper() <= adj.page_size() + 1.0 || adj.value() <= 0.0) {
                     shell.fetch_older();
@@ -2852,12 +2872,12 @@ impl Shell {
         // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz)
         let asleep = item.as_ref().is_some_and(|item| self.chat_asleep(item));
         let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), format!("{}{}", u8::from(asleep), t.text))).collect();
-        if *self.chat.queued_for.borrow() == shown {
+        if *self.chat().queued_for.borrow() == shown {
             return;
         }
-        *self.chat.queued_for.borrow_mut() = shown;
-        while let Some(child) = self.chat.queued.first_child() {
-            self.chat.queued.remove(&child);
+        *self.chat().queued_for.borrow_mut() = shown;
+        while let Some(child) = self.chat().queued.first_child() {
+            self.chat().queued.remove(&child);
         }
         let Some(item) = item else { return };
         let full = self.settings.current().full_width.unwrap_or(false);
@@ -2870,15 +2890,15 @@ impl Shell {
                     let Some(client) = shell.network.client(&item.host) else { return };
                     if what == "edit" {
                         let typed = shell.draft();
-                        let put = shell.chat.voice.restore_queued(&typed, &text);
-                        shell.chat.input.buffer().set_text(&put);
-                        shell.chat.input.buffer().place_cursor(&shell.chat.input.buffer().end_iter());
-                        shell.chat.input.grab_focus();
+                        let put = shell.chat().voice.restore_queued(&typed, &text);
+                        shell.chat().input.buffer().set_text(&put);
+                        shell.chat().input.buffer().place_cursor(&shell.chat().input.buffer().end_iter());
+                        shell.chat().input.grab_focus();
                     }
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
                     // (send now's: each command and subagent running in the foreground moved to the background, so the
                     // turn takes in what's sent now; unsaid if one can't be: windowdrafts.move_foreground)
-                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable(&shell.chat.transcript.asks()) } else { Vec::new() };
+                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable(&shell.chat().transcript.asks()) } else { Vec::new() };
                     let task = tokio::spawn(async move {
                         // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
                         for tool_use_id in moving {
@@ -2894,7 +2914,7 @@ impl Shell {
                     shell.finish(task, |shell, ()| shell.refresh());
                 }
             };
-            self.chat
+            self.chat()
                 .queued
                 .append(&chat::queued_turn(&turn.text, full, asleep, act("drop"), act("send"), act("edit")));
         }
@@ -2934,7 +2954,7 @@ impl Shell {
             Some(client_core::slash::Local::Login(args)) => {
                 crate::host_draft::sent(self);
                 if self.view.borrow().selected_chat.is_some() {
-                    self.chat.login_card.start(self, args);
+                    self.chat().login_card.start(self, args);
                 } else {
                     self.noted(say("chat_notes.login_needs_chat", &[]));
                 }
@@ -2991,7 +3011,7 @@ impl Shell {
             return;
         }
         // (Context Exhausted: nothing sent, Enter too, but a command (/clear, /compact): the way out of it)
-        if self.chat.exhausted.is_visible() && !text.trim_start().starts_with('/') {
+        if self.chat().exhausted.is_visible() && !text.trim_start().starts_with('/') {
             return;
         }
         let source = self.view.borrow().selected_chat.clone();
@@ -3042,7 +3062,7 @@ impl Shell {
         if !start_only { crate::dialogs::telemetry_turn_sent(self); }
         let text = text.unwrap_or_default();
         // (what's sent is shown at the end, and the reply followed as it comes, as Python's stick_bottom)
-        self.chat.follow.to_end();
+        self.chat().follow.to_end();
         let Some(host) = self.selection_host() else {
             return;
         };
@@ -3131,11 +3151,11 @@ impl Shell {
                         host,
                     };
                     shell.asked.borrow_mut().insert(item.clone(), asked);
-                    shell.chat.voice.bind_new(call_id, &item);
+                    shell.chat().voice.bind_new(call_id, &item);
                     if still_here {
                         shell.select(item);
                         if let Some(newer) = newer {
-                            shell.chat.input.buffer().set_text(&newer);
+                            shell.chat().input.buffer().set_text(&newer);
                         }
                     }
                 }
@@ -3151,7 +3171,7 @@ impl Shell {
                 if shell.view.borrow().selected_chat == back_to {
                     let now = shell.draft();
                     let text = if now.trim().is_empty() { back.clone() } else { format!("{back}\n\n{now}") };
-                    shell.chat.input.buffer().set_text(&text);
+                    shell.chat().input.buffer().set_text(&text);
                 } else {
                     let mut drafts = shell.drafts.borrow_mut();
                     let kept = drafts.get(&back_to).cloned().unwrap_or_default();
@@ -3365,7 +3385,7 @@ impl Shell {
                     }
                 }
                 shown(&queued);
-                shell.chat.queued.append(&queued);
+                shell.chat().queued.append(&queued);
                 sent = true;
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
                 return glib::ControlFlow::Continue;
@@ -3392,7 +3412,7 @@ impl Shell {
                     "widget"|"widget-speaking"|"widget-working"=>shell.widget_scene(state),
                     "quad" | "quad-meta" | "quad-activity" | "quad-browser" | "quad-terminal" | "quad-series" => {
                         // Never include an unsent draft in preview exports.
-                        shell.chat.input.set_opacity(0.);
+                        shell.chat().input.set_opacity(0.);
                         if let Err(e) = crate::frames::quad(&shell, Some("https://openai.com/")) {
                             eprintln!("Quad failed: {e}");
                         } else {
@@ -3430,7 +3450,7 @@ impl Shell {
                 .find_map(|s| s.strip_prefix("send:"))
                 .filter(|_| !sent)
             {
-                shell.chat.input.buffer().set_text(text);
+                shell.chat().input.buffer().set_text(text);
                 shell.send();
                 sent = true;
                 sent_at = Some(std::time::Instant::now());
@@ -3700,8 +3720,8 @@ impl Shell {
                     quiet_since = Some(std::time::Instant::now());
                 }
                 if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("at:")) {
-                    shell.chat.input.grab_focus();
-                    let buffer = shell.chat.input.buffer();
+                    shell.chat().input.grab_focus();
+                    let buffer = shell.chat().input.buffer();
                     for c in text.chars() {
                         buffer.insert_at_cursor(&c.to_string());
                     }
@@ -3756,7 +3776,7 @@ impl Shell {
                     tool.ended = false;
                     let ask: client_core::wire::types::Ask =
                         serde_json::from_value(serde_json::json!({"request_id": "scene-ask", "tool": "Bash", "input": {"command": "rm -rf build"}})).unwrap();
-                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
+                    shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
                 }
                 // (with "ask-question": claude's AskUserQuestion waiting, its form in its card)
                 if shell.scene.iter().any(|s| s == "ask-question") {
@@ -3775,14 +3795,14 @@ impl Shell {
                         serde_json::from_value(serde_json::json!({"request_id": "scene-q", "tool": "AskUserQuestion", "input": {"questions": [
                             {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": "(list)"},
                             {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": "(list)"}]}})).unwrap();
-                    shell.chat.transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
+                    shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
                 }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {
                     tool.name = "mcp__mesh__start_session".into();
                     tool.input = serde_json::json!({"host": "cache", "model": "opus", "title": "Fix the build", "prompt": "Do the thing.\nThen the other.", "cwd": ""});
                     tool.output = Some(r#"{"session":"scene-child","host_name":"cache","answer":"Fixed: the **build** passes again."}"#.into());
-                    shell.chat.transcript.open_input("scene-tool");
+                    shell.chat().transcript.open_input("scene-tool");
                 }
                 // (with "message": a message_chat to another chat, waited on)
                 if shell.scene.iter().any(|s| s == "message") {
@@ -3799,20 +3819,20 @@ impl Shell {
                         {"content": "Write the fix", "status": "in_progress"},
                         {"content": "Ship it", "status": "pending"}]});
                     tool.output = None;
-                    shell.chat.transcript.open_input("scene-tool");
+                    shell.chat().transcript.open_input("scene-tool");
                 }
                 // (with "edit": an Edit of a file, its input opened: its hunk)
                 if shell.scene.iter().any(|s| s == "edit") {
                     tool.name = "Edit".into();
                     tool.input = serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"});
                     tool.output = Some("The file /tmp/x.rs has been updated successfully.".into());
-                    shell.chat.transcript.open_input("scene-tool");
+                    shell.chat().transcript.open_input("scene-tool");
                 }
                 if shell.scene.iter().any(|s| s == "interrupted") {
                     tool.output = None;
                     tool.interrupted = true;
                 }
-                shell.chat.transcript.open_output("scene-tool");
+                shell.chat().transcript.open_output("scene-tool");
                 // (tool-output-run:TEXT: the same, second of a run of two, the run open)
                 let run = shell.scene.iter().any(|s| s == "in-run");
                 let mut list = vec![std::sync::Arc::new(ChatBlock::Tool(tool.clone()))];
@@ -3821,7 +3841,7 @@ impl Shell {
                     first.id = "scene-tool-0".into();
                     first.output = Some("ok".into());
                     list.insert(0, std::sync::Arc::new(ChatBlock::Tool(first)));
-                    shell.chat.transcript.open_run_key("run:scene-tool-0");
+                    shell.chat().transcript.open_run_key("run:scene-tool-0");
                 }
                 // (with sent:PATH, once or more: those pictures sent with a message before the call, "look" its text)
                 let sent: Vec<client_core::history::ToolImage> = shell
@@ -3836,19 +3856,19 @@ impl Shell {
                     list.insert(0, std::sync::Arc::new(ChatBlock::Pictures(sent)));
                 }
                 let blocks = std::sync::Arc::new(list);
-                shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
+                shell.chat().transcript.sync(&blocks, true, &shell.chat().stick, &shell.chat().scroller);
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
             // (paste: what's on the clipboard pasted into the box, as ⌘V does, the box emptied first)
             if shell.scene.iter().any(|s| s == "paste") && !md_drawn {
                 md_drawn = true;
-                shell.chat.input.buffer().set_text("");
-                shell.chat.input.emit_paste_clipboard();
+                shell.chat().input.buffer().set_text("");
+                shell.chat().input.emit_paste_clipboard();
             }
             // (login:needed, login:page: the chat's sign-in card as its host asks for it, or at its page)
             if let Some(which) = shell.scene.iter().find_map(|s| s.strip_prefix("login:")) {
-                shell.chat.login_card.scene(which);
+                shell.chat().login_card.scene(which);
             }
             // (split-main:VIEW:SIDE: the window split as Meta's window tool splits it, VIEW beside the chat at SIDE)
             if let Some(spec) = shell.scene.iter().find_map(|s| s.strip_prefix("split-main:")).filter(|_| !md_drawn) {
@@ -3874,15 +3894,15 @@ impl Shell {
                 crate::sidebar::ask_add_host(&shell);
             }
             // (exhausted: the chat as its conversation outgrows its model's window: Context Exhausted over the box)
-            if shell.scene.iter().any(|s| s == "exhausted") && !shell.chat.exhausted.is_visible() {
-                shell.chat.exhausted.set_visible(true);
-                shell.chat.send.set_sensitive(false);
+            if shell.scene.iter().any(|s| s == "exhausted") && !shell.chat().exhausted.is_visible() {
+                shell.chat().exhausted.set_visible(true);
+                shell.chat().send.set_sensitive(false);
             }
             // (md:TEXT: a reply drawn into the chat as it is, \n a new line, for a shot of how Markdown's drawn)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("md:")).filter(|_| !md_drawn) {
                 md_drawn = true;
                 let blocks = std::sync::Arc::new(vec![std::sync::Arc::new(ChatBlock::Reply(text.replace("\\n", "\n")))]);
-                shell.chat.transcript.sync(&blocks, true, &shell.chat.stick, &shell.chat.scroller);
+                shell.chat().transcript.sync(&blocks, true, &shell.chat().stick, &shell.chat().scroller);
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
@@ -3907,7 +3927,7 @@ impl Shell {
             // (open-outputs: every drawn call's output opened, for a shot of their code blocks)
             if shell.scene.iter().any(|s| s == "open-outputs") && !outputs_opened && start.elapsed() > Duration::from_secs(6) {
                 outputs_opened = true;
-                shell.chat.transcript.open_all_outputs();
+                shell.chat().transcript.open_all_outputs();
                 quiet_since = Some(std::time::Instant::now());
                 return glib::ControlFlow::Continue;
             }
@@ -3944,12 +3964,12 @@ impl Shell {
                 .find_map(|s| s.strip_prefix("type:"))
                 .filter(|_| !sent)
             {
-                let buffer = shell.chat.input.buffer();
+                let buffer = shell.chat().input.buffer();
                 buffer.set_text(&text.replace("\\n", "\n"));
                 // (the cursor at its end, in sight, as typing leaves it)
                 buffer.place_cursor(&buffer.end_iter());
-                shell.chat.input.scroll_mark_onscreen(&buffer.get_insert());
-                shell.chat.input.grab_focus();
+                shell.chat().input.scroll_mark_onscreen(&buffer.get_insert());
+                shell.chat().input.grab_focus();
                 sent = true;
                 quiet_since = Some(std::time::Instant::now() - Duration::from_millis(1000));
                 return glib::ControlFlow::Continue;
@@ -3975,7 +3995,7 @@ impl Shell {
                     let images = parts.iter().filter(|p| matches!(p.as_ref(), ChatBlock::Tool(t) if !t.images.is_empty())).count();
                     eprintln!("baude: scene tool:{id}: not among what's loaded ({} blocks, {images} with pictures)", parts.len());
                 } else {
-                    shell.chat.scroller.vadjustment().set_value(0.0);
+                    shell.chat().scroller.vadjustment().set_value(0.0);
                 }
                 return glib::ControlFlow::Continue;
             }
@@ -3984,7 +4004,7 @@ impl Shell {
                 let adjustment = if shell.main_stack.visible_child_name().as_deref() == Some("inbox") {
                     shell.inbox.scroller.vadjustment()
                 } else {
-                    shell.chat.scroller.vadjustment()
+                    shell.chat().scroller.vadjustment()
                 };
                 adjustment.set_value((adjustment.upper() - adjustment.page_size()) * fraction);
                 scrolled = true;
@@ -4030,7 +4050,7 @@ impl Shell {
                 }
                 client_core::butterbench::Profile::parse(s.strip_prefix("butterbench:")?)
             });
-            let drawn = || !shell.chat.transcript.probe_rows(shell.chat.scroller.upcast_ref()).is_empty();
+            let drawn = || !shell.chat().transcript.probe_rows(shell.chat().scroller.upcast_ref()).is_empty();
             if let Some(profile) = probe.filter(|_| !churned && !waiting_for_chat && drawn()) {
                 churned = true;
                 use std::io::Write;
@@ -4046,7 +4066,7 @@ impl Shell {
                 // known (no clock yet))
                 let phases: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
                 let mut hooked = Vec::new();
-                let clock = shell.chat.scroller.frame_clock();
+                let clock = shell.chat().scroller.frame_clock();
                 if let Some(clock) = &clock {
                     let stamps = Rc::new(Cell::new((std::time::Instant::now(), None::<std::time::Instant>)));
                     let s = Rc::clone(&stamps);
@@ -4064,7 +4084,7 @@ impl Shell {
                 }
                 let unhook = Rc::new(RefCell::new(clock.map(|c| (c, hooked))));
                 let weak = Rc::downgrade(&shell);
-                shell.chat.scroller.add_tick_callback(move |scroller, clock| {
+                shell.chat().scroller.add_tick_callback(move |scroller, clock| {
                     let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
                     let now = clock.frame_time();
                     let (first, last_t, input) = state.get();
@@ -4074,11 +4094,11 @@ impl Shell {
                     let adj = scroller.vadjustment();
                     // (the input's step this frame: where the profile's input is now less where it was)
                     let step = profile.position(t / 1000.0) - input;
-                    let (start, total) = shell.chat.transcript.probe_window();
+                    let (start, total) = shell.chat().transcript.probe_window();
                     let mut w = out.borrow_mut();
                     let (layout, paint) = phases.get().map_or((String::new(), String::new()), |(l, p)| (format!("{l:.2}"), format!("{p:.2}")));
                     let _ = writeln!(w, "F,{t:.2},{dt:.2},{input:.2},{:.2},{:.2},{:.2},{start}/{total},{layout},{paint}", adj.value(), adj.upper(), adj.page_size());
-                    for (key, y, h) in shell.chat.transcript.probe_rows(scroller.upcast_ref()) {
+                    for (key, y, h) in shell.chat().transcript.probe_rows(scroller.upcast_ref()) {
                         let _ = writeln!(w, "R,{t:.2},{key},{y:.2},{h:.2},,,");
                     }
                     if t >= secs * 1000.0 + 300.0 {
@@ -4106,7 +4126,7 @@ impl Shell {
             }) && !churned
             {
                 churned = true;
-                let (adjustment, at, mut said) = (shell.chat.scroller.vadjustment(), std::time::Instant::now(), 0);
+                let (adjustment, at, mut said) = (shell.chat().scroller.vadjustment(), std::time::Instant::now(), 0);
                 let mut down = false;
                 glib::timeout_add_local(Duration::from_millis(16), move || {
                     let step = if still { 0.0 } else { adjustment.page_size() * 0.5 };
@@ -4195,7 +4215,7 @@ impl Shell {
             });
             if let Some(action) = action.filter(|_| !churned) {
                 churned = true;
-                shell.chat.input.grab_focus();
+                shell.chat().input.grab_focus();
                 let (at, last, times) = (std::time::Instant::now(), Cell::new(0i64), RefCell::new(Vec::new()));
                 let weak = Rc::downgrade(&shell);
                 shell.window.add_tick_callback(move |_, clock| {
@@ -4206,10 +4226,10 @@ impl Shell {
                     }
                     last.set(now);
                     if action == "typing" {
-                        let buffer = shell.chat.input.buffer();
+                        let buffer = shell.chat().input.buffer();
                         buffer.insert_at_cursor(if times.borrow().len() % 9 == 8 { " " } else { "a" });
                     } else {
-                        let adj = shell.chat.scroller.vadjustment();
+                        let adj = shell.chat().scroller.vadjustment();
                         adj.set_value((adj.value() - 40.0).max(0.0));
                     }
                     if at.elapsed().as_secs_f64() < 4.0 {
@@ -4233,15 +4253,15 @@ impl Shell {
             // reply streams, and stay where it's put once scrolled up)
             if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("follow:")).filter(|_| !churned) {
                 churned = true;
-                let adjustment = shell.chat.scroller.vadjustment();
+                let adjustment = shell.chat().scroller.vadjustment();
                 adjustment.set_value(0.0);
-                shell.chat.input.buffer().set_text(text);
+                shell.chat().input.buffer().set_text(text);
                 shell.send();
                 let (at, mut moved) = (std::time::Instant::now(), false);
                 let weak = Rc::downgrade(&shell);
                 glib::timeout_add_local(Duration::from_millis(100), move || {
                     let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
-                    let adj = shell.chat.scroller.vadjustment();
+                    let adj = shell.chat().scroller.vadjustment();
                     if !moved && at.elapsed() >= Duration::from_secs(4) {
                         moved = true;
                         adj.set_value((adj.value() - 300.0).max(0.0));
@@ -4252,7 +4272,7 @@ impl Shell {
                         adj.value(),
                         adj.upper() - adj.page_size() - adj.value(),
                         adj.upper(),
-                        shell.chat.stick.get()
+                        shell.chat().stick.get()
                     );
                     if at.elapsed() < Duration::from_secs(9) { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
                 });

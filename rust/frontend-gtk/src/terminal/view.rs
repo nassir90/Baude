@@ -51,7 +51,7 @@ pub fn register(shell: &Rc<Shell>) {
     let weak = Rc::downgrade(shell);
     let focus_back = move || {
         if let Some(shell) = weak.upgrade() {
-            shell.chat.input.grab_focus();
+            shell.chat().input.grab_focus();
         }
     };
     let view = TerminalView::new(&shell.window, hosts, focus_back);

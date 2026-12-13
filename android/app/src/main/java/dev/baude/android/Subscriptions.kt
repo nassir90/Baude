@@ -280,13 +280,12 @@ fun SubscriptionsPage() {
                     style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 140.dp).clip(RoundedCornerShape(6.dp)).clickable { filter = true }
                         .padding(horizontal = 8.dp, vertical = 8.dp))
-                Popover(filter, { filter = false }, ticks = Ticks.START) { // (ticking leaves it open, as the desktop's)
-                    MenuChoice(Wording.Subscriptions.allHosts, picks?.contains("all") == true) {
-                        pick(if (picks?.contains("all") == true) emptySet() else setOf("all"))
-                    }
-                    for (h in all) MenuChoice(Mesh.label(h), h in shown) {
-                        val now = (if (picks?.contains("all") == true) all.toSet() else shown.toSet()).let { if (h in it) it - h else it + h }
-                        pick(if (now.containsAll(all)) setOf("all") else now)
+                Popover(filter, { filter = false }) { // (the one host list: a tap, that host alone; a long-press adds one)
+                    val lit = if (picks?.contains("all") == true) emptySet() else shown.toSet()
+                    HostList(all.map { hostItem(it) }, lit, several = true) { h, more ->
+                        val next = pickHost(lit, h, more)
+                        pick(if (next.isEmpty() || next.containsAll(all)) setOf("all") else next)
+                        if (!more) filter = false
                     }
                 }
             }

@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -928,7 +929,7 @@ private fun HostPick() {
                 modifier = Modifier.widthIn(max = 120.dp))
             Icon(Adwaita.PanDown, Wording.Sidebar.hostPickerTip, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
-        Popover(open, { open = false }, ticks = Ticks.END) {
+        Popover(open, { open = false }) {
             HostChoices(ids, pick) { id -> HomePrefs.pick(id); open = false }
         }
         HostMenu(menu) { menu = false }
@@ -952,14 +953,14 @@ fun hostName(): (String) -> String {
     return { id -> if (id in known) Mesh.label(id) else HomePrefs.hostName.value.ifBlank { Mesh.label(id) } }
 }
 
-/** New session's host list (HostPick's, and ⋮'s family rows' carets): ids, this phone first, then the rest by name,
- * the one picked ticked, one out of reach greyed; pick(id) as one's tapped. */
+/** New session's host list (HostPick's, and ⋮'s family rows' carets): the one host list, ids this phone first, then
+ * the rest by name, the one picked lit, one out of reach greyed; pick(id) as one's tapped. */
 @Composable
-fun HostChoices(ids: List<String>, picked: String?, pick: (String) -> Unit) {
+fun ColumnScope.HostChoices(ids: List<String>, picked: String?, pick: (String) -> Unit) {
     val c = LocalBaude.current
     val name = hostName()
-    for (id in ids.sortedWith(compareBy<String>({ it != "phone" }, { name(it).lowercase() })))
-        MenuChoice(name(id), picked == id, textColor = if (dead(id)) c.dim else null) { pick(id) }
+    HostList(ids.sortedWith(compareBy<String>({ it != "phone" }, { name(it).lowercase() })).map { hostItem(it, name(it)) },
+        setOfNotNull(picked), several = false) { id, _ -> pick(id) }
 }
 
 /** ⋮ beside the search: Group by (Folder, Created, Updated), the groups shown (a long-press on one: Rename Group…,

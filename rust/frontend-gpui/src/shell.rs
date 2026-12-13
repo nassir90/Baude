@@ -1005,6 +1005,14 @@ impl Shell {
             shell.sidebar = false;
             shell.meta.input.update(cx, |input,cx| input.set_value("Open a new terminal on the right", window, cx));
         }
+        // (Meta's last reply long: three lines of it over the shell's box, Show more for the rest)
+        if launch.scene.iter().any(|s| s == "voice:meta-reply") {
+            shell.sidebar = false;
+            shell.voice.drawer = true;
+            shell.meta.blocks = Rc::new(vec![std::sync::Arc::new(client_core::history::ChatBlock::Reply(
+                "Opened a terminal on the right and split the chat beside it.\nThe terminal starts in the project folder, with the same shell as your other terminals.\nThe chat kept its place; drag the gutter to resize either side.\nSay \"close the terminal\" to put it back, or \"swap them\" to move the chat right.".into(),
+            ))]);
+        }
         if launch.scene.iter().any(|s| s == "voice:meta-page") {
             shell.aside = Some(Aside::Meta);
         }

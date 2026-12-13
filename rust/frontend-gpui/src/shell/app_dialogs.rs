@@ -59,7 +59,7 @@ impl Shell {
                 Overlay::Alert { .. } => self.alert_view(i, look, cx),
                 Overlay::GroupEditor { .. } => self.group_view(i, look, cx),
                 Overlay::MeshRename { .. } => self.mesh_rename_view(i, look, cx),
-                Overlay::RowRename { .. } | Overlay::NewGroup { .. } => self.row_entry_view(i, look, cx),
+                Overlay::RowRename { .. } | Overlay::NewGroup { .. } | Overlay::AddHost { .. } => self.row_entry_view(i, look, cx),
             };
             // (the dialog on top a tab group of its own, which Tab and Shift+Tab keep to: dialog_tab)
             let top = i + 1 == self.area.overlays.len();
@@ -491,8 +491,12 @@ impl Shell {
             Overlay::NewGroup { name, .. } => {
                 ("row-new-group", say("new_session.new_group", &[]), say("common.create", &[]), name.clone())
             }
+            Overlay::AddHost { name } => ("add-host", say("new_session.add_host", &[]), say("common.add", &[]), name.clone()),
             _ => return div().into_any_element(),
         };
+        // (Add Host…'s Add only once ssh can be given what's typed: client_core::hosts::ssh_where)
+        let ready = !matches!(self.area.overlays[i], Overlay::AddHost { .. })
+            || client_core::hosts::ssh_where(entry.read(cx).value().trim()).is_some();
         let e = entry.clone();
         let responses = vec![
             kit::response(SharedString::from(format!("{id}-cancel")), say("common.cancel", &[]), Response::Plain)
@@ -500,7 +504,7 @@ impl Shell {
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
             kit::response(SharedString::from(format!("{id}-ok")), ok, Response::Suggested)
-                .cursor_pointer()
+                .map(|el| if ready { el.cursor_pointer() } else { el.opacity(0.5) })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let typed = e.read(cx).value().to_string();
                     this.row_entry_answered(i, &typed, cx);
@@ -527,12 +531,34 @@ impl Shell {
         if i >= self.area.overlays.len() {
             return;
         }
+        // (Add Host… stays open till what's typed is somewhere ssh can go)
+        if matches!(self.area.overlays[i], Overlay::AddHost { .. }) && client_core::hosts::ssh_where(typed.trim()).is_none() {
+            return;
+        }
         match self.area.overlays.remove(i) {
+            Overlay::AddHost { .. } => self.add_host(typed.trim(), cx),
             Overlay::RowRename { item, bot, .. } => self.rename_row(item, bot, typed, cx),
             Overlay::NewGroup { chat, .. } => self.new_group(chat, typed),
             _ => {}
         }
         cx.notify();
+    }
+
+    /// Add Host…: another machine's host by where ssh goes, which runs Baude's host there; kept from then on, reached or
+    /// not (windowremote.ask_add_host).
+    pub(super) fn ask_add_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = cx.new(|cx| gpui_kit::input::InputState::new(window, cx).placeholder(say("new_session.host_placeholder", &[])));
+        cx.subscribe(&entry, |_, _, _: &gpui_kit::input::InputEvent, cx| cx.notify()).detach();
+        entry.update(cx, |s, cx| s.focus(window, cx));
+        self.menu = None;
+        self.area.overlays.push(Overlay::AddHost { name: entry });
+        cx.notify();
+    }
+
+    fn add_host(&mut self, dest: &str, cx: &mut Context<Self>) {
+        let Some(address) = client_core::hosts::ssh_where(dest) else { return };
+        self.network.add(address, true);
+        self.toast(say("hosts.looking_for_baude", &[("dest", dest.into())]), cx);
     }
 
     fn mesh_rename_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
@@ -2019,7 +2045,7 @@ impl Shell {
         match &self.area.overlays[i] {
             Overlay::AccountForm(_) => self.form_submit(i, cx),
             Overlay::Feedback => self.save_feedback(cx),
-            Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } => {
+            Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();
                 self.row_entry_answered(i, &typed, cx);
             }
@@ -2788,6 +2814,8 @@ impl Shell {
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),
+            // (the host menu's Add Host… dialog open)
+            "add-host" => self.ask_add_host(window, cx),
             "capture" => {
                 self.capture_pending = true;
                 cx.notify();

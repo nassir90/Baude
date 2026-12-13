@@ -339,7 +339,9 @@ fn strip_reminders(text: &str) -> &str {
 /// local command's output, a caveat, the mark of a stopped turn).
 fn said(text: &str) -> Option<ChatBlock> {
     let text = strip_reminders(text);
-    if let Some(reply) = inbox_reply(text) {
+    // (an Inbox answer, a sender's line before it (from the Inbox, its host): the card, which says whose it is)
+    let unsent = crate::sender::said_by(text).map_or(text, |(_, said)| said);
+    if let Some(reply) = inbox_reply(text).or_else(|| inbox_reply(unsent.trim())) {
         return Some(ChatBlock::InboxReply(reply));
     }
     if let Some(note) = task_note(text) {
@@ -1848,6 +1850,12 @@ mod turn_tests {
         assert_eq!(r.fields, vec![("Branch".to_owned(), "main & dev".to_owned())]);
         assert_eq!(r.the_ask.as_deref(), Some("Should I merge?"));
         assert!(said("I mentioned <baude-inbox> in passing").is_some_and(|b| matches!(b, ChatBlock::User(_))));
+        // (from the Inbox, its sender's line before it: still the card)
+        let sent = "<baude-sender kind=\"host\" name=\"Inbox\" host=\"h1\" host_name=\"Mac\" session=\"s1\">A message from Inbox, not from your user</baude-sender>\n\n<baude-inbox ask=\"a2\" title=\"Which pills?\" version=\"1\">\n<dismissed>The person dismissed it without answering.</dismissed>\n</baude-inbox>";
+        match said(sent) {
+            Some(ChatBlock::InboxReply(reply)) => assert!(reply.dismissed && reply.title == "Which pills?", "{reply:?}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

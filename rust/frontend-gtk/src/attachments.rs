@@ -58,14 +58,14 @@ pub fn wire(shell: &Rc<Shell>) {
                     add_paths(&shell, files.files().iter().filter_map(|f| f.path()).collect());
                 }
             });
-        } else if text && formats.mime_types().iter().any(|m| m.starts_with("text/html")) {
+        } else if let Some(html_type) = formats.mime_types().iter().find(|m| m.starts_with("text/html")).map(|m| m.to_string()).filter(|_| text) {
             // (a copy with HTML (a web page's, a chat app's, a document's): its lists and marks kept as Markdown, which
             // its plain text drops; plain text if its HTML has none of that: client_core::paste)
             view.stop_signal_emission_by_name("paste-clipboard");
             let view = view.clone();
             glib::spawn_future_local(async move {
                 let html = async {
-                    let (stream, _) = clipboard.read_future(&["text/html"], glib::Priority::DEFAULT).await.ok()?;
+                    let (stream, _) = clipboard.read_future(&[html_type.as_str()], glib::Priority::DEFAULT).await.ok()?;
                     let mut bytes = Vec::new();
                     loop {
                         let chunk = stream.read_bytes_future(64 * 1024, glib::Priority::DEFAULT).await.ok()?;

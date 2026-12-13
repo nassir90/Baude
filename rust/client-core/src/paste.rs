@@ -11,12 +11,21 @@ use markup5ever_rcdom::{Handle, NodeData, RcDom};
 /// The copy's HTML as Markdown, if it has something the plain text loses (a list, a heading, bold or italic, code,
 /// a link, a quote); None to paste the plain text.
 pub fn html_to_markdown(html: &str) -> Option<String> {
+    // (Windows' CF_HTML: a "Version:0.9 StartHTML:…" header before the markup: dropped)
+    let html = if html.trim_start().starts_with("Version:") { &html[html.find('<')?..] } else { html };
+    // (an editor's or a terminal's copy (its lines kept as they are, white-space: pre): its plain text, never marks)
+    let squeezed = html.replace(' ', "");
+    if squeezed.contains("white-space:pre") {
+        return None;
+    }
     let dom = parse_document(RcDom::default(), ParseOpts::default()).from_utf8().read_from(&mut html.as_bytes()).ok()?;
     if !has_structure(&dom.document) {
         return None;
     }
     let mut out = Out::default();
-    walk(&dom.document, &mut out, &Ctx::default());
+    // (Cocoa's copies (Notes, TextEdit, Mail): a <p> for each line, not each paragraph)
+    let ctx = Ctx { cocoa: html.contains("CocoaVersion") || html.contains("class=\"p1\""), ..Ctx::default() };
+    walk(&dom.document, &mut out, &ctx);
     let text = tidy(&out.text);
     (!text.trim().is_empty()).then_some(text)
 }
@@ -30,6 +39,8 @@ struct Ctx {
     link: bool,
     /// Inside a list item: a list in it follows its line, no blank line between.
     in_item: bool,
+    /// A Cocoa copy: its <p>s are lines.
+    cocoa: bool,
 }
 
 #[derive(Default)]
@@ -85,9 +96,9 @@ fn has_structure(node: &Handle) -> bool {
             let style = attr(node, "style").unwrap_or_default().replace(' ', "");
             // (Google Docs' wrapper <b style="font-weight:normal">: not bold)
             let unbold = style.contains("font-weight:normal") || style.contains("font-weight:400");
-            if matches!(t.as_str(), "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "em" | "i" | "code" | "blockquote" | "a" | "table")
+            // (a table isn't: a sheet's copy is better as its tab-separated plain text; nor a styled span alone)
+            if matches!(t.as_str(), "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "em" | "i" | "code" | "blockquote" | "a")
                 || matches!(t.as_str(), "strong" | "b") && !unbold
-                || style.contains("font-weight:700") || style.contains("font-weight:bold") || style.contains("font-style:italic")
             {
                 *found.borrow_mut() = true;
                 return;
@@ -161,8 +172,21 @@ fn element(node: &Handle, out: &mut Out, ctx: &Ctx) {
             out.push("---");
             out.breaks(2);
         }
-        "p" | "div" | "section" | "article" | "header" | "footer" | "tr" => {
-            let block = matches!(t.as_str(), "p");
+        "tr" => {
+            // (its cells, empty ones too, one row: "a | | c")
+            out.breaks(1);
+            let cells: Vec<String> = node
+                .children
+                .borrow()
+                .iter()
+                .filter(|c| matches!(tag(c).as_deref(), Some("td" | "th")))
+                .map(|c| inner(c, ctx).replace('\n', " "))
+                .collect();
+            out.push(&cells.join(" | "));
+            out.breaks(1);
+        }
+        "p" | "div" | "section" | "article" | "header" | "footer" => {
+            let block = t == "p" && !ctx.cocoa;
             out.breaks(if block { 2 } else { 1 });
             let pre = ctx.pre || style.contains("white-space:pre");
             children(node, out, &Ctx { pre, ..ctx.clone() });
@@ -263,12 +287,7 @@ fn element(node: &Handle, out: &mut Out, ctx: &Ctx) {
                 _ => out.push(&sub.text),
             }
         }
-        "td" | "th" => {
-            if !out.at_line_start() {
-                out.push(" | ");
-            }
-            out.push(&inner(node, ctx).replace('\n', " "));
-        }
+        "td" | "th" => out.push(&inner(node, ctx).replace('\n', " ")),
         "img" => {
             if let Some(alt) = attr(node, "alt").filter(|a| !a.trim().is_empty()) {
                 out.push(&alt);
@@ -342,6 +361,30 @@ mod tests {
     fn google_docs_wrapper_isnt_bold() {
         let html = "<b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><ul><li><span>a</span></li><li><span style=\"font-weight:700\">b</span></li></ul></b>";
         assert_eq!(html_to_markdown(html).unwrap(), "- a\n- **b**");
+    }
+
+    #[test]
+    fn an_editors_italic_comment_is_still_plain_text() {
+        let html = "<div style=\"white-space:pre\"><div><span style=\"font-style:italic\">// note_a_b</span></div><div><span>    x = 2*3*4;</span></div></div>";
+        assert_eq!(html_to_markdown(html), None);
+    }
+
+    #[test]
+    fn windows_header_is_dropped() {
+        let html = "Version:0.9\r\nStartHTML:0000000105\r\n<html><body><ul><li><b>hi</b></li></ul></body></html>";
+        assert_eq!(html_to_markdown(html).unwrap(), "- **hi**");
+    }
+
+    #[test]
+    fn a_cocoa_copys_paragraphs_are_lines() {
+        let html = "<meta name=\"CocoaVersion\" content=\"2575\"><p class=\"p1\"><b>Plan</b></p><p class=\"p1\">one</p><p class=\"p1\">two</p>";
+        assert_eq!(html_to_markdown(html).unwrap(), "**Plan**\none\ntwo");
+    }
+
+    #[test]
+    fn a_tables_empty_cells_keep_their_place_and_a_table_alone_is_plain() {
+        assert_eq!(html_to_markdown("<table><tr><td>a</td><td>b</td></tr></table>"), None);
+        assert_eq!(html_to_markdown("<b>T</b><table><tr><td></td><td>x</td></tr></table>").unwrap(), "**T**\n | x");
     }
 
     #[test]

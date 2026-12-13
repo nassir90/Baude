@@ -828,6 +828,12 @@ impl InputState {
     /// Set the default value of the input field.
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         let text: SharedString = value.into();
+        // (Baude: a single-line input's first text without newlines too, as replace_text_in_range cleans)
+        let text: SharedString = if self.mode.is_single_line() && text.contains(['\n', '\r']) {
+            text.replace("\r\n", " ").replace(['\n', '\r'], " ").into()
+        } else {
+            text
+        };
         self.text = Rope::from(text.as_str());
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
@@ -2008,6 +2014,15 @@ impl EntityInputHandler for InputState {
         if self.disabled {
             return;
         }
+        // (Baude: a single-line input takes no newline, from whatever puts text in (set_value, a draft, an input
+        // method), as paste already drops them: a space in its place, so its words don't run together)
+        let cleaned;
+        let new_text = if self.mode.is_single_line() && new_text.contains(['\n', '\r']) {
+            cleaned = new_text.replace("\r\n", " ").replace(['\n', '\r'], " ");
+            cleaned.as_str()
+        } else {
+            new_text
+        };
 
         self.pause_blink_cursor(cx);
 

@@ -117,10 +117,8 @@ impl Shell {
         let Some(markdown) = clipboard_html().and_then(|html| client_core::paste::html_to_markdown(&html)) else {
             return false;
         };
-        // (in place of what's selected, as typing it would: undoable, the box told it changed)
-        self.composer.update(cx, |input, cx| {
-            gpui::EntityInputHandler::replace_text_in_range(input, None, &markdown, window, cx);
-        });
+        // (in place of what's selected, as a paste is: no / or @ list opened by what's in it, the cursor kept in view)
+        self.composer.update(cx, |input, cx| input.paste_text(&markdown, window, cx));
         true
     }
 
@@ -258,6 +256,7 @@ pub(super) fn middle(text: &str, n: usize) -> String {
 fn clipboard_html() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML};
     let board = NSPasteboard::generalPasteboard();
+    // (unsafe for the extern static's read, not the call)
     let html = unsafe { board.stringForType(NSPasteboardTypeHTML) }?;
     Some(html.to_string())
 }

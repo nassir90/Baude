@@ -15,6 +15,12 @@ const FADE_STEP: f32 = 4.;
 
 /// text in the inherited text style, faded at its end where it's cut; as narrow as anything (its least width nothing).
 pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
+    fade_text_found(text, None)
+}
+
+/// fade_text, what's searched for (found: the words and their tint) shaded where it is in it, as the sidebar's search
+/// shades chats' names (chatfind.shade_found, found.match).
+pub(super) fn fade_text_found(text: impl Into<SharedString>, found: Option<(String, gpui::Hsla)>) -> impl IntoElement {
     // (one line: a title with a new line in it drawn on one)
     let text: SharedString = text.into();
     let text: SharedString = if text.contains('\n') { text.replace('\n', " ").into() } else { text };
@@ -44,7 +50,32 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
             let rtl = right_to_left(&text);
             let x = if rtl { bounds.origin.x + width - line.width } else { bounds.origin.x };
             let origin = point(x, bounds.origin.y + (bounds.size.height - line_height) / 2.);
+            // (each match shaded behind its words (its ends either way round: right-to-left words), faded with them where
+            // the name's cut: painted under the text in what's masked, at alpha)
+            let patches: Vec<Bounds<Pixels>> = found
+                .as_ref()
+                .map(|(words, _)| {
+                    client_core::find::occurrences(&text, words)
+                        .into_iter()
+                        .map(|(start, end)| {
+                            let (a, b) = (line.x_for_index(start), line.x_for_index(end));
+                            let (from, to) = (a.min(b), a.max(b));
+                            Bounds::new(point(origin.x + from, origin.y), size(to - from, line_height))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tint = found.as_ref().map(|(_, t)| *t);
+            let shade = |mask: Bounds<Pixels>, alpha: f32, window: &mut gpui::Window| {
+                let Some(tint) = tint else { return };
+                window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                    for patch in &patches {
+                        window.paint_quad(gpui::fill(*patch, tint.opacity(alpha)).corner_radii(px(3.)));
+                    }
+                });
+            };
             if line.width <= width {
+                shade(bounds, 1., window);
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
                 return;
             }
@@ -54,6 +85,7 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
             } else {
                 Bounds::new(bounds.origin, size(width - fade, bounds.size.height))
             };
+            shade(rest, 1., window);
             window.with_content_mask(Some(ContentMask { bounds: rest }), |window| {
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
             });
@@ -66,6 +98,7 @@ pub(super) fn fade_text(text: impl Into<SharedString>) -> impl IntoElement {
                 let t = (i as f32 + 0.5) / steps as f32;
                 let alpha = if rtl { t } else { 1. - t };
                 let strip = Bounds::new(point(bounds.origin.x + from, bounds.origin.y), size(to - from, bounds.size.height));
+                shade(strip, alpha, window);
                 let faded = shaped(alpha, window);
                 window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
                     let _ = faded.paint(origin, line_height, TextAlign::Left, None, window, cx);

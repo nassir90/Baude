@@ -874,6 +874,12 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        // (search:TEXT: TEXT typed in the sidebar's search, as typing would)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("search:")) {
+            let search = shell.search.clone();
+            search.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+            shell.view.sidebar_query = text.to_owned();
+        }
         // (file:PATH: a file opened as a click on it in Files would: a picture large among its folder's)
         if let Some(path) = launch.scene.iter().find_map(|s| s.strip_prefix("file:")) {
             side_panel::files::open_file(&mut shell, path);

@@ -898,8 +898,6 @@ fn picker(
             .max_h(px(420.))
             .overflow_y_scroll()
             .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.popover)
             .shadow_lg()
             .occlude();

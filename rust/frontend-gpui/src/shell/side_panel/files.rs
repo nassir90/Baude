@@ -809,8 +809,6 @@ fn menu(
                 .min_w(px(180.))
                 .rounded(px(8.))
                 .bg(theme.popover)
-                .border_1()
-                .border_color(theme.border)
                 .shadow_md()
                 .child(column_)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {

@@ -1731,8 +1731,6 @@ pub(in crate::shell) fn popup(content: impl IntoElement, theme: &gpui_kit::Theme
         .p(px(6.))
         .rounded(px(10.))
         .bg(theme.popover)
-        .border_1()
-        .border_color(theme.border)
         .shadow_lg()
         .text_color(theme.foreground)
         .child(content)

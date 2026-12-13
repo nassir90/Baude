@@ -494,8 +494,6 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             .px(px(14.))
             .rounded(px(10.))
             .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
             .shadow_md()
             .child(line(
                 "signal-show",
@@ -1303,8 +1301,6 @@ fn names_popover_of(
         .p(px(10.))
         .rounded(px(10.))
         .bg(theme.popover)
-        .border_1()
-        .border_color(theme.border)
         .shadow_lg()
         .child(head);
     if let Some(status) = &card.status_line {
@@ -1503,8 +1499,6 @@ fn lookup_popover(
         .p(px(10.))
         .rounded(px(10.))
         .bg(theme.popover)
-        .border_1()
-        .border_color(theme.border)
         .shadow_lg()
         .child(markup(&state.title, &theme, &mono))
         .child(

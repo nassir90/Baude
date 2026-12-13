@@ -2474,7 +2474,9 @@ impl Shell {
             .as_ref()
             .map(|item| self.network.read(|app| client_core::queue::queued(app, item)))
             .unwrap_or_default();
-        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
+        // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz)
+        let asleep = item.as_ref().is_some_and(|item| self.chat_asleep(item));
+        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), format!("{}{}", u8::from(asleep), t.text))).collect();
         if *self.chat.queued_for.borrow() == shown {
             return;
         }
@@ -2518,8 +2520,14 @@ impl Shell {
             };
             self.chat
                 .queued
-                .append(&chat::queued_turn(&turn.text, full, act("drop"), act("send"), act("edit")));
+                .append(&chat::queued_turn(&turn.text, full, asleep, act("drop"), act("send"), act("edit")));
         }
+    }
+
+    /// Whether what's sent to the open chat waits for its subscription (disabled, or used up till it resets): its host
+    /// keeps it queued, sent once it's back (account_picker::asleep).
+    fn chat_asleep(self: &Rc<Self>, item: &HostItem) -> bool {
+        self.current_chat().is_some_and(|chat| chat.id == item.id && client_core::account_picker::asleep(&chat, self.accounts_of(&item.host).as_ref()))
     }
 
     fn is_busy(&self) -> bool {
@@ -2576,7 +2584,8 @@ impl Shell {
         let source = self.view.borrow().selected_chat.clone();
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
-        if let Some(item) = source.clone().filter(|_| self.is_busy() && !attached) {
+        // (its subscription disabled or used up: queued the same way, held by its host till it's back, a zzz beside it)
+        if let Some(item) = source.clone().filter(|item| (self.is_busy() || self.chat_asleep(item)) && !attached) {
             if self.enqueue_message(item, text) {
                 crate::host_draft::sent(self);
                 self.drafts.borrow_mut().remove(&source);
@@ -2638,11 +2647,15 @@ impl Shell {
             crate::host_draft::sent(self);
             self.drafts.borrow_mut().remove(&source);
         }
+        // (held by its host for its subscription: listed in its queue, not shown as said)
+        let held = origin.as_ref().is_some_and(|item| self.chat_asleep(item));
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
                 let uuid = client.send_chat_with(&item.id, &message, &attachments).await?;
                 // (shown at once, as the host tells this chat's other windows, till its transcript has it)
-                network.said(&item.host, &item.id, &uuid, &message);
+                if !held {
+                    network.said(&item.host, &item.id, &uuid, &message);
+                }
                 Ok(None)
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
@@ -2888,9 +2901,12 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's queued message, queued:TEXT, \n a new line: put under the chat with its buttons shown as the
-            // pointer shows them, once, then the shot)
-            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("queued:")).filter(|_| !sent) {
-                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, || {}, || {}, || {});
+            // pointer shows them, once, then the shot; queued-asleep:TEXT, held for its subscription, its zzz beside it)
+            let queued_scene = shell.scene.iter().find_map(|s| {
+                s.strip_prefix("queued:").map(|t| (t, false)).or_else(|| s.strip_prefix("queued-asleep:").map(|t| (t, true)))
+            });
+            if let Some((text, asleep)) = queued_scene.filter(|_| !sent) {
+                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, asleep, || {}, || {}, || {});
                 fn shown(w: &gtk::Widget) {
                     if w.has_css_class("revert-turn")
                         && let Some(row) = w.parent()

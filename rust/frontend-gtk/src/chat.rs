@@ -1547,6 +1547,11 @@ fn markdown_picture(dest: &str, alt: &str) -> gtk::Widget {
             if let Some(got) = &got {
                 k.push((url.clone(), Some(got.clone())));
             }
+            // (their files' bytes (for the large view) kept to BYTES_MOST in all: the oldest let go of first)
+            const BYTES_MOST: usize = 256 * 1024 * 1024;
+            while k.iter().filter_map(|(_, g)| g.as_ref()).map(|(_, d)| d.len()).sum::<usize>() > BYTES_MOST && k.len() > 1 {
+                k.remove(0);
+            }
         });
         if let (Some(slot), Some((texture, data))) = (weak.upgrade(), got) {
             show(&slot, &texture, &data);

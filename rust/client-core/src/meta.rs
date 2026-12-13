@@ -485,7 +485,7 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             };
             let f = a.filter.trim().to_lowercase();
             let rows: Vec<String> = rows.into_iter().filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
-            text(if rows.is_empty() { say("meta_prompt.none", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
+            text(if rows.is_empty() { say("kube.no_value", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
         }
         "set_setting" => {
             let Some(def) = SETTINGS.iter().find(|s| s.name == a.name.trim()) else {

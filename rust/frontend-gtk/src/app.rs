@@ -719,7 +719,7 @@ impl Shell {
         {
             let status = &shell.chat.status;
             status.set_cursor_from_name(Some("pointer"));
-            status.set_tooltip_text(Some(&say("status_bar.folder_tip", &[])));
+            status.set_tooltip_text(Some(&say("sidebar.open_folder_tip", &[])));
             let click = gtk::GestureClick::new();
             let weak = Rc::downgrade(&shell);
             click.connect_released(move |_, _, _, _| {
@@ -2056,7 +2056,7 @@ impl Shell {
             return self.noted(say("slash_commands.cd_busy", &[]));
         }
         let dialog = gtk::FileDialog::builder()
-            .title(say("status_bar.folder_tip", &[]))
+            .title(say("sidebar.open_folder_tip", &[]))
             .initial_folder(&gio::File::for_path(&*self.cwd.borrow()))
             .build();
         let weak = Rc::downgrade(self);

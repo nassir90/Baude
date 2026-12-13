@@ -2234,7 +2234,7 @@ impl Shell {
                             .truncate()
                             .cursor_pointer()
                             .hover(|s| s.text_color(theme.foreground))
-                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("status_bar.folder_tip", &[])).build(window, cx))
+                            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[])).build(window, cx))
                             .on_click(cx.listener(|this, _, window, cx| this.change_folder(window, cx)))
                             .child(cwd),
                     ),

@@ -1954,16 +1954,26 @@ impl Shell {
         let mut queued = queued_chat.as_ref().map(|chat| self.network.read(|app| client_core::queue::queued(app, chat))).unwrap_or_default();
         queued.extend(self.scene_queued.iter().cloned());
         let seen_now: Vec<(String, String)> = queued.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
-        if *self.queued_seen.borrow() != seen_now {
-            *self.queued_seen.borrow_mut() = seen_now;
-            let n = self.shown.len();
-            if n > 0 {
-                self.list.remeasure_items(n - 1..n);
+        // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
+        // or go, its height no longer theirs)
+        let n = self.shown.len();
+        let was = self.queued_seen.borrow().0;
+        if self.queued_seen.borrow().1 != seen_now || (was != n && !seen_now.is_empty()) {
+            *self.queued_seen.borrow_mut() = (n, seen_now);
+            for last in [was, n] {
+                if last > 0 && last <= n {
+                    self.list.remeasure_items(last - 1..last);
+                }
             }
         }
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
         let (chat_max, bubble, chat_v) = (metrics.chat_max, metrics.bubble, metrics.chat_v);
+        // (no block yet to hang them under (its transcript still coming): drawn under the list instead)
+        let queued_alone = (self.shown.is_empty() && !queued.is_empty()).then(|| {
+            let chat = self.view.selected_chat.clone();
+            chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, window, cx))
+        }).flatten();
         let transcript = list(self.list.clone(), move |index, window, cx| {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
@@ -2276,6 +2286,7 @@ impl Shell {
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .child(transcript),
                     )
+                    .children(queued_alone)
                     .when(self.voice_here() && !self.voice.controls.preview.text().is_empty(), |el| {
                         el.child(row().w_full().justify_center().px(px(12.)).pb(px(8.)).child(
                             row().w_full().max_w(px(metrics.chat_max)).justify_end().child(

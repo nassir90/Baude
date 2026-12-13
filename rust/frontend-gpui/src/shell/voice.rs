@@ -125,7 +125,8 @@ impl Shell {
         if self.voice_here() {
             return self.voice_cancel(cx);
         }
-        let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return };
+        // (a New session not started yet has no turn to stop)
+        let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
         let Some(client) = self.network.client(&chat.host) else { return };
         let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &ChatSetting::Interrupt).await });
         cx.spawn(async move |weak, cx| {

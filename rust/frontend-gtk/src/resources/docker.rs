@@ -163,6 +163,16 @@ impl DockerView {
         });
         let hooks = &view.frame.hooks;
         let weak = Rc::downgrade(&view);
+        *hooks.out.borrow_mut() = Some(Rc::new(move |()| {
+            let Some(view) = weak.upgrade() else { return };
+            let (Some(shell), host) = (view.shell.upgrade(), view.state.borrow().host.clone()) else { return };
+            // (the same view, on the same host, in a frame window of its own; then this one closed)
+            match crate::frames::open(&shell, "docker", host) {
+                Ok(_) => view.frame.close(),
+                Err(e) => crate::dialogs::toast(&shell.window, &e),
+            }
+        }));
+        let weak = Rc::downgrade(&view);
         *hooks.page.borrow_mut() = Some(Rc::new(move |key: String| {
             let Some(view) = weak.upgrade() else { return };
             let page = view.find_page(&key);

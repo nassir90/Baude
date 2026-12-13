@@ -401,6 +401,8 @@ struct Shell {
     /// a telling last failed (the next tried a few seconds on, not every frame).
     seen_told: std::collections::HashMap<HostItem, String>,
     seen_failed: Option<std::time::Instant>,
+    /// The calls asked to be moved to the background, not answered yet.
+    backgrounding: BTreeSet<String>,
     /// The menu a press outside it just closed, and when: its own button's click that follows (the same press) isn't
     /// taken for opening it again (GTK's closes_on_its_button, BaudeInternal#662: it flickered off and back on).
     menu_closed: Option<(Menu, std::time::Instant)>,
@@ -728,6 +730,7 @@ impl Shell {
             focus_box: false,
             seen_told: Default::default(),
             seen_failed: None,
+            backgrounding: BTreeSet::new(),
             menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
@@ -1708,7 +1711,63 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone() }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone() }
+    }
+
+    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
+    /// Code does (background_tasks); Codex, pi and Apple's model have no way to (windowdrafts.offers_background).
+    fn offers_background(&self) -> bool {
+        self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
+    }
+
+    /// A running command or subagent moved to the background (its card's Background): asked of the chat's agent, its
+    /// answer read off the chat as it comes, for up to 15 s; refused (or nothing to move), said, and its button back.
+    fn to_background(&mut self, tool_use_id: String, what: String, cx: &mut Context<Self>) {
+        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
+        let Some(client) = self.network.client(&item.host) else { return };
+        self.backgrounding.insert(tool_use_id.clone());
+        cx.notify();
+        let (chat, id) = (item.id.clone(), tool_use_id.clone());
+        let asked = self.runtime.spawn(async move {
+            client.control(&chat, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |weak, cx| {
+            let mut answered = true;
+            let outcome = match asked.await.unwrap_or_else(|e| Err(e.to_string())) {
+                Err(why) => Err(Some(why)),
+                Ok(request_id) => {
+                    // (no answer in 15 s: its button back, quietly, as it may have moved all the same)
+                    answered = false;
+                    let mut got = Ok(());
+                    for _ in 0..60 {
+                        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                        let Ok(answer) = weak.update(cx, |this, _| this.network.read(|app| client_core::chat::background_outcome(app, &item, &request_id))) else { return };
+                        if let Some(answer) = answer {
+                            got = answer;
+                            answered = true;
+                            break;
+                        }
+                    }
+                    got
+                }
+            };
+            let _ = weak.update(cx, |this, cx| {
+                if !answered {
+                    this.backgrounding.remove(&tool_use_id);
+                }
+                // (moved: its card goes on as its call does; not moved: its button back, and why)
+                if let Err(why) = outcome {
+                    this.backgrounding.remove(&tool_use_id);
+                    let said = match why {
+                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
+                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
+                    };
+                    this.toast(said, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
@@ -2273,7 +2332,23 @@ impl Shell {
             return;
         };
         let network = self.network.clone();
+        // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
+        // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background):
+        // windowdrafts.move_foreground)
+        // (the history this chat's, not the last one's still, a moment after a switch)
+        let moving = if matches!(change, QueueChange::SendNow(_))
+            && self.offers_background()
+            && self.view.selected_chat.as_ref() == Some(&chat)
+            && self.history_key.as_ref() == Some(&chat)
+        {
+            self.history.backgroundable(&self.chat_asks().list)
+        } else {
+            Vec::new()
+        };
         let task = self.runtime.spawn(async move {
+            for tool_use_id in moving {
+                let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+            }
             let queue = match &change {
                 QueueChange::Add(text) => client.queue_add(&chat.id, text).await?,
                 QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await?,

@@ -42,6 +42,10 @@ pub(super) struct Asks {
     pub questions: std::collections::HashMap<String, std::rc::Rc<QuestionForm>>,
     /// Folders asked to be trusted from a note's Trust This Folder, by trust_key: true once they are (Shell::trust_folder).
     pub trusted: std::collections::BTreeMap<String, bool>,
+    /// The chat's agent moves a running command or subagent to the background when asked (Claude Code's only), and
+    /// the calls asked to be moved and not answered yet (their Background greyed).
+    pub background: bool,
+    pub moving: BTreeSet<String>,
 }
 
 /// A folder on a host, as the trusted ones are kept.
@@ -221,6 +225,34 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .min_w_0()
         .child(div().flex_shrink_0().max_w(px(m.body * 22.)).truncate().font_weight(FontWeight::BOLD).child(label))
         .when(has_input, |el| el.child(pill(history::input_word(&tool.name), false, input_open)))
+        // (a command or subagent running in the foreground, its agent Claude Code's: Background moves it there, as
+        // Claude Code's Ctrl+B; it goes on, and the turn takes in what's sent meanwhile: toolcards.offer_background)
+        .when(c.asks.background && tool.backgroundable() && tool_view::ask_for(tool, &c.asks.list).is_none(), |el| {
+            let moving = c.asks.moving.contains(&tool.id);
+            let (shell, id, what) = (c.shell.clone(), tool.id.clone(), history::tool_label(&tool.name));
+            el.child(
+                div()
+                    .id(SharedString::from(format!("background:{}", tool.id)))
+                    .flex_shrink_0()
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .text_size(px(m.body * 0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .bg(theme.foreground.opacity(0.1))
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("tool_calls.to_background_tip", &[])).build(window, cx))
+                    .child(say("tool_calls.to_background", &[]))
+                    .map(|el| {
+                        if moving {
+                            el.opacity(0.5)
+                        } else {
+                            el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.15))).on_click(move |_, _, cx| {
+                                let _ = shell.update(cx, |this, cx| this.to_background(id.clone(), what.clone(), cx));
+                            })
+                        }
+                    }),
+            )
+        })
         .when(agent_call, |el| {
             let (shell, id) = (c.shell.clone(), tool.id.clone());
             el.child(

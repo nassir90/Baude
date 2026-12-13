@@ -126,6 +126,8 @@ impl Render for Shell {
         self.tell_seen(cx);
         // (another model picked: its context usage asked again, Context Exhausted following it)
         self.usage_follow_model(cx);
+        // (a Continue pressed: done once the chat's host lists it as carried on)
+        self.follow_end_lines();
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
         if std::mem::take(&mut self.focus_box) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty() {
             let composer = self.composer.clone();
@@ -2141,6 +2143,47 @@ impl Shell {
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
         let exhausted = self.context_exhausted();
+        let end_lines: Vec<AnyElement> = match self.view.selected_chat.clone() {
+            Some(item) => {
+                let continuing = self.continuing.as_ref() == Some(&item);
+                self.end_lines()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, line)| {
+                        let said = |text: String| div().text_color(theme.muted_foreground).child(text);
+                        let line_row = row().gap(px(8.)).px(px(10.)).pb(px(6.)).items_center();
+                        match line {
+                            client_core::chat::EndLine::Cut if continuing => line_row
+                                .child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
+                                .child(said(say("cut_short.continuing", &[]))),
+                            client_core::chat::EndLine::Cut => {
+                                let message = say("cut_short.message", &[]);
+                                let tip = say("cut_short.tip", &[("message", message.as_str().into())]);
+                                let item = item.clone();
+                                line_row.child(said(say("cut_short.line", &[]))).child(
+                                    Button::new(("end-continue", n))
+                                        .small()
+                                        .label(say("common.continue", &[]))
+                                        .tooltip(tip)
+                                        .on_click(cx.listener(move |this, _, _, cx| this.continue_cut(item.clone(), cx))),
+                                )
+                            }
+                            client_core::chat::EndLine::Resume(text) => {
+                                let item = item.clone();
+                                line_row.child(said(text)).child(
+                                    Button::new(("end-cancel", n))
+                                        .small()
+                                        .label(say("common.cancel", &[]))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.cancel_resume(item.clone(), cx))),
+                                )
+                            }
+                        }
+                        .into_any_element()
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let send = div()
             .id(if stopping { "stop" } else if voice { "voice" } else { "send" })
             .flex_shrink_0()
@@ -2423,9 +2466,12 @@ impl Shell {
                     .pt(px(4.))
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
+                        // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
+                        // resumes: baudewindow.show_cut, show_resume)
+                        c.children(end_lines)
                         // (the conversation more than its model's window holds: said over the box, in plain grey:
                         // chatparts.Exhausted)
-                        c.when(exhausted, |c| {
+                        .when(exhausted, |c| {
                             c.child(div().px(px(10.)).pb(px(4.)).text_color(theme.muted_foreground).child(say("context_usage.exhausted", &[])))
                         })
                         .when_some(attached, |c, strip| c.child(div().pb(px(6.)).child(strip)))

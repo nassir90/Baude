@@ -543,6 +543,10 @@ struct Shell {
     scene_busy: bool,
     /// The "exhausted" scene: Context Exhausted over the box whatever the chat's usage.
     scene_exhausted: bool,
+    /// The "end-lines" scene: cut short, and resuming in an hour, at the chat's end.
+    scene_end_lines: bool,
+    /// The chat whose Continue was pressed, till its host lists it as no longer cut short: "Continuing…".
+    continuing: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
     usage_for: Option<(Option<HostItem>, Option<String>)>,
     failure: Option<String>,
@@ -902,6 +906,8 @@ impl Shell {
             scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
             scene_exhausted: launch.scene.iter().any(|s| s == "exhausted"),
+            scene_end_lines: launch.scene.iter().any(|s| s == "end-lines"),
+            continuing: None,
             usage_for: None,
             failure: None,
             pending: false,
@@ -2303,6 +2309,75 @@ impl Shell {
         if self.usage_for.as_ref() != Some(&now) {
             self.usage_for = Some(now);
         }
+    }
+
+    /// The lines at the open chat's end, as its host lists it (client_core::chat::end_lines): cut short by a restart,
+    /// when it resumes (baudewindow.show_cut, show_resume).
+    pub(super) fn end_lines(&self) -> Vec<client_core::chat::EndLine> {
+        if self.scene_end_lines {
+            return vec![
+                client_core::chat::EndLine::Cut,
+                client_core::chat::EndLine::Resume(client_core::chat::resume_line(client_core::when::now() + 3600.)),
+            ];
+        }
+        self.current().map(client_core::chat::end_lines).unwrap_or_default()
+    }
+
+    /// Continue's done once the chat's host lists it as carried on (kept while another chat's open: back on it before
+    /// its host's said, still Continuing…, not a second Continue).
+    pub(super) fn follow_end_lines(&mut self) {
+        if self.continuing.is_some()
+            && self.continuing == self.view.selected_chat
+            && !self.end_lines().contains(&client_core::chat::EndLine::Cut)
+        {
+            self.continuing = None;
+        }
+    }
+
+    /// Continue on a chat a restart cut short: cut_short.message sent to it; Continuing… till it's carried on, the line
+    /// back if it couldn't be sent.
+    pub(super) fn continue_cut(&mut self, item: HostItem, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&item.host) else { return };
+        self.continuing = Some(item.clone());
+        cx.notify();
+        let (id, message) = (item.id.clone(), say("cut_short.message", &[]));
+        let task = self.runtime.spawn(async move { client.send_chat(&id, &message).await.map(drop) });
+        cx.spawn(async move |weak, cx| {
+            if !matches!(task.await, Ok(Ok(()))) {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.continuing.as_ref() == Some(&item) {
+                        this.continuing = None;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Cancel on a chat its host resumes once a usage limit resets (resume_cancel): gone as its listing says so;
+    /// refused, said.
+    pub(super) fn cancel_resume(&mut self, item: HostItem, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&item.host) else { return };
+        let message = client_core::wire::types::ResumeCancel {
+            op: client_core::wire::types::ResumeCancelOp::Value,
+            req: None,
+            trace: None,
+            session: item.id.clone(),
+        };
+        let task = self.runtime.spawn(async move {
+            client
+                .call_or_error::<client_core::wire::types::ResumeCancel, client_core::wire::types::ResumeCancelled>(&message)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map(drop).map_err(|e| e.error.clone()))
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Err(why) = task.await.unwrap_or_else(|e| Err(e.to_string())) {
+                let _ = weak.update(cx, |this, cx| this.toast(say("limit_resume.not_cancelled", &[("why", why.as_str().into())]), cx));
+            }
+        })
+        .detach();
     }
 
     fn chat_busy(&self) -> bool {

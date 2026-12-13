@@ -512,8 +512,10 @@ impl Sidebar {
             built
         });
         let selected = view.selected_chat.clone();
+        let query = view.sidebar_query.clone();
         drop(view);
-        if !shell_changed(shell, "sidebar", (&rows, &selected)) {
+        // (the search's words too: the same rows shaded for other words)
+        if !shell_changed(shell, "sidebar", (&rows, &selected, &query)) {
             return;
         }
         // (only the rows that changed drawn again, where they are: the list drawn from scratch took a third of a
@@ -550,6 +552,12 @@ impl Sidebar {
             matches!(built, Built::Chat { item, .. } if selected.as_ref() == Some(item))
                 .then(|| row.clone())
         });
+        // (the search's words shaded where they are in each name, kept rows' too: chatfind.shade_found)
+        for (built, row, _) in shown.iter() {
+            if matches!(built, Built::Chat { .. }) {
+                shade_found(row.upcast_ref(), &query);
+            }
+        }
         drop(shown);
         if self.list.selected_row() != current {
             self.list.select_row(current.as_ref());
@@ -741,9 +749,6 @@ impl Sidebar {
                 } else {
                     chat_row(&title, depth, dot, dead, asleep)
                 };
-                // (the search's words shaded where they are in its name: chatfind.shade_found)
-                let query = shell.view.borrow().sidebar_query.clone();
-                shade_found(row.upcast_ref(), &query);
                 if !tooltip.is_empty() {
                     row.set_tooltip_text(Some(&format!("{title}\n{tooltip}")));
                 }
@@ -1011,6 +1016,10 @@ fn shade_found(row: &gtk::Widget, query: &str) {
         let Some(w) = stack.pop() else { return };
         if let Ok(label) = w.clone().downcast::<gtk::Label>() {
             break label;
+        }
+        // (a picture's initials aren't its name)
+        if w.is::<adw::Avatar>() {
+            continue;
         }
         let mut child = w.last_child();
         while let Some(c) = child {

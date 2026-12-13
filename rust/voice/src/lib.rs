@@ -31,12 +31,13 @@ pub use dictation::{Dictation, SpaceAction};
 pub mod dependencies;
 #[cfg(feature = "desktop")]
 mod local;
-/// Whether the local models settings' voice needs are installed: why not (where to install them), if they aren't.
-/// Whether dictation's local models (the speech detector, the input's model) are installed; its voice's (output) aren't
-/// asked about.
+/// Whether dictation's local models (the speech detector, the input's model) are installed: why not (where to install
+/// them), if they aren't. Its voice's (output) aren't asked about.
+#[cfg(feature = "desktop")]
 pub fn models_ready(settings: picker::Settings) -> Result<()> {
     local::check_input(settings)
 }
+#[cfg(feature = "desktop")]
 pub use local::MISSING as MODELS_MISSING;
 #[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]

@@ -835,9 +835,10 @@ fn session_request(
             {
                 return Ok(Some(Outgoing::from(denied(req_of(msg), "browser_write"))));
             }
-            if going && subscription_off(&session.meta) {
-                // (its subscription disabled: kept in its queue, pictures and all, sent once it's back, as what's
-                // queued then waits; not sent to an agent that can't take it and lost: BaudeInternal#634)
+            if going && queue_paused(&server.dir, session) {
+                // (its subscription disabled, or used up till it resets: kept in its queue, pictures and all, sent
+                // once it's back, as what's queued then waits; not sent to an agent that can't take it and lost:
+                // BaudeInternal#634)
                 keep_queued(server, conn, msg, session)?;
             } else {
                 input(server, conn, msg, session, msg["msg"].clone(), false)?;

@@ -71,6 +71,17 @@ impl FollowEnd {
         self.auto.set(false);
     }
 
+    /// Its scroller's adjustment (what's scrolled).
+    pub fn adjustment(&self) -> gtk::Adjustment {
+        self.scroller.vadjustment()
+    }
+
+    /// Whether the conversation's end is on screen.
+    pub fn at_end(&self) -> bool {
+        let adj = self.scroller.vadjustment();
+        follow::at_end(adj.value(), adj.upper(), adj.page_size())
+    }
+
     /// At the end now, and following it (a message sent, a chat opened).
     pub fn to_end(&self) {
         self.stick.set(true);

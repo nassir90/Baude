@@ -376,6 +376,8 @@ pub struct Shell {
     pub attachments: RefCell<BTreeMap<Option<HostItem>, Vec<client_core::inboxask::Attachment>>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
+    /// The last turn's end told its host as seen (the chat, the end's uuid): told once each (tell_seen).
+    seen_told: RefCell<Option<(HostItem, String)>>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
     parts: RefCell<Arc<Vec<Arc<ChatBlock>>>>,
     /// Recently parsed chats kept in memory so switching back needs zero re-parsing.
@@ -641,6 +643,7 @@ impl Shell {
             host_draft: RefCell::default(),
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
+            seen_told: RefCell::default(),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
             parse_gen: Cell::new(0),
@@ -836,6 +839,49 @@ impl Shell {
 
     /// The watched chats whose turn ended, or that wait on you, while you weren't looking: said by the desktop
     /// (windowsignal.tell_desktop); the open chat's notification taken back once it's seen (seen_chat).
+    /// The open chat seen, if it is (windowsignal.tell_seen): this window in front, on the chat, scrolled to its end:
+    /// its host told its last turn's end is seen, once for each end (the host then clears every head's dot).
+    pub fn tell_seen(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        if !self.window.is_active() || self.main_stack.visible_child_name().as_deref() != Some("chat") || !self.chat.follow.at_end() {
+            return;
+        }
+        let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
+        let told = (item.clone(), end);
+        if self.seen_told.borrow().as_ref() == Some(&told) {
+            return;
+        }
+        let Some(client) = self.network.client(&item.host) else { return };
+        *self.seen_told.borrow_mut() = Some(told.clone());
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let message = client_core::wire::types::Seen {
+                op: client_core::wire::types::SeenOp::Value,
+                req: None,
+                trace: None,
+                session: item.id.clone(),
+                upto: upto.into(),
+            };
+            let end = told.1.clone();
+            // (taken only if its answer says that end's seen: one it didn't take, upto short of it, told again)
+            let said = tokio::spawn(async move {
+                client
+                    .call_or_error::<client_core::wire::types::Seen, client_core::wire::types::SeenSet>(&message)
+                    .await
+                    .is_ok_and(|answer| answer.is_ok_and(|set| set.seen.flatten().is_some_and(|seen| seen.uuid == end)))
+            })
+            .await
+            .unwrap_or(false);
+            // (not taken: told again as it's next looked at)
+            if !said
+                && let Some(shell) = weak.upgrade()
+                && shell.seen_told.borrow().as_ref() == Some(&told)
+            {
+                *shell.seen_told.borrow_mut() = None;
+            }
+        });
+    }
+
     fn tell_desktop(self: &Rc<Self>) {
         use client_core::{notify, prefs::GeneralSettings};
         let tells = self.network.read(|app| self.turn_watch.borrow_mut().changes(app));
@@ -903,6 +949,21 @@ impl Shell {
                 && let Some(shell) = weak.upgrade()
             {
                 shell.tell_desktop();
+                shell.tell_seen();
+            }
+        });
+        // (scrolled to its end: seen, if the rest holds)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_value_changed(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
+        // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_upper_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
             }
         });
         let theme = gio::SimpleAction::new("theme", None);
@@ -1044,6 +1105,13 @@ impl Shell {
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
         self.tell_desktop();
+        // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
         crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
@@ -1676,6 +1744,8 @@ impl Shell {
                     };
                     shell.host_accounts.borrow_mut().insert(host, (at, Some(reply)));
                     shell.refresh_header();
+                    // (its subscriptions' state as read now: the queued messages' zzz with it)
+                    shell.refresh_queue();
                     if pending {
                         let weak = Rc::downgrade(&shell);
                         glib::timeout_add_local_once(Duration::from_millis(1100), move || {
@@ -2474,7 +2544,9 @@ impl Shell {
             .as_ref()
             .map(|item| self.network.read(|app| client_core::queue::queued(app, item)))
             .unwrap_or_default();
-        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), t.text.clone())).collect();
+        // (its subscription disabled or used up: its host holds them till it's back, each with a muted zzz)
+        let asleep = item.as_ref().is_some_and(|item| self.chat_asleep(item));
+        let shown: Vec<(String, String)> = turns.iter().map(|t| (t.id.clone(), format!("{}{}", u8::from(asleep), t.text))).collect();
         if *self.chat.queued_for.borrow() == shown {
             return;
         }
@@ -2518,8 +2590,14 @@ impl Shell {
             };
             self.chat
                 .queued
-                .append(&chat::queued_turn(&turn.text, full, act("drop"), act("send"), act("edit")));
+                .append(&chat::queued_turn(&turn.text, full, asleep, act("drop"), act("send"), act("edit")));
         }
+    }
+
+    /// Whether what's sent to the open chat waits for its subscription (disabled, or used up till it resets): its host
+    /// keeps it queued, sent once it's back (account_picker::asleep).
+    fn chat_asleep(self: &Rc<Self>, item: &HostItem) -> bool {
+        self.current_chat().is_some_and(|chat| chat.id == item.id && client_core::account_picker::asleep(&chat, self.accounts_of(&item.host).as_ref()))
     }
 
     fn is_busy(&self) -> bool {
@@ -2576,7 +2654,8 @@ impl Shell {
         let source = self.view.borrow().selected_chat.clone();
         // (written while its agent's at a turn: queued, kept by its host and sent as the turn ends: P288-1; with
         // something attached, which the queue doesn't keep, sent now, as Claude Code takes a message mid-turn)
-        if let Some(item) = source.clone().filter(|_| self.is_busy() && !attached) {
+        // (its subscription disabled or used up: queued the same way, held by its host till it's back, a zzz beside it)
+        if let Some(item) = source.clone().filter(|item| (self.is_busy() || self.chat_asleep(item)) && !attached) {
             if self.enqueue_message(item, text) {
                 crate::host_draft::sent(self);
                 self.drafts.borrow_mut().remove(&source);
@@ -2638,11 +2717,15 @@ impl Shell {
             crate::host_draft::sent(self);
             self.drafts.borrow_mut().remove(&source);
         }
+        // (held by its host for its subscription: listed in its queue, not shown as said)
+        let held = origin.as_ref().is_some_and(|item| self.chat_asleep(item));
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
                 let uuid = client.send_chat_with(&item.id, &message, &attachments).await?;
                 // (shown at once, as the host tells this chat's other windows, till its transcript has it)
-                network.said(&item.host, &item.id, &uuid, &message);
+                if !held {
+                    network.said(&item.host, &item.id, &uuid, &message);
+                }
                 Ok(None)
             } else {
                 // (attached as it starts, so its first turn's live messages come: this window answers it)
@@ -2888,9 +2971,12 @@ impl Shell {
                 return glib::ControlFlow::Continue;
             }
             // (a scene's queued message, queued:TEXT, \n a new line: put under the chat with its buttons shown as the
-            // pointer shows them, once, then the shot)
-            if let Some(text) = shell.scene.iter().find_map(|s| s.strip_prefix("queued:")).filter(|_| !sent) {
-                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, || {}, || {}, || {});
+            // pointer shows them, once, then the shot; queued-asleep:TEXT, held for its subscription, its zzz beside it)
+            let queued_scene = shell.scene.iter().find_map(|s| {
+                s.strip_prefix("queued:").map(|t| (t, false)).or_else(|| s.strip_prefix("queued-asleep:").map(|t| (t, true)))
+            });
+            if let Some((text, asleep)) = queued_scene.filter(|_| !sent) {
+                let queued = chat::queued_turn(&text.replace("\\n", "\n"), false, asleep, || {}, || {}, || {});
                 fn shown(w: &gtk::Widget) {
                     if w.has_css_class("revert-turn")
                         && let Some(row) = w.parent()

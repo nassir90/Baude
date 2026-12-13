@@ -2446,6 +2446,7 @@ fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
 pub fn queued_turn(
     text: &str,
     full: bool,
+    asleep: bool,
     on_drop: impl Fn() + 'static,
     on_send: impl Fn() + 'static,
     on_edit: impl Fn() + 'static,
@@ -2479,6 +2480,13 @@ pub fn queued_turn(
     button(&icon("view-refresh-symbolic"), &client_core::copy::say("chat_turns.queued_edit", &[]), Box::new(on_edit));
     let line = gtk::Box::builder().spacing(6).hexpand(true).build();
     line.append(&buttons);
+    // (held for its subscription, disabled or used up: a muted zzz beside it, as an offline chat's cloud)
+    if asleep {
+        let zzz = gtk::Image::builder().icon_name("baude-sleeping-symbolic").valign(gtk::Align::End).css_classes(["dim-label"]).build();
+        zzz.set_margin_bottom(px("gap.bubble-v"));
+        zzz.set_tooltip_text(Some(&client_core::copy::say("chat_turns.queued_asleep", &[])));
+        line.append(&zzz);
+    }
     line.append(&bubble);
     // (the buttons faded in and out with the pointer, 150 ms, as the revert's: UserTurn.FADE_MS)
     let fade = adw::TimedAnimation::new(

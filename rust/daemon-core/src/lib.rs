@@ -80,6 +80,7 @@ mod state;
 mod tasks;
 mod taskvars;
 mod telemetry;
+mod voicecall;
 mod terminal;
 mod text;
 mod themes;

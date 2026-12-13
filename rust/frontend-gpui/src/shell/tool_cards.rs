@@ -439,7 +439,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                 .child(say("common.other", &[])),
         );
         if other && let Some(own) = form.own.get(qi) {
-            q = q.child(div().pl(px(30.)).child(gpui_kit::input::Input::new(own)));
+            q = q.child(div().pl(px(30.)).child(gpui_kit::input::Input::new(own).disabled(answered)));
         }
         col = col.child(q);
     }

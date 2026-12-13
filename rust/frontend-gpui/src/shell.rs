@@ -1561,7 +1561,11 @@ impl Shell {
     /// A form for each AskUserQuestion the open chat's waiting on (its picks, Other's boxes), made where there's a
     /// window; those no longer asked let go of.
     pub(super) fn make_question_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let asks = self.chat_asks().list;
+        let asks = if self.scene_asks.is_empty() {
+            self.current().and_then(|c| c.asks.clone()).unwrap_or_default()
+        } else {
+            self.scene_asks.clone()
+        };
         let mut wanted: Vec<(String, usize)> = Vec::new();
         for block in self.shown.iter() {
             let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
@@ -1575,7 +1579,9 @@ impl Shell {
                 }
             }
         }
-        self.questions.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
+        // (let go of once answered: another chat opened and this one again keeps what was picked)
+        let answered = &self.answered_asks;
+        self.questions.retain(|id, _| !answered.contains(id));
         for (id, n) in wanted {
             if self.questions.contains_key(&id) {
                 continue;
@@ -1617,7 +1623,10 @@ impl Shell {
         }
         for (ix, block) in self.shown.iter().enumerate() {
             if let client_core::history::ChatBlock::Tools(run) = block.as_ref()
-                && run.calls().any(|t| client_core::tool_view::ask_for(t, &asks.list).is_some())
+                && run.calls().any(|t| {
+                    client_core::tool_view::ask_for(t, &asks.list).is_some()
+                        || client_core::tool_view::question_ask_for(t, &asks.list).is_some()
+                })
                 && self.disclosed.insert((client_core::tool_view::run_key(run), false))
             {
                 self.list.remeasure_items(ix..ix + 1);

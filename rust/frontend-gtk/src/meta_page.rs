@@ -588,7 +588,12 @@ impl MetaPage {
     /// Its working dots (asking, quiet), moved each step while Meta's at it.
     fn draw_dots(&self, shell: &Rc<Shell>) {
         let chat = self.chat();
-        let dots = shell.network.read(|app| self.dots_clock.borrow_mut().read(app, chat.as_ref()));
+        let (dots, state) = shell.network.read(|app| {
+            let state = chat.as_ref().and_then(|c| app.session(c)).and_then(|s| s.state);
+            (self.dots_clock.borrow_mut().read(app, chat.as_ref()), state)
+        });
+        // (a message waiting on a start that never came given up on as time goes, not only as the host says something)
+        self.pending.borrow_mut().update(state, self.answers.borrow().len());
         self.dots.set_visible(dots != client_core::dots::Dots::None);
         self.dots.set_markup(&dots.markup());
         for class in ["dots-asking", "dots-quiet"] {

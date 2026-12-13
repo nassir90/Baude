@@ -98,7 +98,7 @@ type Fields = Vec<(&'static str, Entity<InputState>)>;
 
 /// A small flat icon button's width in the panel's bar, with its gap; the bar's height.
 const ICON_W: f32 = 25.;
-const BAR_H: f32 = 32.;
+const BAR_H: f32 = 38.;
 
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
@@ -585,7 +585,7 @@ impl Render for BrowserPane {
             let open = self.host_menu;
             let mut menu = column()
                 .absolute()
-                .top(px(30.))
+                .top(px(BAR_H - 2.))
                 .right_0()
                 .min_w(px(160.))
                 .p(px(4.))

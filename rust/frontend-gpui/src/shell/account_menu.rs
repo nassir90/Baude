@@ -19,8 +19,6 @@ use super::Shell;
 const ACCOUNTS_S: u64 = 30;
 
 impl Shell {
-    /// A host's subscriptions as last listed, asked for again if that was ACCOUNTS_S ago (the header drawn again
-    /// once it answers).
     /// Whether what's sent to the chat waits for its subscription (disabled, or used up till it resets): its host keeps
     /// it queued, sent once it's back (account_picker::asleep).
     pub(super) fn chat_asleep(&self, item: &client_core::state::HostItem, cx: &mut Context<Self>) -> bool {
@@ -29,6 +27,8 @@ impl Shell {
         account_picker::asleep(&chat, accounts.as_ref())
     }
 
+    /// A host's subscriptions as last listed, asked for again if that was ACCOUNTS_S ago (the header drawn again
+    /// once it answers).
     fn accounts_of(&self, host: &str, cx: &mut Context<Self>) -> Option<AccountsReply> {
         let (fresh, kept) = match self.host_accounts.borrow().get(host) {
             Some((at, kept)) => (at.elapsed() < Duration::from_secs(ACCOUNTS_S), kept.clone()),

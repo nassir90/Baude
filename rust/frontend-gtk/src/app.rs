@@ -2669,9 +2669,20 @@ impl Shell {
                 shell.refresh();
             },
             move |shell| {
-                // (it didn't go: put back in its box, if that's still the one shown and nothing's been written since)
-                if call_id.is_none() && shell.view.borrow().selected_chat == back_to && shell.draft().trim().is_empty() {
-                    shell.chat.input.buffer().set_text(&back);
+                // (it didn't go: never lost. Back in its box, before anything written since; its chat left
+                // meanwhile, in what that chat keeps for its box)
+                if call_id.is_some() {
+                    return;
+                }
+                if shell.view.borrow().selected_chat == back_to {
+                    let now = shell.draft();
+                    let text = if now.trim().is_empty() { back.clone() } else { format!("{back}\n\n{now}") };
+                    shell.chat.input.buffer().set_text(&text);
+                } else {
+                    let mut drafts = shell.drafts.borrow_mut();
+                    let kept = drafts.get(&back_to).cloned().unwrap_or_default();
+                    let text = if kept.trim().is_empty() { back.clone() } else { format!("{back}\n\n{kept}") };
+                    drafts.insert(back_to.clone(), text);
                 }
             },
         );

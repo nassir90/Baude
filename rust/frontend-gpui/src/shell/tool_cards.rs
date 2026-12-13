@@ -40,6 +40,13 @@ pub(super) struct Asks {
     pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
     /// Claude's questions' forms (AskUserQuestion), by their ask's request: what's picked, and Other's boxes.
     pub questions: std::collections::HashMap<String, std::rc::Rc<QuestionForm>>,
+    /// Folders asked to be trusted from a note's Trust This Folder, by trust_key: true once they are (Shell::trust_folder).
+    pub trusted: std::collections::BTreeMap<String, bool>,
+}
+
+/// A folder on a host, as the trusted ones are kept.
+pub(super) fn trust_key(host: &str, folder: &str) -> String {
+    format!("{host}\n{folder}")
 }
 
 /// How a card's ask is answered (windowremote's decide).
@@ -994,6 +1001,12 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
             trust: None,
         }),
         ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None, trust: None }),
+        // (Claude not trusting the chat's folder: Trust This Folder beside it, C-96)
+        ChatBlock::Note(history::Note {
+            text: say("chat_notes.untrusted", &[("n", 2.into()), ("folder", "/tmp/demo".into())]),
+            git: None,
+            trust: Some(history::TrustAsk { folder: "/tmp/demo".into(), config: "/tmp/demo/.claude.json".into() }),
+        }),
         ChatBlock::ApiError("API Error: 529 Overloaded. The service is busy; try again.".into()),
         ChatBlock::Interrupted,
     ]

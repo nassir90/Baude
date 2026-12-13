@@ -9,6 +9,7 @@ pub mod app_list;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;
 pub mod chat_login;
+pub mod chat_tiles;
 pub mod folder_browser;
 pub mod paste;
 #[cfg(not(target_arch = "wasm32"))]

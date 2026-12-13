@@ -214,6 +214,8 @@ struct Part {
     browser: Option<Rc<Browser>>,
     #[cfg(not(windows))]
     terminal: Option<Rc<crate::terminal::view::TerminalView>>,
+    /// A chat split in beside the window's (or another frame's) own.
+    chat: Option<Rc<crate::chat_tile::ChatTile>>,
     well: gtk::Widget,
 }
 
@@ -230,6 +232,9 @@ pub(crate) struct Frame {
     /// Each pane's header and what it runs: let go of as it's closed.
     parts: RefCell<std::collections::HashMap<String, Part>>,
     kinds: RefCell<Vec<String>>,
+    /// The chat the next chat pane shows (add's caller names it), and the tile it made, till add takes it.
+    chat_wanted: RefCell<Option<client_core::state::HostItem>>,
+    chat_made: RefCell<Option<Rc<crate::chat_tile::ChatTile>>>,
     browsers: RefCell<Vec<Rc<Browser>>>,
     #[cfg(not(windows))]
     resources: RefCell<Vec<crate::resources::Pane>>,
@@ -384,6 +389,8 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         made: RefCell::default(),
         parts: RefCell::default(),
         kinds: RefCell::default(),
+        chat_wanted: RefCell::default(),
+        chat_made: RefCell::default(),
         #[cfg(not(windows))]
         resources: Default::default(),
         browsers: RefCell::default(),
@@ -397,7 +404,8 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         .build();
     let pop = gtk::Popover::new();
     let options = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    for (kind, title) in VIEWS.into_iter().skip(1) {
+    for (kind, title) in VIEWS {
+        let title = if kind == "chat" { "Chat" } else { title };
         let button = gtk::Button::builder()
             .label(title)
             .css_classes(["flat"])
@@ -495,6 +503,13 @@ impl Frame {
         url: Option<&str>,
     ) -> Result<gtk::Widget, String> {
         let (child, header): (gtk::Widget, gtk::Widget) = match kind {
+            "chat" => {
+                let chat = self.chat_wanted.borrow_mut().take().map_or_else(|| crate::chat_tile::chat_named(shell, None), Ok)?;
+                let tile = crate::chat_tile::ChatTile::new(shell, chat);
+                let made = (tile.root.clone().upcast(), tile.header.clone().upcast());
+                *self.chat_made.borrow_mut() = Some(tile);
+                made
+            }
             #[cfg(not(windows))]
             "terminal" => {
                 use crate::terminal::view::{Hosts, TerminalView, hosted};
@@ -594,9 +609,6 @@ impl Frame {
     }
     /// A pane of kind added beside of (none: beside the last) at side: its id.
     pub(crate) fn add(&self, shell: &Rc<Shell>, kind: &str, of: Option<&str>, side: Side) -> Result<String, String> {
-        if kind == "chat" {
-            return Err("A window has its chat already: open a new Baude window for another".into());
-        }
         let (browsers, terminals) = (self.browsers.borrow().len(), self.terminal_count());
         let child = self.pane(shell, kind, None)?;
         // (in the main window: inset as its chat is, each pane's own edge and the window's gap round it)
@@ -611,6 +623,7 @@ impl Frame {
             browser: self.browsers.borrow().get(browsers).cloned(),
             #[cfg(not(windows))]
             terminal: self.terminals.borrow().get(terminals).cloned(),
+            chat: self.chat_made.borrow_mut().take(),
             well: child.clone(),
         };
         let _ = terminals;
@@ -686,7 +699,8 @@ pub(crate) fn split_menu() -> gtk::MenuButton {
         .build();
     let pop = gtk::Popover::new();
     let options = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    for (kind, title) in VIEWS.into_iter().skip(1) {
+    for (kind, title) in VIEWS {
+        let title = if kind == "chat" { "Chat" } else { title };
         let button = gtk::Button::builder().label(title).css_classes(["flat"]).build();
         let p = pop.downgrade();
         button.connect_clicked(move |b| {
@@ -718,6 +732,8 @@ pub(crate) fn main_frame(window: &adw::ApplicationWindow, headers: &gtk::Stack, 
         made: RefCell::default(),
         parts: RefCell::default(),
         kinds: RefCell::default(),
+        chat_wanted: RefCell::default(),
+        chat_made: RefCell::default(),
         #[cfg(not(windows))]
         resources: Default::default(),
         browsers: RefCell::default(),
@@ -749,10 +765,31 @@ impl Frame {
     }
 
     /// Split from the main window (its header's menu, Meta): on the chat's host, beside pane (the chat by default).
+    /// Its chat panes drawn again as their chats change.
+    pub(crate) fn refresh_chats(&self, shell: &Rc<Shell>) {
+        let tiles: Vec<_> = self.parts.borrow().values().filter_map(|p| p.chat.clone()).collect();
+        for tile in tiles {
+            tile.refresh(shell);
+        }
+    }
+
+    /// The next chat pane added shows chat (none: the window's own).
+    pub(crate) fn want_chat(&self, chat: Option<client_core::state::HostItem>) {
+        *self.chat_wanted.borrow_mut() = chat;
+    }
+
     pub(crate) fn split_main(&self, shell: &Rc<Shell>, kind: &str, pane: Option<&str>, side: Side) -> Result<String, String> {
         let host = shell.selection_host().or_else(|| shell.here());
         *self.host.borrow_mut() = host;
         self.add(shell, kind, pane.or(Some("chat")), side)
+    }
+}
+
+/// Every frame's chat panes drawn again.
+pub(crate) fn refresh_chats(shell: &Rc<Shell>) {
+    let frames: Vec<_> = FRAMES.with_borrow(|fs| fs.clone());
+    for frame in frames {
+        frame.refresh_chats(shell);
     }
 }
 
@@ -811,6 +848,15 @@ pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
         "split" => {
             let side = Side::of(args);
             let pane = args["pane"].as_str();
+            // (a chat pane: the chat named (its id or title), else the window's own)
+            if kind == "chat" {
+                let chat = crate::chat_tile::chat_named(shell, args["chat"].as_str())?;
+                match (&desktop, &frame) {
+                    (Some(s), _) => s.main_frame.want_chat(Some(chat)),
+                    (None, Some(f)) => f.want_chat(Some(chat)),
+                    _ => {}
+                }
+            }
             let made = match (&desktop, &frame) {
                 (Some(s), _) => s.main_frame.split_main(s, kind, pane, side)?,
                 (None, Some(f)) => f.add(shell, kind, pane, side)?,
@@ -984,6 +1030,8 @@ pub fn quad(shell: &Rc<Shell>, url: Option<&str>) -> Result<(), String> {
         made: RefCell::default(),
         parts: RefCell::default(),
         kinds: Default::default(),
+        chat_wanted: Default::default(),
+        chat_made: Default::default(),
         #[cfg(not(windows))]
         resources: Default::default(),
         browsers: Default::default(),

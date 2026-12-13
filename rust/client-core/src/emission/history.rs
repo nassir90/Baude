@@ -89,6 +89,15 @@ impl History {
         Ok(self.db.as_ref().expect("opened"))
     }
 
+    /// Clear this profile's recorded visits and autocomplete history.
+    pub fn clear(&mut self) -> rusqlite::Result<()> {
+        let db = self.open()?;
+        db.pragma_update(None, "secure_delete", "ON")?;
+        db.execute("DELETE FROM pages", [])?;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        Ok(())
+    }
+
     /// A page loaded (visit) or its title come since: kept. Only the web's (http, https).
     pub fn note(
         &mut self,
@@ -174,6 +183,20 @@ pub fn forget(folder: &Path, pid: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_persists_and_only_affects_current_profile() {
+        let dir=tempfile::tempdir().unwrap();
+        let mut current=History::new(dir.path(),"current");
+        let mut other=History::new(dir.path(),"other");
+        current.note("https://example.test/","Example",None,true).unwrap();
+        other.note("https://example.test/","Example",None,true).unwrap();
+        current.clear().unwrap();
+        assert!(current.suggest("example",None,SHOWN).is_empty());
+        drop(current);
+        assert!(History::new(dir.path(),"current").suggest("example",None,SHOWN).is_empty());
+        assert_eq!(other.suggest("example",None,SHOWN).len(),1);
+    }
 
     #[test]
     fn inline_site_matches_first_then_frecency() {

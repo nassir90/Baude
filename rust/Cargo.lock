@@ -1901,6 +1901,7 @@ dependencies = [
  "imagesize 0.13.0",
  "jiff 0.2.46",
  "js-sys",
+ "libloading",
  "lsp-types",
  "md-5 0.10.6",
  "mime_guess",

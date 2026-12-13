@@ -4,6 +4,7 @@
 //! for the next browser on its profile, and the theme's scene behind it.
 
 mod web;
+mod credentials;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -890,24 +891,17 @@ impl EmissionView {
         .detach();
     }
 
-    fn import_browser(&mut self, cx: &mut Context<Self>) {
-        let model = self.model.clone();
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false, directories: true, multiple: false,
-            prompt: Some("Choose a Chrome or Firefox profile folder".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let result = cx.background_spawn(async move { client_core::emission::import::read(&path) }).await;
-            let message = match result {
-                Ok(imported) => match client_core::emission::control::Browser::add_cookies(&*model, imported.cookies).await {
-                    Ok(count) => format!("Imported {count} sign-in cookies. {} partitioned or container cookies skipped. Passwords and other profile data are separate.", imported.skipped),
-                    Err(error) => error,
-                },
-                Err(error) => error,
-            };
-            let _ = this.update(cx, |this, cx| { this.told = Some((message, None)); cx.notify(); });
+    fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile=self.model.profile.borrow().clone();
+        cx.spawn_in(window, async move |this,cx| {
+            let answer=cx.prompt(gpui::PromptLevel::Warning, &format!("Clear history for {profile}?"), Some("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain."), &["Cancel", "Clear history"]).await;
+            if answer != Ok(1) {return;}
+            let _=this.update(cx, |this,cx| {
+                let result=this.model.history.borrow_mut().clear();
+                this.offers.clear();
+                this.told=Some((match result {Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")},None));
+                cx.notify();
+            });
         }).detach();
     }
 
@@ -1114,7 +1108,7 @@ impl Render for EmissionView {
                 m.asked_open.lock().unwrap().push(HOME_PAGE.to_string());
             });
         let profile = self.model.profile.borrow().clone();
-        // (bold, a caret after it: a GtkMenuButton with a label, as the gtk-rs bar's)
+        // Profile selector, matching the other toolbar labels.
         let owner = Rc::downgrade(&self.model);
         let pick = cx.entity().downgrade();
         let visible = owner.clone();
@@ -1125,8 +1119,6 @@ impl Render for EmissionView {
         };
         let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
-        let importing = pick.clone();
-        let filling = pick.clone();
         let exit = crate::host_list::picker(
             "exit-picker",
             Button::new("exit-button").ghost().label(self.model.routing.borrow().title("Exit Node"))
@@ -1151,7 +1143,6 @@ impl Render for EmissionView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .font_weight(gpui::FontWeight::BOLD)
                     .child(profile.clone())
                     .child(
                         gpui_kit::Icon::empty()
@@ -1179,27 +1170,7 @@ impl Render for EmissionView {
                         }));
                     }
                 }
-                let browser_importing = importing.clone();
-                let importing = importing.clone();
-                let filling = filling.clone();
-                menu.separator()
-                    .item(PopupMenuItem::new("Import Chrome or Firefox sign-ins…").on_click(move |_, _, cx| {
-                        if let Some(me) = browser_importing.upgrade() {
-                            me.update(cx, |this, cx| this.import_browser(cx));
-                        }
-                    }))
-                    .item(PopupMenuItem::new(passwords::IMPORT).on_click(move |_, _, cx| {
-                        if let Some(me) = importing.upgrade() {
-                            me.update(cx, |this, cx| this.import_passwords(cx))
-                        }
-                    }))
-                    .item(
-                        PopupMenuItem::new(passwords::FILL).on_click(move |_, window, cx| {
-                            if let Some(me) = filling.upgrade() {
-                                me.update(cx, |this, cx| this.fill_password(window, cx))
-                            }
-                        }),
-                    )
+                menu
             }).on_visibility_change(show_menu.clone());
         let me = cx.entity().downgrade();
         let menu = Button::new("menu")
@@ -1207,14 +1178,19 @@ impl Render for EmissionView {
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .tooltip(say("chat_header.menu", &[]))
             .dropdown_menu(move |menu, _, _| {
-                let me = me.clone();
-                menu.item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(
-                    move |_, window, cx| {
-                        if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| this.ask_pdf(window, cx));
-                        }
-                    },
-                ))
+                let import=me.clone();
+                let fill=me.clone();
+                let csv=me.clone();
+                let clear=me.clone();
+                let pdf=me.clone();
+                menu.item(PopupMenuItem::new("Import Credentials").on_click(move |_,window,cx| {
+                    if let Some(me)=import.upgrade(){let model=me.read(cx).model.clone();credentials::open(model,window,cx);}
+                }))
+                .item(PopupMenuItem::new(passwords::FILL).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
+                .item(PopupMenuItem::new("Import password CSV…").on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
+                .separator()
+                .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
+                .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
             }).on_visibility_change(show_menu);
         let bar = crate::header::Header::new()
             .start(back)
@@ -1312,7 +1288,7 @@ impl Render for EmissionView {
                 ),
                 None => bar,
             };
-            return bar.into_any_element();
+            return div().child(bar).children(Root::render_dialog_layer(window, cx)).into_any_element();
         }
         let page = self.page();
         let offers = (!self.offers.is_empty()).then(|| {
@@ -1428,6 +1404,7 @@ impl Render for EmissionView {
                     .children(page),
             )
             .children(offers)
+            .children(Root::render_dialog_layer(window, cx))
             .into_any_element()
     }
 }

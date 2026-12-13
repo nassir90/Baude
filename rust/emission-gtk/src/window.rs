@@ -402,7 +402,7 @@ impl Window {
             }
         });
         type Act = fn(&Rc<Window>);
-        let acts: [(&str, &[&str], Act); 5] = [
+        let acts: [(&str, &[&str], Act); 9] = [
             ("new-tab", &["<Meta>t", "<Control>t"], |me| {
                 me.open(Some(HOME_PAGE), None);
             }),
@@ -419,6 +419,10 @@ impl Window {
                 }
             }),
             ("save-pdf", &[], |me| me.ask_pdf()),
+            ("import-credentials", &[], |me| me.import_browser()),
+            ("import-password-csv", &[], |me| me.import_passwords()),
+            ("fill-password", &[], |me| me.fill_password()),
+            ("clear-history", &[], |me| me.clear_history()),
         ];
         for (name, keys, run) in acts {
             let act = gio::SimpleAction::new(name, None);
@@ -894,26 +898,90 @@ impl Window {
     }
 
     fn import_browser(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        let pid = self.profile_id.borrow().clone();
-        let dialog = gtk::FileDialog::builder().title("Choose a Chrome or Firefox profile folder").modal(true).build();
-        dialog.select_folder(Some(&self.window), None::<&gio::Cancellable>, move |result| {
-            let Some(path) = result.ok().and_then(|f| f.path()) else { return };
+        let weak=Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let profiles=gio::spawn_blocking(client_core::emission::credentials::discover).await.unwrap_or_default();
+            let Some(me)=weak.upgrade() else{return};
+            let rows=gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+            let dialog=adw::AlertDialog::builder().heading("Import Credentials").body("Choose a browser profile on this device.").extra_child(&rows).close_response("cancel").build();
+            dialog.add_response("cancel","Cancel");
+            if profiles.is_empty(){rows.append(&adw::ActionRow::builder().title("No supported profiles found").subtitle("Open Chrome, Chromium, Brave, Edge or Firefox on this device first.").build());}
+            for profile in profiles {
+                let row=adw::ActionRow::builder().title(&profile.browser).subtitle(&profile.name).activatable(true).build();
+                row.add_prefix(&gtk::Image::from_icon_name("web-browser-symbolic"));
+                row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+                let (weak,dialog)=(Rc::downgrade(&me),dialog.clone());
+                row.connect_activated(move |_|{dialog.close();if let Some(me)=weak.upgrade(){me.ask_credentials(profile.clone());}});
+                rows.append(&row);
+            }
+            dialog.present(Some(&me.window));
+        });
+    }
+
+    fn ask_credentials(self:&Rc<Self>, profile:client_core::emission::credentials::Profile) {
+        let rows=gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        let passwords=adw::SwitchRow::builder().title("Include passwords").subtitle("Only HTTPS passwords are imported. Your system may ask to unlock them.").active(false).build();
+        rows.append(&passwords);
+        let dialog=adw::AlertDialog::builder().heading("Import Credentials").body(format!("From {} into {}. Sign-ins are included. Saved passwords are optional.",profile.label(),self.profile.borrow())).extra_child(&rows).close_response("cancel").default_response("import").build();
+        dialog.add_responses(&[("cancel","Cancel"),("import","Import")]);
+        dialog.set_response_appearance("import",adw::ResponseAppearance::Suggested);
+        let weak=Rc::downgrade(self);
+        dialog.connect_response(None,move |_,response|{
+            if response!="import"{return;}
+            let Some(me)=weak.upgrade() else{return};
+            let profile=profile.clone();
+            let include=passwords.is_active();
+            let pid=me.profile_id.borrow().clone();
+            let progress=adw::AlertDialog::builder().heading("Importing credentials…").body("Reading the selected browser profile.").build();
+            progress.present(Some(&me.window));
+            let weak=Rc::downgrade(&me);
             glib::spawn_future_local(async move {
-                let imported = gio::spawn_blocking(move || client_core::emission::import::read(&path)).await;
-                let Some(me) = weak.upgrade() else { return };
-                if *me.profile_id.borrow() != pid { return; }
-                let message = match imported {
-                    Ok(Ok(imported)) => match me.engine_add_cookies(&pid, imported.cookies).await {
-                        Ok(count) => format!("Imported {count} sign-in cookies. {} partitioned or container cookies skipped. Passwords and other profile data are separate.", imported.skipped),
-                        Err(error) => error,
+                let prepared=gio::spawn_blocking(move || client_core::emission::credentials::prepare(&profile,include)).await;
+                let Some(me)=weak.upgrade() else{return};
+                if *me.profile_id.borrow()!=pid {progress.close();return;}
+                let message=match prepared {
+                    Ok(Ok(mut prepared))=>{
+                        let skipped=prepared.cookies.skipped;
+                        let cookies=std::mem::take(&mut prepared.cookies.cookies);
+                        match me.engine_add_cookies(&pid,cookies).await {
+                            Err(e)=>e,
+                            Ok(count)=>{
+                                let saved=gio::spawn_blocking(move || prepared.save_passwords(&pid)).await;
+                                match saved {
+                                    Ok(Ok(saved))=>format!("Imported {count} sign-in cookies. {}{skipped} partitioned or container cookies skipped.",saved.map(|n|format!("Imported {n} passwords. ")).unwrap_or_else(||"Passwords were not imported. ".into())),
+                                    Ok(Err(e))=>format!("Imported {count} sign-in cookies. Passwords could not be saved: {e}"),
+                                    Err(_)=>format!("Imported {count} sign-in cookies. Password import could not finish."),
+                                }
+                            }
+                        }
                     },
-                    Ok(Err(error)) => error,
-                    Err(_) => "Browser import could not finish".into(),
+                    Ok(Err(e))=>e,
+                    Err(_)=>"Browser import could not finish".into(),
                 };
-                me.tell(&message, None);
+                progress.close();
+                let result=adw::AlertDialog::builder().heading("Credential import").body(&message).close_response("done").build();
+                result.add_response("done","Done");
+                result.present(Some(&me.window));
             });
         });
+        dialog.present(Some(&self.window));
+    }
+
+    fn clear_history(self:&Rc<Self>) {
+        let pid=self.profile_id.borrow().clone();
+        let dialog=adw::AlertDialog::builder().heading(format!("Clear history for {}?",self.profile.borrow())).body("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain.").close_response("cancel").default_response("cancel").build();
+        dialog.add_responses(&[("cancel","Cancel"),("clear","Clear history")]);
+        dialog.set_response_appearance("clear",adw::ResponseAppearance::Destructive);
+        let weak=Rc::downgrade(self);
+        dialog.connect_response(None,move |_,response|{
+            if response!="clear"{return;}
+            let Some(me)=weak.upgrade() else{return};
+            if *me.profile_id.borrow()!=pid{return;}
+            let message=match me.history.borrow_mut().clear(){Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")};
+            me.chrome.clear_suggestions();
+            me.tell(&message,None);
+        });
+        dialog.present(Some(&self.window));
     }
 
     fn import_passwords(self: &Rc<Self>) {
@@ -1010,25 +1078,6 @@ impl Window {
         if bots.n_items() > 0 {
             menu.append_section(Some(&say("common.bots", &[])), &bots);
         }
-        let passwords_menu = gio::Menu::new();
-        for (key, label) in [("browser-import", "Import Chrome or Firefox sign-ins…"), ("import", passwords::IMPORT), ("fill", passwords::FILL)] {
-            let act = gio::SimpleAction::new(key, None);
-            let weak = Rc::downgrade(self);
-            act.connect_activate(move |_, _| {
-                if let Some(me) = weak.upgrade() {
-                    if key == "browser-import" {
-                        me.import_browser()
-                    } else if key == "import" {
-                        me.import_passwords()
-                    } else {
-                        me.fill_password()
-                    }
-                }
-            });
-            group.add_action(&act);
-            passwords_menu.append(Some(label), Some(&format!("who.{key}")));
-        }
-        menu.append_section(None, &passwords_menu);
         let mine = listed.iter().find(|p| p.id == pid);
         let mine_bot = mine.is_some_and(|p| p.bot.is_some());
         let other_bots = listed.iter().any(|p| p.bot.is_some() && p.id != pid);

@@ -10,7 +10,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-type Vault = BTreeMap<String, BTreeMap<String, String>>;
+pub(crate) type Vault = BTreeMap<String, BTreeMap<String, String>>;
 const FORMAT: &str = "Choose a Chrome or Firefox CSV with url, username and password columns";
 const LOCKED: &str = "Could not unlock this profile’s password vault";
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -149,9 +149,16 @@ pub fn import(pid: &str, file: &Path) -> Result<String, String> {
         return Err("Choose an export smaller than 16 MiB".into());
     }
     let (add, skipped) = parse(&bytes)?;
+    if add.is_empty() { return Err("No HTTPS passwords found in this export".into()); }
+    let count = merge(pid, add)?;
+    Ok(format!("Imported {count} passwords · {skipped} skipped. Delete the plaintext CSV when done."))
+}
+
+/// Save explicitly opted-in credentials to this profile's encrypted vault.
+pub(crate) fn merge(pid: &str, add: Vault) -> Result<usize, String> {
     let count: usize = add.values().map(BTreeMap::len).sum();
     if count == 0 {
-        return Err("No HTTPS passwords found in this export".into());
+        return Ok(0);
     }
     static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITER.lock().map_err(|_| LOCKED)?;
@@ -176,9 +183,7 @@ pub fn import(pid: &str, file: &Path) -> Result<String, String> {
         .and_then(|_| tmp.write_all(&encrypted))
         .map_err(|_| save)?;
     tmp.persist(path).map_err(|_| save)?;
-    Ok(format!(
-        "Imported {count} passwords · {skipped} skipped. Delete the plaintext CSV when done."
-    ))
+    Ok(count)
 }
 
 pub struct Choices {

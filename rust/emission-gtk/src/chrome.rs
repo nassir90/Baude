@@ -72,6 +72,10 @@ impl Chrome {
             .tooltip_text("Profile")
             .build();
         let page = gio::Menu::new(); // (what's done with the page in front: its window's actions)
+        page.append(Some("Import Credentials"), Some("win.import-credentials"));
+        page.append(Some("Fill saved password…"), Some("win.fill-password"));
+        page.append(Some("Import password CSV…"), Some("win.import-password-csv"));
+        page.append(Some("Clear history…"), Some("win.clear-history"));
         page.append(Some(&say("browser.save_pdf", &[])), Some("win.save-pdf"));
         let menu = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
@@ -374,6 +378,11 @@ impl Chrome {
     }
 
     /// Give the address bar keyboard focus and select its text.
+    pub fn clear_suggestions(&self) {
+        self.drop.popdown();
+        while let Some(row) = self.offers.first_child() { self.offers.remove(&row); }
+    }
+
     pub fn focus_address(&self) {
         self.entry.grab_focus();
         self.entry.select_region(0, -1);

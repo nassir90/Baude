@@ -23,11 +23,13 @@ pub fn decrypt(bytes: &[u8], key: &[u8; 16]) -> Result<Zeroizing<Vec<u8>>, Strin
 
 pub struct ChromeKey {
     key: Option<Zeroizing<[u8; 16]>>,
+    brand: String,
 }
 impl ChromeKey {
     pub fn new() -> Self {
-        Self { key: None }
+        Self::for_browser("Chrome")
     }
+    pub fn for_browser(brand: &str) -> Self { Self { key: None, brand: brand.into() } }
     pub fn decrypt(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
         #[cfg(target_os = "macos")]
         {
@@ -37,8 +39,8 @@ impl ChromeKey {
             if self.key.is_none() {
                 let password = Zeroizing::new(
                     security_framework::passwords::get_generic_password(
-                        "Chrome Safe Storage",
-                        "Chrome",
+                        &format!("{} Safe Storage", self.brand),
+                        &self.brand,
                     )
                     .map_err(|_| "Cannot unlock Chrome Safe Storage in Keychain")?,
                 );
@@ -54,8 +56,9 @@ impl ChromeKey {
                 return Err("Unsupported Chrome encryption version on Linux".into());
             }
             if self.key.is_none() {
+                let application = match self.brand.as_str() { "Microsoft Edge" => "microsoft-edge".into(), other => other.to_lowercase() };
                 let result = std::process::Command::new("secret-tool")
-                    .args(["lookup", "application", "chrome"])
+                    .args(["lookup", "application", &application])
                     .output()
                     .map_err(
                         |_| "Chrome import needs secret-tool and an unlocked desktop keyring",

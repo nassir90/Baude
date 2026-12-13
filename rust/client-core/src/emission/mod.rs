@@ -28,3 +28,5 @@ pub mod import;
 pub mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 mod import_crypto;
+
+pub mod credentials;

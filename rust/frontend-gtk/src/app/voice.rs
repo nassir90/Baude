@@ -210,6 +210,12 @@ impl Shell {
 
     pub(super) fn voice_scene(&self, state: &str) {
         let v = &self.chat.voice;
+        if let Some(gesture) = baude_voice::Dictation::scene(state) {
+            self.show_preview(&gesture.preview);
+            *v.dictation.borrow_mut() = Some(gesture);
+            self.refresh_voice_button(true);
+            return;
+        }
         v.active.set(true);
         let mut controls = v.controls.borrow_mut();
         controls.start();
@@ -282,11 +288,7 @@ impl Shell {
             shell.show_preview("");
             match result {
                 Ok(SpaceAction::Call) => shell.toggle_voice(),
-                Ok(SpaceAction::Configure) => {
-                    voice.configuring.set(true);
-                    shell.refresh_voice_button(shell.is_busy());
-                    shell.open_voice_picker();
-                }
+                Ok(SpaceAction::Configure) => shell.configure_while_working(),
                 Ok(SpaceAction::Draft(text)) if !text.is_empty() => {
                     shell.chat.input.buffer().set_text(&text)
                 }
@@ -422,6 +424,12 @@ impl Shell {
             shell.open_voice_picker();
         });
         self.chat.send.add_controller(hold);
+    }
+
+    pub(super) fn configure_while_working(self: &Rc<Self>) {
+        self.chat.voice.configuring.set(true);
+        self.refresh_voice_button(true);
+        self.open_voice_picker();
     }
 
     pub(super) fn open_voice_picker(self: &Rc<Self>) {

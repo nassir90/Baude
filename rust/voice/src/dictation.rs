@@ -49,6 +49,19 @@ impl Dictation {
             preview: String::new(),
         }
     }
+    /// Freeze a real held-key hint for desktop screenshot scenes. No audio devices.
+    pub fn scene(state: &str) -> Option<Self> {
+        let millis = match state {
+            "hold-dictate" => 400,
+            "hold-call" => 1100,
+            _ => return None,
+        };
+        let mut gesture = Self::press(picker::Input::Streaming);
+        gesture.started -= Duration::from_millis(millis);
+        let _ = gesture.poll();
+        Some(gesture)
+    }
+
     /// A cancelled hold's pending UI timer must never poll a subsequent hold.
     pub fn started(&self) -> Instant {
         self.started

@@ -3311,6 +3311,7 @@ impl Shell {
             if let Some(state) = shell.scene.iter().find_map(|s| s.strip_prefix("voice:")).filter(|_| !sent) {
                 match state {
                     "picker" => shell.open_voice_picker(),
+                    "hold-configure" => shell.configure_while_working(),
                     "meta-shell" => shell.meta_shell(true),
                     "meta-page" => shell.show_main("meta"),
                     "meta-working" => {
@@ -4415,7 +4416,7 @@ fn chat_pane() -> ChatPane {
     conversation.append(&adw::Clamp::builder().child(&ends).maximum_size(most).tightening_threshold(tighten).build());
     conversation.append(&queued);
     let voice = voice::Voice::new();
-    conversation.append(&voice.bubble);
+
     // (a selection across the chat's paragraphs shaded over it: chat_select)
     let marks = gtk::DrawingArea::builder().can_target(false).build();
     let over = gtk::Overlay::builder().child(&conversation).build();
@@ -4455,6 +4456,8 @@ fn chat_pane() -> ChatPane {
     let over_chat = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
     over_chat.add_overlay(&greeting.root);
     root.append(&over_chat);
+    // Keep hold hints and live captions beside the composer, independent of transcript length.
+    root.append(&voice.bubble);
 
     // the box (composerview.Composer)
     let input = gtk::TextView::builder()

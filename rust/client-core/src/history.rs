@@ -333,15 +333,28 @@ fn unescape(text: &str) -> String {
 pub fn strip_app_index(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("<app_index>") {
-        out.push_str(&rest[..at]);
-        match rest[at..].find("</app_index>") {
-            Some(end) => rest = &rest[at + end + "</app_index>".len()..],
-            // (never closed: all of it from there the index's)
-            None => rest = "",
+    let mut stripped = false;
+    // (a block as meta::first_message puts one: the tag on a line of its own, closed on one of its own; one in prose,
+    // or never closed, is what was said)
+    while let Some(at) = rest.find("<app_index>\n") {
+        let line_start = at == 0 || rest[..at].ends_with('\n');
+        let close = rest[at..].find("\n</app_index>").map(|e| at + e + "\n</app_index>".len());
+        match close.filter(|_| line_start) {
+            Some(end) => {
+                out.push_str(&rest[..at]);
+                rest = &rest[end..];
+                stripped = true;
+            }
+            None => {
+                out.push_str(&rest[..at + "<app_index>\n".len()]);
+                rest = &rest[at + "<app_index>\n".len()..];
+            }
         }
     }
     out.push_str(rest);
+    if !stripped {
+        return text.to_owned();
+    }
     let mut text = out.trim().to_owned();
     while text.contains("\n\n\n") {
         text = text.replace("\n\n\n", "\n\n");
@@ -1808,6 +1821,8 @@ mod tests {
         assert_eq!(said("hi there\n\n<app_index>\nsettings: x\n</app_index>"), Some(ChatBlock::User("hi there".into())));
         assert_eq!(said("<app_index>\nchats: 3\n</app_index>\n\nadd a host"), Some(ChatBlock::User("add a host".into())));
         assert_eq!(said("<app_index>\nchats: 3\n</app_index>"), None);
+        assert_eq!(said("what does <app_index> do?"), Some(ChatBlock::User("what does <app_index> do?".into())));
+        assert_eq!(strip_app_index("a\n\n\nb"), "a\n\n\nb");
     }
 
     #[test]

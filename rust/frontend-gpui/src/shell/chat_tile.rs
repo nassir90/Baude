@@ -402,7 +402,7 @@ impl Shell {
         let stop = busy.then(|| {
             button("tile-stop")
                 .bg(theme.danger.opacity(0.22))
-                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("chat_tile.stop", &[])).build(window, cx))
+                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("composer.stop", &[])).build(window, cx))
                 .child(super::view::tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
                 .on_click(cx.listener(move |this, _, _, cx| this.tile_interrupt(n, cx)))
         });

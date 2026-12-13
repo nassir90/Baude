@@ -991,8 +991,9 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Note(history::Note {
             text: "Committed on gpui/note-scene".into(),
             git: Some(history::GitAt { branch: "gpui/note-scene".into(), folder: None }),
+            trust: None,
         }),
-        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None }),
+        ChatBlock::Note(history::Note { text: "Background agents stopped".into(), git: None, trust: None }),
         ChatBlock::ApiError("API Error: 529 Overloaded. The service is busy; try again.".into()),
         ChatBlock::Interrupted,
     ]

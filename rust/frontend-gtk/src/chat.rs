@@ -741,6 +741,46 @@ fn render_linked_with(
         // beside it, the Git page at its branch)
         ChatBlock::Note(note) => {
             let line = gtk::Label::builder().label(note.text.as_str()).xalign(0.0).wrap(true).selectable(true).css_classes(["sysnote"]).build();
+            // (Claude not trusting the chat's folder: Trust This Folder beside it, which tells Claude to, on the chat's
+            // host; said done once it is: windowdrafts' untrusted_note)
+            if let Some(ask) = note.trust.clone() {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.append(&line);
+                let trust = gtk::Button::builder()
+                    .label(say("chat_notes.trust", &[]))
+                    .css_classes(["flat", "sysnote-action"])
+                    .valign(gtk::Align::Center)
+                    .build();
+                let said = line.downgrade();
+                trust.connect_clicked(move |button| {
+                    let Some(shell) = crate::app::shell_for(button).or_else(crate::app::active_shell) else { return };
+                    let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+                    let Some(client) = shell.network.client(&item.host) else { return };
+                    button.set_sensitive(false);
+                    let (ask, button, said) = (ask.clone(), button.downgrade(), said.clone());
+                    let task = tokio::spawn(async move {
+                        Ok(client.trust_folder(&item.id, &ask.folder, &ask.config).await.map_err(|e| e.to_string()))
+                    });
+                    shell.finish(task, move |shell, done: Result<(), String>| match done {
+                        Ok(()) => {
+                            if let Some(said) = said.upgrade() {
+                                said.set_text(&say("chat_notes.trusted_next", &[]));
+                            }
+                            if let Some(button) = button.upgrade() {
+                                button.set_visible(false);
+                            }
+                        }
+                        Err(why) => {
+                            if let Some(button) = button.upgrade() {
+                                button.set_sensitive(true);
+                            }
+                            shell.noted(why);
+                        }
+                    });
+                });
+                row.append(&trust);
+                return row.upcast();
+            }
             let Some(git) = note.git.clone() else { return line.upcast() };
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.append(&line);

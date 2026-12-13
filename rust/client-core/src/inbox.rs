@@ -741,6 +741,23 @@ impl crate::connection::Client {
         .await
     }
 
+    /// folder trusted for Claude in config (the session's host's .claude.json: its trust dialog's
+    /// hasTrustDialogAccepted), its rules taken from Claude's next start there (trust_folder).
+    pub async fn trust_folder(&self, session: &str, folder: &str, config: &str) -> Result<(), crate::connection::Error> {
+        let message = crate::wire::types::TrustFolder {
+            op: Default::default(),
+            req: None,
+            trace: None,
+            session: session.to_owned(),
+            folder: folder.to_owned(),
+            config: config.to_owned(),
+        };
+        match self.call_or_error::<_, crate::wire::types::Trusted>(&message).await? {
+            Ok(_) => Ok(()),
+            Err(why) => Err(crate::connection::Error::Protocol(why.error.to_string())),
+        }
+    }
+
     /// tool allowed whenever the session's agent asks for it from now on, as its host keeps it (asks.always_allow).
     pub async fn always_allow(&self, session: &str, tool: &str) -> Result<(), crate::connection::Error> {
         let message = crate::wire::types::AlwaysAllow {

@@ -1,0 +1,88 @@
+//! Desktop notifications (widgets.desktop_notify, windowsignal.tell_desktop, GTK's Shell::tell_desktop): a chat
+//! opened in this window whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the
+//! desktop. client_core::notify watches and words them; this posts them: macOS's Notification Center through
+//! osascript (as Python's fallback), elsewhere notify-send, a click on its Open bringing the window up with the chat.
+
+use client_core::{copy::say, notify, prefs::GeneralSettings, state::HostItem};
+use gpui::{AppContext, Context};
+
+use super::Shell;
+
+impl Shell {
+    /// Watched from the open chat's first sight on; what's happened since said, unless you're looking at it (this
+    /// window in front, that chat shown, no other page over it) or Settings → Notifications is off.
+    pub(super) fn tell_desktop(&mut self, cx: &mut Context<Self>) {
+        let open = self.view.selected_chat.clone();
+        let watch = &mut self.turn_watch;
+        let tells = self.network.read(|app| {
+            if let Some(item) = &open {
+                watch.watch(app, item);
+            }
+            watch.changes(app)
+        });
+        if tells.is_empty() || !self.area.settings.notify() {
+            return;
+        }
+        let active = self.window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false);
+        let chat_shown = !self.view.inbox_open && self.aside.is_none();
+        for tell in tells {
+            if active && chat_shown && open.as_ref() == Some(&tell.item) {
+                continue;
+            }
+            let body = notify::body_line(&tell.body);
+            let title = if tell.title.is_empty() { say("common.untitled", &[]) } else { tell.title.clone() };
+            self.post_notification(title, body, tell.item, cx);
+        }
+    }
+
+    fn post_notification(&mut self, title: String, body: String, item: HostItem, cx: &mut Context<Self>) {
+        use std::process::{Command, Stdio};
+        // (a scene's: said on stderr, never posted, so a render doesn't announce on the desktop)
+        if self.scene_still {
+            eprintln!("notification: {title} — {body} ({})", notify::Watch::key(&item));
+            return;
+        }
+        if cfg!(target_os = "macos") {
+            // (waited for off the window's thread: a child never waited for stays a zombie till Baude's gone)
+            if let Ok(mut child) = Command::new("osascript")
+                .args(["-e", &notify::macos_script(&title, &body)])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                std::thread::spawn(move || child.wait());
+            }
+            return;
+        }
+        // (elsewhere: notify-send, waited on for its Open; one per chat, a newer one taking its place (its hint))
+        let open = say("common.open", &[]);
+        let key = notify::Watch::key(&item);
+        let task = cx.background_executor().spawn(async move {
+            Command::new("notify-send")
+                .args(["--app-name=Baude", "--wait", &format!("--action=open={open}"), &format!("--hint=string:x-canonical-private-synchronous:{key}")])
+                .arg(&title)
+                .arg(&body)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "open")
+        });
+        let handle = self.window;
+        cx.spawn(async move |weak, cx| {
+            if !task.await {
+                return;
+            }
+            let _ = cx.update_window(handle, |_, window, cx| {
+                window.activate_window();
+                let _ = weak.update(cx, |this, cx| {
+                    this.view.inbox_open = false;
+                    this.aside = None;
+                    this.open_chat(item, window, cx);
+                });
+            });
+        })
+        .detach();
+    }
+}

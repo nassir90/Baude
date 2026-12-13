@@ -471,11 +471,11 @@ impl<T: Styled> StyleSized<T> for T {
         match size {
             // (Baude: in pixels, as Adwaita's entries (34): the rem's the theme's text size, 12 on a Mac, and 2 rem
             // made a field 24 tall)
+            // (Small and XSmall as tall as Medium: Adwaita has no shorter entry, and 1.5 rem made an 18px field that
+            // GTK's same field (a search in a popover, an address bar) stood twice as tall as)
             Size::Large => self.h(px(44.)),
-            Size::Medium => self.h(px(34.)),
-            Size::Small => self.h_6(),
-            Size::XSmall => self.h_5(),
-            _ => self.h_6(),
+            Size::Medium | Size::Small | Size::XSmall => self.h(px(34.)),
+            _ => self.h(px(34.)),
         }
     }
 

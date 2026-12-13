@@ -97,7 +97,7 @@ type Fields = Vec<(&'static str, Entity<InputState>)>;
 
 /// A small flat icon button's width in the panel's bar, with its gap; the bar's height.
 const ICON_W: f32 = 25.;
-const BAR_H: f32 = 32.;
+const BAR_H: f32 = 38.;
 
 /// One Browser page: its Pane, drawn.
 pub struct BrowserPane {
@@ -563,7 +563,6 @@ impl Render for BrowserPane {
         });
         let address = div().flex_1().min_w(px(core::ADDRESS_PX as f32)).child(
             Input::new(&self.address)
-                .small()
                 .disabled(!drives)
                 .when_some(room, |el, w| el.w(px(w))),
         );
@@ -759,7 +758,7 @@ impl Render for BrowserPane {
                     boxed = boxed.child(
                         div()
                             .px(px(8.))
-                            .child(Input::new(f).small().disabled(!drives)),
+                            .child(Input::new(f).disabled(!drives)),
                     );
                 }
                 let mut buttons = row().justify_end().gap(px(6.)).px(px(8.)).pb(px(6.));

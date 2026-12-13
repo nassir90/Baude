@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "voice_call's answers, as the call goes: its id (call, first), the answer to the head's offer (sdp: the head then sets it as its remote description and the audio flows), what it's doing (status), the person's words as they're heard (partial) and once they're done (said), what the voice is saying (caption), that the person started talking (speech_started: the head stops playing what was being said), and its end (closed: why, or empty when the head stopped it).",
+  "properties": {
+    "op": {
+      "const": "voice_event",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "kind": {
+      "enum": [
+        "call",
+        "sdp",
+        "status",
+        "partial",
+        "said",
+        "caption",
+        "speech_started",
+        "closed"
+      ],
+      "description": "What happened."
+    },
+    "call": {
+      "type": "string",
+      "description": "call: the call's id, for voice_speak."
+    },
+    "text": {
+      "type": "string",
+      "description": "sdp: the answer; status, partial, said, caption: the words; closed: why it ended, or empty."
+    }
+  },
+  "required": [
+    "op",
+    "kind"
+  ],
+  "additionalProperties": false
+}

@@ -47,6 +47,8 @@ pub struct InboxPage {
     /// The ask opened, and what it was drawn from (drawn again only as that changes).
     open: RefCell<Option<HostItem>>,
     open_drawn: RefCell<Option<AskRef>>,
+    /// The opened ask's box (focused as it's opened).
+    reply_box: RefCell<Option<glib::WeakRef<gtk::TextView>>>,
     /// Its column: the chat's width, or the window's with Full-width text (set_full_width).
     clamp: adw::Clamp,
     shown: RefCell<Option<Inbox>>,
@@ -92,6 +94,7 @@ impl InboxPage {
             page_clamp,
             open: RefCell::default(),
             open_drawn: RefCell::default(),
+            reply_box: RefCell::default(),
             clamp,
             shown: RefCell::default(),
             values: RefCell::default(),
@@ -112,6 +115,13 @@ impl InboxPage {
         self.open_drawn.borrow_mut().take();
         self.draw_page(shell);
         self.root.set_visible_child_name("ask");
+        // (its box ready to write in: no click to start)
+        let reply = self.reply_box.borrow().clone();
+        glib::idle_add_local_once(move || {
+            if let Some(input) = reply.and_then(|r| r.upgrade()) {
+                input.grab_focus();
+            }
+        });
     }
 
     /// The list's first ask opened (the inbox-ask scene).
@@ -496,6 +506,10 @@ impl InboxPage {
         // (words written under it: its asker's answered in them, not the chat)
         let write = crate::markdown_input::message_box(&say("inbox.reply_tip", &[]));
         write.root.add_css_class("ask-write");
+        if full {
+            // (the opened ask's box: where the keys go as it's opened)
+            *self.reply_box.borrow_mut() = Some(write.input.downgrade());
+        }
         let (weak, host, note_w, page_w) = (Rc::downgrade(shell), ask.host.clone(), note.clone(), Rc::downgrade(self));
         let reply: Rc<dyn Fn()> = {
             let input = write.input.clone();

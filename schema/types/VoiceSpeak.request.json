@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Something for a voice call (voice_call) to say aloud (a chat's reply), or the call stopped.",
+  "properties": {
+    "op": {
+      "const": "voice_speak",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "call": {
+      "type": "string",
+      "description": "The call, by the id its first voice_event gave."
+    },
+    "text": {
+      "type": "string",
+      "description": "What to say."
+    },
+    "stop": {
+      "type": "boolean",
+      "description": "End the call instead."
+    }
+  },
+  "required": [
+    "op",
+    "call"
+  ],
+  "additionalProperties": false
+}

@@ -6,7 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, svg,
 };
 use gpui_kit::{
-    ActiveTheme, Sizable,
+    ActiveTheme,
     button::Button,
     input::{Input, InputState},
     popover::{Popover, PopoverState},
@@ -41,7 +41,7 @@ pub fn list<T: 'static>(
         .flex_col()
         .gap(px(2.))
         .text_size(px(TEXT))
-        .child(div().pb(px(4.)).child(Input::new(&search).small()));
+        .child(div().pb(px(4.)).child(Input::new(search)));
     for item in items
         .into_iter()
         .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query))

@@ -85,7 +85,7 @@ fn chat_events(blocks: &[client_core::history::ChatBlock]) -> Vec<core::reader::
     let mut out = Vec::new();
     for b in blocks {
         match b {
-            ChatBlock::User(t) => out.push(Event::You(t.clone())),
+            ChatBlock::User(t) | ChatBlock::StartPrompt(t) => out.push(Event::You(t.clone())),
             // (pictures sent: nothing Signal reads)
             ChatBlock::Pictures(_) => {}
             ChatBlock::Reply(t) => out.push(Event::Reply(t.clone())),

@@ -682,6 +682,28 @@ fn render_linked_with(
     disclosed: &Disclosed,
 ) -> gtk::Widget {
     match block {
+        // (what a chat started from outside was first asked: a dim heading, the prompt in a box that scrolls once it's
+        // long, a rule under it: composerview.start_prompt_view)
+        ChatBlock::StartPrompt(text) => {
+            let box_ = column(6);
+            box_.add_css_class("start-prompt");
+            box_.append(
+                &gtk::Label::builder()
+                    .label(say("chat_turns.started_with_prompt", &[]))
+                    .xalign(0.0)
+                    .css_classes(["dim-label", "caption-heading"])
+                    .build(),
+            );
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .max_content_height(260)
+                .propagate_natural_height(true)
+                .child(&markdown(text.trim()))
+                .build();
+            box_.append(&scroll);
+            box_.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
+            box_.upcast()
+        }
         // (a message from another than you, its host's sender tag at its head: grey, who it's from on top, the tag
         // never shown: SenderTurn)
         ChatBlock::User(text) if let Some((sender, said)) = client_core::sender::said_by(text) => {

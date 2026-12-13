@@ -18,6 +18,9 @@ fn stopped_mark(text: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatBlock {
     User(String),
+    /// What a chat started from outside (another chat, a Bot, a script, the desktop app) was first asked: at its
+    /// top under "Started with this prompt", not as yours (composerview.start_prompt_view, transcripts.started_outside).
+    StartPrompt(String),
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
@@ -571,6 +574,9 @@ struct TranscriptRow {
     /// Claude Code's own rows kept as the user's (a command's caveat, a reminder): never drawn.
     #[serde(default, rename = "isMeta")]
     is_meta: Option<bool>,
+    /// Who began the turn a user row starts: "human" typed; another (a session, a script) started it from outside.
+    #[serde(default, rename = "turnOrigin")]
+    turn_origin: Option<String>,
     /// A compaction's summary, as the transcript keeps it.
     #[serde(default, rename = "isCompactSummary")]
     is_compact_summary: Option<bool>,
@@ -782,6 +788,8 @@ pub struct ChatHistory {
     retry_at: Option<usize>,
     /// The turn going on was stopped: its end, an error, is the stop's, not a failure to say.
     stopped: bool,
+    /// A prompt's been taken in: a later one, started from outside or not, is never the start prompt.
+    prompted: bool,
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
@@ -1347,6 +1355,9 @@ impl ChatHistory {
             }
             return;
         }
+        // (the chat's first prompt, started from outside: its start prompt, once)
+        let outside = user && !self.prompted && row.turn_origin.as_deref().is_some_and(|o| o != "human");
+        let before = self.blocks.len();
         if let Some(content) = row.message.and_then(|m| m.content) {
             match content {
                 RowContent::Text(text) if user && stopped_mark(&text) => {
@@ -1367,6 +1378,19 @@ impl ChatHistory {
                 }
                 _ => {}
             }
+        }
+        if user && self.blocks[before..].iter().any(|b| matches!(b, ChatBlock::User(_))) {
+            if outside {
+                for b in &mut self.blocks[before..] {
+                    // (one its host says another sent (a Bot, a chat): drawn as theirs, who it's from on top)
+                    if let ChatBlock::User(text) = b
+                        && crate::sender::said_by(text).is_none()
+                    {
+                        *b = ChatBlock::StartPrompt(std::mem::take(text));
+                    }
+                }
+            }
+            self.prompted = true;
         }
     }
 

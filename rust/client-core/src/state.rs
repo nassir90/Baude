@@ -16,7 +16,7 @@ use baude_wire::{
     Message,
     types::{
         AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
-        InboxReply, Info, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
+        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
         TranscriptReply, TurnEnded,
     },
 };
@@ -92,6 +92,8 @@ pub enum DesktopUpdate {
     Stopping(Box<Stopping>),
     AppsUpdate(Box<AppsUpdate>),
     TurnEnded(Box<TurnEnded>),
+    /// A chat's sign-in changed on its host: kept with its attach's answer, whose login it updates.
+    LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
     AppTool(AppToolEvent),
 }
@@ -167,6 +169,7 @@ impl DesktopUpdate {
                 | Stopping::OP
                 | AppsUpdate::OP
                 | TurnEnded::OP
+                | LoginState::OP
         )
     }
 
@@ -185,6 +188,7 @@ impl DesktopUpdate {
             Self::Stopping(_) => Stopping::OP,
             Self::AppsUpdate(_) => AppsUpdate::OP,
             Self::TurnEnded(_) => TurnEnded::OP,
+            Self::LoginState(_) => LoginState::OP,
             Self::AppTool(_) => "mcp",
         }
     }
@@ -233,6 +237,7 @@ impl DesktopUpdate {
             Stopping::OP => Some(Self::Stopping(Box::new(frame.decode()?))),
             AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
+            LoginState::OP => Some(Self::LoginState(Box::new(frame.decode()?))),
             "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
                 let mut event: AppToolEvent = frame.decode_as()?;
                 event.kind = match frame.op.as_str() {
@@ -384,6 +389,11 @@ impl HostState {
             DesktopUpdate::AppsUpdate(frame) => self.update = Some(*frame),
             DesktopUpdate::TurnEnded(frame) => {
                 self.turn_ended.insert(frame.session.clone(), *frame);
+            }
+            DesktopUpdate::LoginState(frame) => {
+                if let Some(attached) = self.attached.get_mut(&frame.session) {
+                    attached.login = frame.login;
+                }
             }
             // (the app's, handed to it by the network: nothing of the host's state)
             DesktopUpdate::AppTool(_) => {}

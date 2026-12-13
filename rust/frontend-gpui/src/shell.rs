@@ -2350,7 +2350,8 @@ impl Shell {
                 }
                 return;
             }
-            None => {}
+            // (/login, /logout: sent on as before, till GPUI has the sign-in card GTK has: C-519)
+            Some(client_core::slash::Local::Login(_) | client_core::slash::Local::Logout) | None => {}
         }
         if self.pending {
             return;

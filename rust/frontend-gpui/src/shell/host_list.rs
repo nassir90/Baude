@@ -34,6 +34,15 @@ impl Shell {
         window.focus(&focus, cx);
     }
 
+    /// A host list closed: what's typed goes back to the box, not to the search no longer shown.
+    pub(super) fn host_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let search = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
+        if search.is_focused(window) {
+            let composer = gpui::Focusable::focus_handle(self.composer.read(cx), cx);
+            window.focus(&composer, cx);
+        }
+    }
+
     /// The list, for a menu or drop-down to hold: its search, then the items its words match, those picked lit.
     pub(super) fn host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
@@ -65,6 +74,9 @@ impl Shell {
                         let m = ev.modifiers();
                         let additive = several && (m.shift || m.control || m.platform);
                         pick(this, key.clone(), additive, window, cx);
+                        if !additive {
+                            this.host_list_closed(window, cx);
+                        }
                     })),
             );
         }

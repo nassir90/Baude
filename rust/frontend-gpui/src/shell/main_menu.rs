@@ -319,12 +319,16 @@ impl Shell {
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .child(kit::icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.host_list_opened(window, cx);
                 this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
                     None
                 } else {
                     Some(open_id.clone())
                 };
+                if this.area.drop.is_some() {
+                    this.host_list_opened(window, cx);
+                } else {
+                    this.host_list_closed(window, cx);
+                }
                 cx.notify();
             }));
         let list = open.then(|| {

@@ -661,6 +661,10 @@ impl Shell {
         } else {
             Some(menu)
         };
+        // (☰'s host list doesn't outlive ☰)
+        if self.menu != Some(Menu::Main) && self.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
+            self.area.drop = None;
+        }
         cx.notify();
     }
 
@@ -1330,7 +1334,7 @@ impl Shell {
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.host_list_opened(window, cx); this.toggle_menu(Menu::Hosts, cx) })),
+                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Hosts, cx); if this.menu == Some(Menu::Hosts) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Hosts),
             ))
             .child(hang(
@@ -1348,7 +1352,7 @@ impl Shell {
                             ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| { this.host_list_opened(window, cx); this.toggle_menu(Menu::Groups, cx) })),
+                    .on_click(cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Groups, cx); if this.menu == Some(Menu::Groups) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } })),
                 menu_for(Menu::Groups),
             ));
         let inbox_count = self.network.read(client_core::inbox::waiting_count);
@@ -1386,7 +1390,7 @@ impl Shell {
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)),
                             )
                             .on_click(
-                                cx.listener(|this, _, window, cx| { this.host_list_opened(window, cx); this.toggle_menu(Menu::Host, cx) }),
+                                cx.listener(|this, _, window, cx| { this.toggle_menu(Menu::Host, cx); if this.menu == Some(Menu::Host) { this.host_list_opened(window, cx) } else { this.host_list_closed(window, cx) } }),
                             ),
                         menu_for(Menu::Host),
                     )),
@@ -1864,8 +1868,13 @@ impl Shell {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.menu = None;
+                // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
+                if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
+                    this.area.drop = None;
+                }
+                this.host_list_closed(window, cx);
                 cx.notify();
             }))
             .child(entries)

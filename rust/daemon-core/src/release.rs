@@ -10,8 +10,9 @@
 //! on update is on), and when a head's Update asks.
 //!
 //! An update stays pending in install.json ({"version_code", "started"}) till the new binary has served for
-//! CONFIRM_S. If it's started again while still pending (it crashed, or quit, before that), the binary it replaced is
-//! put back and started instead, and that version is never installed again (install.json's "rolled_back").
+//! CONFIRM_S. If the host's started again while still pending (it crashed, or quit, before that), the binary it
+//! replaced is put back and started instead, and that version is never installed again (install.json's
+//! "rolled_back"). A head's `connect` started meanwhile doesn't count.
 
 use std::{
     collections::BTreeSet,
@@ -383,7 +384,10 @@ pub fn at_start(serving: bool) -> Option<PathBuf> {
 
 fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
     let mut info = pending_here(exe)?;
-    if info.pending.as_ref().is_some_and(|p| p.started) {
+    // (only a host started again judges an update: a head's `connect` (each ssh link starts one, and they all come
+    // back the moment the host restarts) within CONFIRM_S of it isn't the update failing, and rolled every update
+    // back: the hosts stayed on 1002, 1054 marked rolled back)
+    if serving && info.pending.as_ref().is_some_and(|p| p.started) {
         let code = info.pending.as_ref().and_then(|p| p.version_code).map_or_else(|| "null".to_owned(), |c| c.to_string());
         let back = roll_back();
         eprintln!(
@@ -674,7 +678,9 @@ mod tests {
         info.pending = Some(install::Pending { version_code: Some(14), started: false });
         install::write_info(&info).unwrap();
         assert_eq!(started_as(&to, true), None);
-        assert_eq!(started_as(&to, false), Some(to.clone()));
+        // (a head's connect meanwhile isn't the update failing)
+        assert_eq!(started_as(&to, false), None);
+        assert_eq!(started_as(&to, true), Some(to.clone()));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         let info = install::installed().unwrap();
         assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(14)));

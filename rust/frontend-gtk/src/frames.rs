@@ -231,6 +231,7 @@ pub(crate) struct Frame {
     parts: RefCell<std::collections::HashMap<String, Part>>,
     kinds: RefCell<Vec<String>>,
     browsers: RefCell<Vec<Rc<Browser>>>,
+    #[cfg(not(windows))]
     resources: RefCell<Vec<crate::resources::Pane>>,
     #[cfg(not(windows))]
     terminals: RefCell<Vec<Rc<crate::terminal::view::TerminalView>>>,
@@ -383,6 +384,7 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         made: RefCell::default(),
         parts: RefCell::default(),
         kinds: RefCell::default(),
+        #[cfg(not(windows))]
         resources: Default::default(),
         browsers: RefCell::default(),
         #[cfg(not(windows))]
@@ -555,6 +557,9 @@ impl Frame {
                 self.browsers.borrow_mut().push(browser);
                 (content, header.upcast())
             }
+            #[cfg(windows)]
+            "docker" | "kubernetes" => return Err("Docker and Kubernetes panes aren't on Windows yet".into()),
+            #[cfg(not(windows))]
             "docker" | "kubernetes" => {
                 let host = self.host.borrow().clone().ok_or("Choose a connected host first")?;
                 let pane = crate::resources::Pane::open(shell, host, kind == "docker");
@@ -651,6 +656,7 @@ impl Frame {
             if let Some(t) = part.terminal {
                 self.terminals.borrow_mut().retain(|x| !Rc::ptr_eq(x, &t));
             }
+            #[cfg(not(windows))]
             self.resources.borrow_mut().retain(|r| !r.frame().root.is_ancestor(&part.well));
         }
         Ok(())
@@ -712,6 +718,7 @@ pub(crate) fn main_frame(window: &adw::ApplicationWindow, headers: &gtk::Stack, 
         made: RefCell::default(),
         parts: RefCell::default(),
         kinds: RefCell::default(),
+        #[cfg(not(windows))]
         resources: Default::default(),
         browsers: RefCell::default(),
         #[cfg(not(windows))]
@@ -977,6 +984,7 @@ pub fn quad(shell: &Rc<Shell>, url: Option<&str>) -> Result<(), String> {
         made: RefCell::default(),
         parts: RefCell::default(),
         kinds: Default::default(),
+        #[cfg(not(windows))]
         resources: Default::default(),
         browsers: Default::default(),
         #[cfg(not(windows))]

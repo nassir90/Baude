@@ -3,23 +3,24 @@
 //! (Control's: a Bot's tools'). The Emission app opens it in a window of its own; Baude opens a Bot's in its own
 //! process (hosted: the Browser page shows its pages themselves, nothing streamed), as emission.py's Here did.
 
-#[cfg(feature = "gtk")]
+// (its browser on macOS and Linux, WebKit's; its host list, plain GTK, everywhere: Windows has no WebKit to drive)
+#[cfg(all(feature = "gtk", not(windows)))]
 mod chrome;
 #[cfg(feature = "gtk")]
 pub mod host_list;
-#[cfg(feature = "gtk")]
+#[cfg(all(feature = "gtk", not(windows)))]
 mod engine;
 #[cfg(all(feature = "gtk", target_os = "macos"))]
 #[path = "mac.rs"]
 mod web;
 #[cfg(all(feature = "gtk", target_os = "linux"))]
 mod web;
-#[cfg(feature = "gtk")]
+#[cfg(all(feature = "gtk", not(windows)))]
 mod window;
 #[cfg(all(feature = "gtk", target_os = "linux"))]
 mod xtest;
 
-#[cfg(feature = "gtk")]
+#[cfg(all(feature = "gtk", not(windows)))]
 pub use window::{Decor, Window};
 /// A Bot's browser kept off everyone's screen (macOS: before GTK starts).
 #[cfg(all(feature = "gtk", target_os = "macos"))]

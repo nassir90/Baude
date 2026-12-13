@@ -279,16 +279,24 @@ fn edge_scroll(state: &Rc<RefCell<State>>, area: &gtk::Widget) {
         let (Some(state), Some(area)) = (held.upgrade(), area_w.upgrade()) else { return glib::ControlFlow::Break };
         let (x, y) = state.borrow().pointer;
         let by = past(&area, y);
-        if !state.borrow().pressed || by == 0. {
+        // (the button let go, a release this never heard too: stopped)
+        let held_down = area.display().default_seat().and_then(|seat| seat.pointer()).is_none_or(|pointer| {
+            area.native().and_then(|n| n.surface()).is_none_or(|surface| {
+                surface.device_position(&pointer).is_none_or(|(_, _, mods)| mods.contains(gdk::ModifierType::BUTTON1_MASK))
+            })
+        });
+        if !state.borrow().pressed || by == 0. || !held_down {
             state.borrow_mut().ticking = None;
             return glib::ControlFlow::Break;
         }
         if let Some(scroller) = area.downcast_ref::<gtk::ScrolledWindow>() {
             let adj = scroller.vadjustment();
-            adj.set_value((adj.value() + by * SPEED).clamp(adj.lower(), adj.upper() - adj.page_size()));
+            adj.set_value((adj.value() + by * SPEED).clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
         }
         // (what's under the pointer now, scrolled to: the selection's head)
         let root = state.borrow().root.clone();
+        // (the pointer past the edge, out of the chat: what's at the edge it's past)
+        let y = y.clamp(0., (f64::from(area.height()) - 1.).max(0.));
         if let Some(hit) = label_at(&area, &root, x, y) {
             let mut s = state.borrow_mut();
             if let Some(anchor) = s.anchor.clone()

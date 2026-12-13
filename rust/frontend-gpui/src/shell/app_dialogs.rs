@@ -2186,6 +2186,8 @@ impl Shell {
             state.set_value(text, window, cx);
             state
         });
+        // (typed into at once: the note's box focused as it opens)
+        note.update(cx, |s, cx| s.focus(window, cx));
         self.area.feedback_note = Some(note);
         self.area
             .overlays

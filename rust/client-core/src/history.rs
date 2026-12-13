@@ -60,6 +60,16 @@ pub struct GitAt {
     pub folder: Option<String>,
 }
 
+/// A whole number if what was given is one, else none (a row's never dropped for an odd value).
+fn count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(<Value as serde::Deserialize>::deserialize(d)?.as_u64())
+}
+
+/// True or false if what was given is one, else none.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    Ok(<Value as serde::Deserialize>::deserialize(d)?.as_bool())
+}
+
 /// Words if what was given is a string, else none (an event's text or content, which may be anything).
 fn words<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     Ok(match serde_json::Value::deserialize(d)? {
@@ -571,16 +581,16 @@ struct TranscriptRow {
     #[serde(default, rename = "isApiErrorMessage")]
     is_api_error: Option<bool>,
     /// A turn's end (result): whether it failed, and what it said.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flag")]
     is_error: Option<bool>,
     #[serde(default, deserialize_with = "words")]
     result: Option<String>,
     /// An api_retry's: which attempt of how many, and the API's status, if it answered.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     attempt: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     max_retries: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "count")]
     error_status: Option<u64>,
     /// What Claude Code keeps beside the conversation: a message sent while a turn ran is one (queued_command).
     #[serde(default)]
@@ -730,6 +740,8 @@ pub struct ChatHistory {
     pub rebuilds: u64,
     /// The block saying the API's being retried, while it's the last: the next retry says so in its place.
     retry_at: Option<usize>,
+    /// The turn going on was stopped: its end, an error, is the stop's, not a failure to say.
+    stopped: bool,
     /// Messages a window said (`_said`: this one's as it's sent, another's as the host tells it) that the
     /// transcript hasn't yet, by uuid: its copy of one is left out when it comes.
     said: Vec<String>,
@@ -881,9 +893,6 @@ impl ChatHistory {
         // (Claude Code retrying the model's API: one quiet line, its attempt counted in place as it tries again, not a
         // line per try: windowremote's show_retry, quiet; a subagent's its own to wait out)
         if event == "api_retry" {
-            if row.parent_tool_use_id.is_some() {
-                return true;
-            }
             let what = match row.error_status {
                 Some(status) => say("chat_banner.api_status", &[("status", (status as i64).into())]),
                 None => say("chat_banner.api_silent", &[]),
@@ -897,7 +906,11 @@ impl ChatHistory {
             };
             let note = ChatBlock::Note(Note { text, git: None });
             match self.retry_at.filter(|&at| at + 1 == self.blocks.len()) {
-                Some(at) => self.blocks[at] = note,
+                Some(at) => {
+                    self.blocks[at] = note;
+                    // (a settled block changed: drawn again)
+                    self.touched.insert(at);
+                }
                 None => {
                     self.blocks.push(note);
                     self.retry_at = Some(self.blocks.len() - 1);
@@ -1169,6 +1182,14 @@ impl ChatHistory {
             });
         let open_calls = stop
             && self.open.iter().any(|&i| matches!(self.blocks.get(i), Some(ChatBlock::Tool(t)) if t.output.is_none()));
+        if stop {
+            self.stopped = true;
+        }
+        // (a turn's end or a new prompt ends what the stop was of)
+        let stopped = self.stopped;
+        if role == "result" || prompt {
+            self.stopped = false;
+        }
         if role == "result" || prompt {
             self.end_open(stop);
         }
@@ -1176,6 +1197,7 @@ impl ChatHistory {
         // windowremote's turn_error)
         if role == "result"
             && row.is_error == Some(true)
+            && !stopped
             && row.subtype.as_deref() != Some("error_during_execution")
         {
             let why = row.result.clone().filter(|r| !r.trim().is_empty()).or_else(|| row.subtype.clone()).unwrap_or_default();
@@ -1875,6 +1897,9 @@ mod turn_tests {
             r#"{"type":"system","subtype":"api_retry","uuid":"r3","attempt":1,"max_retries":10,"parent_tool_use_id":"t1"}"#,
             r#"{"type":"result","subtype":"error_max_turns","is_error":true,"result":""}"#,
             r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#,
+            // (a stop, then its turn's end in an error of another kind: the stop's, not said)
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"[Request interrupted by user]"}}"#,
+            r#"{"type":"result","subtype":"error_aborted","is_error":true,"result":"aborted"}"#,
         ] {
             transcript.push_live(serde_json::from_str(row).unwrap());
         }

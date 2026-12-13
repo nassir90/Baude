@@ -47,6 +47,10 @@ pub mod fonts;
 pub mod glow;
 pub mod history;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod notify;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod slash;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod host_ask;
 pub mod host_filter;
 pub mod hosts;

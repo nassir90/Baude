@@ -362,6 +362,8 @@ pub struct Shell {
     /// The working dots over time: when the open chat's agent last said something (client_core::dots).
     dots: RefCell<client_core::dots::DotsClock>,
     pub drafts: RefCell<BTreeMap<Option<HostItem>, String>>,
+    /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop notifications).
+    turn_watch: RefCell<client_core::notify::Watch>,
     /// The open chat's box kept by its host (host_draft): every head's the same, on any machine.
     pub host_draft: RefCell<Option<crate::host_draft::HostDraft>>,
     /// What's attached to the message being written (attachments).
@@ -622,6 +624,7 @@ impl Shell {
             was_busy: Cell::new(false),
             dots: RefCell::default(),
             drafts: RefCell::default(),
+            turn_watch: RefCell::default(),
             host_draft: RefCell::default(),
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
@@ -752,6 +755,8 @@ impl Shell {
         shell.connect_controls();
         crate::attachments::wire(&shell);
         crate::palette::attach_at_list(&shell, &shell.chat.input);
+        // (the / list: Baude's own commands and the agent's)
+        crate::slash_list::attach(&shell, &shell.chat.input);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&shell);
         keys.connect_key_pressed(move |_, key, _, state| {
@@ -808,7 +813,77 @@ impl Shell {
         Ok(shell)
     }
 
+    /// The watched chats whose turn ended, or that wait on you, while you weren't looking: said by the desktop
+    /// (windowsignal.tell_desktop); the open chat's notification taken back once it's seen (seen_chat).
+    fn tell_desktop(self: &Rc<Self>) {
+        use client_core::{notify, prefs::GeneralSettings};
+        let tells = self.network.read(|app| self.turn_watch.borrow_mut().changes(app));
+        let open = self.view.borrow().selected_chat.clone();
+        let looking = |item: &HostItem| {
+            self.window.is_active()
+                && open.as_ref() == Some(item)
+                && self.main_stack.visible_child_name().as_deref() == Some("chat")
+        };
+        let app = self.window.application();
+        if let Some(item) = open.as_ref().filter(|i| looking(i))
+            && let Some(app) = &app
+        {
+            app.withdraw_notification(&notify::Watch::key(item));
+        }
+        if !self.settings.current().notify() {
+            return;
+        }
+        for tell in tells.into_iter().filter(|t| !looking(&t.item)) {
+            let body = notify::body_line(&tell.body);
+            let title = if tell.title.is_empty() { say("common.untitled", &[]) } else { tell.title.clone() };
+            // (macOS: Notification Center through osascript, as Python's fallback; elsewhere GLib's, a click opening
+            // the chat)
+            if cfg!(target_os = "macos") {
+                // (waited for off the main loop: a child never waited for stays a zombie till Baude's gone)
+                if let Ok(mut child) = std::process::Command::new("osascript")
+                    .args(["-e", &notify::macos_script(&title, &body)])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    std::thread::spawn(move || child.wait());
+                }
+                continue;
+            }
+            let Some(app) = &app else { continue };
+            let n = gio::Notification::new(&title);
+            n.set_body(Some(&body));
+            n.set_default_action_and_target_value("app.open-chat", Some(&format!("{}\n{}", tell.item.host, tell.item.id).to_variant()));
+            app.send_notification(Some(&notify::Watch::key(&tell.item)), &n);
+        }
+    }
+
     fn actions(self: &Rc<Self>) {
+        // (a notification clicked: its chat opened, its window brought up; one action for the app, whichever window
+        // posted it)
+        if let Some(app) = self.window.application()
+            && app.lookup_action("open-chat").is_none()
+        {
+            let open = gio::SimpleAction::new("open-chat", Some(glib::VariantTy::STRING));
+            open.connect_activate(|_, target| {
+                let Some((host, id)) = target.and_then(|t| t.str()).and_then(|t| t.split_once('\n')).map(|(h, i)| (h.to_owned(), i.to_owned())) else { return };
+                let Some(shell) = active_shell() else { return };
+                shell.window.present();
+                shell.show_main("chat");
+                shell.open(HostItem { host, id });
+            });
+            app.add_action(&open);
+        }
+        // (the window come to the front: its open chat's notification taken back at once, not at the next change)
+        let weak = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |w| {
+            if w.is_active()
+                && let Some(shell) = weak.upgrade()
+            {
+                shell.tell_desktop();
+            }
+        });
         let theme = gio::SimpleAction::new("theme", None);
         let weak = Rc::downgrade(self);
         theme.connect_activate(move |_, _| {
@@ -947,6 +1022,7 @@ impl Shell {
 
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
+        self.tell_desktop();
         crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)
@@ -1256,7 +1332,7 @@ impl Shell {
         Some((HostItem { host: child.host, id: child.spawned_by }, typed))
     }
 
-    fn selection_host(&self) -> Option<String> {
+    pub(crate) fn selection_host(&self) -> Option<String> {
         self.view
             .borrow()
             .selected_chat
@@ -2071,14 +2147,10 @@ impl Shell {
     /// it starts; a chat's on this machine moves there from its next message on (its host's set_cwd), the conversation
     /// kept. Another machine's chat stays in its folder there; not at a turn.
     pub fn change_folder(self: &Rc<Self>) {
+        if !self.may_move_folder() {
+            return;
+        }
         let item = self.view.borrow().selected_chat.clone();
-        // (a chat's host, or the one a New session starts on: another machine's folders aren't this one's to pick)
-        if let Some(host) = self.selection_host().filter(|host| !self.is_here(host)) {
-            return self.noted(say("slash_commands.cd_elsewhere", &[("host", self.host_name(&host).into())]));
-        }
-        if item.is_some() && self.is_busy() {
-            return self.noted(say("slash_commands.cd_busy", &[]));
-        }
         let dialog = gtk::FileDialog::builder()
             .title(say("sidebar.open_folder_tip", &[]))
             .initial_folder(&gio::File::for_path(&*self.cwd.borrow()))
@@ -2091,30 +2163,68 @@ impl Shell {
             if shell.view.borrow().selected_chat != item {
                 return;
             }
-            let Some(item) = item else {
-                *shell.cwd.borrow_mut() = path;
-                return shell.refresh();
-            };
-            let Some(client) = shell.network.client(&item.host) else { return };
-            let message = client_core::wire::types::SetCwd {
-                op: Default::default(),
-                req: None,
-                trace: None,
-                session: item.id.clone(),
-                cwd: Some(path.to_string_lossy().into_owned()),
-            };
-            let task = tokio::spawn(async move {
-                Ok(client.call_or_error::<_, client_core::wire::types::CwdSet>(&message).await?)
-            });
-            shell.finish(task, move |shell, reply| match reply {
-                Ok(_) => {
-                    if shell.view.borrow().selected_chat.as_ref() == Some(&item) {
-                        *shell.cwd.borrow_mut() = path;
-                    }
-                    shell.refresh();
+            shell.move_folder(item, path);
+        });
+    }
+
+    /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own, moved to as the foot's folder
+    /// moves it; not one that isn't a folder here.
+    pub fn cd(self: &Rc<Self>, path: &str) {
+        if !self.may_move_folder() {
+            return;
+        }
+        let expanded = match path.strip_prefix('~') {
+            Some(rest) => client_core::terminal::pty::home().join(rest.trim_start_matches('/')),
+            None => PathBuf::from(path),
+        };
+        let target = self.cwd.borrow().join(expanded);
+        let Ok(target) = target.canonicalize().map_err(|_| ()).and_then(|t| if t.is_dir() { Ok(t) } else { Err(()) }) else {
+            return self.noted(say("chat_notes.not_a_folder", &[("path", target.to_string_lossy().as_ref().into())]));
+        };
+        let item = self.view.borrow().selected_chat.clone();
+        self.move_folder(item, target);
+    }
+
+    /// Whether the open chat's folder may be moved now: not another machine's chat (or a New session on another
+    /// machine), not at a turn; said why not.
+    fn may_move_folder(self: &Rc<Self>) -> bool {
+        let item = self.view.borrow().selected_chat.clone();
+        // (a chat's host, or the one a New session starts on: another machine's folders aren't this one's to pick)
+        if let Some(host) = self.selection_host().filter(|host| !self.is_here(host)) {
+            self.noted(say("slash_commands.cd_elsewhere", &[("host", self.host_name(&host).into())]));
+            return false;
+        }
+        if item.is_some() && self.is_busy() {
+            self.noted(say("slash_commands.cd_busy", &[]));
+            return false;
+        }
+        true
+    }
+
+    /// The chat (none: the New session) moved to path: a New session's is where it starts; a chat's on this machine
+    /// moves there from its next message on (its host's set_cwd), the conversation kept.
+    fn move_folder(self: &Rc<Self>, item: Option<HostItem>, path: PathBuf) {
+        let Some(item) = item else {
+            *self.cwd.borrow_mut() = path;
+            return self.refresh();
+        };
+        let Some(client) = self.network.client(&item.host) else { return };
+        let message = client_core::wire::types::SetCwd {
+            op: Default::default(),
+            req: None,
+            trace: None,
+            session: item.id.clone(),
+            cwd: Some(path.to_string_lossy().into_owned()),
+        };
+        let task = tokio::spawn(async move { Ok(client.call_or_error::<_, client_core::wire::types::CwdSet>(&message).await?) });
+        self.finish(task, move |shell, reply| match reply {
+            Ok(_) => {
+                if shell.view.borrow().selected_chat.as_ref() == Some(&item) {
+                    *shell.cwd.borrow_mut() = path;
                 }
-                Err(why) => shell.noted(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())])),
-            });
+                shell.refresh();
+            }
+            Err(why) => shell.noted(say("chat_notes.folder_not_changed", &[("why", why.error.to_string().into())])),
         });
     }
 
@@ -2169,6 +2279,8 @@ impl Shell {
     fn select(self: &Rc<Self>, item: HostItem) {
         // (another chat opened: a New session that wasn't sent is let go, its grey row with it)
         self.new_child.borrow_mut().take();
+        // (watched from now on: its turn's end said if you aren't looking then)
+        self.network.read(|app| self.turn_watch.borrow_mut().watch(app, &item));
         let chat = self.network.read(|app| app.session(&item).cloned());
         *self.options.borrow_mut() = chat
             .as_ref()
@@ -2369,6 +2481,23 @@ impl Shell {
         // (its bullets "-" again: markdown_input; what's in the box kept as it is too, to know the box still holds it)
         let typed = self.draft();
         let text = client_core::markdown_box::to_markdown(&typed);
+        // (Baude's own commands, handled here and never sent: /new and /clear a fresh session, /cd another folder)
+        match client_core::slash::local(&text) {
+            Some(client_core::slash::Local::New) => {
+                crate::host_draft::sent(self);
+                // (on the chat's own host, in its folder: windowproc's new_session_on)
+                if let Some(item) = self.view.borrow().selected_chat.clone() {
+                    self.sidebar.pick_new_host(&item.host);
+                }
+                let cwd = self.cwd.borrow().clone();
+                return self.new_chat(cwd);
+            }
+            Some(client_core::slash::Local::Cd(path)) => {
+                crate::host_draft::sent(self);
+                return self.cd(&path);
+            }
+            None => {}
+        }
         // ("/btw <question>": asked on the side, even mid-turn, saving nothing)
         if let Some(question) = client_core::side_panel::side_questions::btw(&text) {
             if let Some(question) = question

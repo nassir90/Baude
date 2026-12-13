@@ -328,7 +328,7 @@ pub fn attach_at_list(shell: &Rc<Shell>, view: &gtk::TextView) {
             let buffer = view.buffer();
             let rect = view.iter_location(&buffer.iter_at_offset(a));
             let (x, y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, rect.x(), rect.y());
-            pop.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, rect.height())));
+            crate::widgets::point_from_left(&pop, x, y, rect.height());
             pop.popup();
         })
     };

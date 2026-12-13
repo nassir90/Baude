@@ -50,17 +50,32 @@ pub(super) fn fade_text_found(text: impl Into<SharedString>, found: Option<(Stri
             let rtl = right_to_left(&text);
             let x = if rtl { bounds.origin.x + width - line.width } else { bounds.origin.x };
             let origin = point(x, bounds.origin.y + (bounds.size.height - line_height) / 2.);
-            // (each match shaded behind its words, within the row)
-            if let Some((words, tint)) = &found {
-                window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    for (start, end) in client_core::find::occurrences(&text, words) {
-                        let (from, to) = (line.x_for_index(start), line.x_for_index(end));
-                        let patch = Bounds::new(point(origin.x + from, origin.y), size(to - from, line_height));
-                        window.paint_quad(gpui::fill(patch, *tint).corner_radii(px(3.)));
+            // (each match shaded behind its words (its ends either way round: right-to-left words), faded with them where
+            // the name's cut: painted under the text in what's masked, at alpha)
+            let patches: Vec<Bounds<Pixels>> = found
+                .as_ref()
+                .map(|(words, _)| {
+                    client_core::find::occurrences(&text, words)
+                        .into_iter()
+                        .map(|(start, end)| {
+                            let (a, b) = (line.x_for_index(start), line.x_for_index(end));
+                            let (from, to) = (a.min(b), a.max(b));
+                            Bounds::new(point(origin.x + from, origin.y), size(to - from, line_height))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tint = found.as_ref().map(|(_, t)| *t);
+            let shade = |mask: Bounds<Pixels>, alpha: f32, window: &mut gpui::Window| {
+                let Some(tint) = tint else { return };
+                window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+                    for patch in &patches {
+                        window.paint_quad(gpui::fill(*patch, tint.opacity(alpha)).corner_radii(px(3.)));
                     }
                 });
-            }
+            };
             if line.width <= width {
+                shade(bounds, 1., window);
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
                 return;
             }
@@ -70,6 +85,7 @@ pub(super) fn fade_text_found(text: impl Into<SharedString>, found: Option<(Stri
             } else {
                 Bounds::new(bounds.origin, size(width - fade, bounds.size.height))
             };
+            shade(rest, 1., window);
             window.with_content_mask(Some(ContentMask { bounds: rest }), |window| {
                 let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
             });
@@ -82,6 +98,7 @@ pub(super) fn fade_text_found(text: impl Into<SharedString>, found: Option<(Stri
                 let t = (i as f32 + 0.5) / steps as f32;
                 let alpha = if rtl { t } else { 1. - t };
                 let strip = Bounds::new(point(bounds.origin.x + from, bounds.origin.y), size(to - from, bounds.size.height));
+                shade(strip, alpha, window);
                 let faded = shaped(alpha, window);
                 window.with_content_mask(Some(ContentMask { bounds: strip }), |window| {
                     let _ = faded.paint(origin, line_height, TextAlign::Left, None, window, cx);

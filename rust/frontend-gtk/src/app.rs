@@ -235,6 +235,8 @@ pub struct ChatPane {
     /// last drawn for.
     /// The lines at the chat's end (client_core::chat::end_lines) and what they were last drawn for.
     pub end_lines: gtk::Box,
+    /// The chat's sign-in card (crate::chat_login).
+    pub login_card: Rc<crate::chat_login::LoginCard>,
     end_drawn: RefCell<Option<(HostItem, Vec<client_core::chat::EndLine>, bool)>>,
     /// The chat whose Continue was pressed, till its host lists it as no longer cut short: "Continuing…".
     continuing: RefCell<Option<HostItem>>,
@@ -1068,6 +1070,7 @@ impl Shell {
                 shell.tell_seen();
             }
         });
+        self.chat.login_card.wire(self);
         // (scrolled to its end: seen, if the rest holds)
         let weak = Rc::downgrade(self);
         self.chat.follow.adjustment().connect_value_changed(move |_| {
@@ -1223,6 +1226,7 @@ impl Shell {
         self.tell_desktop();
         crate::chat::asks_in_chat::refresh(self);
         self.refresh_end_lines();
+        self.chat.login_card.refresh(self);
         // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
@@ -2870,6 +2874,32 @@ impl Shell {
                 return self.new_chat(cwd);
             }
             // (refused (another machine's chat, a turn running): what's typed stays in the box)
+            // (/login: signed in to again in the chat, its card; /logout: this machine's Claude signed out of)
+            Some(client_core::slash::Local::Login(args)) => {
+                crate::host_draft::sent(self);
+                if self.view.borrow().selected_chat.is_some() {
+                    self.chat.login_card.start(self, args);
+                } else {
+                    self.noted(say("chat_notes.login_needs_chat", &[]));
+                }
+                return;
+            }
+            Some(client_core::slash::Local::Logout) => {
+                crate::host_draft::sent(self);
+                match self.selection_host().filter(|h| !self.is_here(h)) {
+                    Some(host) => self.noted(say("sign_in.signs_out_there", &[("host", self.host_name(&host).into())])),
+                    None => {
+                        let out = std::process::Command::new("claude").args(["auth", "logout"]).output();
+                        let said = match out {
+                            Ok(o) if o.status.success() => say("chat_notes.signed_out", &[]),
+                            Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_owned(),
+                            Err(why) => why.to_string(),
+                        };
+                        self.noted(said);
+                    }
+                }
+                return;
+            }
             Some(client_core::slash::Local::Cd(path)) => {
                 if self.cd(&path) {
                     crate::host_draft::sent(self);
@@ -2913,6 +2943,18 @@ impl Shell {
             return;
         }
         self.send_message(typed, text, source, None);
+    }
+
+    /// Send again, once signed in: what the turn that failed for want of it sent (the chat's last message of yours).
+    pub fn send_again(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        let text = self.history.borrow().1.blocks.iter().rev().find_map(|b| match b {
+            ChatBlock::User(t) => Some(t.clone()),
+            _ => None,
+        });
+        if let Some(text) = text {
+            self.send_message(text.clone(), text, Some(item), None);
+        }
     }
 
     fn enqueue_message(self: &Rc<Self>, item: HostItem, text: String) -> bool {
@@ -3713,6 +3755,10 @@ impl Shell {
                 shell.chat.input.buffer().set_text("");
                 shell.chat.input.emit_paste_clipboard();
             }
+            // (login:needed, login:page: the chat's sign-in card as its host asks for it, or at its page)
+            if let Some(which) = shell.scene.iter().find_map(|s| s.strip_prefix("login:")) {
+                shell.chat.login_card.scene(which);
+            }
             // (host-folder: Open a folder on <host>, for the open chat's host as if it were another's)
             if shell.scene.iter().any(|s| s == "host-folder")
                 && !md_drawn
@@ -4350,8 +4396,15 @@ fn chat_pane() -> ChatPane {
         .margin_end(px("gap.chat-h"))
         .build();
     // (in the chat's column, as its rows are)
+    // (and under them the chat's sign-in card, when there's one: chatinput.LoginCard)
+    let login_card = crate::chat_login::LoginCard::new();
+    let ends = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    ends.append(&end_lines);
+    login_card.root.set_margin_start(px("gap.chat-h"));
+    login_card.root.set_margin_end(px("gap.chat-h"));
+    ends.append(&login_card.root);
     let (most, tighten) = chat::clamp_sizes(false);
-    conversation.append(&adw::Clamp::builder().child(&end_lines).maximum_size(most).tightening_threshold(tighten).build());
+    conversation.append(&adw::Clamp::builder().child(&ends).maximum_size(most).tightening_threshold(tighten).build());
     conversation.append(&queued);
     let voice = voice::Voice::new();
     conversation.append(&voice.bubble);
@@ -4542,6 +4595,7 @@ fn chat_pane() -> ChatPane {
         voice,
         root,
         end_lines,
+        login_card,
         end_drawn: RefCell::default(),
         continuing: RefCell::default(),
         exhausted,

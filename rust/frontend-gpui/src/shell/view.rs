@@ -2034,11 +2034,12 @@ impl Shell {
         if self.voice.dictating_meta != meta || d.label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let radius = px(8.);
-        Some(row().relative().justify_center().items_center().gap(px(5.))
-            .w(px(108.)).h(px(28.)).rounded(radius).overflow_hidden()
+        Some(row().relative().justify_center().gap(px(5. * d.expansion))
+            .w(px(28. + 80. * d.expansion)).h(px(28.)).rounded(radius).overflow_hidden().flex_none()
             .bg(color.opacity(0.14)).text_color(color)
             .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color))
-            .child(d.label)
+            .child(div().flex_none().max_w(px(80. * d.expansion)).overflow_hidden()
+                .whitespace_nowrap().opacity(d.expansion).child(d.label))
             .child(super::docs_pane::hold_fill(d.fill).rounded_tl(radius).rounded_bl(radius))
             .into_any_element())
     }
@@ -2176,7 +2177,7 @@ impl Shell {
         // the chat works, Stop in its place, a destructive action's red tint behind the red stop: set_send_button)
         let stopping = working || if self.voice_here() {self.voice.controls.stopping} else {self.scene_busy};
         let voice = !stopping && (!self.pending || self.voice_here()) && (self.composer.read(cx).value().trim().is_empty()
-                || (!self.voice.dictating_meta && self.voice.dictation.is_some()))
+                || (!self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible())))
             && !self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty());
         let button_side = 28.;
         let exhausted = self.context_exhausted();
@@ -2331,7 +2332,7 @@ impl Shell {
                 el.child(div().id("work-mic").size(px(button_side)).flex().items_center().justify_center()
                     .rounded(px(8.)).cursor_pointer().bg(color.opacity(0.14))
                     .child(tinted("adwaita/audio-input-microphone-symbolic.svg",color))
-                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space in an empty draft to dictate"}).build(w,cx))
+                    .tooltip(move|w,cx|gpui_kit::tooltip::Tooltip::new(if active {"Turn microphone off"} else {"Start voice · Hold to choose · Hold Space to dictate"}).build(w,cx))
                     .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(false,w,cx)))
                     .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                     .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
@@ -2434,6 +2435,11 @@ impl Shell {
                     )
                 },
             )
+            .when_some(self.voice.call.as_ref().filter(|_| self.voice_here()).and_then(|call| call.connection()).or(self.voice.scene_connection), |el, state| {
+                el.child(div().flex_shrink_0()
+                    .when(state == baude_voice::Connection::NoAudio, |s| s.text_color(theme.danger))
+                    .child(state.label()))
+            })
             .when_some(self.failure.clone(), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })
@@ -3144,9 +3150,15 @@ fn queued_turns(
                 let _ = e3.update(cx, |this, cx| {
                     // (put back in the box, after what's typed there)
                     let typed = this.composer.read(cx).value().to_string();
-                    let put = if typed.trim().is_empty() { text.clone() } else { format!("{typed}\n\n{text}") };
+                    let active = this.voice.dictation.as_mut().filter(|_| !this.voice.dictating_meta);
+                    let put = baude_voice::Dictation::restore(active, &typed, &text);
                     let composer = this.composer.clone();
-                    composer.update(cx, |input, cx| input.set_value(put, window, cx));
+                    composer.update(cx, |input, cx| {
+                        let end = put.len();
+                        input.set_value(put, window, cx);
+                        input.set_cursor(end, window, cx);
+                        gpui::Focusable::focus_handle(input, cx).focus(window, cx);
+                    });
                     this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
                 });
             }));

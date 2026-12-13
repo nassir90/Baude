@@ -13,6 +13,22 @@ pub enum Input {
 }
 
 pub fn listen(mut input: UnboundedReceiver<Input>, events: &Events) -> Result<()> {
+    let mut decoder = decoder()?;
+    let _ = events.send(Event::Status("Listening".into()));
+    while let Some(frame) = input.blocking_recv() {
+        if events.is_closed() {
+            break;
+        }
+        if let Some(event) = decoder(frame) {
+            let _ = events.send(event);
+        }
+    }
+    Ok(())
+}
+
+/// Reuse the model across utterances. Dictation can replace the final
+/// transcript with Whisper while retaining the same live captions.
+pub(super) fn decoder() -> Result<impl FnMut(Input) -> Option<Event>> {
     let mut cfg = OnlineRecognizerConfig::default();
     let m = &mut cfg.model_config;
     m.transducer.encoder = local::path(MODEL, "encoder.int8.onnx");
@@ -24,11 +40,7 @@ pub fn listen(mut input: UnboundedReceiver<Input>, events: &Events) -> Result<()
     let model = OnlineRecognizer::create(&cfg).context("Failed to load streaming voice model")?;
     let mut stream = model.create_stream();
     let mut partial = String::new();
-    let _ = events.send(Event::Status("Listening".into()));
-    while let Some(frame) = input.blocking_recv() {
-        if events.is_closed() {
-            break;
-        }
+    Ok(move |frame| {
         let done = matches!(frame, Input::End);
         match frame {
             Input::Audio(samples) => stream.accept_waveform(16000, &samples),
@@ -39,7 +51,7 @@ pub fn listen(mut input: UnboundedReceiver<Input>, events: &Events) -> Result<()
             }
         }
         if !done && !model.is_ready(&stream) {
-            continue;
+            return None;
         }
         while model.is_ready(&stream) {
             model.decode(&stream)
@@ -50,13 +62,14 @@ pub fn listen(mut input: UnboundedReceiver<Input>, events: &Events) -> Result<()
             .unwrap_or_default();
         if done {
             // Complete every onset, even when the detector heard only noise.
-            let _ = events.send(Event::Said(text));
             partial.clear();
             stream = model.create_stream();
+            Some(Event::Said(text))
         } else if !text.is_empty() && text != partial {
             partial = text;
-            let _ = events.send(Event::Partial(partial.clone()));
+            Some(Event::Partial(partial.clone()))
+        } else {
+            None
         }
-    }
-    Ok(())
+    })
 }

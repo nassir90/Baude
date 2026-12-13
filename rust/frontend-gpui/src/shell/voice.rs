@@ -45,8 +45,10 @@ pub(super) struct Voice {
     pub menu: bool,
     pub call: Option<Call>,
     pub(super) shown_caption: String,
+    pub(super) scene_connection: Option<baude_voice::Connection>,
     pub(super) dictating_meta: bool,
     pub(super) dictation: Option<baude_voice::Dictation>,
+    dictation_owner: Option<HostItem>,
     owner: Option<HostItem>,
     epoch: u64,
     press: u64,
@@ -92,6 +94,9 @@ impl Voice {
         }
     }
     pub fn bind_new(&mut self, chat: &HostItem, epoch: Option<u64>) {
+        if self.dictation.is_some() && self.dictation_owner.is_none() {
+            self.dictation_owner = Some(chat.clone());
+        }
         if epoch.is_some() && self.starting() == epoch && self.call.is_some() {
             self.rebuilds = 0;
             self.owner = Some(chat.clone());
@@ -174,7 +179,8 @@ impl Shell {
     }
 
     pub(super) fn receiving(&self, meta: bool) -> bool {
-        (self.voice.dictating_meta == meta && self.voice.dictation.as_ref().is_some_and(|d| d.receiving()))
+        (!meta && self.voice.scene_connection.is_some_and(|s| s.online()))
+            || (self.voice.dictating_meta == meta && self.voice.dictation.as_ref().is_some_and(|d| d.receiving()))
             || (self.voice.meta == meta && (meta || self.voice_here())
                 && self.voice.call.as_ref().is_some_and(Call::receiving))
     }
@@ -222,16 +228,17 @@ impl Shell {
             return true;
         }
         if self.voice.call.is_some() || !gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
-            || !composer.read(cx).value().is_empty()
+            || composer.read(cx).has_selection() || composer.read(cx).cursor() != composer.read(cx).value().len()
             || (!meta && (self.pending || self.read_only().0
                 || self.attachments.get(&owner).is_some_and(|a| !a.is_empty()))) {
             return false;
         }
         self.voice.dictating_meta = meta;
-        let input = Settings::load(if meta {
-            client_core::voice_route::preference(None, true, false)
-        } else { self.voice_preference(false) }).input;
-        let gesture = baude_voice::Dictation::press(input);
+        let draft = composer.read(cx).value();
+        let consume = draft.is_empty();
+        self.voice.dictation_owner = owner;
+        let gesture = baude_voice::Dictation::gesture(&draft);
+        let mut ready = false;
         let started = gesture.started();
         self.voice.dictation = Some(gesture);
         cx.spawn_in(window, async move |weak, cx| {
@@ -241,27 +248,40 @@ impl Shell {
                     .await;
                 if !weak
                     .update_in(cx, |this, window, cx| {
-                        let cancel = this.voice.call.is_some()
-                            || !window.is_window_active()
-                            || !gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window)
-                            || (!meta && (this.box_key() != owner || this.pending || this.read_only().0
-                                || this.attachments.get(&owner).is_some_and(|a| !a.is_empty())));
+                        let owner = &this.voice.dictation_owner;
+                        let focused = gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window);
+                        let cancel = this.voice.call.is_some() || !window.is_window_active()
+                            || (!meta && (this.box_key() != *owner || this.read_only().0
+                                || this.attachments.get(owner).is_some_and(|a| !a.is_empty())));
+                        let pending = if meta { this.meta.starting || this.meta.resuming } else { this.pending };
+                        let input = this.voice.dictation.as_ref().filter(|d| d.started() == started && d.needs_input())
+                            .map(|_| Settings::load(if meta {
+                                client_core::voice_route::preference(None, true, false)
+                            } else { this.voice_preference(false) }).input);
                         let Some(d) = this.voice.dictation.as_mut() else {
                             return false;
                         };
                         if d.started() != started {
                             return false;
                         }
+                        if let Some(input) = input { d.set_input(input); }
+                        let showing = !d.label.is_empty();
                         let current = composer.read(cx).value();
-                        let done = if cancel || current.as_ref() != d.preview.text() {
+                        let done = if cancel || (!focused && (!d.recording() || meta)) {
                             Some(Ok(SpaceAction::Draft(String::new())))
+                        } else if pending && d.recording() && d.receiving() {
+                            return true;
                         } else {
-                            d.poll()
+                            d.poll_editor(&current)
                         };
-                        cx.notify();
+                        if done.is_some() || !d.recording() || d.rendered() != current.as_ref()
+                            || showing || ready != d.receiving() {
+                            ready = d.receiving();
+                            cx.notify();
+                        }
                         let Some(result) = done else {
-                            if current.as_ref() != d.preview.text() {
-                                let text = d.preview.text().to_owned();
+                            if current.as_ref() != d.rendered() {
+                                let text = d.rendered().to_owned();
                                 composer.update(cx, |i, cx| {
                                     let end = text.len();
                                     i.set_value(text, window, cx);
@@ -270,13 +290,16 @@ impl Shell {
                             }
                             return true;
                         };
-                        this.voice.dictation = None;
+                        if !matches!(result, Ok(SpaceAction::Send(_))) {
+                            this.voice.dictation = None;
+                        }
                         match result {
                             Ok(SpaceAction::Call) => this.start_voice(meta, cx),
                             Ok(SpaceAction::Configure) => this.open_voice_picker(meta, window, cx),
                             Ok(SpaceAction::Send(text)) if !text.is_empty() => {
                                 composer.update(cx, |i, cx| i.set_value(text, window, cx));
                                 if meta { this.meta_send(window, cx); } else { this.send(window, cx); }
+                                return true;
                             }
                             Ok(SpaceAction::Draft(text)) if !text.is_empty() => composer
                                 .update(cx, |i, cx| {
@@ -296,7 +319,7 @@ impl Shell {
             }
         })
         .detach();
-        true
+        consume
     }
 
     pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -483,15 +506,18 @@ impl Shell {
                     matches!(c.state, Some(SessionState::Working | SessionState::Waiting))
                 }),
                 chat.and_then(|c| c.model.as_ref()?.as_deref())
-                    .is_some_and(|m| client_core::models::program(m) == "codex"),
+                    .map(|m| client_core::models::program(m) == "codex"),
                 chat.is_some_and(|c| c.archived == Some(true)),
             )
         });
-        if self.voice.call.as_ref().is_some_and(|call| {
-            !call
-                .engine
-                .available(if here { self.voice_codex() } else { codex })
-        }) || archived
+        if self.voice.call.as_ref().is_some_and(|call| call.engine == Engine::Codex)
+            && codex == Some(false) {
+            self.failure = Some("Codex Realtime stopped because the chat changed models.".into());
+            self.voice.stop();
+            cx.notify();
+            return;
+        }
+        if archived
             || (!here && self.voice.owner.is_none())
             || self.voice.owner.as_ref().is_some_and(|owner| {
                 client_core::main_menu::read_only(&self.area.settings, &owner.id)
@@ -505,6 +531,7 @@ impl Shell {
             let event = match call.try_event(self.pending, self.voice.ask.as_deref()) {
                 Ok(e) => e,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    self.failure = Some("Voice disconnected. Restart voice to reconnect.".into());
                     self.voice.stop();
                     cx.notify();
                     return;

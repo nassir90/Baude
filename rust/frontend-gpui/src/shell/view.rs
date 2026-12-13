@@ -36,7 +36,7 @@ pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
 const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
-const SIDEBAR_WIDTH: f32 = 250.;
+pub(super) const SIDEBAR_WIDTH: f32 = 250.;
 
 /// Sizes from schema/tokens, read once per frame from the theme.
 #[derive(Clone, Copy)]
@@ -494,7 +494,9 @@ impl Render for Shell {
             // (⌘C / Ctrl+C: the chat's selection copied, if there's one; else what has the focus copies)
             .capture_action(cx.listener(|this, _: &gpui_kit::input::Copy, window, cx| {
                 // (the chat focused, or the box with nothing of its own selected)
-                let chat = this.chat_focus.contains_focused(window, cx);
+                // (or Meta's page, its own box with nothing of its own selected)
+                let meta = this.aside == Some(super::Aside::Meta) && !this.meta.input.read(cx).has_selection();
+                let chat = this.chat_focus.contains_focused(window, cx) || meta;
                 let boxed = gpui::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window) && !this.composer.read(cx).has_selection();
                 if (chat || boxed) && this.chat_sel_copy(cx) {
                     cx.stop_propagation();

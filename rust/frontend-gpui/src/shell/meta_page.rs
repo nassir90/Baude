@@ -91,7 +91,9 @@ const KEYS: usize = 1 << 48;
 impl MetaPage {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let input = cx.new(|cx| {
+            // (several lines, as GTK's message box: Enter sends, Shift+Enter a new line (meta_composer's keys))
             InputState::new(window, cx)
+                .auto_grow(1, 8)
                 // (its first line: the rest is the tooltip's, and a box's placeholder is one line)
                 .placeholder(
                     say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())])
@@ -102,9 +104,8 @@ impl MetaPage {
                 )
         });
         cx.subscribe_in(&input, window, |this: &mut Shell, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.meta_send(window, cx);
-            } else if matches!(event, InputEvent::Change) {
+            // (Enter's sending is the box's keys' (meta_composer): a multi-line box's own Enter makes a new line)
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         })
@@ -588,6 +589,17 @@ impl Shell {
 
     /// Meta's page: its conversation, what a tool showed, its actions, a note, its box and status bar.
     pub(super) fn meta_view(&mut self, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // (Settings → Full-width text: Meta's column as wide as its page, as the chat's is)
+        let mut metrics = metrics;
+        if self.area.settings.full_width() {
+            let left = if self.sidebar { super::view::SIDEBAR_WIDTH } else { 0. };
+            let right = match self.panel_width_now() {
+                w if w > 0. => w,
+                _ => 8.,
+            };
+            let room = self.quad.as_ref().map(|q| q.chat_width(window)).unwrap_or_else(|| f32::from(window.viewport_size().width) - left - right - 2.);
+            metrics.chat_max = room.max(200.);
+        }
         if self.voice.drawer_frame.is_none() {
             self.meta_hint(false, window, cx);
         }
@@ -599,6 +611,8 @@ impl Shell {
         let disclosed = self.disclosed.clone();
         let asks = Rc::new(super::tool_cards::Asks::default());
         let dark = theme.mode.is_dark();
+        // (its selection, as window points for its views to shade this frame)
+        gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
         let conversation = list(self.meta.list.clone(), move |index, window, cx| {
             let Some(block) = blocks.get(index) else { return div().into_any_element() };
             super::view::transcript_item(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, window, cx)
@@ -751,7 +765,19 @@ impl Shell {
             .when(self.quad.is_none(), |el| el.rounded(px(4.)).border_1().border_color(theme.border))
             .bg(theme.list)
             .overflow_hidden()
-            .child(div().flex().flex_1().min_h_0().px(px(metrics.chat_h)).child(conversation))
+            // (a selection across its text, as the chat's: chat_select.rs, on Meta's while its page is shown)
+            .child(
+                div()
+                    .id("meta-transcript")
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(metrics.chat_h))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
+                    .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
+                    .child(conversation),
+            )
             .child(column()
                 .flex_shrink_0().w_full().px(px(10.)).pt(px(4.))
                 .children(shown)
@@ -870,8 +896,28 @@ impl Shell{
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)
             .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
-            .child(div().flex_1().min_w_0().child(Styled::h(
-                Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(0.)), px(28.))))
+            // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter a new line: as
+            // GTK's Meta box)
+            // (the box's Enter action caught before its own, which makes a new line: bindings run before key listeners)
+            .child(div().flex_1().min_w_0().capture_action(cx.listener(|this, action: &gpui_kit::input::Enter, window, cx| {
+                if action.secondary {
+                    return;
+                }
+                // (an input method composing: its Enter commits the text; nothing sent, no new line)
+                if !this.meta.input.read(cx).is_composing() {
+                    this.meta_send(window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            // (Shift+Enter has no binding of its own: a new line, by hand)
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "enter" && ev.keystroke.modifiers.shift && !this.meta.input.read(cx).is_composing() {
+                    let input = this.meta.input.clone();
+                    input.update(cx, |i, cx| i.paste_text("\n", window, cx));
+                    cx.stop_propagation();
+                }
+            })).child(
+                Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(4.))))
             .child(row().gap(px(4.)).child(plus).child(action))
             .into_any_element()
     }

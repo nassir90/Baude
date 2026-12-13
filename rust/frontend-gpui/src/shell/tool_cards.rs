@@ -456,29 +456,21 @@ fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Rang
 /// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
 fn diff_box(hunk: &tool_view::Hunk, key: &str, m: Metrics, cx: &mut App) -> AnyElement {
-    let (red, green) = (colour([0xe5, 0x53, 0x4b]).opacity(0.22), colour([0x57, 0xab, 0x5a]).opacity(0.22));
-    let (mut text, mut highlights) = (String::new(), Vec::new());
-    let mut line = |sign: char, body: &str, bg: gpui::Hsla| {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        let start = text.len();
-        text.push(sign);
-        text.push(' ');
-        text.push_str(body);
-        highlights.push((start..text.len(), HighlightStyle { background_color: Some(bg), ..Default::default() }));
-    };
-    for l in &hunk.old {
-        line('−', l, red);
-    }
-    for l in &hunk.new {
-        line('+', l, green);
-    }
+    // (the theme's red and green at the diff.*-line alphas, light or dark, each line's the box's width: as GTK's
+    // .diff-del / .diff-add rows, Python's diff_block)
+    let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
+    let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
+    let mut rows: Vec<(String, Option<gpui::Hsla>)> = Vec::new();
+    rows.extend(hunk.old.iter().map(|l| (format!("− {l}"), Some(red))));
+    rows.extend(hunk.new.iter().map(|l| (format!("+ {l}"), Some(green))));
     if hunk.more > 0 {
-        text.push('\n');
-        text.push_str(&say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]));
+        rows.push((say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]), None));
     }
-    styled_box(key, text, highlights, hunk.put_in(), m, cx)
+    let theme = cx.theme().clone();
+    let lines = column().w_full().children(rows.into_iter().map(|(text, bg)| {
+        div().w_full().px(px(8.)).when_some(bg, |d, bg| d.bg(bg)).when(bg.is_none(), |d| d.text_color(theme.muted_foreground)).child(text)
+    }));
+    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, cx)
 }
 
 /// The box code's drawn in: its text with its highlights, Copy (copying `copied`) in its corner.
@@ -490,6 +482,12 @@ fn styled_box(
     m: Metrics,
     cx: &mut App,
 ) -> AnyElement {
+    code_frame(key, StyledText::new(text).with_highlights(highlights).into_any_element(), copied, 8., m, cx)
+}
+
+/// The box code's drawn in, around inner (pad: its sides' room; a diff's rows run to its edges), Copy (copying
+/// `copied`) in its corner.
+fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
     let key = fxhash(key);
@@ -505,10 +503,11 @@ fn styled_box(
                 .overflow_y_scroll()
                 .rounded(px(m.code))
                 .bg(theme.foreground.opacity(0.06))
-                .p(px(8.))
+                .py(px(8.))
+                .px(px(pad))
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(m.mono))
-                .child(StyledText::new(text).with_highlights(highlights)),
+                .child(inner),
         )
         .child(
             div()

@@ -58,6 +58,8 @@ impl Shell {
             let filters = Filters { query: &view.inbox_query, bots: &view.inbox_bots, hosts: &view.inbox_hosts };
             self.network.read(|app| inbox::inbox(app, &filters, now))
         };
+        // (the ask-tints scene: one sample ask with a button in every style, in the place of what's asked)
+        let inbox = if self.scene_ask_tints { sample_inbox(inbox) } else { inbox };
         let theme = cx.theme().clone();
         // (as wide as the chat's column, or the window's with Settings → Full-width text on, as the chat is)
         let full = self.area.settings.full_width();
@@ -186,11 +188,30 @@ impl Shell {
         let mut buttons = div().flex().flex_wrap().gap(px(6.));
         for (i, b) in version.buttons.iter().enumerate() {
             let primary = matches!(b.style, Some(InboxButtonStyle::Primary));
+            // (one of the accent palette's: its colour (accent.*), white words on it, dark on yellow; as GTK's ask-tint)
+            let tint = b
+                .style
+                .filter(|s| !matches!(s, InboxButtonStyle::Primary | InboxButtonStyle::Secondary))
+                .and_then(|s| serde_json::to_value(s).ok())
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .and_then(|name| {
+                    let words = if name == "yellow" { gpui::black().opacity(0.8) } else { gpui::white() };
+                    frontend_gpui::theme::token(&format!("accent.{name}"), cx).map(|bg| (bg, words))
+                });
             let (host, id2, fields2) = (ask.host.clone(), id.clone(), fields.clone());
             buttons = buttons.child(div().id(gpui::SharedString::from(format!("press-{id}-{i}"))).cursor_pointer()
                 .px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
-                .bg(if primary { theme.primary } else { theme.foreground.opacity(0.1) })
-                .when(primary, |d| d.text_color(theme.primary_foreground))
+                .map(|d| match tint {
+                    Some((bg, words)) => d
+                        .bg(bg)
+                        .text_color(words)
+                        // (lighter under the pointer, darker pressed: as GTK's image(alpha(currentColor, .1)) and black .12)
+                        .hover(move |s| s.bg(bg.blend(words.opacity(0.1))))
+                        .active(move |s| s.bg(bg.blend(gpui::black().opacity(0.12)))),
+                    None => d
+                        .bg(if primary { theme.primary } else { theme.foreground.opacity(0.1) })
+                        .when(primary, |d| d.text_color(theme.primary_foreground)),
+                })
                 .child(b.label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let values = this.ask_values(&id2, &fields2, cx);
@@ -363,4 +384,33 @@ impl Shell {
 
 fn heading(title: String, theme: &gpui_kit::Theme) -> impl IntoElement {
     div().pt(px(8.)).text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(title)
+}
+
+/// The ask-tints scene's Inbox: one ask, its buttons in every style an ask's button can take (primary, secondary and
+/// the accent palette's), none of what's really asked.
+fn sample_inbox(mut inbox: client_core::inbox::Inbox) -> client_core::inbox::Inbox {
+    let styles = ["primary", "secondary", "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate"];
+    let buttons: Vec<serde_json::Value> =
+        styles.iter().map(|s| serde_json::json!({"label": s[..1].to_uppercase() + &s[1..], "style": s})).collect();
+    let ask = serde_json::json!({
+        "id": "sample-ask", "session": "sample", "at": client_core::rt::now(), "status": "waiting",
+        "versions": [{"at": client_core::rt::now(), "title": "Which colour should the build badge be?",
+                      "body": "Each button is drawn in its own colour.", "pictures": [], "buttons": buttons, "form": []}]
+    });
+    if let Ok(ask) = serde_json::from_value(ask) {
+        inbox.asks = vec![AskRef {
+            host: String::new(),
+            ask,
+            asker: "Sample".into(),
+            host_label: String::new(),
+            alive: true,
+            bot_face: None,
+        }];
+    }
+    inbox.replied.clear();
+    inbox.warnings.clear();
+    inbox.dismissed.clear();
+    inbox.pending.clear();
+    inbox.running.clear();
+    inbox
 }

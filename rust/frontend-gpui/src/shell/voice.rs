@@ -290,7 +290,8 @@ impl Shell {
                     call.resume()
                 }
                 self.voice.ask = None;
-                self.answer_ask(chat, ask.request_id.clone(), allow, cx);
+                let how = if allow { super::tool_cards::AskHow::Allow } else { super::tool_cards::AskHow::Deny };
+                self.answer_ask(chat, ask.request_id.clone(), how, cx);
             } else {
                 self.failure = Some("No single pending request to answer".into())
             }

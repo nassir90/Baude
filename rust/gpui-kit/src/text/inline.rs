@@ -119,6 +119,8 @@ impl Inline {
         if text_view_state.is_shared {
             let Some((a, b)) = super::hooks::shared_selection(window.window_handle().window_id()) else { return (true, false, None) };
             let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
+            // (kept to its pane's columns: a conversation beside it not shaded)
+            let lane = super::hooks::shared_lane(window.window_handle().window_id());
             let line_height = window.line_height();
             let mut selection: Option<Selection> = None;
             let mut offset = 0;
@@ -129,7 +131,7 @@ impl Inline {
                         .position_for_index(next)
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
-                    if in_flow(pos, width, a, b, line_height) {
+                    if in_flow(pos, width, a, b, line_height) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
                         selection.get_or_insert((offset..offset).into()).end = next;
                     }
                 }

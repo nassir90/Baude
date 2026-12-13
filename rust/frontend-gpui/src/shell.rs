@@ -41,6 +41,7 @@ mod attachments;
 mod capture;
 mod chat_login;
 mod chat_select;
+mod chat_tile;
 mod desktop_tell;
 mod fade_text;
 mod find;
@@ -444,6 +445,8 @@ struct Shell {
     pick_frame:bool,
     quad:Option<frames::Quad>,
     quad_scene:Option<String>,
+    /// split-main:VIEW:SIDE[:CHAT]: the window split as Meta's frame tool splits it, once there's a host (and the chat).
+    split_scene:Option<String>,
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
@@ -466,6 +469,11 @@ struct Shell {
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
+    /// Chats in panes of their own (chat_tile.rs), in this window's panes or its frames; the last one's number; the one
+    /// pressed in last (its selection's).
+    tiles: Vec<chat_tile::ChatTile>,
+    tile_seq: usize,
+    sel_tile: Option<usize>,
     chat_focus: gpui::FocusHandle,
     /// The select-all scene: ⌘A once the chat's in, what ⌘C would copy said on stderr.
     scene_select_all: Option<Option<std::time::Instant>>,
@@ -829,6 +837,7 @@ impl Shell {
             me: Some(cx.entity_id()),
             pick_frame:false,
             quad:None,
+            split_scene:launch.scene.iter().find_map(|s|s.strip_prefix("split-main:")).map(str::to_owned),
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
@@ -854,6 +863,9 @@ impl Shell {
             new_child: None,
             inbox_fetching: BTreeMap::new(),
             chat_sel: None,
+            tiles: Vec::new(),
+            tile_seq: 0,
+            sel_tile: None,
             chat_focus: cx.focus_handle(),
             scene_drag: launch.scene.iter().find_map(|s| {
                 let n: Vec<f32> = s.strip_prefix("drag:")?.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -1221,6 +1233,8 @@ impl Shell {
         let (before, settled, rebuilds) = before;
         self.frame = frame;
         self.meta_refresh(cx);
+        // (the chats split in beside it, and in its frames)
+        self.refresh_tiles(cx);
         // (Meta's own conversations: its page's, not the left bar's)
         let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
         desktop::hide_meta_chats(&mut self.frame.groups, self.meta.chat().as_ref(), &kept);

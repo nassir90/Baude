@@ -57,6 +57,9 @@ thread_local! {
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
     static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String)>>> = RefCell::default();
+    /// The columns a window's shared selection keeps to (from x, to x): text beside them (another pane's
+    /// conversation, side by side) not shaded by it.
+    static LANE: RefCell<std::collections::HashMap<WindowId, (Pixels, Pixels)>> = RefCell::default();
     /// A word asked for under a window point (a double-click), and the word found there as the views were painted: its
     /// ends as window points, a shared selection's (ask_word_at, take_word).
     /// (the point, whether its whole paragraph's asked for, how many frames it's waited)
@@ -172,6 +175,22 @@ pub fn shared_pieces(window: WindowId) -> Vec<(Pixels, String)> {
         }
         out
     })
+}
+
+/// The columns a window's shared selection keeps to (None: the whole window), set with it.
+pub fn set_shared_lane(window: WindowId, lane: Option<(Pixels, Pixels)>) {
+    LANE.with_borrow_mut(|l| match lane {
+        Some(lane) => {
+            l.insert(window, lane);
+        }
+        None => {
+            l.remove(&window);
+        }
+    });
+}
+
+pub(super) fn shared_lane(window: WindowId) -> Option<(Pixels, Pixels)> {
+    LANE.with_borrow(|l| l.get(&window).copied())
 }
 
 pub(super) fn shared_selection(window: WindowId) -> Option<(Point<Pixels>, Point<Pixels>)> {

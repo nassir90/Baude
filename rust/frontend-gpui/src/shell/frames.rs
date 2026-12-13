@@ -46,11 +46,15 @@ struct Frame {
     panes: Vec<Pane>,
     active: usize,
     interacted: bool,
+    /// The chat the next chat pane shows (the frame tool names it; none: the Baude window's own).
+    chat_wanted: Option<client_core::state::HostItem>,
 }
 enum Pane {
     Browser(Entity<EmissionView>),
     Terminal(Entity<TermView>),
     Resources(Entity<Resources>),
+    /// A chat of its own (chat_tile.rs): the Baude window's tile, by its number.
+    Chat(usize),
 }
 struct Resources {
     client: Option<client_core::connection::Client>,
@@ -187,6 +191,15 @@ impl Frame {
                 cx.observe(&r, |_, _, cx| cx.notify()).detach();
                 self.panes.push(Pane::Resources(r))
             }
+            "chat" => {
+                let wanted = self.chat_wanted.take();
+                let id = window.window_handle().window_id().as_u64();
+                let n = shell.update(cx, |shell, cx| {
+                    let chat = wanted.map_or_else(|| shell.chat_named(None), Ok)?;
+                    Ok::<_, String>(shell.new_tile(chat, Some(id), window, cx))
+                })?;
+                self.panes.push(Pane::Chat(n))
+            }
             _ => return Err("Use a separate window for this view".into()),
         }
         let n = self.panes.len() as f32;
@@ -216,6 +229,7 @@ impl Render for Frame {
             ("browser", "+ Browser"),
             ("docker", "+ Docker"),
             ("kubernetes", "+ Kubernetes"),
+            ("chat", "+ Chat"),
         ] {
             bar = bar.child(
                 div()
@@ -277,7 +291,7 @@ impl Render for Frame {
                     );
                 }
             }
-            None => {}
+            Some(Pane::Chat(_)) | None => {}
         }
         let bar =
             if self.interacted && matches!(self.panes.get(self.active), Some(Pane::Browser(_))) {
@@ -322,6 +336,10 @@ impl Render for Frame {
                     .into_any_element(),
                 Pane::Terminal(t) => t.clone().into_any_element(),
                 Pane::Resources(r) => r.clone().into_any_element(),
+                Pane::Chat(n) => {
+                    let n = *n;
+                    self.owner.upgrade().map_or_else(|| div().into_any_element(), |owner| owner.update(cx, |shell, cx| shell.tile_view(n, window, cx)))
+                }
             };
             panes = panes.child(
                 div()
@@ -488,6 +506,7 @@ impl Shell {
                                 panes: vec![],
                                 active: 0,
                                 interacted: false,
+                                chat_wanted: None,
                             };
                             frame.focus.focus(w, cx);
                             let _ = frame.add(&kind, w, cx);
@@ -506,6 +525,8 @@ impl Shell {
                                 let owner = frame.owner.clone();
                                 cx.defer(move |cx| {
                                     let _ = owner.update(cx, |shell, cx| {
+                                        // (its chat panes let go with it)
+                                        shell.tiles.retain(|t| t.frame != Some(id));
                                         if shell.voice.drawer_frame == Some(handle) {
                                             shell.voice.drawer_frame = None;
                                             shell.voice.drawer = false;
@@ -549,6 +570,9 @@ impl Shell {
         for (kind, title) in [
             ("chat", "Baude"),
             ("quad", "Toggle chat, browser and two terminals"),
+            // (another chat beside this one, in a pane of its own: the window's own chat to start with, its title
+            // picking another)
+            ("split-chat", "Chat"),
             ("terminal", "Multiplex"),
             ("browser", "Emission"),
             ("kubernetes", "Kubernetes"),
@@ -564,7 +588,12 @@ impl Shell {
                     .child(title)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.pick_frame = false;
-                        if let Err(e) = this.open_frame(kind, None, w, cx) {
+                        if kind == "split-chat" {
+                            let done = this.chat_named(None).and_then(|chat| this.split_pane("chat", "chat", "right", Some(chat), w, cx));
+                            if let Err(e) = done {
+                                this.toast(e, cx)
+                            }
+                        } else if let Err(e) = this.open_frame(kind, None, w, cx) {
                             this.toast(e, cx)
                         }
                         cx.notify()
@@ -611,6 +640,14 @@ pub(super) fn command(
         return Ok(Value::Array(rows).to_string());
     }
     // (split or close with a pane, or with no id: this Baude window's panes)
+    if action == "split" && args["view"].as_str().is_none() {
+        return Err("Say what the new pane shows: view terminal, browser, kubernetes, docker or chat".into());
+    }
+    // (a chat pane: the chat named (its id or title), else the window's own)
+    let chat = match (action, view) {
+        ("split", "chat") => Some(owner.upgrade().ok_or("Window closed")?.read(cx).chat_named(args["chat"].as_str())?),
+        _ => None,
+    };
     let on_main = matches!(action, "split" | "close")
         && (args.get("pane").is_some() || args["id"].as_u64().is_none() || args["id"].as_u64() == main);
     if on_main {
@@ -627,7 +664,7 @@ pub(super) fn command(
                         // (side: left, right, above, below; else direction's, as older callers give it)
                         "split" => {
                             let side = args["side"].as_str().unwrap_or(if args["direction"] == "vertical" { "below" } else { "right" });
-                            s.split_pane(&pane, if view == "chat" { "terminal" } else { view }, side, w, cx)
+                            s.split_pane(&pane, view, side, chat.clone(), w, cx)
                         }
                         _ => s.close_pane(&pane, cx),
                     })
@@ -677,6 +714,7 @@ pub(super) fn command(
                     })
                     .ok_or("Choose a content frame")?;
                 f.update(cx, |f, cx| {
+                    f.chat_wanted = chat.clone();
                     f.add(view, w, cx)?;
                     f.vertical = args["direction"] == "vertical";
                     Ok::<_, String>(())
@@ -695,6 +733,8 @@ pub(super) struct Quad {
     /// Each pane's cell in the 2×2 grid (0 top left, 1 top right, 2 bottom left, 3 bottom right), None closed: chat,
     /// browser, the first terminal, the second (the frame tool's split and close move them).
     pub cell: [Option<usize>; 4],
+    /// The chats split in (chat_tile.rs), after those four: each one's number and cell; closed, it's gone.
+    pub tiles: Vec<(usize, usize)>,
     browser: Entity<EmissionView>,
     terminals: [Entity<TermView>; 2],
     cuts: Cuts,
@@ -717,11 +757,12 @@ impl Quad {
     /// Where its open panes go, and its grips (None: not drawn). All four in their own cells: the cuts' grid.
     /// Otherwise by the cells taken: the left column cells 0 and 2, the right 1 and 3; a column with none taken gives
     /// its room to the other; two in a column split it at its cut.
-    fn layout(&self, w: i32, h: i32, g: i32) -> ([Option<[i32; 4]>; 4], [Option<[i32; 4]>; 4]) {
-        if self.cell == [Some(0), Some(1), Some(2), Some(3)] {
-            return (std::array::from_fn(|i| Some(self.cuts.rect(i, w, h, g))), std::array::from_fn(|i| Some(self.cuts.rect(i + 4, w, h, g))));
+    fn layout(&self, w: i32, h: i32, g: i32) -> (Vec<Option<[i32; 4]>>, [Option<[i32; 4]>; 4]) {
+        let all = self.cells();
+        let taken = |c: usize| all.iter().any(|x| *x == Some(c));
+        if (0..4).all(taken) {
+            return (all.iter().map(|c| c.map(|c| self.cuts.rect(c, w, h, g))).collect(), std::array::from_fn(|i| Some(self.cuts.rect(i + 4, w, h, g))));
         }
-        let taken = |c: usize| self.cell.iter().any(|x| *x == Some(c));
         let [a, _, c, d] = self.cuts.pixels(w, h, g);
         let (left, right) = (taken(0) || taken(2), taken(1) || taken(3));
         let (lw, rx) = match (left, right) {
@@ -747,7 +788,21 @@ impl Quad {
         if left && right {
             grips[0] = Some([a, 0, g, h]);
         }
-        (std::array::from_fn(|p| self.cell[p].and_then(|c| cells[c])), grips)
+        (all.iter().map(|p| p.and_then(|c| cells[c])).collect(), grips)
+    }
+
+    /// Every pane's cell: chat, browser, the terminals, then the chats split in.
+    pub(super) fn cells(&self) -> Vec<Option<usize>> {
+        self.cell.iter().copied().chain(self.tiles.iter().map(|(_, c)| Some(*c))).collect()
+    }
+
+    fn set_cells(&mut self, cells: &[Option<usize>]) {
+        self.cell.copy_from_slice(&cells[..4]);
+        for (t, c) in self.tiles.iter_mut().zip(&cells[4..]) {
+            if let Some(c) = c {
+                t.1 = *c;
+            }
+        }
     }
 
     pub fn chat_width(&self, window: &Window) -> f32 {
@@ -764,6 +819,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.quad.take().is_some() {
+            self.tiles.retain(|t| t.frame.is_some());
             cx.notify();
             return Ok(());
         }
@@ -809,6 +865,7 @@ impl Shell {
             terminals,
             cuts: Cuts([0.5; 4]),
             cell: [Some(0), Some(1), Some(2), Some(3)],
+            tiles: Vec::new(),
             hovered: None,
             height: Default::default(),
             _selection: selection,
@@ -827,27 +884,38 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(i, (id, what))| serde_json::json!({"id": id, "what": what, "open": q.cell[i].is_some(), "current": q.active == i && q.cell[i].is_some()}))
+                .chain(q.tiles.iter().enumerate().map(|(i, (n, _))| {
+                    let title = self.tile(*n).map(|t| self.network.read(|app| app.session(&t.chat).map(client_core::desktop::chat_title))).flatten();
+                    serde_json::json!({"id": format!("chat-{n}"), "what": "chat", "title": title, "open": true, "current": q.active == 4 + i})
+                }))
                 .collect(),
         }
     }
 
-    fn pane_index(id: &str) -> Result<usize, String> {
+    fn pane_index(&self, id: &str) -> Result<usize, String> {
         match id {
             "chat" => Ok(0),
             "browser" => Ok(1),
             "terminal-1" | "terminal" => Ok(2),
             "terminal-2" => Ok(3),
-            _ => Err(format!("No pane {id:?}: they're chat, browser, terminal-1, terminal-2 (list gives them)")),
+            // (a chat split in: chat-N)
+            _ => id
+                .strip_prefix("chat-")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| self.quad.as_ref()?.tiles.iter().position(|(m, _)| *m == n))
+                .map(|i| 4 + i)
+                .ok_or_else(|| format!("No pane {id:?}: they're chat, browser, terminal-1, terminal-2, chat-1… (list gives them)")),
         }
     }
 
     /// The frame tool's split of this window's pane: a terminal or the browser beside it on side (left, right, above,
     /// below), the panes there kept; a column or row moved over to make room at the window's edge when the other's
     /// free.
-    pub(super) fn split_pane(&mut self, pane: &str, view: &str, side: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    /// chat: a chat pane's chat (view chat).
+    pub(super) fn split_pane(&mut self, pane: &str, view: &str, side: &str, chat: Option<client_core::state::HostItem>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         // (a split that started the panes and then couldn't go: the window whole again, not a grid of the chat alone)
         let started = self.quad.is_none();
-        let done = self.split_pane_in(pane, view, side, window, cx);
+        let done = self.split_pane_in(pane, view, side, chat, window, cx);
         if done.is_err() && started {
             self.quad = None;
             cx.notify();
@@ -855,8 +923,8 @@ impl Shell {
         done
     }
 
-    fn split_pane_in(&mut self, pane: &str, view: &str, side: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let base = Self::pane_index(pane)?;
+    fn split_pane_in(&mut self, pane: &str, view: &str, side: &str, chat: Option<client_core::state::HostItem>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let base = self.pane_index(pane)?;
         if self.quad.is_none() {
             self.toggle_quad(None, window, cx)?;
             // (a window that was only its chat: the chat alone, the new one put beside it)
@@ -868,13 +936,15 @@ impl Shell {
         let new = match view {
             "terminal" => [2, 3].into_iter().find(|&p| q.cell[p].is_none()).ok_or("Both terminals are open already")?,
             "browser" => Some(1).filter(|&p| q.cell[p].is_none()).ok_or("The browser's open already")?,
-            _ => return Err("A pane splits with a terminal or the browser".into()),
+            // (a chat of its own: after the others, its cell found below)
+            "chat" => 4 + q.tiles.len(),
+            _ => return Err("A pane splits with a terminal, the browser or a chat".into()),
         };
-        let Some(at) = q.cell[base] else { return Err(format!("{pane} isn't open: list gives the open ones")) };
-        let taken = |cell: &[Option<usize>; 4], c: usize| cell.iter().any(|x| *x == Some(c));
+        let Some(at) = q.cells().get(base).copied().flatten() else { return Err(format!("{pane} isn't open: list gives the open ones")) };
+        let taken = |cell: &[Option<usize>], c: usize| cell.iter().any(|x| *x == Some(c));
         let (row, col) = (at / 2, at % 2);
         // (at the window's edge: the other column or row moved over, if it's free)
-        let shift = |cell: &mut [Option<usize>; 4], moves: [(usize, usize); 2]| {
+        let shift = |cell: &mut [Option<usize>], moves: [(usize, usize); 2]| {
             for x in cell.iter_mut() {
                 if let Some(c) = *x
                     && let Some((_, to)) = moves.iter().find(|(from, _)| *from == c)
@@ -883,7 +953,7 @@ impl Shell {
                 }
             }
         };
-        let mut cell = q.cell;
+        let mut cell = q.cells();
         let target = match side {
             "left" if col == 1 => at - 1,
             "left" if !taken(&cell, 1) && !taken(&cell, 3) => {
@@ -911,8 +981,17 @@ impl Shell {
         if taken(&cell, target) {
             return Err(format!("{side} of {pane} is taken: close that pane first"));
         }
-        cell[new] = Some(target);
-        q.cell = cell;
+        if new < 4 {
+            cell[new] = Some(target);
+        }
+        q.set_cells(&cell);
+        if new >= 4 {
+            let chat = chat.ok_or("Say which chat the pane shows")?;
+            let n = self.new_tile(chat, None, window, cx);
+            let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
+            q.tiles.push((n, target));
+        }
+        let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
         q.active = new;
         q.hovered = None;
         cx.notify();
@@ -921,19 +1000,28 @@ impl Shell {
 
     /// The frame tool's close of this window's pane; the chat stays; the others all closed, the window's whole again.
     pub(super) fn close_pane(&mut self, pane: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let i = Self::pane_index(pane)?;
+        let i = self.pane_index(pane)?;
         if i == 0 {
             return Err("The chat stays: close the others".into());
         }
         let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
-        q.cell[i] = None;
+        if i >= 4 {
+            let (n, _) = q.tiles.remove(i - 4);
+            self.tiles.retain(|t| t.n != n);
+        } else {
+            q.cell[i] = None;
+        }
+        let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
         q.hovered = None;
-        // (the current one closed: the chat current, which always stays)
+        // (the current one closed: the chat current, which always stays; a chat after it one place on)
         if q.active == i {
             q.active = 0;
+        } else if i >= 4 && q.active > i {
+            q.active -= 1;
         }
-        if (1..4).all(|k| q.cell[k].is_none()) {
+        if (1..4).all(|k| q.cell[k].is_none()) && q.tiles.is_empty() {
             self.quad = None;
+            self.tiles.retain(|t| t.frame.is_some());
         }
         cx.notify();
         Ok(())
@@ -942,7 +1030,8 @@ impl Shell {
     pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let q = self.quad.as_ref()?;
         match q.active {
-            0 => None,
+            // (a chat split in: its title's its own, in its pane)
+            0 | 4.. => None,
             1 => Some(q.browser.clone().into_any_element()),
             index => {
                 let terminal = q.terminals[index - 2].clone();
@@ -973,11 +1062,13 @@ impl Shell {
         }
     }
     pub(super) fn quad_view(
-        &self,
+        &mut self,
         chat: AnyElement,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let tiles: Vec<usize> = self.quad.as_ref().map(|q| q.tiles.iter().map(|(n, _)| *n).collect()).unwrap_or_default();
+        let tile_views: Vec<AnyElement> = tiles.into_iter().map(|n| self.tile_view(n, window, cx)).collect();
         let q = self.quad.as_ref().unwrap();
         let (w, fallback) = Quad::dimensions(window);
         let height = q.height.clone();
@@ -1037,6 +1128,7 @@ impl Shell {
             q.terminals[1].clone().into_any_element(),
         ]
         .into_iter()
+        .chain(tile_views)
         .enumerate()
         {
             let Some([x, y, width, height]) = panes[i] else { continue };
@@ -1059,6 +1151,10 @@ impl Shell {
                     .border_color(cx.theme().border)
                     .bg(cx.theme().list)
                     .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        // (a selection's pane: a chat split in's, pressed in (its own capture), else the window's chat's)
+                        if i < 4 {
+                            this.sel_tile = None;
+                        }
                         if let Some(q) = &mut this.quad
                             && q.active != i
                         {

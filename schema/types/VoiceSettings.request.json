@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Read the host Codex account voices. An explicit selection updates the account default.",
+  "properties": {
+    "op": {
+      "const": "voice_settings",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "voice": {
+      "type": "string",
+      "description": "The requested account voice. Omit to read settings."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

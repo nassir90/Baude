@@ -26,6 +26,7 @@ pub(crate) fn handles(request: &Request) -> bool {
             | Request::DockerFollow(_)
             | Request::Files(_)
             | Request::McpRelay(_)
+            | Request::VoiceSettings(_)
             | Request::VoiceCall(_)
             | Request::VoiceSpeak(_)
     )
@@ -67,6 +68,8 @@ fn rule(request: &Request) -> Option<&'static str> {
         Request::Files(_) => "model_files",
         Request::ListDir(_) | Request::Git(_) | Request::SignalNames(_) => "manage_read",
         // (a voice call spends this host's Codex sign-in: its models, used through the mesh)
+        Request::VoiceSettings(s) if s.voice.is_some() => "subscriptions_write",
+        Request::VoiceSettings(_) => "subscriptions_read",
         Request::VoiceCall(_) | Request::VoiceSpeak(_) => "providers",
         _ => return None,
     })
@@ -137,6 +140,16 @@ pub(crate) fn handle(
             crate::modelfiles::serve(server.name(), asked.clone(), tx);
             return None;
         }
+        Request::VoiceSettings(asked) => {
+            let voice = asked.voice.clone();
+            tokio::spawn(async move {
+                match crate::voicecall::settings(req.clone(), voice).await {
+                    Ok(reply) => { crate::server::send_on(&tx, reply); }
+                    Err(e) => { crate::server::send_on(&tx, failed(req, e)); }
+                }
+            });
+            return None;
+        }
         Request::VoiceCall(asked) => {
             crate::voicecall::call(asked, &tx);
             return None;
@@ -180,4 +193,18 @@ pub(crate) fn handle(
         crate::server::send_on(&tx, answered.unwrap_or_else(|Failure(said)| failed(req, said).into()));
     });
     None
+}
+
+#[cfg(test)]
+mod voice_access_tests {
+    #[test]
+    fn changing_an_account_voice_requires_write_access() {
+        for (voice, rule) in [(None, "subscriptions_read"), (Some("test"), "subscriptions_write")] {
+            let req = super::Request::VoiceSettings(super::wire::VoiceSettings {
+                op: super::wire::VoiceSettingsOp::Value, req: None, trace: None, voice: voice.map(str::to_owned),
+            });
+            assert!(super::handles(&req));
+            assert_eq!(super::rule(&req), Some(rule));
+        }
+    }
 }

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Available Codex account voices in display order.",
+  "properties": {
+    "op": {
+      "const": "voice_choices",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "selected": {
+      "type": "string",
+      "description": "Current account voice identifier."
+    },
+    "voices": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Voice identifiers."
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Display names in matching order."
+    }
+  },
+  "required": [
+    "op",
+    "selected",
+    "voices",
+    "names"
+  ],
+  "additionalProperties": false
+}

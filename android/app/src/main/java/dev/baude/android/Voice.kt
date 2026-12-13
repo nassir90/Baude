@@ -34,11 +34,17 @@ object Voice {
     fun setHost(ctx: Context, id: String?) = ctx.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().apply {
         if (id == null) remove("host") else putString("host", id) }.apply()
 
+    fun codex(chat: Chat) = program(Mesh.session(chat.hostId, chat.sid)?.model) == "codex"
+    fun prefs(ctx: Context, chat: Chat) = ctx.getSharedPreferences("speech-" + android.net.Uri.encode(chat.hostId + ":" + chat.sid), Context.MODE_PRIVATE)
+    fun realtime(ctx: Context, chat: Chat) = codex(chat) && prefs(ctx, chat).getBoolean("realtime", true)
+
     /** Voice on chat (another's running: ended first), its calls through host. */
     fun start(ctx: Context, chat: Chat, host: String) {
         call?.stop()
-        call = VoiceCall(ctx.applicationContext, chat, host).also { it.start() }
-        VoiceService.keep(ctx, Mesh.session(chat.hostId, chat.sid)?.let { chatName(it) } ?: Wording.Common.untitled, Mesh.label(host))
+        val next = VoiceCall(ctx.applicationContext, chat, host)
+        call = next
+        VoiceService.keep(ctx, Mesh.session(chat.hostId, chat.sid)?.let { chatName(it) } ?: Wording.Common.untitled, if (realtime(ctx, chat)) Mesh.label(host) else "Android")
+        next.start()
     }
 
     fun stop() {
@@ -76,6 +82,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     var state by mutableStateOf(Wording.BotBrowser.connecting)
     /** Your words as they're heard. */
     var heard by mutableStateOf("")
+    private var phone: PhoneSpeech? = null
     private var web: WebView? = null
     private var conn: Connection? = null
     private var id: String? = null
@@ -85,11 +92,20 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     // (the chat's replies said, or there before the call began, by what they are: lines read again, earlier lines
     // read in front of them or the chat read anew don't say them again, and nothing new is skipped)
     private val spoken = HashSet<String>().apply { chat.lines.filter { it.kind == "bot" }.forEach { add(key(it)) } }
+    private val joining = chat.stream.parts.filter { it.kind == "text" && it.text.isNotBlank() }
+        .map { it.text.trim() }.toMutableList()
     private var asked = 0 // (its permission asks as last heard: a new one's announced)
     private var req = REQ + 1
 
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
+        if (!Voice.realtime(ctx, chat)) {
+            val prefs = Voice.prefs(ctx, chat)
+            phone = PhoneSpeech(ctx, prefs.getBoolean("offline", onDevice(ctx)), prefs.getString("voice", null),
+                { state = it }, { heard = it }, ::said, ::failed)
+            phone?.start()
+            return
+        }
         val w = WebView(ctx)
         w.settings.javaScriptEnabled = true
         w.settings.mediaPlaybackRequiresUserGesture = false
@@ -111,6 +127,8 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     fun stop() {
         if (stopped) return
         stopped = true
+        phone?.close()
+        phone = null
         id?.let { conn?.send(Msg.VoiceSpeak(req = req++, call = it, stop = true).json()) }
         conn?.stop()
         conn = null
@@ -127,9 +145,14 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
 
     /** The chat's lines and asks looked at (each time they change): replies since said, a new ask announced. */
     fun follow() {
-        if (stopped || id == null) return
+        if (stopped || (id == null && phone == null)) return
+        if (phone == null && !Voice.codex(chat)) return stop()
         for (line in chat.lines.toList()) {
-            if (line.kind == "bot" && spoken.add(key(line))) say(Voice.prose(line.text))
+            if (line.kind != "bot" || !spoken.add(key(line))) continue
+            val text = line.text.trim()
+            val prefix = joining.firstOrNull { text.startsWith(it) }
+            if (prefix != null) joining.remove(prefix) else joining.clear()
+            say(Voice.prose(text.removePrefix(prefix.orEmpty())))
         }
         val asks = chat.asks.size
         if (asks > 0 && asked == 0) say(Wording.Voice.permission)
@@ -139,8 +162,9 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     private fun key(line: Line) = line.uuid?.let { "$it\u0001${line.text.hashCode()}" } ?: line.text
 
     private fun say(text: String) {
-        val call = id ?: return
         if (text.isBlank()) return
+        phone?.let { it.say(text); return }
+        val call = id ?: return
         web?.evaluateJavascript("speaking(true)", null)
         conn?.send(Msg.VoiceSpeak(req = req++, call = call, text = text).json())
     }
@@ -248,7 +272,7 @@ start();
 }
 
 /** The box's voice button (the desktop's voice button): a tap starts voice on chat (the microphone asked for first),
- * or ends it; held, the hosts to pick the one whose Codex it goes through (the one host list; none picked: the chat's).
+ * or ends it. Hold to choose the provider, models, voice and Codex host.
  * While a call's on: its page drawn, unseen, and the chat's replies followed. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @androidx.compose.runtime.Composable
@@ -256,7 +280,7 @@ fun VoiceButton(chat: Chat) {
     val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val call = Voice.call?.takeIf { it.chat === chat }
-    var hosts by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var options by androidx.compose.runtime.remember(chat) { mutableStateOf(false) }
     val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
     val mic = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
@@ -264,10 +288,10 @@ fun VoiceButton(chat: Chat) {
     }
     androidx.compose.foundation.layout.Box {
         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.size(Gap.composerButton)
-            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
             .background(if (call != null) c.accentBg else c.fg.copy(alpha = 0.10f))
             .combinedClickable(onClickLabel = if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip,
-                onLongClick = { hosts = true }) {
+                onLongClick = { options = true }) {
                 when {
                     call != null -> Voice.stop()
                     androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
@@ -278,13 +302,8 @@ fun VoiceButton(chat: Chat) {
             androidx.compose.material3.Icon(Adwaita.AudioInputMicrophone, if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip,
                 tint = if (call != null) c.accentFg else c.fg, modifier = androidx.compose.ui.Modifier.size(18.dp.icon))
         }
-        Popover(hosts, { hosts = false }) {
-            MenuHeading(Wording.Voice.through)
-            val ids = Mesh.known().filter { it.third }.map { it.first }
-            HostList(ids.map { hostItem(it) }, setOf(through()), several = false) { id, _ ->
-                Voice.setHost(ctx, id.takeIf { it != chat.hostId })
-                hosts = false
-            }
+        Popover(options, { options = false }) {
+            SpeechOptions(chat, through()) { options = false }
         }
     }
 }
@@ -300,7 +319,7 @@ fun VoiceHost() {
                 androidx.compose.ui.Modifier.size(1.dp))
         }
         androidx.compose.runtime.LaunchedEffect(call) {
-            androidx.compose.runtime.snapshotFlow { call.chat.lines.toList() to call.chat.asks.size }.collect { call.follow() }
+            androidx.compose.runtime.snapshotFlow { Triple(call.chat.lines.toList(), call.chat.asks.size, Voice.codex(call.chat)) }.collect { call.follow() }
         }
     }
 }

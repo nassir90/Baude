@@ -624,7 +624,11 @@ pub(super) fn command(
             .update(cx, |_, w, cx| -> Result<String, String> {
                 owner
                     .update(cx, |s, cx| match action {
-                        "split" => s.split_pane(&pane, if view == "chat" { "terminal" } else { view }, args["direction"] == "vertical", w, cx),
+                        // (side: left, right, above, below; else direction's, as older callers give it)
+                        "split" => {
+                            let side = args["side"].as_str().unwrap_or(if args["direction"] == "vertical" { "below" } else { "right" });
+                            s.split_pane(&pane, if view == "chat" { "terminal" } else { view }, side, w, cx)
+                        }
                         _ => s.close_pane(&pane, cx),
                     })
                     .map_err(|e| e.to_string())??;
@@ -688,8 +692,9 @@ pub(super) fn command(
 
 pub(super) struct Quad {
     pub active: usize,
-    /// Its panes closed (the frame tool's close and split): chat, browser, the first terminal, the second.
-    pub closed: [bool; 4],
+    /// Each pane's cell in the 2×2 grid (0 top left, 1 top right, 2 bottom left, 3 bottom right), None closed: chat,
+    /// browser, the first terminal, the second (the frame tool's split and close move them).
+    pub cell: [Option<usize>; 4],
     browser: Entity<EmissionView>,
     terminals: [Entity<TermView>; 2],
     cuts: Cuts,
@@ -709,32 +714,32 @@ impl Quad {
             (f32::from(size.height) - frontend_gpui::header::HEIGHT - 2. * GUTTER) as i32,
         )
     }
-    /// Where its open panes go, and its grips (None: not drawn). All four open: the cuts' grid. Some closed: the
-    /// chat and the first terminal a left column, the browser and the second a right; a column with none open gives
+    /// Where its open panes go, and its grips (None: not drawn). All four in their own cells: the cuts' grid.
+    /// Otherwise by the cells taken: the left column cells 0 and 2, the right 1 and 3; a column with none taken gives
     /// its room to the other; two in a column split it at its cut.
     fn layout(&self, w: i32, h: i32, g: i32) -> ([Option<[i32; 4]>; 4], [Option<[i32; 4]>; 4]) {
-        if !self.closed.iter().any(|c| *c) {
+        if self.cell == [Some(0), Some(1), Some(2), Some(3)] {
             return (std::array::from_fn(|i| Some(self.cuts.rect(i, w, h, g))), std::array::from_fn(|i| Some(self.cuts.rect(i + 4, w, h, g))));
         }
-        let open = |i: usize| !self.closed[i];
+        let taken = |c: usize| self.cell.iter().any(|x| *x == Some(c));
         let [a, _, c, d] = self.cuts.pixels(w, h, g);
-        let (left, right) = (open(0) || open(2), open(1) || open(3));
+        let (left, right) = (taken(0) || taken(2), taken(1) || taken(3));
         let (lw, rx) = match (left, right) {
             (true, true) => (a, a + g),
             (true, false) => (w, w),
             _ => (0, 0),
         };
         let rw = w - rx;
-        let mut panes = [None; 4];
+        let mut cells = [None; 4];
         let mut grips = [None; 4];
-        let mut column = |top: usize, bottom: usize, x: i32, cw: i32, cut: i32, grip: usize| match (open(top), open(bottom)) {
+        let mut column = |top: usize, bottom: usize, x: i32, cw: i32, cut: i32, grip: usize| match (taken(top), taken(bottom)) {
             (true, true) => {
-                panes[top] = Some([x, 0, cw, cut]);
-                panes[bottom] = Some([x, cut + g, cw, h - cut - g]);
+                cells[top] = Some([x, 0, cw, cut]);
+                cells[bottom] = Some([x, cut + g, cw, h - cut - g]);
                 grips[grip] = Some([x, cut, cw, g]);
             }
-            (true, false) => panes[top] = Some([x, 0, cw, h]),
-            (false, true) => panes[bottom] = Some([x, 0, cw, h]),
+            (true, false) => cells[top] = Some([x, 0, cw, h]),
+            (false, true) => cells[bottom] = Some([x, 0, cw, h]),
             _ => {}
         };
         column(0, 2, 0, lw, c, 2);
@@ -742,7 +747,7 @@ impl Quad {
         if left && right {
             grips[0] = Some([a, 0, g, h]);
         }
-        (panes, grips)
+        (std::array::from_fn(|p| self.cell[p].and_then(|c| cells[c])), grips)
     }
 
     pub fn chat_width(&self, window: &Window) -> f32 {
@@ -803,7 +808,7 @@ impl Shell {
             browser,
             terminals,
             cuts: Cuts([0.5; 4]),
-            closed: [false; 4],
+            cell: [Some(0), Some(1), Some(2), Some(3)],
             hovered: None,
             height: Default::default(),
             _selection: selection,
@@ -821,7 +826,7 @@ impl Shell {
             Some(q) => IDS
                 .iter()
                 .enumerate()
-                .map(|(i, (id, what))| serde_json::json!({"id": id, "what": what, "open": !q.closed[i], "current": q.active == i && !q.closed[i]}))
+                .map(|(i, (id, what))| serde_json::json!({"id": id, "what": what, "open": q.cell[i].is_some(), "current": q.active == i && q.cell[i].is_some()}))
                 .collect(),
         }
     }
@@ -836,28 +841,80 @@ impl Shell {
         }
     }
 
-    /// The frame tool's split of this window's pane: a terminal or browser to its right (horizontal) or below it
-    /// (vertical), the window's other panes closed.
-    pub(super) fn split_pane(&mut self, pane: &str, view: &str, vertical: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    /// The frame tool's split of this window's pane: a terminal or the browser beside it on side (left, right, above,
+    /// below), the panes there kept; a column or row moved over to make room at the window's edge when the other's
+    /// free.
+    pub(super) fn split_pane(&mut self, pane: &str, view: &str, side: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        // (a split that started the panes and then couldn't go: the window whole again, not a grid of the chat alone)
+        let started = self.quad.is_none();
+        let done = self.split_pane_in(pane, view, side, window, cx);
+        if done.is_err() && started {
+            self.quad = None;
+            cx.notify();
+        }
+        done
+    }
+
+    fn split_pane_in(&mut self, pane: &str, view: &str, side: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let base = Self::pane_index(pane)?;
-        let left = base % 2 == 0;
-        let target = match (view, vertical, left) {
-            ("terminal", false, true) => 3,
-            ("terminal", true, true) => if base == 0 { 2 } else { return Err("Nothing goes below the lower pane: split the chat".into()) },
-            ("terminal", true, false) => if base == 1 { 3 } else { return Err("Nothing goes below the lower pane".into()) },
-            ("terminal", false, false) => return Err("The right column's at the window's edge: split a pane on the left".into()),
-            ("browser", false, true) => 1,
-            ("browser", _, _) => return Err("The browser goes to the right of the chat (horizontal)".into()),
-            _ => return Err("A pane splits with a terminal or the browser".into()),
-        };
         if self.quad.is_none() {
             self.toggle_quad(None, window, cx)?;
+            // (a window that was only its chat: the chat alone, the new one put beside it)
+            if let Some(q) = self.quad.as_mut() {
+                q.cell = [Some(0), None, None, None];
+            }
         }
-        if let Some(q) = self.quad.as_mut() {
-            // (the chat always stays: the panes besides it, the one split and the new one closed)
-            q.closed = std::array::from_fn(|i| i != 0 && i != base && i != target);
-            q.active = target;
+        let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
+        let new = match view {
+            "terminal" => [2, 3].into_iter().find(|&p| q.cell[p].is_none()).ok_or("Both terminals are open already")?,
+            "browser" => Some(1).filter(|&p| q.cell[p].is_none()).ok_or("The browser's open already")?,
+            _ => return Err("A pane splits with a terminal or the browser".into()),
+        };
+        let Some(at) = q.cell[base] else { return Err(format!("{pane} isn't open: list gives the open ones")) };
+        let taken = |cell: &[Option<usize>; 4], c: usize| cell.iter().any(|x| *x == Some(c));
+        let (row, col) = (at / 2, at % 2);
+        // (at the window's edge: the other column or row moved over, if it's free)
+        let shift = |cell: &mut [Option<usize>; 4], moves: [(usize, usize); 2]| {
+            for x in cell.iter_mut() {
+                if let Some(c) = *x
+                    && let Some((_, to)) = moves.iter().find(|(from, _)| *from == c)
+                {
+                    *x = Some(*to);
+                }
+            }
+        };
+        let mut cell = q.cell;
+        let target = match side {
+            "left" if col == 1 => at - 1,
+            "left" if !taken(&cell, 1) && !taken(&cell, 3) => {
+                shift(&mut cell, [(0, 1), (2, 3)]);
+                at
+            }
+            "right" if col == 0 => at + 1,
+            "right" if !taken(&cell, 0) && !taken(&cell, 2) => {
+                shift(&mut cell, [(1, 0), (3, 2)]);
+                at
+            }
+            "above" if row == 1 => at - 2,
+            "above" if !taken(&cell, 2) && !taken(&cell, 3) => {
+                shift(&mut cell, [(0, 2), (1, 3)]);
+                at
+            }
+            "below" if row == 0 => at + 2,
+            "below" if !taken(&cell, 0) && !taken(&cell, 1) => {
+                shift(&mut cell, [(2, 0), (3, 1)]);
+                at
+            }
+            "left" | "right" | "above" | "below" => return Err(format!("No room {side} of {pane}: close a pane first")),
+            _ => return Err("side: left, right, above or below".into()),
+        };
+        if taken(&cell, target) {
+            return Err(format!("{side} of {pane} is taken: close that pane first"));
         }
+        cell[new] = Some(target);
+        q.cell = cell;
+        q.active = new;
+        q.hovered = None;
         cx.notify();
         Ok(())
     }
@@ -869,12 +926,13 @@ impl Shell {
             return Err("The chat stays: close the others".into());
         }
         let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
-        q.closed[i] = true;
+        q.cell[i] = None;
+        q.hovered = None;
         // (the current one closed: the chat current, which always stays)
         if q.active == i {
             q.active = 0;
         }
-        if (1..4).all(|k| q.closed[k]) {
+        if (1..4).all(|k| q.cell[k].is_none()) {
             self.quad = None;
         }
         cx.notify();
@@ -931,7 +989,7 @@ impl Shell {
         let browser = q.browser.read(cx);
         // (its native page shown only while its pane is: a closed one's would float over the others)
         browser.visible(
-            !q.closed[1]
+            q.cell[1].is_some()
                 && !self.pick_frame
                 && self.menu.is_none()
                 && !self

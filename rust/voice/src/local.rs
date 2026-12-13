@@ -21,10 +21,13 @@ pub fn check(settings: picker::Settings) -> Result<()> {
             && (!dir.join(format!("{}.wav", settings.voice)).is_file()
                 || !dependencies::pocket(&dir)))
     {
-        bail!("Install local speech models in Settings → Dependencies → Voice")
+        bail!(MISSING)
     }
     Ok(())
 }
+
+/// What's said when a local model a voice needs isn't installed (its files not in root()): where to install them.
+pub const MISSING: &str = "Install local speech models in Settings → Dependencies → Voice";
 pub(super) fn path(folder: &str, name: &str) -> Option<String> {
     Some(
         root()
@@ -35,6 +38,9 @@ pub(super) fn path(folder: &str, name: &str) -> Option<String> {
     )
 }
 pub(super) fn asr() -> Result<OfflineRecognizer> {
+    if !dependencies::whisper(&root()) {
+        bail!(MISSING);
+    }
     let mut cfg = OfflineRecognizerConfig::default();
     let m = &mut cfg.model_config;
     m.whisper.encoder = path(ASR, "base.en-encoder.int8.onnx");
@@ -46,6 +52,10 @@ pub(super) fn asr() -> Result<OfflineRecognizer> {
     OfflineRecognizer::create(&cfg).context("Could not load Whisper")
 }
 pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
+    // (said plainly, not as sherpa's "Errors in config" printed to the terminal: dictation and calls say where to go)
+    if !root().join("silero_vad.onnx").is_file() {
+        bail!(MISSING);
+    }
     let cfg = VadModelConfig {
         silero_vad: SileroVadModelConfig {
             model: path("", "silero_vad.onnx"),

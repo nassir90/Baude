@@ -31,6 +31,11 @@ pub use dictation::{Dictation, SpaceAction};
 pub mod dependencies;
 #[cfg(feature = "desktop")]
 mod local;
+/// Whether the local models settings' voice needs are installed: why not (where to install them), if they aren't.
+pub fn models_ready(settings: picker::Settings) -> Result<()> {
+    local::check(settings)
+}
+pub use local::MISSING as MODELS_MISSING;
 #[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod microphone_macos;

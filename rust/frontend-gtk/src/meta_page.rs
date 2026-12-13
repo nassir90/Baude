@@ -109,8 +109,41 @@ impl MetaPage {
         let note = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["error", "caption"]).visible(false).build();
         below.append(&note);
         let write = crate::markdown_input::message_box(&say("meta.send_tip", &[("model", "Meta".into()), ("shortcut", "Enter".into())]));
-        let echo=gtk::Label::builder().visible(false).xalign(0.).single_line_mode(true).ellipsize(gtk::pango::EllipsizeMode::End).selectable(true).build();
+        // (Meta's last reply over the shell's box: up to three lines, room above it, the rest behind Show more)
+        let echo=gtk::Label::builder().visible(false).xalign(0.).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar)
+            .lines(3).ellipsize(gtk::pango::EllipsizeMode::End).selectable(true).margin_top(8).margin_bottom(6).build();
         below.append(&echo);
+        let more = gtk::Button::builder().label(say("git.show_more", &[])).halign(gtk::Align::Start).visible(false)
+            .css_classes(["flat", "caption", "meta-echo-more"]).build();
+        below.append(&more);
+        {
+            // (shown while the reply's longer than its three lines; pressed, all of it, and Show less)
+            let (e, m) = (echo.clone(), more.clone());
+            let sync = Rc::new(move || {
+                let long = e.text().lines().count() > 3 || e.text().chars().count() > 280;
+                m.set_visible(e.is_visible() && long);
+                if !long && e.lines() == -1 {
+                    e.set_lines(3);
+                    e.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                }
+            });
+            let s1 = Rc::clone(&sync);
+            echo.connect_label_notify(move |e| {
+                // (a new reply: three lines again)
+                e.set_lines(3);
+                e.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                s1();
+            });
+            let s2 = Rc::clone(&sync);
+            echo.connect_visible_notify(move |_| s2());
+            let e = echo.clone();
+            more.connect_clicked(move |b| {
+                let open = e.lines() == -1;
+                e.set_lines(if open { 3 } else { -1 });
+                e.set_ellipsize(if open { gtk::pango::EllipsizeMode::End } else { gtk::pango::EllipsizeMode::None });
+                b.set_label(&say(if open { "git.show_more" } else { "inbox.show_less" }, &[]));
+            });
+        }
         let caption=gtk::Label::builder().visible(false).xalign(0.).can_target(false).margin_start(38).margin_end(82).css_classes(["dim-label"]).ellipsize(gtk::pango::EllipsizeMode::Start).build();
         write.overlay.add_overlay(&caption);
         let hold = crate::review_bar::HoldHint::new();
@@ -445,7 +478,7 @@ impl MetaPage {
         self.hint.set_visible(!self.caption.get_visible() && !text.is_empty() && self.input.buffer().char_count() == 0);
     }
 
-    fn noted(&self, text: String) {
+    pub(crate) fn noted(&self, text: String) {
         self.note.set_label(&text);
         self.note.set_visible(true);
     }

@@ -376,6 +376,8 @@ pub struct Shell {
     pub attachments: RefCell<BTreeMap<Option<HostItem>, Vec<client_core::inboxask::Attachment>>>,
     /// The open chat's transcript as it's been taken in (ChatHistory::update), and the chat it's of.
     history: RefCell<(Option<HostItem>, Arc<ChatHistory>)>,
+    /// The last turn's end told its host as seen (the chat, the end's uuid): told once each (tell_seen).
+    seen_told: RefCell<Option<(HostItem, String)>>,
     /// The parsed blocks of the open chat (shared via Arc with the virtualised ListView).
     parts: RefCell<Arc<Vec<Arc<ChatBlock>>>>,
     /// Recently parsed chats kept in memory so switching back needs zero re-parsing.
@@ -641,6 +643,7 @@ impl Shell {
             host_draft: RefCell::default(),
             attachments: RefCell::default(),
             history: RefCell::new((None, Arc::new(ChatHistory::default()))),
+            seen_told: RefCell::default(),
             parts: RefCell::new(Arc::new(Vec::new())),
             transcript_cache: RefCell::default(),
             parse_gen: Cell::new(0),
@@ -836,6 +839,49 @@ impl Shell {
 
     /// The watched chats whose turn ended, or that wait on you, while you weren't looking: said by the desktop
     /// (windowsignal.tell_desktop); the open chat's notification taken back once it's seen (seen_chat).
+    /// The open chat seen, if it is (windowsignal.tell_seen): this window in front, on the chat, scrolled to its end:
+    /// its host told its last turn's end is seen, once for each end (the host then clears every head's dot).
+    pub fn tell_seen(self: &Rc<Self>) {
+        let Some(item) = self.view.borrow().selected_chat.clone() else { return };
+        if !self.window.is_active() || self.main_stack.visible_child_name().as_deref() != Some("chat") || !self.chat.follow.at_end() {
+            return;
+        }
+        let Some((end, upto)) = self.network.read(|app| client_core::desktop::seen_to_tell(app, &item)) else { return };
+        let told = (item.clone(), end);
+        if self.seen_told.borrow().as_ref() == Some(&told) {
+            return;
+        }
+        let Some(client) = self.network.client(&item.host) else { return };
+        *self.seen_told.borrow_mut() = Some(told.clone());
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let message = client_core::wire::types::Seen {
+                op: client_core::wire::types::SeenOp::Value,
+                req: None,
+                trace: None,
+                session: item.id.clone(),
+                upto: upto.into(),
+            };
+            let end = told.1.clone();
+            // (taken only if its answer says that end's seen: one it didn't take, upto short of it, told again)
+            let said = tokio::spawn(async move {
+                client
+                    .call_or_error::<client_core::wire::types::Seen, client_core::wire::types::SeenSet>(&message)
+                    .await
+                    .is_ok_and(|answer| answer.is_ok_and(|set| set.seen.flatten().is_some_and(|seen| seen.uuid == end)))
+            })
+            .await
+            .unwrap_or(false);
+            // (not taken: told again as it's next looked at)
+            if !said
+                && let Some(shell) = weak.upgrade()
+                && shell.seen_told.borrow().as_ref() == Some(&told)
+            {
+                *shell.seen_told.borrow_mut() = None;
+            }
+        });
+    }
+
     fn tell_desktop(self: &Rc<Self>) {
         use client_core::{notify, prefs::GeneralSettings};
         let tells = self.network.read(|app| self.turn_watch.borrow_mut().changes(app));
@@ -903,6 +949,21 @@ impl Shell {
                 && let Some(shell) = weak.upgrade()
             {
                 shell.tell_desktop();
+                shell.tell_seen();
+            }
+        });
+        // (scrolled to its end: seen, if the rest holds)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_value_changed(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
+        // (and as its content's laid out: a short chat's end is on screen with nothing scrolled)
+        let weak = Rc::downgrade(self);
+        self.chat.follow.adjustment().connect_upper_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
             }
         });
         let theme = gio::SimpleAction::new("theme", None);
@@ -1044,6 +1105,13 @@ impl Shell {
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
         self.tell_desktop();
+        // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.tell_seen();
+            }
+        });
         crate::host_draft::keep(self);
         self.unhide_returned();
         // (the folder paths in replies are linked against: the open chat's, on this machine; a new chat's, its own)

@@ -127,6 +127,26 @@ fn unseen(chat: &Session) -> bool {
     chat.ended.as_ref().and_then(Option::as_ref).is_some() && chat.ended != chat.seen
 }
 
+/// The open chat's last turn's end to tell its host as seen (wire's Seen, windowsignal.tell_seen): ended and not
+/// seen yet, and this head has its transcript up to that end. Some((the end's uuid, upto)): tell it, once per end;
+/// the host then tells every head, each taking back its dot and its notification. The head says when it's shown
+/// (its window in front, the chat on screen, scrolled to its end).
+pub fn seen_to_tell(app: &crate::state::AppState, item: &crate::state::HostItem) -> Option<(String, i64)> {
+    let chat = app.session(item)?;
+    if !unseen(chat) {
+        return None;
+    }
+    let end = chat.ended.clone().flatten()?;
+    let remote = app.hosts.remotes.get(&item.host)?;
+    let transcript = remote.transcripts.get(&item.id)?;
+    let need = end.size.as_i64().unwrap_or(i64::MAX);
+    // (as far as it's fetched; attached, every frame since come as it was said: up to the end, as windowsignal's
+    // shown_upto takes all that's mirrored)
+    let fetched = transcript.chunks.values().map(|c| c.next).max().unwrap_or(0).max(transcript.size) as i64;
+    let upto = if remote.attached.contains_key(&item.id) { fetched.max(need) } else { fetched };
+    (upto >= need).then_some((end.uuid, upto))
+}
+
 /// When a chat was last used: the last thing said in it, else its transcript's time.
 pub fn last_used(chat: &Session) -> f64 {
     [&chat.said, &chat.updated, &chat.created]

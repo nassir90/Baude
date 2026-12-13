@@ -2668,11 +2668,33 @@ pub(super) fn transcript_item(
         // beside it, the Git page at its branch)
         ChatBlock::Note(note) => {
             let git = note.git.clone();
+            // (Claude not trusting the chat's folder: Trust This Folder beside it; once trusted, said so instead:
+            // windowdrafts' untrusted_note)
+            let trust = note.trust.clone();
+            let trusted = trust.as_ref().and_then(|t| cards.asks.trusted.get(&t.folder).copied());
+            let said = if trusted == Some(true) { say("chat_notes.trusted_next", &[]) } else { note.text.clone() };
             div().text_size(px(metrics.body * 0.85)).child(
                 row()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(div().opacity(0.6).child(note.text.clone()))
+                    .child(div().opacity(0.6).child(said))
+                    .when_some(trust.filter(|_| trusted != Some(true)), |el, ask| {
+                        let (shell, asked) = (shell.clone(), trusted == Some(false));
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("note-trust:{index}")))
+                                .px(px(6.))
+                                .rounded(px(4.))
+                                .when(asked, |d| d.opacity(0.5))
+                                .when(!asked, |d| {
+                                    d.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.1))).on_click(move |_, _, cx| {
+                                        let ask = ask.clone();
+                                        let _ = shell.update(cx, |this, cx| this.trust_folder(ask, cx));
+                                    })
+                                })
+                                .child(say("chat_notes.trust", &[])),
+                        )
+                    })
                     .when_some(git, |el, git| {
                         let shell = shell.clone();
                         el.child(

@@ -481,6 +481,8 @@ struct Shell {
     scene_asks: Vec<client_core::wire::types::Ask>,
     /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
     questions: std::collections::HashMap<String, Rc<tool_cards::QuestionForm>>,
+    /// Folders a note's Trust This Folder asked Claude to trust, on the open chat's host: true once it has.
+    trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
     scene_ask_tints: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
@@ -800,6 +802,7 @@ impl Shell {
                 asks
             },
             questions: Default::default(),
+            trusted: Default::default(),
             picks: Default::default(),
             row_menu_open: None,
             scene_row_menu: launch.scene.iter().find_map(|s| {
@@ -1612,7 +1615,7 @@ impl Shell {
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
         let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
-        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone() }
+        tool_cards::Asks { chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone() }
     }
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
@@ -1680,6 +1683,37 @@ impl Shell {
                     this.failure = Some(why);
                 }
                 this.refresh(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Trust This Folder (windowdrafts' untrusted_note): Claude told to trust ask's folder on the open chat's host; its
+    /// note then says it takes its rules from its next start there, or why not.
+    pub(super) fn trust_folder(&mut self, ask: client_core::history::TrustAsk, cx: &mut Context<Self>) {
+        let Some(chat) = self.view.selected_chat.clone() else { return };
+        let Some(client) = self.network.client(&chat.host) else { return };
+        self.trusted.insert(ask.folder.clone(), false);
+        let folder = ask.folder.clone();
+        let task = self.runtime.spawn(async move { client.trust_folder(&chat.id, &ask.folder, &ask.config).await });
+        cx.spawn(async move |weak, cx| {
+            let done = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                match done {
+                    Ok(Ok(())) => {
+                        this.trusted.insert(folder, true);
+                    }
+                    Ok(Err(e)) => {
+                        this.trusted.remove(&folder);
+                        this.failure = Some(e.to_string());
+                    }
+                    Err(e) => {
+                        this.trusted.remove(&folder);
+                        this.failure = Some(e.to_string());
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();

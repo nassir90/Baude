@@ -1676,6 +1676,8 @@ impl Shell {
                     };
                     shell.host_accounts.borrow_mut().insert(host, (at, Some(reply)));
                     shell.refresh_header();
+                    // (its subscriptions' state as read now: the queued messages' zzz with it)
+                    shell.refresh_queue();
                     if pending {
                         let weak = Rc::downgrade(&shell);
                         glib::timeout_add_local_once(Duration::from_millis(1100), move || {

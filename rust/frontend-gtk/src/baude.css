@@ -509,6 +509,8 @@ button.chat-folder:not(:hover) { color: inherit; }
 /* The gutter between outlined wells doubles as the resize target. */
 .frame-grid, paned.frame-split { background: transparent; }
 paned.frame-split > separator { min-width: {gap.inside}; min-height: {gap.inside}; padding: 0; margin: 0; background: transparent; border: none; box-shadow: none; }
+/* (the main window's splits: the gutter its panes' margins, as round its chat; the divider adds nothing to it) */
+paned.frame-split.main-tiles > separator { min-width: 0; min-height: 0; }
 /* Keep the whole gutter interactive. Draw just the center rule. */
 .frame-grip:hover, .frame-grip.linked, paned.frame-split > separator:hover {
   background-image: linear-gradient(alpha(@accent_color, 0.75), alpha(@accent_color, 0.75));

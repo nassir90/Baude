@@ -38,6 +38,7 @@ pub struct DropdownMenuPopover<T: Selectable + IntoElement + 'static> {
     style: StyleRefinement,
     anchor: Anchor,
     trigger: T,
+    visibility: Option<Rc<dyn Fn(bool)>>,
     builder: Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>,
 }
 
@@ -56,8 +57,15 @@ where
             style: StyleRefinement::default(),
             anchor: anchor.into(),
             trigger,
+            visibility: None,
             builder: Rc::new(builder),
         }
+    }
+
+    /// Allow a native child view to yield its surface while the menu is open.
+    pub fn on_visibility_change(mut self, changed: impl Fn(bool) + 'static) -> Self {
+        self.visibility = Some(Rc::new(changed));
+        self
     }
 
     /// Set the anchor corner for the dropdown menu popover.
@@ -88,6 +96,11 @@ where
             window.use_keyed_state(self.id.clone(), cx, |_, _| DropdownMenuState::default());
 
         Popover::new(SharedString::from(format!("popover:{}", self.id)))
+            .on_open_change(move |open, _, _| {
+                if let Some(changed) = &self.visibility {
+                    changed(*open);
+                }
+            })
             .appearance(false)
             .overlay_closable(false)
             .trigger(self.trigger)

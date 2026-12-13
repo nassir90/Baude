@@ -15,3 +15,18 @@ pub const APP_ID: &str = "dev.baude.Emission";
 pub const POLL_MS: u64 = 200;
 /// An Emission started for a Bot: gone after this long without a request.
 pub const AGENT_IDLE_S: u64 = 30 * 60;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod route;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod passwords;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod import;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod import_crypto;
+
+pub mod credentials;

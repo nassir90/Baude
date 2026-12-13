@@ -6,6 +6,8 @@
 #[cfg(feature = "gtk")]
 mod chrome;
 #[cfg(feature = "gtk")]
+pub mod host_list;
+#[cfg(feature = "gtk")]
 mod engine;
 #[cfg(all(feature = "gtk", target_os = "macos"))]
 #[path = "mac.rs"]

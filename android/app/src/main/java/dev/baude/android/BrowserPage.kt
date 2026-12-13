@@ -56,7 +56,7 @@ import java.util.Base64
 /** A Bot's browser watched, as Baude's Browser page's Stream does from another machine: a connection of its own to
  * the Bot's host (one watch a connection), emission_watch on it, each frame (a JPEG) shown and acknowledged, its
  * state (tabs, the page's size, what's asked) kept; its picture's size told as it changes. */
-class Watch(private val hostId: String, private val bot: Msg.BotRef) {
+class Watch(private val hostId: String, private val bot: Msg.BotRef?) {
     val frame = mutableStateOf<ImageBitmap?>(null)
     val state = mutableStateOf<Msg.WatchState?>(null)
     val status = mutableStateOf("connecting") // (connecting, watching, failed, stopped)
@@ -74,8 +74,8 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
     private fun ask(c: Connection) {
         fresh = true
         Mesh.post { if (status.value == "idle") status.value = "connecting" }
-        c.send(Msg.EmissionWatch(req = REQ, bot = bot, maxW = size.width.coerceAtLeast(200),
-            maxH = size.height.coerceAtLeast(200)).json().apply { if (!woken && !lazyRefused) put("lazy", true) })
+        c.send(Msg.EmissionWatch(req = REQ, bot = bot, default = if (bot == null) true else null, maxW = size.width.coerceAtLeast(200),
+            maxH = size.height.coerceAtLeast(200)).json().apply { if (bot != null && !woken && !lazyRefused) put("lazy", true) })
     }
 
     /** Started for what's been asked of it (an address typed), and watched as it comes up. */
@@ -156,7 +156,9 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
 }
 
 /** The browser's calls (the emission op's), sent one at a time in turn, each answered before the next (Asks). */
-private class Calls(val hostId: String, val bot: Msg.BotRef, val failed: (String) -> Unit) {
+private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (String) -> Unit) {
+    var exits by mutableStateOf(emptyList<HostItem>())
+    var chosen by mutableStateOf("")
     private val queue = ArrayDeque<JSONObject>()
     private var going = false
 
@@ -169,11 +171,23 @@ private class Calls(val hostId: String, val bot: Msg.BotRef, val failed: (String
         if (going) return
         val c = queue.removeFirstOrNull() ?: return
         going = true
-        Mesh.ask(hostId, Msg.Emission(bot = bot, call = c).json()) { r ->
+        Mesh.ask(hostId, Msg.Emission(bot = bot, default = if (bot == null) true else null, call = c).json()) { r ->
             going = false
             val error = if (r.optString("op") == Op.ERROR) Msg.Error.from(r).error.orEmpty()
             else Msg.EmissionReply.from(r).result?.optString("error")?.ifBlank { null }
-            if (error != null) failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
+            val op = c.optString("op")
+            if (op == "exit_nodes" || op == "exit_node") {
+                val result = r.optJSONObject("result")
+                val nodes = result?.optJSONArray("exit_nodes")
+                if (nodes != null) {
+                    exits = (0 until nodes.length()).mapNotNull { i ->
+                        val entry = nodes.optJSONArray(i) ?: return@mapNotNull null
+                        HostItem(entry.optString(0), if (i == 0) "Profile host" else entry.optString(1), Adwaita.NetworkServer)
+                    }
+                    chosen = result.optString("exit_node")
+                } else if (op == "exit_nodes") exits = emptyList()
+            }
+            if (error != null && op != "exit_nodes") failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
                 Wording.BotBrowser.cantConnect else c.optString("op").let {
                     if (it == "resize") "Couldn't resize the page." else Wording.BotBrowser.couldntDo(op = it) })
             next()
@@ -186,10 +200,23 @@ private class Calls(val hostId: String, val bot: Msg.BotRef, val failed: (String
  * a new tab, its tabs and what its pages ask; Read-only keeps it from being driven. */
 @Composable
 fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profile: Msg.BotRef? = null) {
+    var owner by remember(hostId, sid, profile?.id) { mutableStateOf(hostId) }
+    var shared by remember(hostId, sid, profile?.id) { mutableStateOf(false) }
+    val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) }
+    androidx.compose.runtime.key(owner, shared, bot.id, sid) {
+        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { "Chat" }) { node, default ->
+            owner = node
+            shared = default
+        }
+    }
+}
+
+@Composable
+private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.BotRef?, chatName: String,
+                        select: (String, Boolean) -> Unit) {
     val c = LocalBaude.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) } // (whose: browserOf)
     val watch = remember(hostId, sid) { Watch(hostId, bot) }
     var said by remember { mutableStateOf<String?>(null) }
     val calls = remember(hostId, sid) { Calls(hostId, bot) { said = it } }
@@ -200,7 +227,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
     Mesh.tick.value
     val s = Mesh.session(hostId, sid)
     val reachable = Mesh.conn(hostId) != null // (opened before its host's connection is made: watched once it is)
-    val phoned = s?.onPhone == true // (its browser on a phone, as its host lists it: said, not watched)
+    val phoned = bot != null && s?.onPhone == true // (its browser on a phone, as its host lists it: said, not watched)
     DisposableEffect(here, hostId, sid, reachable, phoned) {
         if (here && reachable && !phoned) watch.start()
         onDispose { watch.stop() }
@@ -230,6 +257,9 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
     }
     val acting = s?.acting == true && s.state == "working"
     val on = !readOnly && !phoned && watch.status.value == "watching"
+    LaunchedEffect(on, watch.round.intValue) {
+        if (on && bot == null) calls.call(JSONObject().put("op", "exit_nodes"))
+    }
     val idle = !readOnly && !phoned && watch.status.value == "idle" // (not started: its address starts it, #484)
     Column(Modifier.fillMaxSize()) {
         // the toolbar: back, forward, reload (stop while it loads), the address, a new tab, typing, read-only
@@ -244,6 +274,35 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
                 call(JSONObject().put("op", "navigate").put("url", "reload")) }
             AddressField(now?.url.orEmpty(), { watch.wake(); call(JSONObject().put("op", "navigate").put("url", it)) },
                 Modifier.weight(1f), enabled = on || idle)
+            Box {
+                var open by remember { mutableStateOf(false) }
+                IconButton(Adwaita.WebBrowser, "Profile · " + Mesh.label(hostId)) { open = true }
+                Popover(open, { open = false }) {
+                    val nodes = Mesh.reached("emission_watch")
+                    val items = nodes.flatMap { (id, label) ->
+                        listOf(HostItem("chat/$id", "$chatName · $label", Adwaita.NetworkServer),
+                            HostItem("default/$id", "Default · $label", Adwaita.NetworkServer))
+                    }
+                    val picked = if (bot == null) "default/$hostId" else "chat/$hostId"
+                    Text("Profile", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    HostList(items, setOf(picked), several = false) { key, _ ->
+                        open = false
+                        select(key.substringAfter('/'), key.startsWith("default/"))
+                    }
+                }
+            }
+            if (calls.exits.isNotEmpty()) Box {
+                var open by remember { mutableStateOf(false) }
+                val selected = calls.exits.find { it.key == calls.chosen }?.name.orEmpty()
+                IconButton(Adwaita.NetworkServer, "Exit Node · $selected", enabled = on) { open = true }
+                Popover(open, { open = false }) {
+                    Text("Exit Node", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    HostList(calls.exits, setOf(calls.chosen), several = false) { key, _ ->
+                        open = false
+                        calls.call(JSONObject().put("op", "exit_node").put("node", key))
+                    }
+                }
+            }
             IconButton(Adwaita.ListAdd, Wording.Browser.newTab, enabled = on) { call(JSONObject().put("op", "new_tab").put("url", "about:blank")) }
             IconButton(Adwaita.InputKeyboard, "Type into the page", enabled = on,
                 background = if (typing) c.fg.copy(alpha = 0.10f) else null) { typing = !typing }

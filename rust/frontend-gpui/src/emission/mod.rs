@@ -4,6 +4,7 @@
 //! for the next browser on its profile, and the theme's scene behind it.
 
 mod web;
+mod credentials;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -25,6 +26,7 @@ use client_core::{
         address::{HOME_PAGE, address, download_path, downloads_folder, pdf_name},
         control::{Browser, Control, Fut, PageState, Web},
         history::{History, SHOWN},
+        passwords, route,
         profiles::{
             self, add_profile, data_home, keep_pages, lock_profile, open_pages, profile_id,
             profile_socket,
@@ -75,6 +77,7 @@ pub struct Model {
     listener: RefCell<Option<gpui::Task<()>>>,
     agent: bool,
     profile: RefCell<String>,
+    routing: RefCell<route::Routing>,
     profile_id: RefCell<String>,
     tabs: RefCell<Vec<Rc<Tab>>>,
     selected: RefCell<Option<String>>,
@@ -245,7 +248,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
     };
     let (model, control) = (Rc::clone(model), Rc::clone(control));
     let target = Rc::clone(&model);
-    let task = cx.spawn(async move |_cx| {
+    let task = cx.spawn(async move |cx| {
+        let hub = Rc::new(RefCell::new(client_core::emission::watch::WatchHub::new()));
         let _server = server;
         while let Some(asked) = rx.recv().await {
             let head: RequestHead = asked.parse().unwrap_or_default();
@@ -280,6 +284,73 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         asked.fail("Emission takes tools' requests for a Bot's own profile only");
                         continue;
                     }
+                    if !model.agent && head.from_pane && Some(&pid) == profile_id(profiles::DEFAULT).as_ref() {
+                        if head.op == "exit_nodes" {
+                            model.routing.borrow().reply(asked);
+                            continue;
+                        }
+                        if head.op == "exit_node" {
+                            let key = asked.parse::<serde_json::Value>().ok()
+                                .and_then(|v| v.get("node")?.as_str().map(str::to_owned));
+                            let Some(key) = key else { asked.fail("Missing Exit Node"); continue };
+                            if model.routing.borrow().pending { asked.fail("Already connecting"); continue; }
+                            model.routing.borrow_mut().pending = true;
+                            let worker = cx.background_spawn(async move { route::Route::connect(key) });
+                            let target = model.clone();
+                            cx.spawn(async move |_| {
+                                match target.apply_route(worker.await) {
+                                    Ok(()) => target.routing.borrow().reply(asked),
+                                    Err(e) => asked.fail(e),
+                                }
+                            }).detach();
+                            continue;
+                        }
+                    }
+                    #[cfg(unix)]
+                    if head.op == "watch" {
+                        let request = asked.parse().unwrap_or_default();
+                        if let Some((stream,leftover)) = asked.keep_async_with_leftover() {
+                            let start = hub.borrow().is_empty();
+                            hub.borrow_mut().add(stream,leftover,&request);
+                            if start {
+                                let (hub, owner, control) = (hub.clone(), Rc::downgrade(&model), control.clone());
+                                cx.spawn(async move |cx| {
+                                    use client_core::emission::protocol::{WatchState,PageNow};
+                                    loop {
+                                        hub.borrow_mut().prune();
+                                        let Some(m) = owner.upgrade() else { break };
+                                        if hub.borrow().is_empty() || m.done.get() {break}
+                                        let tab = m.current();
+                                        let view = tab.as_ref().and_then(|t|t.web.view()).and_then(|v|v.bounds().ok())
+                                            .map(|r| {let size=r.size.to_logical::<u32>(1.);[size.width,size.height]});
+                                        let now = tab.as_ref().map(|t|{
+                                            let s=t.web.state();
+                                            PageNow { title:s.title,url:s.url,loading:s.loading,back:s.can_back,
+                                                forward:s.can_forward,progress:t.web.progress() }
+                                        });
+                                        hub.borrow_mut().push_state(WatchState {
+                                            profile:m.profile(),agent:m.agent,view,now,selected:m.selected(),
+                                            tabs:m.tabs().iter().map(|(id,web)|control.describe(id,web)).collect(),
+                                            downloads:m.downloads().into_iter().rev().take(5).collect(),
+                                            prompts:m.prompts(None),pointer:control.pointer_log(),
+                                        });
+                                        if let Some(t)=tab && hub.borrow_mut().want_capture().is_some() {
+                                            let capture = t.web.snapshot();
+                                            let frames = hub.clone();
+                                            cx.spawn(async move |_| match capture.await {
+                                                Ok(pic) => frames.borrow_mut().push_frame(pic,view),
+                                                Err(_) => frames.borrow_mut().capture_failed(),
+                                            }).detach();
+                                        }
+                                        let delay=hub.borrow_mut().pace_ms();
+                                        cx.background_executor().timer(Duration::from_millis(delay)).await;
+                                    }
+                                }).detach();
+                            }
+                        }
+                        continue;
+                    }
+                    hub.borrow_mut().kick();
                     let req: ControlRequest = match asked.parse() {
                         Ok(r) => r,
                         Err(e) => {
@@ -297,6 +368,42 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
 }
 
 impl Model {
+    fn apply_route(&self, result: Result<Option<route::Route>, String>) -> Result<(), String> {
+        let m = self;
+        m.routing.borrow_mut().apply(result, |port| {
+                    #[cfg(target_os = "macos")]
+                    return route::set_proxy(&m.profile_id.borrow(), port);
+                    #[cfg(target_os = "linux")]
+                    {
+                        use webkit2gtk::{
+                            NetworkProxyMode, NetworkProxySettings, WebContextExt, WebViewExt,
+                            WebsiteDataManagerExt,
+                        };
+                        use wry::WebViewExtUnix;
+                        let manager = m
+                            .current()
+                            .and_then(|t| t.web.view())
+                            .and_then(|v| v.webview().context())
+                            .and_then(|c| c.website_data_manager())
+                            .ok_or("No active browser session")?;
+                        if let Some(port) = port {
+                            let mut config =
+                                NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{port}")), &[]);
+                            manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut config));
+                        } else {
+                            manager.set_network_proxy_settings(NetworkProxyMode::Default, None)
+                        }
+                        Ok(())
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                    Err("Routing unavailable on this platform".into())
+        })?;
+
+        if let Some(t) = self.current() { t.web.reload(); }
+        self.refresh();
+        Ok(())
+    }
+
     fn new(profile: String, pid: String, agent: bool, hosted: bool, cx: &App) -> Rc<Self> {
         Rc::new_cyclic(|weak| Model {
             weak: weak.clone(),
@@ -306,6 +413,7 @@ impl Model {
             listener: RefCell::default(),
             agent: agent,
             profile: RefCell::new(profile),
+            routing: RefCell::default(),
             profile_id: RefCell::new(pid.clone()),
             tabs: RefCell::new(Vec::new()),
             selected: RefCell::new(None),
@@ -350,6 +458,8 @@ impl Model {
         let asked = Arc::clone(&self.asked_open);
         let me = Rc::downgrade(self);
         let (title, loading) = (Rc::clone(&web.title), Rc::clone(&web.loading));
+        #[cfg(target_os = "macos")]
+        let nav_page = Rc::downgrade(&web);
         let built = self.with_window(move |window, _cx| {
             #[cfg(not(target_os = "macos"))]
             let mut contexts = me.upgrade().map(|m| m.contexts.borrow_mut().remove(&pid));
@@ -365,6 +475,20 @@ impl Model {
                 use wry::WebViewBuilderExtDarwin;
                 let id = uuid_bytes(&pid);
                 wry::WebViewBuilder::new().with_data_store_identifier(id)
+            };
+            #[cfg(target_os="macos")]
+            let builder={
+                let owner=me.clone();
+                let page=nav_page;
+                builder.with_navigation_handler(move|url|{
+                    let Some(owner)=owner.upgrade() else{return false};
+                    let result=owner.routing.borrow_mut().navigation(&url);
+                    if let Err(e)=result{
+                        if let Some(page)=page.upgrade(){page.failed(&url,&e)}
+                        return false
+                    }
+                    true
+                })
             };
             let me2 = me.clone();
             let clicked=me.upgrade().map(|m|m.clicked.clone());
@@ -504,7 +628,7 @@ impl Model {
         for u in opened {
             self.open_tab(Some(&u));
         }
-        let mut changed = false;
+        let mut changed = self.routing.borrow_mut().check();
         for t in self.tabs.borrow().clone() {
             let now = t.web.state();
             let was = t.last.borrow().clone();
@@ -601,6 +725,57 @@ impl Browser for Model {
         self.downloads.borrow().clone()
     }
 
+    fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
+        let view = self.current().and_then(|tab| tab.web.view());
+        Box::pin(async move {
+            let view = view.ok_or("Open a tab before reading this profile")?;
+            view.cookies().map_err(|error| error.to_string()).map(|cookies| {
+                cookies.into_iter().map(|cookie| client_core::emission::protocol::Cookie {
+                    name: cookie.name().to_owned(),
+                    value: cookie.value().to_owned(),
+                    domain: cookie.domain().unwrap_or_default().to_owned(),
+                    path: cookie.path().unwrap_or("/").to_owned(),
+                    expires: cookie.expires_datetime().map(|date| date.unix_timestamp()),
+                    secure: cookie.secure().unwrap_or(false),
+                    http_only: cookie.http_only().unwrap_or(false),
+                    same_site: cookie.same_site().map(|policy| policy.to_string()),
+                }).collect()
+            })
+        })
+    }
+
+    fn add_cookies(&self, cookies: Vec<client_core::emission::protocol::Cookie>) -> Fut<Result<usize, String>> {
+        let view = self.current().and_then(|tab| tab.web.view());
+        Box::pin(async move {
+            let view = view.ok_or("Open a tab before importing this profile")?;
+            let mut added = 0;
+            for cookie in cookies {
+                let mut builder = wry::cookie::Cookie::build((cookie.name, cookie.value))
+                    .domain(cookie.domain)
+                    .path(if cookie.path.is_empty() { "/".to_owned() } else { cookie.path })
+                    .secure(cookie.secure)
+                    .http_only(cookie.http_only);
+                if let Some(expires) = cookie.expires {
+                    let date = wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires)
+                        .map_err(|_| "Cookie expiry is outside the supported range")?;
+                    builder = builder.expires(date);
+                }
+                if let Some(policy) = cookie.same_site {
+                    let policy = match policy.to_ascii_lowercase().as_str() {
+                        "strict" => wry::cookie::SameSite::Strict,
+                        "lax" => wry::cookie::SameSite::Lax,
+                        "none" => wry::cookie::SameSite::None,
+                        _ => return Err("Unrecognized cookie SameSite policy".into()),
+                    };
+                    builder = builder.same_site(policy);
+                }
+                view.set_cookie(&builder.build()).map_err(|error| error.to_string())?;
+                added += 1;
+            }
+            Ok(added)
+        })
+    }
+
     fn sleep(&self, d: Duration) -> Fut<()> {
         let cx = self.cx.borrow().clone();
         Box::pin(async move {
@@ -616,6 +791,7 @@ pub struct EmissionView {
     model: Rc<Model>,
     control: Rc<Control<Model>>,
     address: Entity<InputState>,
+    exit_search: Entity<InputState>,
     offers: Vec<client_core::emission::history::Suggestion>,
     dress: crate::scene::Dress,
     backdrop: Option<crate::scene::Backdrop>,
@@ -666,6 +842,7 @@ impl EmissionView {
         let mut me = Self {
             model,
             control,
+            exit_search: crate::host_list::search(window, cx),
             address,
             offers: Vec::new(),
             dress,
@@ -694,6 +871,115 @@ impl EmissionView {
             .detach();
         }
         me
+    }
+
+    fn change_route(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.model.routing.borrow().pending {
+            return;
+        }
+        self.model.routing.borrow_mut().pending = true;
+        cx.notify();
+        let task = cx.background_spawn(async move { route::Route::connect(name) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let m = &this.model;
+                if let Err(e) = m.apply_route(result) {
+                    this.told = Some((e, None));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile=self.model.profile.borrow().clone();
+        cx.spawn_in(window, async move |this,cx| {
+            let answer=cx.prompt(gpui::PromptLevel::Warning, &format!("Clear history for {profile}?"), Some("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain."), &["Cancel", "Clear history"]).await;
+            if answer != Ok(1) {return;}
+            let _=this.update(cx, |this,cx| {
+                let result=this.model.history.borrow_mut().clear();
+                this.offers.clear();
+                this.told=Some((match result {Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")},None));
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn import_passwords(&mut self, cx: &mut Context<Self>) {
+        let pid = self.model.profile_id.borrow().clone();
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import passwords".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let msg = cx
+                .background_spawn(async move { passwords::import(&pid, &path) })
+                .await
+                .unwrap_or_else(|e| e);
+            let _ = this.update(cx, |this, cx| {
+                this.told = Some((msg, None));
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    fn fill_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.current() else { return };
+        let url = tab.web.state().url;
+        let pid = self.model.profile_id.borrow().clone();
+        let task = cx.background_spawn(async move { passwords::choices(&pid, &url) });
+        cx.spawn_in(window, async move |this, cx| {
+            let choices = match task.await {
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.told = Some((e, None));
+                        cx.notify()
+                    });
+                    return;
+                }
+                Ok(c) => c,
+            };
+            let labels = choices.labels();
+            let mut buttons = labels.iter().map(String::as_str).collect::<Vec<_>>();
+            buttons.push("Cancel");
+            let Ok(i) = cx
+                .prompt(
+                    gpui::PromptLevel::Warning,
+                    &format!("Fill on {}?", choices.site),
+                    Some(passwords::WARNING),
+                    &buttons,
+                )
+                .await
+            else {
+                return;
+            };
+            let Some(js) = choices.script(i) else { return };
+            if !this
+                .update(cx, |this, _| {
+                    this.model.current().is_some_and(|t| Rc::ptr_eq(&t, &tab))
+                })
+                .unwrap_or(false)
+                || passwords::origin(&tab.web.state().url).as_ref() != Some(&choices.site)
+            {
+                return;
+            }
+            if tab.web.run_js(js, false).await.as_deref() != Ok("true") {
+                let _ = this.update(cx, |this, cx| {
+                    this.told = Some(("No matching login form".into(), None));
+                    cx.notify()
+                });
+            }
+        })
+        .detach();
     }
 
     fn ask_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -824,7 +1110,34 @@ impl Render for EmissionView {
                 m.asked_open.lock().unwrap().push(HOME_PAGE.to_string());
             });
         let profile = self.model.profile.borrow().clone();
-        // (bold, a caret after it: a GtkMenuButton with a label, as the gtk-rs bar's)
+        // Profile selector, matching the other toolbar labels.
+        let owner = Rc::downgrade(&self.model);
+        let pick = cx.entity().downgrade();
+        let visible = owner.clone();
+        let show_menu = move |open: bool| {
+            if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
+                let _ = view.set_visible(!open && !m.hidden.get());
+            }
+        };
+        let show_nodes = show_menu.clone();
+        let standalone = !self.model.hosted && !self.model.agent;
+        let exit = crate::host_list::picker(
+            "exit-picker",
+            Button::new("exit-button").ghost().label(self.model.routing.borrow().title("Exit Node"))
+                .tooltip("Exit Node").icon(gpui_kit::Icon::empty().path("adwaita/network-server-symbolic.svg")),
+            &self.exit_search,
+            move || {
+                let selected = owner.upgrade().map(|m| m.routing.borrow().label().to_string()).unwrap_or_default();
+                let items = route::nodes().into_iter().map(|(key,name)| crate::host_list::Item {
+                    icon: Some(if key==route::LOCAL { "adwaita/computer-symbolic.svg" } else { "adwaita/network-server-symbolic.svg" }.into()),
+                    key,name,
+                }).collect();
+                (items,selected)
+            },
+            move |key,_,cx| if let Some(me)=pick.upgrade(){me.update(cx,|this,cx|this.change_route(key,cx))},
+            move |open, _| show_nodes(open),
+            cx,
+        );
         let who = Button::new("who")
             .ghost()
             .child(
@@ -832,7 +1145,6 @@ impl Render for EmissionView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .font_weight(gpui::FontWeight::BOLD)
                     .child(profile.clone())
                     .child(
                         gpui_kit::Icon::empty()
@@ -843,26 +1155,45 @@ impl Render for EmissionView {
             .dropdown_menu(move |menu, _, _| {
                 let mut menu = menu;
                 for p in profiles::profiles() {
-                    let mark = if p.name == profile { "  ✓" } else { "" };
-                    menu = menu.item(PopupMenuItem::new(format!("{}{mark}", p.name)));
+                    if p.name == profile {
+                        menu = menu.item(PopupMenuItem::new(format!("{}  ✓", p.name)));
+                    } else if standalone && p.bot.is_none() {
+                        // Each profile owns its socket, process lock and WebKit store.
+                        menu = menu.item(PopupMenuItem::new(p.name.clone()).on_click(move |_, _, _| {
+                            let launched = std::env::current_exe().and_then(|exe| {
+                                std::process::Command::new(exe)
+                                    .args(["--frontend", "gpui", "--profile", &p.name])
+                                    .spawn()
+                            });
+                            match launched {
+                                Ok(mut child) => { std::thread::spawn(move || { let _ = child.wait(); }); }
+                                Err(error) => eprintln!("emission: opening profile: {error}"),
+                            }
+                        }));
+                    }
                 }
                 menu
-            });
+            }).on_visibility_change(show_menu.clone());
         let me = cx.entity().downgrade();
         let menu = Button::new("menu")
             .ghost()
             .icon(gpui_kit::Icon::empty().path("adwaita/open-menu-symbolic.svg"))
             .tooltip(say("chat_header.menu", &[]))
             .dropdown_menu(move |menu, _, _| {
-                let me = me.clone();
-                menu.item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(
-                    move |_, window, cx| {
-                        if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| this.ask_pdf(window, cx));
-                        }
-                    },
-                ))
-            });
+                let import=me.clone();
+                let fill=me.clone();
+                let csv=me.clone();
+                let clear=me.clone();
+                let pdf=me.clone();
+                menu.item(PopupMenuItem::new("Import Credentials").on_click(move |_,window,cx| {
+                    if let Some(me)=import.upgrade(){let model=me.read(cx).model.clone();credentials::open(model,window,cx);}
+                }))
+                .item(PopupMenuItem::new(passwords::FILL).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
+                .item(PopupMenuItem::new("Import password CSV…").on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
+                .separator()
+                .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
+                .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
+            }).on_visibility_change(show_menu);
         let bar = crate::header::Header::new()
             .start(back)
             .start(fwd)
@@ -872,6 +1203,7 @@ impl Render for EmissionView {
             .fill_title(Input::new(&self.address))
             .end(new_tab)
             .end(who)
+            .end(exit)
             .end(menu);
         let tabs = self.model.tabs.borrow().clone();
         let selected = self.model.selected.borrow().clone();
@@ -958,7 +1290,7 @@ impl Render for EmissionView {
                 ),
                 None => bar,
             };
-            return bar.into_any_element();
+            return div().child(bar).children(Root::render_dialog_layer(window, cx)).into_any_element();
         }
         let page = self.page();
         let offers = (!self.offers.is_empty()).then(|| {
@@ -1074,6 +1406,7 @@ impl Render for EmissionView {
                     .children(page),
             )
             .children(offers)
+            .children(Root::render_dialog_layer(window, cx))
             .into_any_element()
     }
 }
@@ -1183,6 +1516,11 @@ impl EmissionView {
 }
 impl Drop for EmissionView {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.model.routing.borrow().active.is_some() {
+            let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
+        }
+        self.model.routing.take();
         if self.model.hosted {
             self.model.done.set(true);
             self.model.keep(true);

@@ -18,7 +18,7 @@ mod fade_label;
 #[cfg(feature = "gtk")]
 mod fit_picture;
 #[cfg(feature = "gtk")]
-mod host_list;
+use emission_gtk::host_list;
 #[cfg(feature = "gtk")]
 mod fixes_page;
 #[cfg(feature = "gtk")]

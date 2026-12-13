@@ -40,6 +40,19 @@ pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: boo
         .activate_on_single_click(false)
         .css_classes(["model-list"])
         .build();
+    if !several {
+        // SearchEntry delays search-changed. Match its current text even on a fast Return.
+        let candidates: Vec<_> = items.iter().map(|i| (i.name.to_lowercase(), i.key.clone())).collect();
+        let choose = on_pick.clone();
+        search.connect_activate(move |entry| {
+            let query = entry.text().trim().to_lowercase();
+            if query.is_empty() { return; }
+            let mut matches = candidates.iter().filter(|(name, _)| name.contains(&query));
+            if let Some((_, key)) = matches.next() && matches.next().is_none() {
+                choose(key.clone(), false);
+            }
+        });
+    }
     for item in items {
         let line = gtk::Box::builder().spacing(8).margin_top(4).margin_bottom(4).margin_start(4).margin_end(8).build();
         // (a filter's values have none)
@@ -81,4 +94,27 @@ pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: boo
     });
     content.append(&list);
     content
+}
+
+/// Resolve the choices on open, so a newly linked node is available immediately.
+pub fn picker(
+    button: &gtk::MenuButton,
+    choices: impl Fn() -> (Vec<Item>, String) + 'static,
+    pick: impl Fn(String) + 'static,
+) {
+    let pick = Rc::new(pick);
+    button.set_create_popup_func(move |button| {
+        let (items, selected) = choices();
+        let popup = popover();
+        popup.set_halign(gtk::Align::End);
+        let weak = popup.downgrade();
+        let pick = pick.clone();
+        let content = list(items, &[selected], &client_core::copy::say("subscriptions.search_hosts", &[]), false,
+            Rc::new(move |key, _| {
+                if let Some(popup) = weak.upgrade() { popup.popdown(); }
+                pick(key);
+            }));
+        popup.set_child(Some(&content));
+        button.set_popover(Some(&popup));
+    });
 }

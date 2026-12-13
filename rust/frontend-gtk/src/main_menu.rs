@@ -36,6 +36,10 @@ fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
         if let Err(e)=crate::frames::open(shell,kind,host){crate::dialogs::toast(&shell.window,&e)}
         return;
     }
+    if action == Action::Browser && let Some(remote) = &host && Some(remote) != shell.here().as_ref() {
+        crate::side_panel::browser::remote_profile(shell, remote.clone());
+        return;
+    }
     let found = VIEWS.with(|v| {
         v.borrow()
             .iter()

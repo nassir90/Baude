@@ -285,6 +285,10 @@ impl Shell {
             );
             return;
         }
+        if action == Action::Browser && let Some(host) = host {
+            super::side_panel::browser::remote_profile(self, host, cx);
+            return;
+        }
         if matches!(action,Action::Docker|Action::Kubernetes){
             let view=if action==Action::Docker{"docker"}else{"kubernetes"};
             if let Err(e)=self.open_frame(view,host,window,cx){self.toast(e,cx)}

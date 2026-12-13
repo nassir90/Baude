@@ -33,6 +33,7 @@ object PhoneBrowser {
     /** The Bot whose browser's open here (hostId: the connection its chat's on), the browser's link, and whether its
      * host carries its requests here. */
     private class Served(val hostId: String, val bot: String, val name: String, val link: Link) {
+        var route: BrowserRoute? = null
         var up = false // (its host's said it carries its requests here)
         var acting = false
         var note = "" // (what the browser hadn't told the Bot, as it closed; and the pages it had open)
@@ -122,6 +123,22 @@ object PhoneBrowser {
 
     private fun heard(link: Link, msg: JSONObject) {
         when (msg.optString("op")) {
+            "routes" -> if (served?.link === link) {
+                val list = org.json.JSONArray()
+                for (h in Mesh.hosts) if (Mesh.conn(h.id)?.state == "up")
+                    list.put(JSONObject().put("id", h.id).put("name", Mesh.label(h.id)))
+                link.send(JSONObject().put("op", "routes").put("hosts", list))
+            }
+            "route" -> served?.takeIf { it.link === link }?.let { s ->
+                val host = msg.optString("host")
+                val conn = Mesh.conn(host)?.takeIf { it.host != null && it.state == "up" }
+                val next = conn?.let { runCatching { BrowserRoute(it::browserChannel) }.getOrNull() }
+                if (next != null || host.isEmpty()) {
+                    s.route?.close()
+                    s.route = next
+                }
+                link.send(JSONObject().put("op", "route").put("host", host).put("port", next?.port ?: 0))
+            }
             "hello" -> {
                 served?.takeIf { it.link !== link }?.let { stop(it) }
                 val s = Served(msg.optString("host"), msg.optString("bot"), msg.optString("name"), link)
@@ -157,6 +174,7 @@ object PhoneBrowser {
 
     /** The host told it's Emission's again, and what's waiting on the browser answered as gone. */
     private fun stop(s: Served) {
+        s.route?.close()
         if (served === s) served = null
         Mesh.conn(s.hostId)?.let { c ->
             if (c.state == "up") c.send(Msg.EmissionServe(bot = s.bot, on = false, note = s.note,

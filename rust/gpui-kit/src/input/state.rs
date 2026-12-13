@@ -828,6 +828,12 @@ impl InputState {
     /// Set the default value of the input field.
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         let text: SharedString = value.into();
+        // (Baude: a single-line input's first text without newlines too, as replace_text_in_range cleans)
+        let text: SharedString = if self.mode.is_single_line() && text.contains(['\n', '\r']) {
+            text.replace("\r\n", " ").replace(['\n', '\r'], " ").into()
+        } else {
+            text
+        };
         self.text = Rope::from(text.as_str());
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)

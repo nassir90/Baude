@@ -838,11 +838,6 @@ impl Shell {
                 Ok(Event::SpeechStarted | Event::Status(_) | Event::Caption(_)) => {}
                 Ok(Event::Partial(text)) => voice.controls.borrow_mut().preview.partial(text),
                 Ok(Event::Transcript(text)) => {
-                    if let Some(route) = self.network.read(|app| client_core::voice_route::route(app, &text)) {
-                        drop(session);
-                        self.route_voice(route);
-                        return Ok(());
-                    }
                     voice.controls.borrow_mut().preview.sent(&text);
                 }
                 Ok(Event::Said(text)) => {
@@ -851,14 +846,6 @@ impl Shell {
                     }
                     voice.controls.borrow_mut().next_turn();
                     voice.controls.borrow_mut().preview.clear();
-                    if let Some(route) = self
-                        .network
-                        .read(|app| client_core::voice_route::route(app, &text))
-                    {
-                        drop(session);
-                        self.route_voice(route);
-                        return Ok(());
-                    }
                     if let Some(allow) = decision(&text) {
                         if let (Some(key), Some(chat)) = (&request, &item)
                             && request == s.request
@@ -1174,10 +1161,6 @@ impl Shell {
             Route::End => self.stop_voice(),
             Route::Bot(item) => self.switch_voice(Some(item)),
             Route::Meta => self.switch_voice(None),
-            Route::Unknown(msg) => {
-                self.show_preview("");
-                self.noted(msg)
-            }
         }
     }
     pub(super) fn widget_scene(self: &Rc<Self>, state: &str) {
@@ -1360,23 +1343,10 @@ impl Shell {
                 Ok(Event::Failed(e)) => return Err(e),
                 Ok(Event::Partial(text)) => v.controls.borrow_mut().preview.partial(text),
                 Ok(Event::Transcript(text)) => {
-                    if let Some(route) = self.network.read(|app| client_core::voice_route::route(app, &text)) {
-                        drop(session);
-                        self.route_voice(route);
-                        return Ok(());
-                    }
                     v.controls.borrow_mut().preview.sent(&text);
                 }
                 Ok(Event::Said(text)) => {
                     v.controls.borrow_mut().preview.clear();
-                    if let Some(route) = self
-                        .network
-                        .read(|app| client_core::voice_route::route(app, &text))
-                    {
-                        drop(session);
-                        self.route_voice(route);
-                        return Ok(());
-                    }
                     s.queued_meta.push(text);
                     break;
                 }

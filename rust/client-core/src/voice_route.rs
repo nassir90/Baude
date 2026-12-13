@@ -1,5 +1,4 @@
-//! Only complete address changes are handled locally. A quoted command inside
-//! a longer message belongs to the current conversation.
+//! The current call owner accepts structured voice actions from its agent.
 use crate::state::{AppState, HostItem};
 use std::{io, path::PathBuf};
 
@@ -8,7 +7,6 @@ pub enum Route {
     End,
     Meta,
     Bot(HostItem),
-    Unknown(String),
 }
 
 fn normalized(s: &str) -> String {
@@ -21,42 +19,6 @@ fn normalized(s: &str) -> String {
         .replace("localisation", "localization")
 }
 
-fn command(s: &str) -> &str {
-    let s = s
-        .strip_prefix("ok ")
-        .or_else(|| s.strip_prefix("okay "))
-        .unwrap_or(s);
-    let s = s
-        .strip_prefix("can you ")
-        .or_else(|| s.strip_prefix("could you "))
-        .unwrap_or(s);
-    let s = s.strip_prefix("please ").unwrap_or(s);
-    s.strip_suffix(" please").unwrap_or(s)
-}
-
-fn target(s: &str) -> Option<&str> {
-    if matches!(
-        s,
-        "thats all for now" | "end voice" | "stop listening" | "end audio"
-    ) {
-        return Some("");
-    }
-    let name = [
-        "let me talk to ",
-        "let me speak to ",
-        "switch voice to ",
-        "switch me to ",
-        "switch me over to ",
-        "switch over to ",
-        "switch to ",
-        "connect me to ",
-    ]
-    .iter()
-    .find_map(|p| s.strip_prefix(p))?;
-    let name = name.strip_prefix("the ").unwrap_or(name);
-    let name = name.strip_suffix(" bot").unwrap_or(name);
-    (!name.is_empty()).then_some(name)
-}
 fn matches_bot(label: &str, name: &str) -> bool {
     let matches = |label: &str| {
         let text = normalized(label);
@@ -68,39 +30,6 @@ fn matches_bot(label: &str, name: &str) -> bool {
             .strip_suffix(')')
             .and_then(|s| s.rsplit_once(" ("))
             .is_some_and(|(short, _)| matches(short))
-}
-
-pub fn route(app: &AppState, text: &str) -> Option<Route> {
-    let s = normalized(text);
-    let s = command(&s);
-    let name = target(s)?;
-    match name {
-        "" => return Some(Route::End),
-        "meta" | "meta shell" | "metashell" => return Some(Route::Meta),
-        _ => {}
-    }
-    let mut found = None;
-    for (host, r) in &app.hosts.remotes {
-        for c in &r.chats {
-            let Some(bot) = c.bot.as_ref().and_then(Option::as_ref) else {
-                continue;
-            };
-            if c.archived == Some(true) || !matches_bot(&bot.name, name) {
-                continue;
-            }
-            if found.is_some() {
-                return Some(Route::Unknown(format!(
-                    "More than one bot named {name}. Select one in the sidebar."
-                )));
-            }
-            found = Some(HostItem {
-                host: host.clone(),
-                id: c.id.clone(),
-            });
-        }
-    }
-    // Indirect requests need the agent to resolve the intended bot.
-    found.map(Route::Bot)
 }
 
 pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result<PathBuf> {
@@ -124,71 +53,11 @@ pub fn preference(bot: Option<&HostItem>, meta: bool, write: bool) -> io::Result
 }
 
 #[test]
-fn addressed_commands() {
+fn tool_targets_match_whole_bot_names() {
     assert!(matches_bot("Stack Slicer (Kube One)", "stack slicer"));
     assert!(matches_bot("Localisation Bot", "localization"));
     assert!(!matches_bot("Stack Slicer Pro", "stack slicer"));
-    for (s, expected) in [
-        (
-            "OK, let me talk to the Stack Slicer bot.",
-            Some("stack slicer"),
-        ),
-        ("Okay, that's all for now.", Some("")),
-        ("Let me talk to Meta!", Some("meta")),
-        ("Do not stop listening", None),
-        ("Explain let me talk to Meta", None),
-    ] {
-        assert_eq!(target(command(&normalized(s))), expected);
-    }
-}
-
-#[test]
-fn spoken_switches_reach_bots_and_meta_only_when_addressed() {
-    use crate::hosts::{FoundBy, Remote};
-    use crate::wire::types::{BotListing, Session, Where};
-    let mut app = AppState::default();
-    let mut host = Remote::new(0, "local".into(), Where::default(), FoundBy::Local);
-    host.chats.push(Session {
-        id: "slicer".into(),
-        bot: Some(Some(BotListing {
-            name: "Stack Slicer (Kube One)".into(),
-            since: None,
-            picture: None,
-        })),
-        ..Default::default()
-    });
-    app.hosts.remotes.insert("local".into(), host);
-    for text in [
-        "Switch me to the Stack Slicer bot.",
-        "Okay, can you please switch me over to Stack Slicer?",
-        "Switch to Stack Slicer, please.",
-    ] {
-        assert_eq!(
-            route(&app, text),
-            Some(Route::Bot(HostItem {
-                host: "local".into(),
-                id: "slicer".into(),
-            }))
-        );
-    }
-    for text in [
-        "Switch me to Meta",
-        "Switch to the Meta shell.",
-        "Could you switch over to Metashell please?",
-        "Let me talk to Meta shell.",
-    ] {
-        assert_eq!(route(&app, text), Some(Route::Meta));
-    }
-    for text in [
-        "Switch to dark mode",
-        "Connect me to whoever handles localization",
-        "Switch me to Missing Bot",
-        "Don't switch me to Meta",
-        "What happens if I say switch me to Stack Slicer?",
-        "Switch to the Meta shell and open a terminal",
-    ] {
-        assert_eq!(route(&app, text), None);
-    }
+    assert!(!matches_bot("Stack Slicer", "switch me to stack slicer"));
 }
 
 // The UI thread owns all voice sessions in a desktop process. Only the most

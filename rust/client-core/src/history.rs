@@ -1277,7 +1277,9 @@ impl ChatHistory {
             self.said.push(uuid);
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
-            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them)
+            // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
+            // not joined to the last message's)
+            self.pictures_open = false;
             for picture in &pictures {
                 self.block(picture, true);
             }

@@ -91,6 +91,7 @@ impl MetaPage {
             .vexpand(true)
             .child(&viewport)
             .build();
+        transcript.attach_scroller(&scroller);
         crate::chat_select::attach(&scroller, conversation.upcast_ref(), &marks);
         root.append(&scroller);
         let below = column(0);

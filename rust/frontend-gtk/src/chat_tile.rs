@@ -141,9 +141,9 @@ impl ChatTile {
                 t.interrupt()
             }
         });
-        let (weak, l, se) = (Rc::downgrade(&tile), list.clone(), search.clone());
+        let (weak, l, se) = (Rc::downgrade(&tile), list.downgrade(), search.downgrade());
         let fill = Rc::new(move || {
-            let Some(t) = weak.upgrade() else { return };
+            let (Some(t), Some(l), Some(se)) = (weak.upgrade(), l.upgrade(), se.upgrade()) else { return };
             let Some(shell) = t.shell.upgrade() else { return };
             while let Some(row) = l.first_child() {
                 l.remove(&row);
@@ -160,17 +160,19 @@ impl ChatTile {
         pop.connect_show(move |_| f());
         let f = Rc::clone(&fill);
         search.connect_search_changed(move |_| f());
-        let (weak, p) = (Rc::downgrade(&tile), pop.clone());
+        let (weak, p) = (Rc::downgrade(&tile), pop.downgrade());
         list.connect_row_activated(move |_, row| {
             let chat = unsafe { row.data::<HostItem>("chat").map(|c| c.as_ref().clone()) };
             if let (Some(t), Some(chat)) = (weak.upgrade(), chat) {
-                p.popdown();
+                if let Some(p) = p.upgrade() {
+                    p.popdown();
+                }
                 t.show(chat);
             }
         });
-        let l = list.clone();
+        let l = list.downgrade();
         search.connect_activate(move |_| {
-            if let Some(row) = l.row_at_index(0) {
+            if let Some(row) = l.upgrade().and_then(|l| l.row_at_index(0)) {
                 row.emit_activate();
             }
         });
@@ -198,7 +200,9 @@ impl ChatTile {
         self.chat.borrow().clone()
     }
 
-    /// Its transcript fetched and kept coming (its host tells it of each change), its asks left to the window's chat.
+    /// Its transcript fetched and kept coming (its host tells it of each change). This window answers its asks, as it
+    /// does for any chat it opens: attaching without would take the window off the chat's answerers (the host's
+    /// attach), and the window's own chat, if it's the same, would wait on asks no one sees.
     fn attach(self: &Rc<Self>, shell: &Rc<Shell>) {
         let chat = self.chat();
         let Some(client) = shell.network.client(&chat.host) else {
@@ -206,8 +210,9 @@ impl ChatTile {
         };
         let me = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if let Err(e) = client.attach_chat(&chat.id, false).await
+            if let Err(e) = client.attach_chat(&chat.id, true).await
                 && let Some(me) = me.upgrade()
+                && me.chat() == chat
             {
                 me.noted(e.to_string());
             }
@@ -247,9 +252,10 @@ impl ChatTile {
         }) else {
             return;
         };
-        self.drawn.set(size);
+        // (its first draw (or a new chat's): from its end, as the chat opens a long transcript)
+        let first = self.drawn.replace(size) == u64::MAX;
         let blocks: Vec<Arc<ChatBlock>> = history.blocks.into_iter().map(Arc::new).collect();
-        self.transcript.sync(&blocks, false, &self.stick, &self.scroller);
+        self.transcript.sync(&blocks, first, &self.stick, &self.scroller);
     }
 
     fn send(self: &Rc<Self>) {
@@ -271,7 +277,7 @@ impl ChatTile {
                 // (shown at once: the host tells only the chat's other windows)
                 Ok(uuid) => network.said(&chat.host, &chat.id, &uuid, &text),
                 Err(e) => {
-                    if let Some(me) = me.upgrade() {
+                    if let Some(me) = me.upgrade().filter(|me| me.chat() == chat) {
                         // (given back to the box when nothing's been typed since, never lost)
                         if me.input.buffer().char_count() == 0 {
                             me.input.buffer().set_text(&text);
@@ -291,6 +297,7 @@ impl ChatTile {
         glib::spawn_future_local(async move {
             if let Err(e) = client.stop_chat(&chat.id).await
                 && let Some(me) = me.upgrade()
+                && me.chat() == chat
             {
                 me.noted(e.to_string());
             }

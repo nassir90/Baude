@@ -846,6 +846,9 @@ pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
         }
         // (one tiling for both: a Baude window's panes, its chat among them, as a frame's)
         "split" => {
+            if args["view"].as_str().is_none() {
+                return Err("Say what the new pane shows: view terminal, browser, kubernetes, docker or chat".into());
+            }
             let side = Side::of(args);
             let pane = args["pane"].as_str();
             // (a chat pane: the chat named (its id or title), else the window's own)

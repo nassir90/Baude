@@ -17,7 +17,8 @@ pub fn named(app: &AppState, selected: Option<&HostItem>, named: Option<&str>) -
     let all = || app.hosts.remotes.iter().flat_map(|(host, h)| h.chats.iter().map(move |c| (host, c)));
     all()
         .find(|(_, c)| c.id == named)
-        .or_else(|| all().find(|(_, c)| c.id.starts_with(named)))
+        // (a shortened id: the last used of those it starts, the same each time)
+        .or_else(|| all().filter(|(_, c)| c.id.starts_with(named)).max_by(|a, b| last_used(a.1).total_cmp(&last_used(b.1))))
         .or_else(|| {
             let mut found: Vec<_> = all().filter(|(_, c)| chat_title(c).to_lowercase().contains(&lower)).collect();
             found.sort_by(|a, b| last_used(b.1).total_cmp(&last_used(a.1)));

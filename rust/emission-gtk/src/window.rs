@@ -687,6 +687,8 @@ impl Window {
             });
             if since.elapsed() > Duration::from_secs(2) {
                 self.unseen_since.set(None);
+                // (its watchers' sockets closed now, so they look for it again: in the Bot's own Emission next)
+                self.hub.borrow_mut().clear();
                 self.let_go();
                 return;
             }

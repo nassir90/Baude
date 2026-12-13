@@ -321,9 +321,9 @@ button.access-more { border-radius: 99px; min-height: 22px; padding: 1px 10px; b
 .git-log row { padding: 0 8px 0 2px; }
 .git-ref { font-size: 0.78em; padding: 0 5px; border-radius: 4px; background: alpha(@accent_bg_color, 0.14); color: @accent_color; }
 .git-ref.remote { background: alpha(@window_fg_color, 0.08); color: alpha(@window_fg_color, 0.7); }
-.git-ref.tag { background: alpha(#c88800, 0.16); color: #c88800; }
+.git-ref.tag { background: alpha({git.tag}, 0.16); color: {git.tag}; }
 .git-ref.head { font-weight: bold; }
-.git-ref.chat, .git-chat-btn { background: alpha(#7f77dd, 0.18); color: #7f77dd; }
+.git-ref.chat, .git-chat-btn { background: alpha({git.chat}, 0.18); color: {git.chat}; }
 .git-own { font-weight: 500; }
 .git-log row.git-found { background: alpha(@accent_bg_color, 0.2); box-shadow: inset 3px 0 @accent_bg_color; }
 .git-log row.git-hover { background: alpha(@accent_bg_color, 0.14); }

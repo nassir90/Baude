@@ -130,7 +130,7 @@ fn markup(line: &[Piece], scale: f64) -> (String, Vec<(usize, usize, Patch)>) {
                 };
                 let start = at;
                 out.push_str(&format!(
-                    "<span allow_breaks=\"false\">{}<span size=\"{pct}%\" weight=\"{weight}\" foreground=\"{}\">{}</span>{}</span>",
+                    "<span allow_breaks=\"false\">{}<span size=\"{pct}%\" weight=\"{weight}\" {}>{}</span>{}</span>",
                     gap(5),
                     chip_text(*kind),
                     esc(text),
@@ -195,21 +195,16 @@ fn hex_of(c: gdk::RGBA) -> String {
     )
 }
 
-/// A chip's name's colour (refkinds.chip_colors), as Pango takes it.
+/// A chip's name's colour (refkinds.chip_colors), as a Pango span's attributes: a remote's the label's own text at
+/// 0.7, the rest their colour.
 fn chip_text(kind: ChipKind) -> String {
-    let dark = adw::StyleManager::default().is_dark();
-    match kind {
-        ChipKind::Tag => "#c88800".into(),
-        ChipKind::Chat => "#7f77dd".into(),
-        ChipKind::Remote => {
-            if dark {
-                "#ffffffb3".into()
-            } else {
-                "#000000a0".into()
-            }
-        }
+    let colour = match kind {
+        ChipKind::Tag => lanes::tag().to_owned(),
+        ChipKind::Chat => lanes::chat().to_owned(),
+        ChipKind::Remote => return "fgalpha=\"70%\"".into(),
         ChipKind::Local | ChipKind::Head => hex_of(accent().0),
-    }
+    };
+    format!("foreground=\"{colour}\"")
 }
 
 mod patched {
@@ -335,7 +330,7 @@ fn draw_patches(
         return;
     };
     let fg = label.color();
-    let accent = accent().1;
+    let (accent_text, accent) = accent();
     for (start, end, patch) in patches {
         let a = layout.index_to_pos(*start as i32);
         let b = layout.index_to_pos(*end as i32);
@@ -347,12 +342,13 @@ fn draw_patches(
         let y = f64::from(at.y()) + f64::from(mid.y()) / s - 1.;
         let h = f64::from(mid.height()) / s + 2.;
         let (color, alpha) = match patch {
-            Patch::Chip(ChipKind::Tag) => (rgba("#c88800", 1.), 0.16),
-            Patch::Chip(ChipKind::Chat) => (rgba("#7f77dd", 1.), 0.18),
+            Patch::Chip(ChipKind::Tag) => (rgba(lanes::tag(), 1.), 0.16),
+            Patch::Chip(ChipKind::Chat) => (rgba(lanes::chat(), 1.), 0.18),
             Patch::Chip(ChipKind::Remote) => (fg, 0.08),
             Patch::Chip(_) => (accent, 0.14),
+            // (one not known yet: the accent's, a link's, as its number is: refkinds.pull_colors)
             Patch::Pill(state) => (
-                text::pr_color(state.as_deref()).map_or(fg, |c| rgba(c, 1.)),
+                text::pr_color(state.as_deref()).map_or(accent_text, |c| rgba(c, 1.)),
                 if matches!(state.as_deref(), None | Some("closed")) {
                     0.09
                 } else {
@@ -372,7 +368,7 @@ fn draw_patches(
         );
         let _ = cr.fill();
         if let Patch::Pill(state) = patch {
-            let c = text::pr_color(state.as_deref()).map_or(fg, |c| rgba(c, 1.));
+            let c = text::pr_color(state.as_deref()).map_or(accent_text, |c| rgba(c, 1.));
             // (in the place kept before its number: an em space and a thin one)
             let room = f64::from(layout.index_to_pos((*start + 6) as i32).x() - a.x()) / s;
             let size = (h * 0.8).min(room - 3.).max(4.);
@@ -561,7 +557,7 @@ fn lane_area(
         set(
             cr,
             if chat {
-                lanes::CHAT
+                lanes::chat()
             } else {
                 lanes::color(row.id)
             },

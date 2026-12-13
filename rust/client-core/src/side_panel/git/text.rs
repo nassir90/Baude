@@ -231,13 +231,15 @@ pub fn pr_title(p: &Pull, repo: Option<&str>) -> String {
 /// A pull request's colour (widgets.PR_COLORS): green open, grey draft or closed, red changes asked for, purple
 /// merged; None while not known.
 pub fn pr_color(state: Option<&str>) -> Option<&'static str> {
-    match state? {
-        "open" => Some("#2da44e"),
-        "draft" | "closed" => Some("#8a8f98"),
-        "changes" => Some("#e5484d"),
-        "merged" => Some("#8957e5"),
-        _ => None,
-    }
+    let path = match state? {
+        "open" => "git.pr-open",
+        "draft" => "git.pr-draft",
+        "closed" => "git.pr-closed",
+        "changes" => "git.pr-changes",
+        "merged" => "git.pr-merged",
+        _ => return None,
+    };
+    crate::prefs::token_hex(path)
 }
 
 pub fn pill(p: &Pull, repo: Option<&str>) -> Piece {

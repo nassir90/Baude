@@ -839,12 +839,16 @@ impl Shell {
             // (macOS: Notification Center through osascript, as Python's fallback; elsewhere GLib's, a click opening
             // the chat)
             if cfg!(target_os = "macos") {
-                let _ = std::process::Command::new("osascript")
+                // (waited for off the main loop: a child never waited for stays a zombie till Baude's gone)
+                if let Ok(mut child) = std::process::Command::new("osascript")
                     .args(["-e", &notify::macos_script(&title, &body)])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .spawn();
+                    .spawn()
+                {
+                    std::thread::spawn(move || child.wait());
+                }
                 continue;
             }
             let Some(app) = &app else { continue };
@@ -871,6 +875,15 @@ impl Shell {
             });
             app.add_action(&open);
         }
+        // (the window come to the front: its open chat's notification taken back at once, not at the next change)
+        let weak = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |w| {
+            if w.is_active()
+                && let Some(shell) = weak.upgrade()
+            {
+                shell.tell_desktop();
+            }
+        });
         let theme = gio::SimpleAction::new("theme", None);
         let weak = Rc::downgrade(self);
         theme.connect_activate(move |_, _| {

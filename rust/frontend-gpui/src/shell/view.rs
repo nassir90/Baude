@@ -2226,7 +2226,7 @@ impl Shell {
                     .enumerate()
                     .map(|(n, line)| {
                         let said = |text: String| div().text_color(theme.muted_foreground).child(text);
-                        let line_row = row().gap(px(8.)).px(px(10.)).pb(px(6.)).items_center();
+                        let line_row = row().gap(px(8.)).pb(px(6.)).items_center();
                         match line {
                             client_core::chat::EndLine::Cut if continuing => line_row
                                 .child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
@@ -2551,9 +2551,21 @@ impl Shell {
                     .pt(px(4.))
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
                     // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
-                    .children(end_lines)
-                    // (the chat's sign-in: its host says it isn't signed in, or this window's sign-in going on)
-                    .children(login_card)
+                    // (at the left edge of the transcript's rows, as wide as their column: centred with Full-width text
+                    // off, the window's width with it on; this column's own 10 taken off the rows' inset)
+                    .when(!end_lines.is_empty() || login_card.is_some(), |c| {
+                        c.child(
+                            div().w_full().flex().justify_center().px(px((metrics.chat_h - 10.).max(0.))).child(
+                                column()
+                                    .w_full()
+                                    .max_w(px(metrics.chat_max))
+                                    .children(end_lines)
+                                    // (the chat's sign-in: its host says it isn't signed in, or this window's sign-in
+                                    // going on)
+                                    .children(login_card),
+                            ),
+                        )
+                    })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:

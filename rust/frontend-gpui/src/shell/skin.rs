@@ -466,6 +466,54 @@ impl Skin {
         }
     }
 
+    /// The sidebar's Inbox row in foil, when the skin dresses it so (themeskin's .skin-foil; not where the row's a blob).
+    pub fn inbox_foil(&self) -> Option<&baude_theme::Foil> {
+        let row = self.look.surface("inboxRow").or_else(|| self.look.surface("inbox"));
+        if row == Some("blob") && self.look.blob.is_some() {
+            return None;
+        }
+        (self.look.surface("inbox") == Some("foil")).then_some(self.look.foil.as_ref()).flatten()
+    }
+
+    /// A row in foil (themeskin's .skin-foil): red from its top left corner (radial-gradient(circle at 20% 0%, from,
+    /// to 120%)), a gold rule 5 px in, a drop shadow; its words and icon in the foil's ink, in the title's font.
+    pub fn foil(&self, foil: &baude_theme::Foil, id: &'static str, content: Div) -> gpui::Stateful<Div> {
+        // (to at 120% of the reach: at the far corner, five sixths of the way there)
+        let [a, b] = [foil.from.0, foil.to.0].map(|c| c.map(f32::from));
+        let far = baude_theme::Color(std::array::from_fn(|i| (a[i] + (b[i] - a[i]) / 1.2).round() as u8));
+        let paint = Paint::Radial { center: (0.2, 0.), extent: Extent::FarthestCorner, stops: vec![(0., foil.from), (1., far)] };
+        let radius = px(foil.radius);
+        // (the foil under what's on it: drawn first)
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .items_center()
+            .pr(px(10.))
+            .min_h(px(34.))
+            .my(px(2.))
+            .rounded(radius)
+            .text_color(hsla(foil.ink))
+            .when_some(self.font("title"), |el, family| el.font_family(family).font_weight(gpui::FontWeight::NORMAL))
+            .shadow(vec![BoxShadow {
+                inset: false,
+                color: gpui::hsla(0., 0., 0., 0.45),
+                offset: point(px(0.), px(3.)),
+                blur_radius: px(6.),
+                spread_radius: px(0.),
+            }])
+            .child(gpui::img(self.gradient(&paint)).absolute().inset_0().size_full().rounded(radius).object_fit(gpui::ObjectFit::Fill))
+            .child(
+                div()
+                    .absolute()
+                    .inset(px(5.))
+                    .rounded(px((foil.radius - 5.).max(2.)))
+                    .border(px(1.5))
+                    .border_color(hsla(foil.rule)),
+            )
+            .child(content.relative().flex_1().min_w_0().min_h(px(34.)))
+    }
+
     /// Liquid glass: a gradient drop with a gloss over its top half and a rim (tint: the chat's, over it).
     pub fn blob(&self, content: Div, tint: Option<Color>, whole: bool) -> Div {
         let Some(blob) = &self.look.blob else {

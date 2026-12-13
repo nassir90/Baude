@@ -1426,14 +1426,23 @@ impl Shell {
                     )),
             )
             .child(
-                nav_row(
-                    "inbox",
-                    "adwaita/mail-unread-symbolic.svg",
-                    say("inbox.title", &[]),
-                )
+                // (in foil when the skin dresses it so: GTK's .skin-foil, its icon in the foil's ink too)
+                match skin.inbox_foil() {
+                    Some(foil) => skin.foil(
+                        foil,
+                        "inbox",
+                        row()
+                            .px(px(10.))
+                            .gap(px(10.))
+                            .child(icon("adwaita/mail-unread-symbolic.svg").text_color(hsla(foil.ink)))
+                            .child(say("inbox.title", &[])),
+                    ),
+                    None => nav_row("inbox", "adwaita/mail-unread-symbolic.svg", say("inbox.title", &[])),
+                }
                 .mt(px(2.))
                 .when(inbox_count > 0, |el| {
-                    el.child(div().flex_1()).child(div().text_color(dim).child(inbox_count.to_string()))
+                    let ink = skin.inbox_foil().map_or(dim, |foil| hsla(foil.ink));
+                    el.child(div().flex_1()).child(div().text_color(ink).child(inbox_count.to_string()))
                 })
                 .when(self.view.inbox_open && aside.is_none(), |el| el.bg(lit))
                 .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.tip", &[])).build(window, cx))

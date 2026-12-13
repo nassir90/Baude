@@ -950,8 +950,24 @@ impl Shell {
         match route {
             Route::End => self.voice.stop(),
             Route::Meta => {
+                // A previous drawer may still belong to another frame. Bring
+                // the call owner's bottom composer forward before audio starts.
+                self.voice.drawer_frame = None;
                 self.voice.drawer = true;
+                if self.aside == Some(Aside::Meta) { self.aside = None; }
                 self.meta_refresh(cx);
+                let handle = self.window;
+                let weak = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if this.voice.drawer && this.voice.drawer_frame.is_none() {
+                                window.activate_window();
+                                this.meta.input.update(cx, |i, cx| i.focus(window, cx));
+                            }
+                        });
+                    });
+                });
                 self.start_voice(true, cx);
             }
             Route::Bot(item) => {

@@ -1163,7 +1163,12 @@ impl Shell {
             self.meta_shell(false);
             self.open(item);
         } else {
+            if self.main_stack.visible_child_name().as_deref() == Some("meta") {
+                self.show_main("chat");
+            }
+            self.window.present();
             self.meta_shell(true);
+            self.meta.input.grab_focus();
             self.chat.voice.meta.set(true);
         }
         self.begin_voice(previous);

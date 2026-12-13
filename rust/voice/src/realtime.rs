@@ -77,7 +77,9 @@ fn media_ready(ice: Ice, dtls: Dtls) -> Result<bool> {
     Ok(matches!(ice, Ice::Connected | Ice::Completed) && dtls == Dtls::Connected)
 }
 
+#[derive(Debug, PartialEq)]
 enum Exit {
+    TransportClosed,
     Stopped,
     Retry,
 }
@@ -238,19 +240,36 @@ pub async fn account_voices(pick: Option<String>) -> Result<picker::Account> {
     }).await?
 }
 
+const CALL_INSTRUCTIONS: &str = concat!(
+    "You are speaking in Baude. ",
+    "You must use your native delegation to Codex for every request to switch, transfer, connect or hand over to Meta Shell or a bot. ",
+    "These are software operations, never a request to disconnect this audio transport. ",
+    "Send the original request to Codex as a task immediately. ",
+    "Never answer a transfer request yourself. ",
+    "Never say you are switching, never end the session to perform a transfer. ",
+    "For example, when asked to hand over to Meta Shell, delegate a task to Codex to invoke the Baude voice tool with action meta. ",
+    "The active chat or Meta has a voice tool to list bots, transfer the call to another bot or the Meta shell, and end the call. ",
+    "Bots and Meta can also control Baude windows and panes with the frame tool. ",
+    "Delegate requests for these actions to the active agent immediately, even when phrased indirectly. ",
+    "Do not claim an action happened before its result. ",
+    "Answer ordinary conversation directly. ",
+    "Prior messages are chat history for context. ",
+    "Do not speak or act on them until the user speaks. ",
+);
+
 pub async fn run(
     mut frames: Frames,
     play: Playback,
     mut commands: Commands,
     events: Events,
-    history: impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync,
+    history: impl Fn() -> Vec<(&'static str, String)> + Send + Sync,
 ) -> Result<()> {
-    let history = std::sync::LazyLock::new(history);
+    let mut last_reconnect = None;
     // The standalone voice harness also enters here without a desktop main.
     init_tls();
     // A stalled negotiation needs new ICE credentials, sockets and a new
     // Codex offer. Keep the mic and command receiver across the single retry.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let mut retry = false;
     loop {
         if events.is_closed() {
@@ -268,6 +287,29 @@ pub async fn run(
         .await?
         {
             Exit::Stopped => return Ok(()),
+            Exit::TransportClosed => {
+                // A tool may still be running in the owning chat. Keep its
+                // lease alive and let a transfer cancel the reconnect.
+                if events.is_closed() {
+                    return Ok(());
+                }
+                let now = tokio::time::Instant::now();
+                if last_reconnect
+                    .is_some_and(|last| now.duration_since(last) < Duration::from_secs(30))
+                {
+                    bail!("Codex voice lost its connection again. Please reconnect.");
+                }
+                last_reconnect = Some(now);
+                play.clear();
+                play.hearing.store(false, Ordering::Relaxed);
+                *play.connection.lock().unwrap() = Connection::Reconnecting;
+                tokio::select! {
+                    _ = events.closed() => return Ok(()),
+                    _ = tokio::time::sleep(Duration::from_millis(450)) => {}
+                }
+                deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                retry = true;
+            }
             Exit::Retry if !retry && tokio::time::Instant::now() < deadline => retry = true,
             Exit::Retry => bail!("WebRTC could not connect. Check your network and try again."),
         }
@@ -281,10 +323,7 @@ async fn attempt(
     events: Events,
     retry: bool,
     deadline: tokio::time::Instant,
-    history: &std::sync::LazyLock<
-        Vec<(&'static str, String)>,
-        impl FnOnce() -> Vec<(&'static str, String)> + Send + Sync,
-    >,
+    history: &(impl Fn() -> Vec<(&'static str, String)> + Send + Sync),
 ) -> Result<Exit> {
     let started = Instant::now();
     let debug = std::env::var_os("BAUDE_VOICE_DEBUG").is_some();
@@ -312,7 +351,24 @@ async fn attempt(
     });
     let mut engine = MediaEngine::default();
     engine.register_default_codecs()?;
-    let api = APIBuilder::new().with_media_engine(engine).build();
+    let registry = webrtc::api::interceptor_registry::register_default_interceptors(
+        webrtc::interceptor::registry::Registry::new(),
+        &mut engine,
+    )?;
+    let mut settings = webrtc::api::setting_engine::SettingEngine::default();
+    // webrtc-ice 0.14 suppresses binding requests when both directions
+    // have recent media. With continuous 20 ms Opus packets its default
+    // idle threshold can starve ICE consent checks for the entire call.
+    settings.set_ice_timeouts(None, None, Some(Duration::from_millis(20)));
+    // macOS link-local IPv6 addresses cannot bind without an interface scope.
+    settings.set_ip_filter(Box::new(
+        |ip| !matches!(ip, std::net::IpAddr::V6(v6) if v6.is_unicast_link_local()),
+    ));
+    let api = APIBuilder::new()
+        .with_media_engine(engine)
+        .with_setting_engine(settings)
+        .with_interceptor_registry(registry)
+        .build();
     let pc = api.new_peer_connection(Default::default()).await?;
     let track = Arc::new(TrackLocalStaticSample::new(
         RTCRtpCodecCapability {
@@ -425,7 +481,7 @@ async fn attempt(
                    if ready != online {
                        ready = online;
                        if ready {
-                           // Never replay an established conversation on a new thread.
+                           // A connected call has its own recovery policy.
                            can_retry = false;
                            connected_chime(&playback);
                            phase(Connection::Connected);
@@ -518,6 +574,8 @@ async fn attempt(
                         let seconds = if retry { 12 } else { 7 };
                         timeout.as_mut().reset(deadline.min(tokio::time::Instant::now() + Duration::from_secs(seconds)));
                     }
+                    "thread/realtime/closed" if p["reason"] == "transport_closed" => return Ok(Exit::TransportClosed),
+                    "thread/realtime/error" if p["message"] == "transport_closed" => return Ok(Exit::TransportClosed),
                     "thread/realtime/error" => bail!("Codex Realtime: {}", p["message"].as_str().unwrap_or("unknown error")),
                     "thread/realtime/closed" => bail!("Codex ended the call: {}", p["reason"]),
                     "thread/realtime/transcript/delta" if p["role"]=="user" => {
@@ -596,9 +654,9 @@ async fn attempt(
                             .as_str()
                             .context("Missing Codex thread")?
                             .into();
-                        let mut items = vec![json!({"role":"developer","text":"You are speaking in Baude. The active chat or Meta has a voice tool to list bots, transfer the call to another bot or the Meta shell, and end the call. Bots and Meta can also control Baude windows and panes with the frame tool. Delegate requests for these actions to the active agent immediately, even when phrased indirectly. Do not claim an action happened before its result. Answer ordinary conversation directly. Prior messages are chat history for context. Do not speak or act on them until the user speaks."})];
-                        for (role, text) in history.iter() {
-                            if matches!(*role, "user" | "assistant") {
+                        let mut items = vec![json!({"role":"developer","text":CALL_INSTRUCTIONS})];
+                        for (role, text) in history() {
+                            if matches!(role, "user" | "assistant") {
                                 items.push(json!({"role":role, "text":text}));
                             }
                         }
@@ -622,8 +680,14 @@ async fn attempt(
         }
         Ok(Exit::Stopped)
     }.await;
+    let result = if events.is_closed() {
+        Ok(Exit::Stopped)
+    } else {
+        result
+    };
     trace(match &result {
         Ok(Exit::Stopped) => "closed",
+        Ok(Exit::TransportClosed) => "realtime transport closed",
         Ok(Exit::Retry) => "retrying with a fresh peer",
         Err(_) => "failed",
     });
@@ -775,7 +839,17 @@ async fn subscription() {
             "purple",
             "purple",
         ),
+        ("Hand over to the Meta Shell.", true, "meta", "shell"),
     ] {
+        if expected == "meta" {
+            // Exercise consent refresh through two 30-second windows.
+            let mut cadence = tokio::time::interval(Duration::from_millis(20));
+            for _ in 0..2300 {
+                cadence.tick().await;
+                assert!(call.connection().unwrap().online(), "lost live transport");
+                mic.send(vec![0.; 960]).await.unwrap();
+            }
+        }
         let wav = tts
             .generate_with_config(prompt, &config, None::<fn(&[f32], f32) -> bool>)
             .unwrap();
@@ -808,6 +882,13 @@ async fn subscription() {
                     }
                     Event::Said(text) => {
                         assert!(delegated && !handoff, "unexpected chat submission {text}");
+                        if expected == "meta" {
+                            assert!(text.to_lowercase().contains("meta"), "{text}");
+                            // A desktop transfer retires the outgoing call immediately.
+                            drop(call);
+                            task.await.unwrap().unwrap();
+                            return;
+                        }
                         assert!(text.to_lowercase().contains("branch"), "{text}");
                         handoff = true;
                         call.resume();

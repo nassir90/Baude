@@ -539,6 +539,8 @@ struct Shell {
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// ☰ → Docker, once it's been opened (resources::docker).
     docker: Option<Box<resources::docker::DockerView>>,
+    /// ☰ → Kubernetes, once it's been opened (resources::kube).
+    kube: Option<Box<resources::kube::KubeView>>,
     /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
     scene_terminal: Option<String>,
     /// The terminal-tab scene's count: tabs more than the first.
@@ -675,6 +677,7 @@ impl Shell {
             fixes: Default::default(),
             terminal: None,
             docker: None,
+            kube: None,
             scene_terminal: launch.scene.iter().find_map(|s| if s == "terminal" { Some(String::new()) } else { s.strip_prefix("terminal:").map(str::to_owned) }),
             scene_terminal_tabs: launch.scene.iter().filter(|s| *s == "terminal-tab").count(),
             network,

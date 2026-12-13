@@ -296,6 +296,9 @@ impl Shell {
         if action == Action::Docker {
             return self.open_docker(host, None, window, cx);
         }
+        if action == Action::Kubernetes {
+            return self.open_kube(host, None, window, cx);
+        }
         self.toast(action.label(), cx);
     }
 

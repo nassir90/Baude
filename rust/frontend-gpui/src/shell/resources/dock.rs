@@ -11,12 +11,16 @@ pub(in crate::shell) const LOG_LINES: usize = 5000;
 
 pub(in crate::shell) enum Kind {
     Logs(Logs),
-    Shell { term: Entity<Terminal> },
+    /// A shell: its terminal (None: none running), the containers it may run in (a pod's) and the one picked, and
+    /// what it says (its cluster removed).
+    Shell { term: Option<Entity<Terminal>>, names: Vec<String>, at: usize, state: String },
 }
 
 pub(in crate::shell) struct Tab {
     /// What it's found again by (a log's or a shell's of one object).
     pub key: String,
+    /// The cluster or context it's of (its cluster removed: it says so).
+    pub context: String,
     pub icon: &'static str,
     pub title: String,
     pub tip: String,
@@ -39,13 +43,18 @@ pub(in crate::shell) struct Logs {
     /// The follow, stopped as the tab closes; its number (lines of another follow aren't its).
     pub stop: Option<tokio::task::AbortHandle>,
     pub follow_id: u64,
+    /// A pod's: its containers (an init container so called), the one followed, and its previous run's asked for.
+    pub containers: Vec<String>,
+    pub container: usize,
+    pub previous: bool,
+    pub can_previous: bool,
 }
 
 impl Logs {
     pub fn new(wrap: bool) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
-        Self { lines: Default::default(), partial: String::new(), list, state: String::new(), wrap, finding: false, found_at: None, stop: None, follow_id: 0 }
+        Self { lines: Default::default(), partial: String::new(), list, state: String::new(), wrap, finding: false, found_at: None, stop: None, follow_id: 0, containers: Vec::new(), container: 0, previous: false, can_previous: false }
     }
 
     /// Lines come in: added at the end; the oldest go past LOG_LINES (a tenth at a time).
@@ -72,6 +81,19 @@ impl Logs {
         if self.following() {
             self.list.scroll_to_end();
         }
+    }
+
+    /// Emptied, to follow from the start (another container, its previous run).
+    pub fn restart(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.abort();
+        }
+        let n = self.lines.len();
+        self.lines = Default::default();
+        self.partial.clear();
+        self.list.splice(0..n, 0);
+        self.found_at = None;
+        self.follow(true);
     }
 
     /// The log ended: what's left unended kept as its last line.
@@ -159,8 +181,30 @@ impl Dock {
     pub fn close_all(&mut self) -> Vec<Entity<Terminal>> {
         let mut terms = Vec::new();
         while let Some(tab) = self.close(0) {
-            if let Kind::Shell { term } = tab.kind {
+            if let Kind::Shell { term: Some(term), .. } = tab.kind {
                 terms.push(term);
+            }
+        }
+        terms
+    }
+
+    /// A cluster removed: its tabs' logs and shells stopped, and they say so (the shells' terminals given back).
+    pub fn gone(&mut self, context: &str, said: &str) -> Vec<Entity<Terminal>> {
+        let mut terms = Vec::new();
+        for t in self.tabs.iter_mut().filter(|t| t.context == context) {
+            match &mut t.kind {
+                Kind::Logs(l) => {
+                    if let Some(stop) = l.stop.take() {
+                        stop.abort();
+                    }
+                    // (what its follow still had queued isn't its any more: it says it was removed)
+                    l.follow_id = 0;
+                    l.state = said.to_owned();
+                }
+                Kind::Shell { term, state, .. } => {
+                    terms.extend(term.take());
+                    *state = said.to_owned();
+                }
             }
         }
         terms

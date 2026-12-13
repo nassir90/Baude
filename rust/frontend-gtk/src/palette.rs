@@ -98,7 +98,7 @@ fn open(shell: &Rc<Shell>, item: &RefItem) {
         RefTarget::Chat { item: chat, .. } => shell.open(chat.clone()),
         RefTarget::Name { .. } => {
             // (its card over the chat's status line: the palette it was picked in is gone by now)
-            crate::side_panel::signal::activate(&shell.chat.status, &client_core::side_panel::signal::links::href(&item.surface, ""));
+            crate::side_panel::signal::activate(&shell.chat().status, &client_core::side_panel::signal::links::href(&item.surface, ""));
         }
     }
 }

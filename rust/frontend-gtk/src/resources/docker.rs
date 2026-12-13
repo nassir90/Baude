@@ -138,7 +138,7 @@ impl DockerView {
         let weak = Rc::downgrade(shell);
         view.frame.on_close(move || {
             if let Some(shell) = weak.upgrade() {
-                shell.chat.input.grab_focus();
+                shell.chat().input.grab_focus();
             }
         });
         let weak = Rc::downgrade(&view);

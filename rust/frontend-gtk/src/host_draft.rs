@@ -112,7 +112,7 @@ fn with_draft_dyn(shell: &Rc<Shell>, act: &mut dyn FnMut(&mut BoxDraft, &mut Eff
     let Some(hd) = slot.as_mut() else { return };
     let (item, id) = (hd.item.clone(), hd.id);
     let mut io = Effects {
-        buffer: shell.chat.input.buffer(),
+        buffer: shell.chat().input.buffer(),
         hosted: shell.network.client(&item.host).is_some(),
         saves: Vec::new(),
         timers: Vec::new(),
@@ -249,7 +249,7 @@ pub fn changed(shell: &Rc<Shell>) {
 /// The box given another chat's text (its own kept here, or none): not typing, nothing for its host yet.
 pub fn shown(shell: &Rc<Shell>, text: &str) {
     let was = PUTTING.replace(true);
-    shell.chat.input.buffer().set_text(text);
+    shell.chat().input.buffer().set_text(text);
     PUTTING.set(was);
     TYPED_UNKEPT.set(false);
 }
@@ -257,7 +257,7 @@ pub fn shown(shell: &Rc<Shell>, text: &str) {
 /// The box emptied by a send: its host's draft emptied too, and the draft's next epoch started.
 pub fn sent(shell: &Rc<Shell>) {
     let was = PUTTING.replace(true);
-    shell.chat.input.buffer().set_text("");
+    shell.chat().input.buffer().set_text("");
     PUTTING.set(was);
     TYPED_UNKEPT.set(false);
     let id = send_id();

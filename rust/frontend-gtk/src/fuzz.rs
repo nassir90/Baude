@@ -150,13 +150,13 @@ fn act(shell: &Rc<Shell>, step: Step, done: u32) -> bool {
     let wheel = |adj: gtk::Adjustment, px: f64| adj.set_value((adj.value() + px).clamp(adj.lower(), adj.upper() - adj.page_size()));
     match step {
         Step::ListJump(at) => jump(shell.sidebar.scroller.vadjustment(), at),
-        Step::ChatJump(at) => jump(shell.chat.scroller.vadjustment(), at),
+        Step::ChatJump(at) => jump(shell.chat().scroller.vadjustment(), at),
         Step::ListWheel { px, frames } => {
             wheel(shell.sidebar.scroller.vadjustment(), px);
             return done + 1 < frames;
         }
         Step::ChatWheel { px, frames } => {
-            wheel(shell.chat.scroller.vadjustment(), px);
+            wheel(shell.chat().scroller.vadjustment(), px);
             return done + 1 < frames;
         }
         Step::ModelMenu => {

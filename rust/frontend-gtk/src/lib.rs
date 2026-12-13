@@ -11,7 +11,6 @@ mod frame_grid;
 mod attachments;
 mod app_update;
 mod chat_login;
-mod chat_tile;
 mod meta_forms;
 #[cfg(all(feature = "gtk", target_os = "macos"))]
 mod emission_host;

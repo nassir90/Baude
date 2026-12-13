@@ -214,7 +214,7 @@ impl KubeView {
         let weak = Rc::downgrade(shell);
         view.frame.on_close(move || {
             if let Some(shell) = weak.upgrade() {
-                shell.chat.input.grab_focus();
+                shell.chat().input.grab_focus();
             }
         });
         for dd in [&view.context_dd, &view.removed_dd] {

@@ -215,7 +215,8 @@ struct Part {
     #[cfg(not(windows))]
     terminal: Option<Rc<crate::terminal::view::TerminalView>>,
     /// A chat split in beside the window's (or another frame's) own.
-    chat: Option<Rc<crate::chat_tile::ChatTile>>,
+    /// A chat well of the window's (the chat column itself, once more: Shell::add_well), and whose.
+    chat_well: Option<(std::rc::Weak<Shell>, client_core::wells::WellId)>,
     well: gtk::Widget,
 }
 
@@ -234,7 +235,7 @@ pub(crate) struct Frame {
     kinds: RefCell<Vec<String>>,
     /// The chat the next chat pane shows (add's caller names it), and the tile it made, till add takes it.
     chat_wanted: RefCell<Option<client_core::state::HostItem>>,
-    chat_made: RefCell<Option<Rc<crate::chat_tile::ChatTile>>>,
+    well_made: RefCell<Option<(std::rc::Weak<Shell>, client_core::wells::WellId)>>,
     browsers: RefCell<Vec<Rc<Browser>>>,
     #[cfg(not(windows))]
     resources: RefCell<Vec<crate::resources::Pane>>,
@@ -390,7 +391,7 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         parts: RefCell::default(),
         kinds: RefCell::default(),
         chat_wanted: RefCell::default(),
-        chat_made: RefCell::default(),
+        well_made: RefCell::default(),
         #[cfg(not(windows))]
         resources: Default::default(),
         browsers: RefCell::default(),
@@ -504,11 +505,19 @@ impl Frame {
     ) -> Result<gtk::Widget, String> {
         let (child, header): (gtk::Widget, gtk::Widget) = match kind {
             "chat" => {
-                let chat = self.chat_wanted.borrow_mut().take().map_or_else(|| crate::chat_tile::chat_named(shell, None), Ok)?;
-                let tile = crate::chat_tile::ChatTile::new(shell, chat);
-                let made = (tile.root.clone().upcast(), tile.header.clone().upcast());
-                *self.chat_made.borrow_mut() = Some(tile);
-                made
+                // (the window's own chat well once more, its chat the one named, else the window's open one; its
+                // header the window's, following whichever well is active)
+                let chat = self.chat_wanted.borrow_mut().take().map_or_else(|| chat_named(shell, None), Ok)?;
+                let (id, child) = shell.add_well(Some(chat));
+                *self.well_made.borrow_mut() = Some((Rc::downgrade(shell), id));
+                let well = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                well.add_css_class("frame-well");
+                well.set_hexpand(true);
+                well.set_vexpand(true);
+                child.set_hexpand(true);
+                child.set_vexpand(true);
+                well.append(&child);
+                return Ok(well.upcast());
             }
             #[cfg(not(windows))]
             "terminal" => {
@@ -618,12 +627,14 @@ impl Frame {
             child.set_margin_end(gap);
             child.set_margin_bottom(gap);
         }
+        let chat_well = self.well_made.borrow_mut().take();
         let part = Part {
-            header: self.headers.last_child().filter(|h| self.headers.page(h).name().is_none()),
+            // (a chat well has none of its own: the window's header follows whichever well's active)
+            header: if kind == "chat" { None } else { self.headers.last_child().filter(|h| self.headers.page(h).name().is_none()) },
             browser: self.browsers.borrow().get(browsers).cloned(),
             #[cfg(not(windows))]
             terminal: self.terminals.borrow().get(terminals).cloned(),
-            chat: self.chat_made.borrow_mut().take(),
+            chat_well: chat_well.clone(),
             well: child.clone(),
         };
         let _ = terminals;
@@ -634,7 +645,13 @@ impl Frame {
             *n
         };
         let id = format!("{kind}-{n}");
-        self.tiles.split(&id, child, of, side)?;
+        if let Err(e) = self.tiles.split(&id, child, of, side) {
+            // (not put in: the chat well made for it let go of too)
+            if let Some((shell, well)) = chat_well.as_ref().and_then(|(s, w)| Some((s.upgrade()?, *w))) {
+                let _ = shell.close_well(well);
+            }
+            return Err(e);
+        }
         self.parts.borrow_mut().insert(id.clone(), part);
         if !self.main {
             let mut names = self.kinds.borrow_mut();
@@ -671,6 +688,9 @@ impl Frame {
             }
             #[cfg(not(windows))]
             self.resources.borrow_mut().retain(|r| !r.frame().root.is_ancestor(&part.well));
+            if let Some((shell, well)) = part.chat_well.as_ref().and_then(|(s, w)| Some((s.upgrade()?, *w))) {
+                shell.close_well(well)?;
+            }
         }
         Ok(())
     }
@@ -733,7 +753,7 @@ pub(crate) fn main_frame(window: &adw::ApplicationWindow, headers: &gtk::Stack, 
         parts: RefCell::default(),
         kinds: RefCell::default(),
         chat_wanted: RefCell::default(),
-        chat_made: RefCell::default(),
+        well_made: RefCell::default(),
         #[cfg(not(windows))]
         resources: Default::default(),
         browsers: RefCell::default(),
@@ -765,14 +785,6 @@ impl Frame {
     }
 
     /// Split from the main window (its header's menu, Meta): on the chat's host, beside pane (the chat by default).
-    /// Its chat panes drawn again as their chats change.
-    pub(crate) fn refresh_chats(&self, shell: &Rc<Shell>) {
-        let tiles: Vec<_> = self.parts.borrow().values().filter_map(|p| p.chat.clone()).collect();
-        for tile in tiles {
-            tile.refresh(shell);
-        }
-    }
-
     /// The next chat pane added shows chat (none: the window's own).
     pub(crate) fn want_chat(&self, chat: Option<client_core::state::HostItem>) {
         *self.chat_wanted.borrow_mut() = chat;
@@ -785,12 +797,10 @@ impl Frame {
     }
 }
 
-/// Every frame's chat panes drawn again.
-pub(crate) fn refresh_chats(shell: &Rc<Shell>) {
-    let frames: Vec<_> = FRAMES.with_borrow(|fs| fs.clone());
-    for frame in frames {
-        frame.refresh_chats(shell);
-    }
+/// The chat a chat pane's to show: named (its session id, or a title it contains) or else the window's own.
+pub(crate) fn chat_named(shell: &Rc<Shell>, named: Option<&str>) -> Result<client_core::state::HostItem, String> {
+    let selected = shell.view.borrow().selected_chat.clone();
+    shell.network.read(|app| client_core::chat_tiles::named(app, selected.as_ref(), named))
 }
 
 pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
@@ -853,7 +863,7 @@ pub fn command(shell: &Rc<Shell>, args: &Value) -> Result<String, String> {
             let pane = args["pane"].as_str();
             // (a chat pane: the chat named (its id or title), else the window's own)
             if kind == "chat" {
-                let chat = crate::chat_tile::chat_named(shell, args["chat"].as_str())?;
+                let chat = chat_named(shell, args["chat"].as_str())?;
                 match (&desktop, &frame) {
                     (Some(s), _) => s.main_frame.want_chat(Some(chat)),
                     (None, Some(f)) => f.want_chat(Some(chat)),
@@ -1034,7 +1044,7 @@ pub fn quad(shell: &Rc<Shell>, url: Option<&str>) -> Result<(), String> {
         parts: RefCell::default(),
         kinds: Default::default(),
         chat_wanted: Default::default(),
-        chat_made: Default::default(),
+        well_made: Default::default(),
         #[cfg(not(windows))]
         resources: Default::default(),
         browsers: Default::default(),

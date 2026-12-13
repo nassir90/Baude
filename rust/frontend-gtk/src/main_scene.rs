@@ -270,7 +270,7 @@ fn follow(shell: &Shell) {
     match shot {
         Shot::Chat | Shot::Inbox if pane > 0.0 => glass(shell.main_stack.upcast_ref(), 0.0),
         Shot::Home => glass(
-            shell.chat.composer.upcast_ref(),
+            shell.chat().composer.upcast_ref(),
             crate::widgets::px("radius.composer") as f32,
         ),
         _ => {}

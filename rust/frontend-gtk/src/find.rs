@@ -104,14 +104,14 @@ impl FindBar {
             if !bar.is_search_mode()
                 && let Some(shell) = weak.upgrade()
             {
-                shell.chat.transcript.set_find(None);
+                shell.chat().transcript.set_find(None);
             }
         });
     }
 
     /// Opened (⌘F), its words the selection's line if there's one, looked for at once.
     pub fn open(self: &Rc<Self>, shell: &Rc<Shell>) {
-        if let Some(selected) = shell.chat.transcript.selected_line() {
+        if let Some(selected) = shell.chat().transcript.selected_line() {
             self.entry.set_text(&selected);
         }
         self.bar.set_search_mode(true);
@@ -128,7 +128,7 @@ impl FindBar {
 
     /// The chat looked through for query: its matches counted and shaded, the one nearest its end current.
     fn look(&self, shell: &Rc<Shell>, query: &str) {
-        let matches = find::matches(&shell.chat.transcript.blocks(), query);
+        let matches = find::matches(&shell.chat().transcript.blocks(), query);
         let at = matches.len().checked_sub(1);
         *self.matches.borrow_mut() = matches;
         self.at.set(at);
@@ -146,11 +146,11 @@ impl FindBar {
         self.count.set_text(&find::count(self.at.get(), total, query));
         let current = self.at.get().and_then(|a| self.matches.borrow().get(a).copied());
         if let Some((block, _)) = current {
-            shell.chat.transcript.jump_to(block);
+            shell.chat().transcript.jump_to(block);
         }
         let query = query.trim();
         shell
-            .chat
+            .chat()
             .transcript
             .set_find((!query.is_empty()).then(|| (query.to_owned(), current)));
     }

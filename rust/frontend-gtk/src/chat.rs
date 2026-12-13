@@ -944,7 +944,7 @@ impl Drop for Drawing {
 fn with_scope<R>(f: impl FnOnce(&RenderScope) -> R) -> R {
     let scope = DRAWING
         .with_borrow(|d| d.clone())
-        .or_else(|| crate::app::active_shell().map(|s| Rc::clone(&s.chat.transcript.scope)));
+        .or_else(|| crate::app::active_shell().map(|s| Rc::clone(&s.chat().transcript.scope)));
     match scope {
         Some(scope) => f(&scope.borrow()),
         None => f(&RenderScope::default()),

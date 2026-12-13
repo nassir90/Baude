@@ -7,6 +7,7 @@ pub mod account_picker;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_list;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod paste;
 pub mod pictures;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;

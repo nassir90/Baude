@@ -224,6 +224,8 @@ pub async fn run(
     mut commands: Commands,
     events: Events,
 ) -> Result<()> {
+    // The standalone voice harness also enters here without a desktop main.
+    init_tls();
     // A stalled negotiation needs new ICE credentials, sockets and a new
     // Codex offer. Keep the mic and command receiver across the single retry.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -568,6 +570,20 @@ async fn attempt(
     let _ = tokio::time::timeout(Duration::from_secs(1), pc.close()).await;
     result
 }
+#[test]
+fn desktop_dtls_verifier_has_a_provider() {
+    // The voice crate links the same two providers as both desktop apps.
+    init_tls();
+    let installed = rustls::crypto::CryptoProvider::get_default().unwrap();
+    init_tls();
+    assert!(Arc::ptr_eq(
+        installed,
+        rustls::crypto::CryptoProvider::get_default().unwrap()
+    ));
+    // Exercise the same builder as the WebRTC DTLS worker.
+    let _ = rustls::client::WebPkiServerVerifier::builder(Arc::new(rustls::RootCertStore::empty()));
+}
+
 #[test]
 fn only_secure_media_is_required_for_audio() {
     assert!(!media_ready(Ice::Checking, Dtls::New).unwrap());

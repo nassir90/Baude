@@ -2,6 +2,7 @@
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    baude_voice::init_tls();
     if let Some(code) = baude_voice::dependencies::install_command() {
         std::process::exit(code);
     }

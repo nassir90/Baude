@@ -34,9 +34,12 @@ pub struct Sidebar {
     pub(crate) new_btn: gtk::Button,
     /// The chats' list's scroller (the scroll fuzzer moves it).
     pub(crate) scroller: gtk::ScrolledWindow,
-    new_host: gtk::DropDown,
-    /// The new-session host picker's keys, in its list's order.
-    new_hosts: RefCell<Vec<String>>,
+    /// New session's host: a button of the host's name opening the one host list (host_list), as the Hosts filter's.
+    new_host: gtk::MenuButton,
+    new_host_label: gtk::Label,
+    /// The hosts New session can start on (key, name), in order, and the one picked.
+    new_hosts: RefCell<Vec<(String, String)>>,
+    new_picked: std::cell::Cell<usize>,
     inbox_row: gtk::Button,
     inbox_count: gtk::Label,
     meta_row: gtk::Button,
@@ -55,7 +58,6 @@ pub struct Sidebar {
     chats: RefCell<Vec<(HostItem, String, bool)>>,
     /// Folded groups' keys (settings' collapsed_folders: Archived folded at first).
     folded: RefCell<BTreeSet<String>>,
-    syncing: std::cell::Cell<bool>,
     /// The rows listed, each with what it was drawn from and its tree-line anchor: a change redraws only what changed.
     shown: Rc<RefCell<Vec<ShownRow>>>,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
@@ -109,7 +111,12 @@ impl Sidebar {
             "Ctrl+N",
         );
         new_btn.set_hexpand(true);
-        let new_host = gtk::DropDown::builder()
+        let new_host_label = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(14).build();
+        let new_host_face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        new_host_face.append(&new_host_label);
+        new_host_face.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+        let new_host = gtk::MenuButton::builder()
+            .child(&new_host_face)
             .tooltip_text(say("sidebar.host_picker_tip", &[]))
             .valign(gtk::Align::Center)
             .css_classes(["choice", "flat", "new-host"])
@@ -194,7 +201,9 @@ impl Sidebar {
             new_btn,
             scroller,
             new_host,
+            new_host_label,
             new_hosts: RefCell::default(),
+            new_picked: std::cell::Cell::new(0),
             inbox_row,
             inbox_count,
             meta_row,
@@ -208,7 +217,6 @@ impl Sidebar {
             rows: RefCell::default(),
             chats: RefCell::default(),
             folded: RefCell::new(BTreeSet::from(["archived".to_owned()])),
-            syncing: std::cell::Cell::new(false),
             shown,
             bot_pictures: Rc::default(),
             bot_fetching: Rc::default(),
@@ -232,13 +240,31 @@ impl Sidebar {
                 shell.sidebar.fill(&shell);
             }
         });
+        // (its list made as it opens, the one picked lit: a click picks it, the popover goes)
+        let pop = gtk::Popover::new();
+        self.new_host.set_popover(Some(&pop));
         let weak = Rc::downgrade(shell);
-        self.new_host.connect_selected_notify(move |_| {
-            if let Some(shell) = weak.upgrade()
-                && !shell.sidebar.syncing.get()
-            {
-                shell.refresh();
-            }
+        pop.connect_show(move |pop| {
+            let Some(shell) = weak.upgrade() else { return };
+            let (items, picked) = {
+                let hosts = shell.sidebar.new_hosts.borrow();
+                let items = hosts
+                    .iter()
+                    .map(|(key, name)| crate::host_list::Item { key: key.clone(), name: name.clone(), icon: host_icon(&shell, key) })
+                    .collect();
+                (items, shell.sidebar.new_host().into_iter().collect::<Vec<_>>())
+            };
+            let (weak, pop_w) = (Rc::downgrade(&shell), pop.downgrade());
+            let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, _| {
+                if let Some(pop) = pop_w.upgrade() {
+                    pop.popdown();
+                }
+                if let Some(shell) = weak.upgrade() {
+                    shell.sidebar.pick_new_host(&key);
+                    shell.refresh();
+                }
+            });
+            pop.set_child(Some(&crate::host_list::list(items, &picked, &say("subscriptions.search_hosts", &[]), false, on_pick)));
         });
         crate::row_menu::wire(shell, &self.list);
         let weak = Rc::downgrade(shell);
@@ -293,9 +319,17 @@ impl Sidebar {
     /// The host New session makes its chat on, as picked (None: this machine's).
     /// The host a new chat goes to picked (the New session row's host picker).
     pub fn pick_new_host(&self, host: &str) {
-        if let Some(at) = self.new_hosts.borrow().iter().position(|key| key == host) {
-            self.new_host.set_selected(at as u32);
+        let found = self.new_hosts.borrow().iter().position(|(key, _)| key == host);
+        if let Some(at) = found {
+            self.new_picked.set(at);
+            self.show_new_host();
         }
+    }
+
+    /// The picked host's name on New session's host button.
+    fn show_new_host(&self) {
+        let name = self.new_hosts.borrow().get(self.new_picked.get()).map(|(_, name)| name.clone()).unwrap_or_default();
+        self.new_host_label.set_label(&name);
     }
 
     /// The Hosts filter's menu, or New session's host picker, opened (the menu-hosts and menu-new-host scenes).
@@ -303,15 +337,12 @@ impl Sidebar {
         if filter {
             self.hosts_menu.popup();
         } else {
-            self.new_host.emit_by_name::<()>("activate", &[]);
+            self.new_host.popup();
         }
     }
 
     pub fn new_host(&self) -> Option<String> {
-        self.new_hosts
-            .borrow()
-            .get(self.new_host.selected() as usize)
-            .cloned()
+        self.new_hosts.borrow().get(self.new_picked.get()).map(|(key, _)| key.clone())
     }
 
     /// What the main area shows: the Inbox's, Meta's or Shared's row lit while it's theirs.
@@ -343,21 +374,14 @@ impl Sidebar {
             .into_iter()
             .map(|h| (h.remote, h.name))
             .collect();
-        let keys: Vec<String> = hosts.iter().map(|(key, _)| key.clone()).collect();
-        if *self.new_hosts.borrow() == keys {
+        if *self.new_hosts.borrow() == hosts {
             return;
         }
         let picked = self.new_host();
-        self.syncing.set(true);
-        let names: Vec<&str> = hosts.iter().map(|(_, name)| name.as_str()).collect();
-        self.new_host.set_model(Some(&gtk::StringList::new(&names)));
-        self.new_host.set_selected(
-            picked
-                .and_then(|picked| keys.iter().position(|key| *key == picked))
-                .unwrap_or(0) as u32,
-        );
-        *self.new_hosts.borrow_mut() = keys;
-        self.syncing.set(false);
+        let at = picked.and_then(|picked| hosts.iter().position(|(key, _)| *key == picked)).unwrap_or(0);
+        *self.new_hosts.borrow_mut() = hosts;
+        self.new_picked.set(at);
+        self.show_new_host();
     }
 
     /// The Hosts and Groups filters: click picks one, Shift/Ctrl/⌘-click adds, none picked is all.
@@ -1171,103 +1195,27 @@ fn filter_popover(
     search_text: &str,
     hosts: bool,
 ) -> gtk::Popover {
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .build();
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text(search_text)
-        .margin_bottom(4)
-        .build();
-    content.append(&search);
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Multiple)
-        .activate_on_single_click(false)
-        .css_classes(["model-list"])
-        .build();
-    let picked = {
+    let picked: Vec<String> = {
         let view = shell.view.borrow();
-        if hosts {
-            view.sidebar_hosts.clone()
-        } else {
-            view.sidebar_groups.clone()
-        }
+        if hosts { view.sidebar_hosts.iter().cloned().collect() } else { view.sidebar_groups.iter().cloned().collect() }
     };
-    for (key, name, icon) in items {
-        let line = gtk::Box::builder()
-            .spacing(8)
-            .margin_top(4)
-            .margin_bottom(4)
-            .margin_start(4)
-            .margin_end(8)
-            .build();
-        line.append(&gtk::Image::from_icon_name(icon));
-        line.append(
-            &gtk::Label::builder()
-                .label(&name)
-                .xalign(0.0)
-                .hexpand(true)
-                .build(),
-        );
-        let row = gtk::ListBoxRow::builder().child(&line).build();
-        list.append(&row);
-        if picked.contains(&key) {
-            list.select_row(Some(&row));
+    let weak = Rc::downgrade(shell);
+    let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, additive| {
+        let Some(shell) = weak.upgrade() else { return };
+        {
+            let mut view = shell.view.borrow_mut();
+            let picks = if hosts { &mut view.sidebar_hosts } else { &mut view.sidebar_groups };
+            pick_filter(picks, &key, additive);
         }
-        let press = gtk::GestureClick::builder()
-            .button(gdk::BUTTON_PRIMARY)
-            .propagation_phase(gtk::PropagationPhase::Capture)
-            .build();
-        let weak = Rc::downgrade(shell);
-        press.connect_pressed(move |gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            let Some(shell) = weak.upgrade() else { return };
-            let additive = gesture.current_event_state().intersects(
-                gdk::ModifierType::SHIFT_MASK
-                    | gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::META_MASK,
-            );
-            {
-                let mut view = shell.view.borrow_mut();
-                let picks = if hosts {
-                    &mut view.sidebar_hosts
-                } else {
-                    &mut view.sidebar_groups
-                };
-                pick_filter(picks, &key, additive);
-            }
-            let menu = if hosts {
-                &shell.sidebar.hosts_menu
-            } else {
-                &shell.sidebar.groups_menu
-            };
-            if !additive {
-                menu.popdown();
-            }
-            shell.sidebar.refresh(&shell);
-        });
-        row.add_controller(press);
-    }
-    let filter_list = list.clone();
-    search.connect_search_changed(move |search| {
-        let query = search.text().to_lowercase();
-        let mut child = filter_list.first_child();
-        while let Some(row) = child {
-            let text = row
-                .first_child()
-                .and_then(|line| line.last_child())
-                .and_downcast::<gtk::Label>()
-                .map(|label| label.text().to_lowercase())
-                .unwrap_or_default();
-            row.set_visible(query.is_empty() || text.contains(&query));
-            child = row.next_sibling();
+        let menu = if hosts { &shell.sidebar.hosts_menu } else { &shell.sidebar.groups_menu };
+        if !additive {
+            menu.popdown();
         }
+        shell.sidebar.refresh(&shell);
     });
-    content.append(&list);
+    let items = items.into_iter().map(|(key, name, icon)| crate::host_list::Item { key, name, icon: icon.to_owned() }).collect();
+    // (the one host list: the same as New session's and ☰'s hosts)
+    let content = crate::host_list::list(items, &picked, search_text, true, on_pick);
     if !hosts {
         content.append(&gtk::Separator::builder().margin_top(4).build());
         content.append(
@@ -1349,4 +1297,14 @@ fn pulse(dot: &gtk::Image) {
         }
         if left { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
     });
+}
+
+/// A host's icon, as the Hosts filter shows it (host_filter's).
+fn host_icon(shell: &Rc<Shell>, key: &str) -> String {
+    shell
+        .network
+        .read(|app| host_filter::host_list(app, host_filter::Listed::Reached))
+        .into_iter()
+        .find(|h| h.remote == key)
+        .map_or_else(|| "computer-symbolic".to_owned(), |h| h.icon().to_owned())
 }

@@ -290,13 +290,9 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
             open_view(&shell, action, None);
         }
     });
-    let hosts = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    for m in ["margin_top", "margin_bottom"] {
-        let _ = m;
-    }
-    hosts.set_margin_top(6);
-    hosts.set_margin_bottom(6);
-    let caret_pop = gtk::Popover::builder().child(&hosts).build();
+    // (its hosts: the one host list (host_list), as the Hosts filter's and New session's, made as it opens; a pick
+    // opens it there)
+    let caret_pop = gtk::Popover::new();
     let caret = gtk::MenuButton::builder()
         .icon_name("pan-down-symbolic")
         .popover(&caret_pop)
@@ -305,37 +301,28 @@ fn family_row(shell: &Rc<Shell>, popover: &gtk::PopoverMenu, action: Action) -> 
         .valign(gtk::Align::Center)
         .halign(gtk::Align::Center)
         .build();
-    let (weak, pop, hosts_box) = (Rc::downgrade(shell), popover.downgrade(), hosts.clone());
+    let (weak, pop) = (Rc::downgrade(shell), popover.downgrade());
     caret_pop.connect_show(move |cp| {
-        while let Some(c) = hosts_box.first_child() {
-            hosts_box.remove(&c);
-        }
         let Some(shell) = weak.upgrade() else { return };
-        for host in shell.network.read(host_filter::hosts_here) {
-            let b = gtk::Button::builder().css_classes(["flat"]).build();
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            line.append(&gtk::Image::from_icon_name(host.icon()));
-            line.append(&gtk::Label::builder().label(&host.name).xalign(0.0).build());
-            b.set_child(Some(&line));
-            let (weak, pop, cp, key) = (
-                Rc::downgrade(&shell),
-                pop.clone(),
-                cp.downgrade(),
-                host.remote.clone(),
-            );
-            b.connect_clicked(move |_| {
-                if let Some(cp) = cp.upgrade() {
-                    cp.popdown();
-                }
-                if let Some(p) = pop.upgrade() {
-                    p.popdown();
-                }
-                if let Some(shell) = weak.upgrade() {
-                    open_view(&shell, action, Some(key.clone()));
-                }
-            });
-            hosts_box.append(&b);
-        }
+        let items = shell
+            .network
+            .read(host_filter::hosts_here)
+            .into_iter()
+            .map(|host| crate::host_list::Item { icon: host.icon().to_owned(), key: host.remote.clone(), name: host.name.clone() })
+            .collect();
+        let (weak, pop, cp_w) = (Rc::downgrade(&shell), pop.clone(), cp.downgrade());
+        let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, _| {
+            if let Some(cp) = cp_w.upgrade() {
+                cp.popdown();
+            }
+            if let Some(p) = pop.upgrade() {
+                p.popdown();
+            }
+            if let Some(shell) = weak.upgrade() {
+                open_view(&shell, action, Some(key));
+            }
+        });
+        cp.set_child(Some(&crate::host_list::list(items, &[], &say("subscriptions.search_hosts", &[]), false, on_pick)));
     });
     row.append(&name);
     row.append(&caret);

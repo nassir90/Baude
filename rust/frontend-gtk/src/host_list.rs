@@ -1,0 +1,76 @@
+//! The one host list (hostfilter.HostsFilter's, as the sidebar's "All hosts" filter has it): a search over the hosts,
+//! each row its icon and name, lit while it's picked. A click picks one; where several may be picked (a filter),
+//! Shift, Ctrl or ⌘ adds it. The Hosts filter, New session's host and ☰'s Terminal, Browser… hosts all use it, so they
+//! never drift apart.
+
+use std::rc::Rc;
+
+use gtk::{gdk, prelude::*};
+use gtk4 as gtk;
+
+/// One host (or a filter's item): its key, its name, its icon.
+pub struct Item {
+    pub key: String,
+    pub name: String,
+    pub icon: String,
+}
+
+/// The list, for a popover: items, those picked (lit), the search's placeholder, whether several may be picked, and
+/// what a pick does (its key, and whether it was added to the others: then the popover stays open).
+pub fn list(items: Vec<Item>, picked: &[String], search_text: &str, several: bool, on_pick: Rc<dyn Fn(String, bool)>) -> gtk::Box {
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        // (its text the size the Hosts filter's is, wherever it's opened from)
+        .css_classes(["host-list"])
+        .build();
+    let search = gtk::SearchEntry::builder().placeholder_text(search_text).margin_bottom(4).build();
+    content.append(&search);
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Multiple)
+        .activate_on_single_click(false)
+        .css_classes(["model-list"])
+        .build();
+    for item in items {
+        let line = gtk::Box::builder().spacing(8).margin_top(4).margin_bottom(4).margin_start(4).margin_end(8).build();
+        line.append(&gtk::Image::from_icon_name(&item.icon));
+        line.append(&gtk::Label::builder().label(&item.name).xalign(0.0).hexpand(true).build());
+        let row = gtk::ListBoxRow::builder().child(&line).build();
+        list.append(&row);
+        if picked.contains(&item.key) {
+            list.select_row(Some(&row));
+        }
+        let press = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let (on_pick, key) = (on_pick.clone(), item.key.clone());
+        press.connect_pressed(move |gesture, _, _, _| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let additive = several
+                && gesture
+                    .current_event_state()
+                    .intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+            on_pick(key.clone(), additive);
+        });
+        row.add_controller(press);
+    }
+    let filter_list = list.clone();
+    search.connect_search_changed(move |search| {
+        let query = search.text().to_lowercase();
+        let mut child = filter_list.first_child();
+        while let Some(row) = child {
+            let text = row
+                .first_child()
+                .and_then(|line| line.last_child())
+                .and_downcast::<gtk::Label>()
+                .map(|label| label.text().to_lowercase())
+                .unwrap_or_default();
+            row.set_visible(query.is_empty() || text.contains(&query));
+            child = row.next_sibling();
+        }
+    });
+    content.append(&list);
+    content
+}

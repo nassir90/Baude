@@ -39,6 +39,12 @@ pub(super) enum Shown {
     Setting(String),
     /// Chats to open, as rows.
     Chats(Vec<HostItem>),
+    /// Its changelog's link (show changelog).
+    Changelog,
+    /// A button for the user to press, for what Meta doesn't do itself: open a host (its key), or move a chat to the
+    /// trash (asked first).
+    Host(String),
+    Trash(HostItem),
 }
 
 pub(super) struct MetaPage {
@@ -59,7 +65,7 @@ pub(super) struct MetaPage {
     send_after: bool,
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
     note: Option<String>,
-    shown: Shown,
+    pub(super) shown: Shown,
     /// The chats a tool pointed out in the left bar (highlight_chats), till the next.
     pub marked: Vec<HostItem>,
     dots: RefCell<client_core::dots::DotsClock>,
@@ -176,9 +182,19 @@ impl meta::Env for GpuiEnv {
     }
 
     fn show(&self, what: &str, items: &[HostItem]) {
-        let shown = match what.strip_prefix("setting:") {
-            Some(name) => Shown::Setting(meta::setting_title(name).unwrap_or_else(|| name.to_owned())),
-            None => Shown::Chats(items.to_vec()),
+        let shown = if let Some(name) = what.strip_prefix("setting:") {
+            Shown::Setting(meta::setting_title(name).unwrap_or_else(|| name.to_owned()))
+        } else if let Some(key) = what.strip_prefix("button:host:") {
+            Shown::Host(key.to_owned())
+        } else if what == "button:trash" {
+            match items.first() {
+                Some(item) => Shown::Trash(item.clone()),
+                None => Shown::None,
+            }
+        } else if what == "changelog" {
+            Shown::Changelog
+        } else {
+            Shown::Chats(items.to_vec())
         };
         let shell = self.shell.clone();
         let _ = self.cx.update(|cx| {
@@ -523,6 +539,51 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
                     .into_any_element(),
             ),
+            // (Meta's changelog: its link, opening the app's changelog)
+            Shown::Changelog => Some(
+                div()
+                    .id("meta-changelog")
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                    .child(format!("{} ›", say("changelog.title", &[])))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_changelog(None, cx)))
+                    .into_any_element(),
+            ),
+            // (Open <host>: New session's host is it from then on)
+            Shown::Host(key) => {
+                let name = self.res_host_name(&key);
+                Some(
+                    div()
+                        .flex()
+                        .child(
+                            gpui_kit::button::ButtonVariants::primary(gpui_kit::button::Button::new("meta-open-host"))
+                                .label(say("meta.open_item", &[("name", name.as_str().into())]))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.new_host = Some(key.clone());
+                                    cx.notify();
+                                })),
+                        )
+                        .into_any_element(),
+                )
+            }
+            // (Move to Trash…: asked first, as the row's menu asks)
+            Shown::Trash(item) => {
+                let title = self.network.read(|app| app.session(&item).map(client_core::desktop::chat_title)).unwrap_or_default();
+                let named = if title.is_empty() { say("common.untitled", &[]) } else { title };
+                Some(
+                    div()
+                        .flex()
+                        .child(
+                            gpui_kit::button::ButtonVariants::danger(gpui_kit::button::Button::new("meta-trash"))
+                                .label(format!("{}…", say("trash.move_title", &[("title", named.as_str().into())])))
+                                .on_click(cx.listener(move |this, _, _, cx| this.ask_trash(item.clone(), &named, cx))),
+                        )
+                        .into_any_element(),
+                )
+            }
             Shown::Chats(items) => Some(
                 column()
                     .gap(px(2.))

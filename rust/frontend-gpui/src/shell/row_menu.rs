@@ -247,7 +247,7 @@ impl Shell {
     }
 
     /// Move to Trash…: asked first, saying whose trash.
-    fn ask_trash(&mut self, item: HostItem, title: &str, cx: &mut Context<Self>) {
+    pub(super) fn ask_trash(&mut self, item: HostItem, title: &str, cx: &mut Context<Self>) {
         let mine = self.frame.local.as_deref() == Some(item.host.as_str());
         let place = if mine {
             say("trash.yours", &[])

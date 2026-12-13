@@ -134,9 +134,14 @@ fun CodeBlock(code: String, lang: String = "", syntax: String? = lang.ifBlank { 
             } else {
                 val main = spans.firstOrNull().orEmpty()
                 val text: AnnotatedString = styled(code, main, c, dark)
-                val end = if (wrap) with(androidx.compose.ui.platform.LocalDensity.current) { corner.toDp() } else 8.dp
+                // (wrapped, or one line only: kept clear of the corner, its copy button never over the code: #656)
+                val single = !code.trimEnd('\n').contains('\n')
+                val cornerDp = with(androidx.compose.ui.platform.LocalDensity.current) { corner.toDp() }
+                val end = if (wrap) cornerDp else 8.dp
+                // (one line scrolling sideways: its scroller stops short of the corner, so the line never runs under it)
+                val clear = if (single && !wrap) Modifier.padding(end = cornerDp) else Modifier
                 Text(text, style = Type.mono, color = c.fg, softWrap = wrap,
-                    modifier = Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()))
+                    modifier = Modifier.then(if (wrap) Modifier.fillMaxWidth() else clear.horizontalScroll(rememberScrollState()))
                         .padding(start = 8.dp, end = maxOf(end, 8.dp), top = 6.dp, bottom = 6.dp))
             }
         }

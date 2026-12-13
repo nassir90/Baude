@@ -191,7 +191,7 @@ impl Shell {
                 write.update(cx, |s, cx| s.focus(window, cx));
             }
             div().flex().justify_center().w_full().border_t_1().border_color(theme.border.opacity(0.5))
-                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(Input::new(&write)))
+                .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(reply_box(&write, cx)))
         });
         col = col.child(self.ask_card(&ask, true, window, cx));
         // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
@@ -414,7 +414,7 @@ impl Shell {
             return card.into_any_element();
         }
         let write = self.ask_write(ask, window, cx);
-        card.child(Input::new(&write)).into_any_element()
+        card.child(reply_box(&write, cx)).into_any_element()
     }
 
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.
@@ -642,4 +642,19 @@ impl gpui::Render for AskInChat {
             .update(cx, |shell, cx| shell.ask_in_chat(&ask, window, cx))
             .unwrap_or_else(|_| div().into_any_element())
     }
+}
+
+/// An ask's reply box, framed as GTK's (markdown_input's card composer-box): the message box's radius, the card's fill,
+/// the rule's edge.
+fn reply_box(write: &Entity<InputState>, cx: &mut Context<Shell>) -> gpui::Div {
+    let theme = cx.theme().clone();
+    div()
+        .w_full()
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
+        .border_1()
+        .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
+        .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
+        .child(Input::new(write).appearance(false))
 }

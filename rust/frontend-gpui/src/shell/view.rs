@@ -2025,11 +2025,12 @@ impl Shell {
         if self.voice.dictating_meta != meta || d.label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let radius = px(8.);
-        Some(row().relative().items_center().pl(px(6. + 6. * d.expansion)).gap(px(5.))
+        Some(row().relative().justify_center().gap(px(5. * d.expansion))
             .w(px(28. + 80. * d.expansion)).h(px(28.)).rounded(radius).overflow_hidden().flex_none()
             .bg(color.opacity(0.14)).text_color(color)
             .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color))
-            .child(div().flex_none().whitespace_nowrap().opacity(d.expansion).child(d.label))
+            .child(div().flex_none().max_w(px(80. * d.expansion)).overflow_hidden()
+                .whitespace_nowrap().opacity(d.expansion).child(d.label))
             .child(super::docs_pane::hold_fill(d.fill).rounded_tl(radius).rounded_bl(radius))
             .into_any_element())
     }

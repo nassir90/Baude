@@ -131,6 +131,9 @@ impl MetaPage {
         });
         let mic=gtk::Button::builder().icon_name("audio-input-microphone-symbolic").tooltip_text("Talk to Meta").css_classes(["composer-send","voice-idle"]).margin_end(write.send.margin_end()).margin_bottom(write.send.margin_bottom()).valign(gtk::Align::End).build();
         write.actions.prepend(&plus);
+        hold.root.set_valign(mic.valign());
+        hold.root.set_margin_end(mic.margin_end());
+        hold.root.set_margin_bottom(mic.margin_bottom());
         write.actions.append(&hold.root);
         write.actions.append(&mic);
         write.send.set_visible(false);

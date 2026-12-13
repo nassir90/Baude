@@ -193,8 +193,7 @@ impl Shell {
     }
 
     pub(super) fn voice_key_up(&mut self, ev: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
-        if ev.keystroke.key == "space" && let Some(d) = self.voice.dictation.as_mut() {
-            if !d.recording() { d.release(); }
+        if ev.keystroke.key == "space" && baude_voice::Dictation::key_up(&mut self.voice.dictation) {
             cx.stop_propagation();
         }
     }
@@ -235,7 +234,6 @@ impl Shell {
         }
         self.voice.dictating_meta = meta;
         let draft = composer.read(cx).value();
-        let consume = draft.is_empty();
         self.voice.dictation_owner = owner;
         let gesture = baude_voice::Dictation::gesture(&draft);
         let mut ready = false;
@@ -319,7 +317,8 @@ impl Shell {
             }
         })
         .detach();
-        consume
+        // Let the editor insert the first space. Only a hold reclaims it.
+        false
     }
 
     pub(super) fn voice_press(&mut self, meta: bool, window: &mut Window, cx: &mut Context<Self>) {

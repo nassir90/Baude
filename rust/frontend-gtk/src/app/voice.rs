@@ -438,8 +438,9 @@ impl Shell {
                 && !state.intersects(gtk::accelerator_get_default_mod_mask())
             {
                 let meta = shell.meta.input.has_focus();
-                let input = if meta { &shell.meta.input } else { &shell.chat.input };
-                let consume = shell.chat.voice.dictation.borrow().is_some() || input.buffer().char_count() == 0;
+                // Let the editor insert the first space. Only a hold reclaims it.
+                let voice = &shell.chat.voice;
+                let consume = voice.dictation.borrow().is_some() || voice.active();
                 if shell.hold_space(meta) {
                     down.set(true);
                     if consume { return glib::Propagation::Stop; }
@@ -452,10 +453,8 @@ impl Shell {
             if key == gdk::Key::space
                 && held.replace(false)
                 && let Some(shell) = weak.upgrade()
-                && let Some(d) = shell.chat.voice.dictation.borrow_mut().as_mut()
-                && !d.recording()
             {
-                d.release();
+                baude_voice::Dictation::key_up(&mut shell.chat.voice.dictation.borrow_mut());
             }
         });
         window.add_controller(keys);

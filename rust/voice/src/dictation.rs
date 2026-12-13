@@ -103,6 +103,22 @@ impl Dictation {
         self.events.is_some()
     }
 
+    /// Retire taps before the next keydown, even if it arrives before the
+    /// next animation frame. The native editor already inserted the space.
+    pub fn key_up(slot: &mut Option<Self>) -> bool {
+        let Some(d) = slot else {
+            return false;
+        };
+        if !d.recording() {
+            d.release();
+            if !d.visible() {
+                *slot = None;
+                return false;
+            }
+        }
+        true
+    }
+
     /// A second Space interrupts dictation. Only a natural endpoint may send.
     pub fn release(&mut self) {
         if let Some(stop) = self.release.take() {
@@ -627,14 +643,30 @@ fn restored_message_can_be_extended_across_sends() {
 }
 
 #[test]
-fn tap_keeps_native_space_and_hold_expands_then_contracts() {
-    let mut d = Dictation::gesture("draft");
-    d.release();
-    assert_eq!(
-        d.poll_editor("draft "),
-        Some(Ok(SpaceAction::Draft(String::new())))
-    );
-    assert_eq!(d.rendered(), "draft ");
+fn tap_keeps_native_space_and_hold_reclaims_only_the_last_space() {
+    for draft in ["", " ", "draft", "draft "] {
+        let typed = format!("{draft} ");
+        let mut tap = Some(Dictation::gesture(draft));
+        let d = tap.as_mut().unwrap();
+        assert!(d.poll_editor(&typed).is_none());
+        assert_eq!(d.rendered(), typed);
+        assert!(d.label.is_empty());
+        assert!(!Dictation::key_up(&mut tap));
+        assert!(tap.is_none());
+
+        let mut held = Some(Dictation::gesture(draft));
+        let d = held.as_mut().unwrap();
+        d.started -= Duration::from_millis(300);
+        assert!(d.poll_editor(&typed).is_none());
+        assert_eq!(d.rendered(), draft);
+        assert_eq!(d.label, "Dictate");
+        assert!(Dictation::key_up(&mut held));
+        assert!(held.unwrap().needs_input());
+    }
+}
+
+#[test]
+fn hold_expands_then_contracts() {
     let mut d = Dictation::gesture("draft");
     d.started -= Duration::from_millis(270);
     assert!(d.poll_editor("draft ").is_none());

@@ -198,6 +198,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta");
             let opening = open_shell(launch, package, runtime, network, bounds, cx);
             // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
             // accent changed, so with none the app had no icon of its own)
@@ -209,7 +210,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             match snapshot {
-                Some(path) => snapshot_once_settled(opening, path, wait, cx),
+                Some(path) => snapshot_once_settled(opening, path, wait, frame_scene, cx),
                 // (brought to the front once its window's there, as an app is: activated before, macOS let it be
                 // put behind the window it was started from)
                 None => cx
@@ -234,6 +235,7 @@ fn snapshot_once_settled(
     opening: gpui::Task<gpui::Result<gpui::WindowHandle<Root>>>,
     path: PathBuf,
     wait: u64,
+    frame_scene: bool,
     cx: &mut App,
 ) {
     let ready = path.with_extension("ready");
@@ -274,6 +276,7 @@ fn snapshot_once_settled(
             .timer(Duration::from_millis(500))
             .await;
         draw(cx);
+        let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         #[cfg(target_os="macos")]
         if cx.update_window(any,|_,window,_|capture_native(window,&path)).ok().flatten().is_some(){
             return cx.update(|cx|cx.quit());
@@ -763,7 +766,7 @@ impl Shell {
             me: Some(cx.entity_id()),
             pick_frame:false,
             quad:None,
-            quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad")).map(str::to_owned)),
+            quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
             scene_still: !launch.scene.is_empty(),
@@ -902,6 +905,14 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
+        shell.voice.drawer = launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working"));
+        if launch.scene.iter().any(|s| s == "voice:meta-working") {
+            shell.sidebar = false;
+            shell.meta.pending.begin("Open a new terminal on the right", 0);
+        }
+        if launch.scene.iter().any(|s| s == "voice:meta-page") {
+            shell.aside = Some(Aside::Meta);
+        }
         shell.disclosed.extend(disclosed_scene);
         // (quitting: the open chat's box saved to its host, and a moment given for the save to go)
         cx.on_app_quit(|this, cx| {

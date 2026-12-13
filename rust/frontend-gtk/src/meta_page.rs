@@ -29,7 +29,7 @@ use crate::{
 pub struct MetaPage {
     pub root: gtk::Box,
     transcript: TranscriptView,
-    scroller: gtk::ScrolledWindow,
+    pub(crate) scroller: gtk::ScrolledWindow,
     stick: Cell<bool>,
     /// The actions Meta's tools made, each with Undo or Redo.
     actions: gtk::Box,
@@ -40,6 +40,8 @@ pub struct MetaPage {
     pub(crate) below: gtk::Box,
     pub(crate) echo:gtk::Label,
     pub(crate) statusbar:gtk::Box,
+    pending: RefCell<meta::PendingPrompt>,
+    hint: gtk::Label,
     pub(crate) caption:gtk::Label,
     pub(crate) answers:RefCell<Vec<String>>,
     note: gtk::Label,
@@ -79,7 +81,8 @@ impl MetaPage {
             .build();
         root.append(&scroller);
         let below = column(0);
-        margins(&below, 12, 4);
+        margins(&below, 12, 0);
+        below.set_margin_bottom(6);
         let shown = column(4);
         let actions = column(2);
         below.append(&shown);
@@ -93,6 +96,17 @@ impl MetaPage {
         below.append(&caption);
         let wrench=gtk::Image::builder().icon_name("baude-meta-symbolic").halign(gtk::Align::Start).margin_start(12).tooltip_text("Meta shell").css_classes(["dim-label"]).build();
         write.overlay.add_overlay(&wrench);
+        let hint = gtk::Label::builder()
+            .xalign(0.).margin_start(38).margin_end(82)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["dim-label"]).can_target(false).visible(false).build();
+        write.overlay.add_overlay(&hint);
+        let weak = hint.downgrade();
+        write.input.buffer().connect_changed(move |buffer| {
+            if let Some(label) = weak.upgrade() {
+                label.set_visible(buffer.char_count() == 0 && !label.text().is_empty());
+            }
+        });
         write.input.set_left_margin(38);
         write.input.set_right_margin(82);
         let plus=gtk::Button::builder().icon_name("list-add-symbolic").css_classes(["flat"]).tooltip_text("Add local file paths").build();
@@ -130,10 +144,11 @@ impl MetaPage {
         for w in [dots.upcast_ref::<gtk::Widget>(), model.upcast_ref(), cost.upcast_ref(), context_box.upcast_ref()] {
             statusbar.append(w);
         }
-        below.append(&statusbar);
         root.append(&below);
+        root.append(&statusbar);
         let page=Rc::new(Self {
             root,below,mic,echo,statusbar,caption,answers:RefCell::default(),
+            hint, pending: RefCell::default(),
             transcript,
             scroller,
             stick: Cell::new(true),
@@ -259,7 +274,6 @@ impl MetaPage {
             self.send_after.set(true);
             return;
         }
-        self.input.buffer().set_text("");
         self.note.set_visible(false);
         self.journal.next_turn();
         self.shown_clear();
@@ -280,6 +294,9 @@ impl MetaPage {
             Some(Ok(start)) => Some(start),
             None => None,
         };
+        let sequence = self.pending.borrow_mut().begin(&text, self.answers.borrow().len());
+        self.input.buffer().set_text("");
+        self.sync_hint();
         me.starting.set(start.is_some());
         if start.is_some() {
             *me.first_said.borrow_mut() = Some(text.clone());
@@ -307,6 +324,8 @@ impl MetaPage {
             };
             me.starting.set(false);
             if let Err(e) = done {
+                me.pending.borrow_mut().failed(sequence);
+                me.sync_hint();
                 me.noted(e.to_string());
             }
             if let Some(shell) = shell_of(&me) {
@@ -314,6 +333,20 @@ impl MetaPage {
                 shell.sidebar.fill(&shell);
             }
         });
+    }
+
+    pub(crate) fn preview_working(&self) {
+        self.pending.borrow_mut().begin("Open a new terminal on the right", self.answers.borrow().len());
+        self.sync_hint();
+    }
+
+    pub(crate) fn sync_hint(&self) {
+        let pending = self.pending.borrow();
+        let text = if self.statusbar.is_visible() { "" } else { pending.text() };
+        if self.hint.text().as_str() != text {
+            self.hint.set_text(text);
+        }
+        self.hint.set_visible(!text.is_empty() && self.input.buffer().char_count() == 0);
     }
 
     fn noted(&self, text: String) {
@@ -384,7 +417,6 @@ impl MetaPage {
         };
         self.drawn.set(size);
         self.spent.set(history.cost);
-        self.draw_meters(shell, history.cost);
         // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
         let blocks: Vec<Arc<ChatBlock>> = history
             .blocks
@@ -406,6 +438,7 @@ impl MetaPage {
         self.echo.set_visible(!self.statusbar.is_visible() && replies.last().is_some_and(|v|!v.is_empty()));
         self.echo.set_text(replies.last().map(String::as_str).unwrap_or_default());
         self.answers.replace(replies);
+        self.draw_meters(shell, history.cost);
         self.transcript.sync(&blocks, false, &self.stick, &self.scroller);
     }
 
@@ -431,6 +464,8 @@ impl MetaPage {
         let (session, offered) = shell.network.read(|app| {
             (chat.as_ref().and_then(|c| app.session(c)).cloned(), client_core::meta_settings::models(&settings, app))
         });
+        self.pending.borrow_mut().update(session.as_ref().and_then(|s| s.state), self.answers.borrow().len());
+        self.sync_hint();
         let model = session.as_ref().and_then(|s| s.model.clone().flatten()).unwrap_or_else(|| client_core::meta_settings::model(&settings));
         // (its model by name, as Settings → Meta lists it)
         let named = client_core::meta_settings::entry(&model, &offered).map_or_else(|| model.clone(), |m| m.label.clone());

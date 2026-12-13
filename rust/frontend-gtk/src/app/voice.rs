@@ -763,30 +763,43 @@ impl VoicePicker {
 }
 
 impl Shell {
+    pub(crate) fn meta_in(&self, workspace: &gtk::Box) -> bool {
+        self.meta.below.parent().as_ref() == Some(workspace.upcast_ref())
+    }
+
     pub(crate) fn meta_shell(self: &Rc<Self>, open: bool) {
+        self.dock_meta(&self.workspace, open);
+    }
+
+    pub(crate) fn dock_meta(self: &Rc<Self>, workspace: &gtk::Box, open: bool) {
         let page = &self.meta;
-        if open && self.main_stack.visible_child_name().as_deref() == Some("meta") {
+        if open && workspace == &self.workspace && self.main_stack.visible_child_name().as_deref() == Some("meta") {
             page.input.grab_focus();
             return;
         }
-        if self.chat.voice.drawer.replace(open) == open {
+        if self.chat.voice.drawer.replace(open) == open && (!open || self.meta_in(workspace)) {
             return;
         }
         if let Some(parent) = page.below.parent().and_downcast::<gtk::Box>() {
             parent.remove(&page.below)
         }
         page.statusbar.set_visible(!open);
+        page.below.set_margin_bottom(if open { 12 } else { 6 });
+        page.sync_hint();
         page.echo.set_visible(open && !page.echo.text().is_empty());
         if open {
-            let column = self.main_stack.parent().and_downcast::<gtk::Box>().unwrap();
-            column.append(&page.below);
+            #[cfg(target_os = "macos")]
+            if let Some(window) = workspace.root().and_downcast::<gtk::Window>() {
+                emission_gtk::keys_to_gtk(&window);
+            }
+            workspace.append(&page.below);
             page.below.add_css_class("meta-shell");
             page.refresh(self);
             page.input.grab_focus();
         } else {
             page.below.remove_css_class("meta-shell");
-            page.root.append(&page.below);
-            self.chat.input.grab_focus();
+            page.root.insert_child_after(&page.below, Some(&page.scroller));
+            if workspace == &self.workspace { self.chat.input.grab_focus(); }
         }
     }
 
@@ -847,11 +860,12 @@ impl Shell {
             covered = view.root.is_mapped()
                 && view.root.root().as_ref() == Some(self.window.upcast_ref());
         }
-        let visible = covered
-            || !showing
-            || !self.window.is_active()
-            || !self.window.is_mapped()
-            || self.frame_headers.visible_child_name().as_deref() != Some("chat");
+        let visible = if v.meta.get() {
+            !showing || !self.meta.input.root().and_downcast::<gtk::Window>().is_some_and(|w| w.is_active())
+        } else {
+            covered || !showing || !self.window.is_active() || !self.window.is_mapped()
+                || self.frame_headers.visible_child_name().as_deref() != Some("chat")
+        };
         if let Some((w, _)) = v.floating.borrow().as_ref()
             && w.is_visible() != visible
         {

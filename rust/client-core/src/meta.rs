@@ -883,3 +883,63 @@ mod tests {
         assert!(index.contains("chats: 0"));
     }
 }
+
+/// A sent prompt is a hint, never part of the next draft. A send can be
+/// acknowledged before the host reports Working, or finish between refreshes.
+#[derive(Default)]
+pub struct PendingPrompt {
+    text: String,
+    sequence: u64,
+    replies: usize,
+    saw_work: bool,
+}
+
+impl PendingPrompt {
+    pub fn begin(&mut self, text: &str, replies: usize) -> u64 {
+        self.sequence += 1;
+        self.text = text.lines().collect::<Vec<_>>().join(" ");
+        self.replies = replies;
+        self.saw_work = false;
+        self.sequence
+    }
+
+    pub fn failed(&mut self, sequence: u64) {
+        if self.sequence == sequence {
+            self.text.clear();
+        }
+    }
+
+    pub fn update(&mut self, state: Option<wire::SessionState>, replies: usize) {
+        use wire::SessionState::{Working, Waiting, Stopped};
+        if matches!(state, Some(Working | Waiting)) {
+            self.saw_work = true;
+        } else if self.saw_work || replies > self.replies || state == Some(Stopped) {
+            self.text.clear();
+        }
+    }
+
+    pub fn text(&self) -> &str { &self.text }
+}
+
+#[test]
+fn pending_meta_prompt_follows_the_turn() {
+    use wire::SessionState::{Working, Waiting};
+    let mut prompt = PendingPrompt::default();
+    let first = prompt.begin("open a frame", 0);
+    prompt.update(None, 0);
+    assert_eq!(prompt.text(), "open a frame");
+    prompt.update(Some(Working), 1);
+    prompt.update(Some(Waiting), 1);
+    assert_eq!(prompt.text(), "open a frame");
+    prompt.update(None, 1);
+    assert!(prompt.text().is_empty());
+    let next = prompt.begin("more", 1);
+    prompt.failed(first);
+    assert_eq!(prompt.text(), "more");
+    prompt.update(None, 2);
+    assert!(prompt.text().is_empty());
+    let last = prompt.begin("again", 2);
+    prompt.failed(next);
+    prompt.failed(last);
+    assert!(prompt.text().is_empty());
+}

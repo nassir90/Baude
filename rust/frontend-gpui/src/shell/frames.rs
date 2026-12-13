@@ -39,6 +39,8 @@ fn divider_rule(row: bool) -> gpui::Div {
 struct Frame {
     shares: Vec<f32>,
     owner: WeakEntity<Shell>,
+    focus: gpui::FocusHandle,
+    before_meta: Option<gpui::FocusHandle>,
     host: String,
     vertical: bool,
     panes: Vec<Pane>,
@@ -200,7 +202,14 @@ impl Frame {
     }
 }
 impl Render for Frame {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = window.window_handle();
+        let drawer = self.owner.upgrade().and_then(|owner| {
+            if owner.read(cx).voice.drawer_frame != Some(handle) {
+                return None;
+            }
+            Some(owner.update(cx, |shell, cx| shell.meta_drawer(window, cx)))
+        });
         let mut bar = row().gap(px(12.)).p(px(8.)).child(self.host.clone());
         for (kind, label) in [
             ("terminal", "+ Terminal"),
@@ -270,6 +279,14 @@ impl Render for Frame {
             }
             None => {}
         }
+        let bar =
+            if self.interacted && matches!(self.panes.get(self.active), Some(Pane::Browser(_))) {
+                bar.into_any_element()
+            } else {
+                frontend_gpui::header::Header::new()
+                    .fill_title(bar.w_full())
+                    .into_any_element()
+            };
         let mut panes = if self.vertical { column() } else { row() };
 
         for (index, p) in self.panes.iter().enumerate() {
@@ -334,6 +351,43 @@ impl Render for Frame {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .track_focus(&self.focus)
+            .capture_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    let Some(owner) = this.owner.upgrade() else {
+                        return;
+                    };
+                    let open = owner.read(cx).voice.drawer_frame == Some(handle);
+                    if (key.key == "/" && (key.modifiers.control || key.modifiers.platform))
+                        || (open && key.key == "escape")
+                    {
+                        if !open {
+                            this.before_meta = window.focused(cx);
+                        }
+                        owner.update(cx, |shell, cx| {
+                            shell.voice.drawer = !open;
+                            shell.voice.drawer_frame = (!open).then_some(handle);
+                            if !open {
+                                shell.meta_refresh(cx);
+                                shell
+                                    .meta
+                                    .input
+                                    .update(cx, |input, cx| input.focus(window, cx));
+                            }
+                            cx.notify();
+                        });
+                        if open {
+                            this.before_meta
+                                .take()
+                                .unwrap_or_else(|| this.focus.clone())
+                                .focus(window, cx);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
             .child(bar)
             .child(
                 panes
@@ -371,6 +425,7 @@ impl Render for Frame {
                         }),
                     ),
             )
+            .children(drawer)
     }
 }
 impl Shell {
@@ -395,6 +450,11 @@ impl Shell {
             .or_else(|| self.frame.local.clone())
             .ok_or("Choose a host first")?;
         let owner = cx.entity().downgrade();
+        let preview_meta = self
+            .side
+            .scene
+            .iter()
+            .any(|scene| scene == "voice:frame-meta");
         let kind = kind.to_owned();
         let bounds = Bounds::centered(None, size(px(940.), px(640.)), cx);
         cx.spawn(async move |weak, cx| {
@@ -402,6 +462,8 @@ impl Shell {
                 .open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(gpui_kit::TitleBar::title_bar_options()),
+                        window_decorations: Some(gpui::WindowDecorations::Client),
                         ..Default::default()
                     },
                     move |w, cx| {
@@ -410,6 +472,8 @@ impl Shell {
                         let frame = cx.new(|cx| {
                             let mut frame = Frame {
                                 owner,
+                                focus: cx.focus_handle(),
+                                before_meta: None,
                                 host,
                                 vertical: false,
                                 shares: vec![],
@@ -417,14 +481,44 @@ impl Shell {
                                 active: 0,
                                 interacted: false,
                             };
+                            frame.focus.focus(w, cx);
                             let _ = frame.add(&kind, w, cx);
-                            cx.on_release(move |_, _| {
+                            let handle = w.window_handle();
+                            if let Some(shell) = frame.owner.upgrade() {
+                                cx.observe(&shell, move |this, shell, cx| {
+                                    if this.before_meta.is_some()
+                                        || shell.read(cx).voice.drawer_frame == Some(handle)
+                                    {
+                                        cx.notify();
+                                    }
+                                })
+                                .detach();
+                            }
+                            cx.on_release(move |frame, cx| {
+                                let owner = frame.owner.clone();
+                                cx.defer(move |cx| {
+                                    let _ = owner.update(cx, |shell, cx| {
+                                        if shell.voice.drawer_frame == Some(handle) {
+                                            shell.voice.drawer_frame = None;
+                                            shell.voice.drawer = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                });
                                 FRAMES.with_borrow_mut(|fs| fs.retain(|(n, _)| *n != id))
                             })
                             .detach();
                             frame
                         });
                         FRAMES.with_borrow_mut(|fs| fs.push((id, frame.downgrade())));
+                        if preview_meta {
+                            w.on_next_frame(|window, cx| {
+                                window.dispatch_keystroke(
+                                    gpui::Keystroke::parse("ctrl-/").unwrap(),
+                                    cx,
+                                );
+                            });
+                        }
                         cx.new(|cx| Root::new(frame, w, cx))
                     },
                 )
@@ -560,6 +654,7 @@ pub(super) struct Quad {
     terminals: [Entity<TermView>; 2],
     cuts: Cuts,
     hovered: Option<usize>,
+    height: std::rc::Rc<std::cell::Cell<i32>>,
     _selection: gpui::Subscription,
     preview: bool,
     started: std::time::Instant,
@@ -632,6 +727,7 @@ impl Shell {
             terminals,
             cuts: Cuts([0.5; 4]),
             hovered: None,
+            height: Default::default(),
             _selection: selection,
             preview: scene == Some("quad-activity"),
             started: std::time::Instant::now(),
@@ -679,7 +775,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let q = self.quad.as_ref().unwrap();
-        let (w, h) = Quad::dimensions(window);
+        let (w, fallback) = Quad::dimensions(window);
+        let height = q.height.clone();
+        let h = if height.get() > 0 {
+            height.get()
+        } else {
+            fallback
+        };
         let browser = q.browser.read(cx);
         browser.visible(
             !self.pick_frame
@@ -701,7 +803,20 @@ impl Shell {
             .min_h_0()
             .relative()
             .m(px(GUTTER))
-            .overflow_hidden();
+            .overflow_hidden()
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let h = f32::from(bounds.size.height) as i32;
+                        if height.replace(h) != h {
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
         let page = div()
             .size_full()
             .flex()
@@ -816,4 +931,11 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+pub(super) fn snapshot_frame(cx: &gpui::App) -> Option<gpui::AnyWindowHandle> {
+    let id = FRAMES.with_borrow(|frames| frames.last().map(|(id, _)| *id))?;
+    cx.windows()
+        .into_iter()
+        .find(|win| win.window_id().as_u64() == id)
 }

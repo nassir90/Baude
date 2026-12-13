@@ -307,7 +307,11 @@ impl Render for Shell {
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         if self.quad_scene.is_some() && self.frame.local.is_some(){
             let scene=self.quad_scene.take().unwrap();
-            if let Err(e)=self.toggle_quad(Some(&scene),window,cx){eprintln!("Quad: {e}")}
+            if scene == "frame-meta" {
+                if let Err(e) = self.open_frame("terminal", None, window, cx) { eprintln!("Frame: {e}"); }
+            } else if let Err(e) = self.toggle_quad(Some(&scene), window, cx) {
+                eprintln!("Quad: {e}");
+            }
         }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
@@ -339,18 +343,14 @@ impl Render for Shell {
                     cx.notify();
                 }))
         });
-        let chat=column()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .pb(px(if self.quad.is_some(){0.}else{8.}))
-                                    .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { 8. }))
-                                    .child(body)
-                                    .when(self.voice.drawer && self.aside!=Some(super::Aside::Meta), |el| {
-                                        let reply=self.meta.blocks.iter().rev().find_map(|b|if let ChatBlock::Reply(s)=b.as_ref(){Some(s.clone())}else{None});
-                                        el.child(column().px(px(12.)).py(px(4.)).gap(px(4.))
-                                            .when_some(reply,|el,text|el.child(div().truncate().child(text)))
-                                            .child(self.meta_composer(cx)))
-                                    });
+        let chat = column()
+            .flex_1()
+            .min_w_0()
+            .pb(px(if self.quad.is_some() { 0. } else { 8. }))
+            .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else { 8. }))
+            .child(body);
+        let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
+            && self.aside != Some(super::Aside::Meta)).then(|| self.meta_drawer(window, cx));
         let workspace=if self.quad.is_some(){
             self.quad_view(chat.into_any_element(),window,cx)
         }else{
@@ -400,6 +400,7 @@ impl Render for Shell {
                     .inset_0()
                     .child(header)
                     .child(workspace)
+                    .children(drawer)
                     .children(capture),
             )
             .children(dismiss)
@@ -429,8 +430,8 @@ impl Render for Shell {
                 let key=&ev.keystroke;
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
                 if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
-                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && this.voice.drawer) {
-                    this.voice.drawer=!this.voice.drawer;
+                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && this.voice.drawer && this.voice.drawer_frame.is_none()) {
+                    this.voice.drawer = !this.voice.drawer || this.voice.drawer_frame.take().is_some();
                     if this.voice.drawer{
                         this.meta_refresh(cx);
                         this.meta.input.update(cx,|i,cx|i.focus(window,cx));

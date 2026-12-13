@@ -342,6 +342,10 @@ impl Render for Shell {
                 eprintln!("Quad: {e}");
             }
         }
+        // (a restart's chat wells split in again, as their chats come)
+        if self.restoring.is_some() {
+            self.restore_wells(window, cx);
+        }
         // (split-main:VIEW:SIDE, a chat pane's chat after: split-main:chat:right:CHAT; waits for the chat to be listed)
         if let Some(spec) = self.split_scene.clone().filter(|_| self.frame.local.is_some()) {
             let mut parts = spec.splitn(3, ':');
@@ -363,7 +367,8 @@ impl Render for Shell {
         } else if self.view.inbox_open {
             div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
         } else {
-            self.chat(&skin, metrics, window, cx)
+            // (the window's own chat well; the active one if it's that, else drawn as the others are: wells.rs)
+            div().flex().flex_1().min_h_0().min_w_0().child(self.draw_well(super::wells::MAIN, window, cx))
         };
         self.probe_frame(window, cx);
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
@@ -2078,7 +2083,7 @@ impl Shell {
             .into_any_element())
     }
 
-    fn chat(
+    pub(super) fn chat(
         &self,
         skin: &Rc<Skin>,
         metrics: Metrics,
@@ -2100,7 +2105,10 @@ impl Shell {
         } else {
             clamp_width(room, metrics.chat_max, metrics.chat_tighten)
         };
-        super::lightbox::new_frame();
+        // (once a frame: the active well's draw, not every well's)
+        if !self.drawing_inactive {
+            super::lightbox::new_frame();
+        }
         let shown = Rc::clone(&self.shown);
         // (the chat's messages, cards and code at the chat's zoom: client_core::prefs, Ctrl/⌘ + − 0)
         let zoom = {
@@ -2213,9 +2221,10 @@ impl Shell {
         use baude_voice::MicPlacement;
         let hold = self.hold_hint(false, cx);
         let holding = hold.is_some();
-        let dictating = self.voice.draft_target.is_none() && !self.voice.dictating_meta
+        // (voice is the active well's: another drawn shows its mic at rest)
+        let dictating = !self.drawing_inactive && self.voice.draft_target.is_none() && !self.voice.dictating_meta
             && self.voice.dictation.as_ref().is_some_and(|d| d.recording());
-        let capture = self.voice_here() || dictating || self.voice.scene_connection.is_some();
+        let capture = !self.drawing_inactive && (self.voice_here() || dictating || self.voice.scene_connection.is_some());
         let action = stopping || (!dictating && ((self.pending && !self.voice_here())
             || !self.composer.read(cx).value().trim().is_empty()
             || self.attachments.get(&self.box_key()).is_some_and(|items| !items.is_empty())));
@@ -2541,7 +2550,6 @@ impl Shell {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sel_tile = None))
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))

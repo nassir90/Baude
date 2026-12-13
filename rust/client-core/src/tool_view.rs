@@ -356,7 +356,25 @@ pub fn read_path(tool: &ToolCall) -> Option<String> {
 /// is its input. An ask names its tool, not its call, and its long strings come cut short, so a value matches if it
 /// starts as the call's does. A question the model asks the person (AskUserQuestion) isn't a permission: none for it.
 pub fn ask_for<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Option<&'a crate::wire::types::Ask> {
-    if tool.output.is_some() || tool.ended || tool.name == "AskUserQuestion" {
+    if tool.name == "AskUserQuestion" {
+        return None;
+    }
+    waiting_ask(tool, asks)
+}
+
+/// The ask a running AskUserQuestion call waits on: its questions, answered in its card (toolcards.QuestionForm) or in
+/// the Inbox, whichever's first (its host closes the other).
+/// (by its tool alone: the ask's input on the wire is cut short (its host's shown: options three deep come as
+/// "(list)"), never the call's; the form is drawn from the call's own input)
+pub fn question_ask_for<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Option<&'a crate::wire::types::Ask> {
+    if tool.name != "AskUserQuestion" || tool.output.is_some() || tool.ended {
+        return None;
+    }
+    asks.iter().rev().find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some("AskUserQuestion"))
+}
+
+fn waiting_ask<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Option<&'a crate::wire::types::Ask> {
+    if tool.output.is_some() || tool.ended {
         return None;
     }
     // (the ask's input, the tool's own, free form: compared, not read)

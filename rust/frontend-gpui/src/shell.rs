@@ -36,6 +36,7 @@ use client_core::copy::say;
 
 mod account_menu;
 mod app_dialogs;
+mod app_update;
 mod area;
 mod attachments;
 mod capture;
@@ -1069,6 +1070,12 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        if launch.scene.iter().any(|s| s == "update-bar") {
+            app_update::preview();
+        } else if launch.snapshot.is_none() {
+            shell.watch_updates(cx);
+        }
         // (search:TEXT: TEXT typed in the sidebar's search, as typing would)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("search:")) {
             let search = shell.search.clone();

@@ -9,7 +9,7 @@ mod utils;
 use gpui::App;
 pub use style::*;
 pub use text_view::*;
-pub use hooks::{FindMarks, set_find, ask_word_at, set_code_colours, set_link_finder, set_link_opener, set_shared_selection, shared_pieces, take_word};
+pub use hooks::{FindMarks, set_find, ask_word_at, set_code_colours, set_link_finder, set_link_opener, set_picture_opener, set_shared_lane, set_shared_selection, shared_pieces, take_word};
 pub use node::{set_local_image_filter, set_web_image_filter};
 
 pub(crate) fn init(cx: &mut App) {

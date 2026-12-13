@@ -226,12 +226,19 @@ fn window_buttons_end(window: &impl IsA<gtk::Widget>, side: gtk::PackType) -> i3
 }
 
 /// The first picture in the chat a click opens, opened as that click would (the lightbox-click scene).
-pub fn click_first(root: &gtk::Widget) {
+pub fn click_first(root: &gtk::Widget) -> bool {
     let mut stack = vec![root.clone()];
     while let Some(w) = stack.pop() {
         if w.is::<crate::fit_picture::FitPicture>() && w.is_mapped() {
-            open(&w, conversation(), 0);
-            return;
+            // (a Markdown picture (an Inbox ask's): stepped through with those beside it)
+            match unsafe { w.data::<Shown>("md-shown") }.map(|m| unsafe { m.as_ref() }.clone()) {
+                Some(me) => {
+                    let (list, at) = among(crate::chat::markdown_pictures_beside(&w), &me);
+                    open(&w, list, at);
+                }
+                None => open(&w, conversation(), 0),
+            }
+            return true;
         }
         let mut c = w.last_child();
         while let Some(x) = c {
@@ -239,6 +246,7 @@ pub fn click_first(root: &gtk::Widget) {
             stack.push(x);
         }
     }
+    false
 }
 
 /// The large view, over the window widget is in (its content an overlay: Baude's host).

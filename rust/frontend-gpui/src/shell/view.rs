@@ -342,6 +342,18 @@ impl Render for Shell {
                 eprintln!("Quad: {e}");
             }
         }
+        // (split-main:VIEW:SIDE, a chat pane's chat after: split-main:chat:right:CHAT; waits for the chat to be listed)
+        if let Some(spec) = self.split_scene.clone().filter(|_| self.frame.local.is_some()) {
+            let mut parts = spec.splitn(3, ':');
+            let (view, side, named) = (parts.next().unwrap_or("terminal"), parts.next().unwrap_or("right"), parts.next());
+            let chat = (view == "chat").then(|| self.chat_named(named).ok()).flatten();
+            if view != "chat" || chat.is_some() {
+                self.split_scene = None;
+                if let Err(e) = self.split_pane("chat", view, side, chat, window, cx) {
+                    eprintln!("split-main: {e}");
+                }
+            }
+        }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
@@ -2107,7 +2119,7 @@ impl Shell {
         // (the open chat's permission asks, put in its running calls' cards)
         let asks = Rc::new(self.chat_asks());
         // (the chat's selection, as window points for its views to shade this frame)
-        gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
+        self.share_selection(window);
         let keys = Rc::clone(&self.shown_keys);
         // (the messages queued while the agent works: the list's last item, under the conversation and scrolled with
         // it, measured again as they change)
@@ -2214,7 +2226,7 @@ impl Shell {
                     .enumerate()
                     .map(|(n, line)| {
                         let said = |text: String| div().text_color(theme.muted_foreground).child(text);
-                        let line_row = row().gap(px(8.)).px(px(10.)).pb(px(6.)).items_center();
+                        let line_row = row().gap(px(8.)).pb(px(6.)).items_center();
                         match line {
                             client_core::chat::EndLine::Cut if continuing => line_row
                                 .child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
@@ -2522,6 +2534,7 @@ impl Shell {
                             .w_full()
                             .flex()
                             .flex_col()
+                            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sel_tile = None))
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
@@ -2538,9 +2551,21 @@ impl Shell {
                     .pt(px(4.))
                     // (what's said at the chat's end till something's sent to it: cut short by a restart, when it
                     // resumes: baudewindow.show_cut, show_resume; a read-only chat's too)
-                    .children(end_lines)
-                    // (the chat's sign-in: its host says it isn't signed in, or this window's sign-in going on)
-                    .children(login_card)
+                    // (at the left edge of the transcript's rows, as wide as their column: centred with Full-width text
+                    // off, the window's width with it on; this column's own 10 taken off the rows' inset)
+                    .when(!end_lines.is_empty() || login_card.is_some(), |c| {
+                        c.child(
+                            div().w_full().flex().justify_center().px(px((metrics.chat_h - 10.).max(0.))).child(
+                                column()
+                                    .w_full()
+                                    .max_w(px(metrics.chat_max))
+                                    .children(end_lines)
+                                    // (the chat's sign-in: its host says it isn't signed in, or this window's sign-in
+                                    // going on)
+                                    .children(login_card),
+                            ),
+                        )
+                    })
                     // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
                     .when(!self.read_only().0, |c| {
                         // (the conversation more than its model's window holds: said over the box, in plain grey:

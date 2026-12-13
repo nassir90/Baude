@@ -68,7 +68,7 @@ impl ChatTile {
         let write = crate::markdown_input::message_box(&say("chat_tile.send_tip", &[]));
         let stop = gtk::Button::builder()
             .icon_name("media-playback-stop-symbolic")
-            .tooltip_text(say("chat_tile.stop", &[]))
+            .tooltip_text(say("composer.stop", &[]))
             .css_classes(["composer-send"])
             .margin_end(write.send.margin_end())
             .margin_bottom(write.send.margin_bottom())

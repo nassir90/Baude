@@ -61,6 +61,8 @@ pub struct MetaPage {
     /// Its status bar, as a chat's: the working dots, its model, what it's cost, how much of its context it's used.
     dots: gtk::Label,
     dots_clock: RefCell<client_core::dots::DotsClock>,
+    /// The dots as last drawn (None: not working), shown after a message waiting in the shell's box.
+    dots_markup: RefCell<Option<String>>,
     /// What it's cost, as its transcript last said.
     spent: Cell<Option<f64>>,
     /// The last conversation being attached to again (resume), or a start being answered: no second one meanwhile.
@@ -232,6 +234,7 @@ impl MetaPage {
             marked: RefCell::default(),
             dots,
             dots_clock: RefCell::default(),
+            dots_markup: RefCell::default(),
             spent: Cell::new(None),
             resuming: Cell::new(false),
             starting: Cell::new(false),
@@ -474,8 +477,16 @@ impl MetaPage {
     pub(crate) fn sync_hint(&self) {
         let pending = self.pending.borrow();
         let text = if self.statusbar.is_visible() { "" } else { pending.text() };
-        if self.hint.text().as_str() != text {
-            self.hint.set_text(text);
+        // (what was sent, dim in the shell's box till Meta's answered, its working dots after it: still … before
+        // its turn's begun)
+        let markup = if text.is_empty() {
+            String::new()
+        } else {
+            let dots = self.dots_markup.borrow().clone().unwrap_or_else(|| "···".into());
+            format!("{}  {dots}", glib::markup_escape_text(text))
+        };
+        if self.hint.label().as_str() != markup {
+            self.hint.set_markup(&markup);
         }
         self.hint.set_visible(!self.caption.get_visible() && !text.is_empty() && self.input.buffer().char_count() == 0);
     }
@@ -577,7 +588,12 @@ impl MetaPage {
     /// Its working dots (asking, quiet), moved each step while Meta's at it.
     fn draw_dots(&self, shell: &Rc<Shell>) {
         let chat = self.chat();
-        let dots = shell.network.read(|app| self.dots_clock.borrow_mut().read(app, chat.as_ref()));
+        let (dots, state) = shell.network.read(|app| {
+            let state = chat.as_ref().and_then(|c| app.session(c)).and_then(|s| s.state);
+            (self.dots_clock.borrow_mut().read(app, chat.as_ref()), state)
+        });
+        // (a message waiting on a start that never came given up on as time goes, not only as the host says something)
+        self.pending.borrow_mut().update(state, self.answers.borrow().len());
         self.dots.set_visible(dots != client_core::dots::Dots::None);
         self.dots.set_markup(&dots.markup());
         for class in ["dots-asking", "dots-quiet"] {
@@ -586,6 +602,8 @@ impl MetaPage {
         if let Some(class) = dots.class() {
             self.dots.add_css_class(class);
         }
+        *self.dots_markup.borrow_mut() = (dots != client_core::dots::Dots::None).then(|| dots.markup());
+        self.sync_hint();
     }
 
     /// The rest of its status bar, as the chat's changes: its model, what it's cost (cost: its transcript's, read as

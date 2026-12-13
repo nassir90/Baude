@@ -166,12 +166,16 @@ impl MetaPage {
         let cost = gtk::Label::builder().xalign(1.0).tooltip_text(say("status_bar.cost_tip", &[])).build();
         let (context_box, context_bar, context_count) = crate::app::context_meter();
         // (Rotate, as a Bot rotates: a new conversation, this one kept; first, at the left: metachat's foot)
-        let rotate = gtk::Button::builder()
+        // (a word in the status line, as tall as its other words: never a button that pushes the box up)
+        let rotate = gtk::Label::builder()
             .label(say("sidebar.rotate", &[]))
             .tooltip_text(say("meta.rotate_tip", &[]))
             .valign(gtk::Align::Center)
-            .css_classes(["flat", "meta-rotate"])
+            .css_classes(["meta-rotate"])
             .build();
+        rotate.set_cursor_from_name(Some("pointer"));
+        let rotate_click = gtk::GestureClick::new();
+        rotate.add_controller(rotate_click.clone());
         for w in [rotate.upcast_ref::<gtk::Widget>(), dots.upcast_ref(), model.upcast_ref(), cost.upcast_ref(), context_box.upcast_ref()] {
             statusbar.append(w);
         }
@@ -207,7 +211,7 @@ impl MetaPage {
         })
         .wired(write.send);
         let weak = Rc::downgrade(&page);
-        rotate.connect_clicked(move |_| {
+        rotate_click.connect_released(move |_, _, _, _| {
             if let Some(page) = weak.upgrade() {
                 page.rotate();
             }

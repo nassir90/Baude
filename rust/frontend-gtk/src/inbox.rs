@@ -346,8 +346,8 @@ impl InboxPage {
         }
         let frame = gtk::Box::builder().css_classes(["card"]).build();
         // (on its Bot's card under a skin that puts asks on cards: themeskin.dress_ask)
-        crate::skin::dress_ask(&frame, &crate::skin::ask_key(&ask.ask));
         if !full {
+            crate::skin::dress_ask(&frame, &crate::skin::ask_key(&ask.ask));
             frame.append(&card);
         }
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);

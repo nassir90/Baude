@@ -2186,6 +2186,11 @@ impl Shell {
             state.set_value(text, window, cx);
             state
         });
+        // (typed into at once: the note's box focused as it opens; a menu open under it shut, as one's drawn over
+        // every dialog and would take the clicks meant for the note)
+        note.update(cx, |s, cx| s.focus(window, cx));
+        self.menu = None;
+        self.area.drop = None;
         self.area.feedback_note = Some(note);
         self.area
             .overlays
@@ -2290,8 +2295,15 @@ impl Shell {
                 this.capture_pending = true;
                 cx.notify();
             }));
+        // (a click anywhere on the card puts the caret in the note: the box is only as tall as what's written in it)
+        let focus_note = note.clone();
         let card = div()
+            .id("feedback-card")
             .relative()
+            .cursor_text()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                focus_note.update(cx, |s, cx| s.focus(window, cx));
+            })
             .min_h(px(140.))
             .rounded(px(12.))
             .bg(look.card)

@@ -284,7 +284,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             el.child(
                 div()
                     .flex_shrink_0()
-                    .text_color(theme.danger.opacity(0.85))
+                    .text_color(frontend_gpui::theme::token_or("libadwaita.error_color", theme.danger, cx).opacity(0.85))
                     .child(format!("· {}", say("meta.interrupted", &[]))),
             )
         })
@@ -293,10 +293,12 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         });
     // (a permission it waits on, or claude's questions (AskUserQuestion): answered in its card)
     let ask = tool_view::ask_for(tool, &c.asks.list).or_else(|| tool_view::question_ask_for(tool, &c.asks.list));
+    // (GTK's .tool-card.error is Adwaita's .error too: its edge and its words in the theme's error colour)
+    let error = frontend_gpui::theme::token_or("libadwaita.error_color", theme.danger, cx);
     let border = if tool.failed {
-        theme.danger
+        error
     } else if interrupted {
-        theme.danger.opacity(0.7)
+        error.opacity(0.7)
     } else if ask.is_some() {
         // (waiting on the person's say: the approval's colour)
         theme.warning
@@ -312,6 +314,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .border_color(border)
         .rounded(px(m.card))
         .map(|el| c.skin.dress(el, &c.skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])])))
+        .when(tool.failed, |el| el.text_color(error))
         .child(line)
         .when(input_open, |el| el.child(div().pt(px(UNDER_LINE)).child(input_view(tool, c, window, cx))))
         .when_some(output.filter(|_| output_open), |el, text| {
@@ -392,10 +395,13 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
     for (qi, (question, header, options, multi)) in questions(&tool.input).enumerate() {
         let (chosen, other) = picks.get(qi).cloned().unwrap_or_default();
         let mut q = column().gap(px(4.)).child(
+            // (a long question wraps in the card, never past it: its text takes the row's room and no more)
             row()
+                .items_start()
                 .gap(px(8.))
-                .when(!header.is_empty(), |el| el.child(div().text_color(theme.muted_foreground).child(header.clone())))
-                .child(div().font_weight(FontWeight::BOLD).child(question.clone())),
+                .min_w_0()
+                .when(!header.is_empty(), |el| el.child(div().flex_shrink_0().text_color(theme.muted_foreground).child(header.clone())))
+                .child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).child(question.clone())),
         );
         // (a pick: one of the question's (replacing what was picked, unless several may be), or Other)
         let pick = |at: Option<usize>| {
@@ -462,6 +468,8 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .child(mark(on))
                     .child(
                         column()
+                            .flex_1()
+                            .min_w_0()
                             .child(label.clone())
                             .when(!description.is_empty(), |el| el.child(div().text_color(theme.muted_foreground).child(description.clone()))),
                     ),
@@ -1273,7 +1281,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(move |_, window, cx| open(window, cx))
         });
-    let border = if line.mark == Mark::Error { theme.danger } else { theme.border };
+    let border = if line.mark == Mark::Error { frontend_gpui::theme::token_or("libadwaita.error_color", theme.danger, cx) } else { theme.border };
     Some(
         column()
             .w_full()
@@ -1367,7 +1375,7 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
 /// The ask-question scene's call: claude's AskUserQuestion still running, its questions whole (GTK's scene's).
 pub(super) fn question_block() -> history::ChatBlock {
     let input = serde_json::json!({"questions": [
-        {"header": "Storage", "question": "Where should drafts be kept?", "multiSelect": false, "options": [
+        {"header": "Storage", "question": "Where should drafts be kept while you're writing them, given that some of them run long, may be picked up again on another machine later in the day, and shouldn't be lost if the app is closed or the machine restarts before they're sent?", "multiSelect": false, "options": [
             {"label": "On the host", "description": "The same on every device"},
             {"label": "On this Mac", "description": "Only this window sees it"}]},
         {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": [

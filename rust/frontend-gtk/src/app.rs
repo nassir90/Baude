@@ -1110,6 +1110,7 @@ impl Shell {
     fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
         self.tell_desktop();
+        crate::chat::asks_in_chat::refresh(self);
         // (after the chat's laid out: before, its scroller still says the last chat's place, or none)
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
@@ -3378,6 +3379,11 @@ impl Shell {
                     if let Ok(data) = std::fs::read(path) {
                         tool.images.push(client_core::history::ToolImage { media_type: "image/png".into(), data: data.into() });
                     }
+                }
+                // (with "ask-user": an ask_user call whose result made the ask TEXT names, that ask shown under it)
+                if shell.scene.iter().any(|s| s == "ask-user") {
+                    tool.name = "mcp__chat__ask_user".into();
+                    tool.output = Some(serde_json::json!({"ask": text, "status": "waiting"}).to_string());
                 }
                 // (with "ask": a Bash call still running that waits on the person's say, asked in its card)
                 if shell.scene.iter().any(|s| s == "ask") {

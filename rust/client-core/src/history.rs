@@ -604,6 +604,11 @@ struct TranscriptRow {
     /// A turn's end (result): whether it failed, and what it said.
     #[serde(default, deserialize_with = "flag")]
     is_error: Option<bool>,
+    /// A revert's mark (last-prompt, rewound): the last record it keeps, what came after it dropped.
+    #[serde(default, deserialize_with = "flag")]
+    rewound: Option<bool>,
+    #[serde(default, rename = "leafUuid", deserialize_with = "words")]
+    leaf_uuid: Option<String>,
     /// A _stderr's: Claude Code's own (said as its stderr), not another program's or the host's note.
     #[serde(default, deserialize_with = "flag")]
     claude: Option<bool>,
@@ -746,6 +751,8 @@ pub struct ChatHistory {
     seen: BTreeSet<String>,
     /// Every call's block, by its id: a result finds its call by it, even one that comes after its turn ended.
     tools: BTreeMap<String, usize>,
+    /// Where each record's blocks end (its uuid's): a revert keeping it cuts the chat back to there.
+    ends: std::collections::HashMap<String, usize>,
     /// The calls of the turn going on (their blocks), till it ends: what a turn's end, or a stop, ends.
     open: Vec<usize>,
     /// The message streaming in (its content blocks as they come), shown as the last blocks until it's whole.
@@ -1103,7 +1110,42 @@ impl ChatHistory {
         }
     }
 
+    /// A record taken in, where its blocks end kept; a revert's mark, the chat cut back to what it keeps.
     fn take(&mut self, row: TranscriptRow, live: bool) {
+        if row.kind == "last-prompt" && row.rewound == Some(true) {
+            return self.rewind(row.leaf_uuid.as_deref());
+        }
+        let id = row.uuid.clone();
+        self.take_row(row, live);
+        if let Some(id) = id {
+            self.ends.insert(id, self.blocks.len());
+        }
+    }
+
+    /// A revert (claude's rewind_conversation, transcripts.rewind_mark): what came after the last record it keeps
+    /// (kept; none: nothing kept) gone from the chat, the transcript only ever appended to; drawn again whole.
+    fn rewind(&mut self, kept: Option<&str>) {
+        let to = match kept {
+            Some(id) => match self.ends.get(id) {
+                Some(&end) => end,
+                // (one this chat never read: nothing to cut against)
+                None => return,
+            },
+            None => 0,
+        };
+        if to >= self.blocks.len() {
+            return;
+        }
+        self.blocks.truncate(to);
+        self.tools.retain(|_, at| *at < to);
+        self.open.retain(|&at| at < to);
+        self.ends.retain(|_, end| *end <= to);
+        self.retry_at = self.retry_at.filter(|&at| at < to);
+        self.touched.retain(|&at| at < to);
+        self.rebuilds += 1;
+    }
+
+    fn take_row(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
         // (what the agent's program wrote to stderr, its host passing it on: a quiet line, windowdrafts' h_stderr)
         // (Claude Code's own said as its stderr; another program's, and the host's own notes, as they are)
@@ -1927,6 +1969,24 @@ mod turn_tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_revert_drops_what_came_after_what_it_keeps() {
+        let mut transcript = Transcript::default();
+        for row in [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"first"}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"one"}]}}"#,
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"second"}}"#,
+            r#"{"type":"assistant","uuid":"a2","message":{"role":"assistant","id":"m2","content":[{"type":"text","text":"two"}]}}"#,
+            r#"{"type":"last-prompt","rewound":true,"leafUuid":"a1"}"#,
+            r#"{"type":"user","uuid":"u3","message":{"role":"user","content":"third"}}"#,
+        ] {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        let history = ChatHistory::read(&transcript);
+        let said: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.as_str()), _ => None }).collect();
+        assert_eq!(said, ["first", "one", "third"]);
     }
 
     #[test]

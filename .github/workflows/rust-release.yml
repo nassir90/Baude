@@ -18,6 +18,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # (voice's Opus, built from audiopus_sys's own copy where the system has none (macOS, Windows), names a minimum
+  # CMake older than CMake 4 accepts: let it, so it builds, statically, into the app)
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 

@@ -18,7 +18,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # (voice's bundled Opus (audiopus_sys) asks for a CMake older than CMake 4 builds: allowed, where no opus is installed)
+  # (voice's Opus, built from audiopus_sys's own copy where the system has none (macOS, Windows), names a minimum
+  # CMake older than CMake 4 accepts: let it, so it builds, statically, into the app)
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
@@ -108,11 +109,7 @@ jobs:
 
       - name: macOS GTK
         if: runner.os == 'macOS' && matrix.app == 'gtk'
-        run: brew install gtk4 libadwaita adwaita-icon-theme vte3 opus dylibbundler pkgconf
-
-      - name: macOS Opus (voice)
-        if: runner.os == 'macOS' && matrix.app == 'gpui'
-        run: brew install opus pkgconf
+        run: brew install gtk4 libadwaita adwaita-icon-theme vte3 dylibbundler pkgconf
 
       - name: macOS Metal shader compiler
         if: runner.os == 'macOS' && matrix.app == 'gpui'

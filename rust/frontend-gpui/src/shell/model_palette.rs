@@ -114,18 +114,15 @@ impl Shell {
                 });
             }
         }
-        // (as GTK's model palette: its contents popup.pad in from the popover's edges; the search a tint of the text
-        // on the popover, as an entry in a popover is, not the window's darker inside)
-        let pad = frontend_gpui::theme::number_or("popup.pad", 6., cx);
+        // (the search a tint of the text on the popover, as an entry in a popover is, not the window's darker inside;
+        // the menu it's in pads it from the popover's edges once, as GTK's palette's 6: not again here)
         column()
             .gap(px(4.))
-            .p(px(pad))
             .child(
                 div()
                     .h(px(34.))
                     .flex()
                     .items_center()
-                    .px(px(8.))
                     .rounded(px(6.))
                     .bg(ink.fg.opacity(0.08))
                     .child(Input::new(&self.model_search).appearance(false)),

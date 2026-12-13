@@ -1400,6 +1400,30 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
 // ---- Send Feedback
 
 /// ☰ → Send Feedback… (⌘. / Ctrl+.): the note, its captures, Attach open chat transcripts; Save keeps it and files it.
+/// ⌘. / Ctrl+. on widget (a window, a dialog over it), before whatever has the focus (GTK's text boxes take Ctrl+. for
+/// their emoji chooser): Send Feedback over whatever's open, Settings too (feedback.take_feedback_key).
+pub fn take_feedback_key(shell: &Rc<Shell>, widget: &impl IsA<gtk::Widget>) {
+    let keys = gtk::ShortcutController::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(shell);
+    let action = gtk::CallbackAction::new(move |_, _| {
+        if let Some(shell) = weak.upgrade() {
+            // (Feedback open already: nothing)
+            let open = shell.window.dialogs().iter::<adw::Dialog>().flatten().any(|d| d.widget_name() == "baude-feedback");
+            if !open {
+                open_feedback(&shell);
+            }
+        }
+        glib::Propagation::Stop
+    });
+    for trigger in ["<Primary>period", "<Meta>period"] {
+        if let Some(t) = gtk::ShortcutTrigger::parse_string(trigger) {
+            keys.add_shortcut(gtk::Shortcut::new(Some(t), Some(action.clone())));
+        }
+    }
+    widget.add_controller(keys);
+}
+
 pub fn open_feedback(shell: &Rc<Shell>) {
     let draft = DRAFT.with(|d| d.borrow().clone());
     let note = gtk::TextView::builder()
@@ -1485,6 +1509,8 @@ pub fn open_feedback(shell: &Rc<Shell>) {
         .content_width(560)
         .child(&view)
         .build();
+    // (known by its name: ⌘. over it opens no second: feedback_key)
+    dialog.set_widget_name("baude-feedback");
     let sync = {
         let (note, save, attach) = (note.clone(), save.clone(), attach.clone());
         Rc::new(move || {

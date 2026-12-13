@@ -471,6 +471,19 @@ impl Shell {
 
     pub(super) fn wire_voice(self: &Rc<Self>) {
         self.wire_voice_keys(self.window.upcast_ref());
+        // (⌘. on the window, and on each dialog as it comes over it (a dialog has the keys to itself): Send Feedback
+        // from anywhere, Settings too: feedback.dialog_takes_feedback_key)
+        crate::dialogs::take_feedback_key(self, &self.window);
+        let weak = Rc::downgrade(self);
+        self.window.connect_visible_dialog_notify(move |window| {
+            let Some(shell) = weak.upgrade() else { return };
+            if let Some(dialog) = window.visible_dialog()
+                && unsafe { dialog.data::<bool>("feedback-key") }.is_none()
+            {
+                unsafe { dialog.set_data("feedback-key", true) };
+                crate::dialogs::take_feedback_key(&shell, &dialog);
+            }
+        });
         let weak = Rc::downgrade(self);
         self.chat.work_mic.connect_clicked(move |_| {
             if let Some(shell) = weak.upgrade() {

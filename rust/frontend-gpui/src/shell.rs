@@ -397,6 +397,9 @@ struct Shell {
     opened_to_ask: std::collections::HashMap<String, bool>,
     /// A chat or New session just opened: the box given the cursor as it's next drawn.
     focus_box: bool,
+    /// The menu a press outside it just closed, and when: its own button's click that follows (the same press) isn't
+    /// taken for opening it again (GTK's closes_on_its_button, BaudeInternal#662: it flickered off and back on).
+    menu_closed: Option<(Menu, std::time::Instant)>,
     /// The queued messages last drawn (their ids and words): the list's last item measured again as they change.
     queued_seen: std::cell::RefCell<(usize, Vec<(String, String)>)>,
     /// The history's blocks shared (each made once), and as they're drawn: runs of calls folded (history::grouped).
@@ -714,6 +717,7 @@ impl Shell {
             disclosed: BTreeSet::new(),
             opened_to_ask: Default::default(),
             focus_box: false,
+            menu_closed: None,
             queued_seen: Default::default(),
             aside: None,
             turn_watch: Default::default(),

@@ -676,6 +676,12 @@ impl Shell {
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        // (the press that closed it, outside it, was on its own button: closed it stays, not opened again)
+        if self.menu != Some(menu)
+            && self.menu_closed.take().is_some_and(|(m, at)| m == menu && at.elapsed() < std::time::Duration::from_millis(250))
+        {
+            return cx.notify();
+        }
         self.menu = if self.menu == Some(menu) {
             None
         } else {
@@ -1887,7 +1893,7 @@ impl Shell {
             .shadow_md()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.menu = None;
+                this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
                 // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
                 if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
                     this.area.drop = None;

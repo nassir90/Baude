@@ -235,6 +235,8 @@ pub struct ChatPane {
     /// last drawn for.
     /// The lines at the chat's end (client_core::chat::end_lines) and what they were last drawn for.
     pub end_lines: gtk::Box,
+    /// The column the end lines and sign-in card are in: the chat's width, or the window's with Full-width text.
+    ends_clamp: adw::Clamp,
     /// The chat's sign-in card (crate::chat_login).
     pub login_card: Rc<crate::chat_login::LoginCard>,
     end_drawn: RefCell<Option<(HostItem, Vec<client_core::chat::EndLine>, bool)>>,
@@ -1400,6 +1402,10 @@ impl Shell {
             return;
         }
         self.chat.transcript.set_full_width(full);
+        // (the lines at its end (cut short by a restart, resumes at…) at its rows' left edge, as wide as they are)
+        let (most, tighten) = chat::clamp_sizes(full);
+        self.chat.ends_clamp.set_maximum_size(most);
+        self.chat.ends_clamp.set_tightening_threshold(tighten);
         self.inbox.set_full_width(full);
         self.meta.set_full_width(full);
     }
@@ -4466,7 +4472,8 @@ fn chat_pane() -> ChatPane {
     login_card.root.set_margin_end(px("gap.chat-h"));
     ends.append(&login_card.root);
     let (most, tighten) = chat::clamp_sizes(false);
-    conversation.append(&adw::Clamp::builder().child(&ends).maximum_size(most).tightening_threshold(tighten).build());
+    let ends_clamp = adw::Clamp::builder().child(&ends).maximum_size(most).tightening_threshold(tighten).build();
+    conversation.append(&ends_clamp);
     conversation.append(&queued);
     let voice = voice::Voice::new();
 
@@ -4672,6 +4679,7 @@ fn chat_pane() -> ChatPane {
         voice,
         root,
         end_lines,
+        ends_clamp,
         login_card,
         end_drawn: RefCell::default(),
         continuing: RefCell::default(),

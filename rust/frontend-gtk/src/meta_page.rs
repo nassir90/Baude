@@ -133,6 +133,7 @@ impl MetaPage {
                 send.set_visible(b.char_count()!=0);
             }
         });
+        write.root.add_css_class("meta-composer");
         below.append(&write.root);
         // (its status bar, as a chat's under its box)
         let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);

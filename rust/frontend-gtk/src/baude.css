@@ -266,6 +266,7 @@ paned.main-split.inside-after > separator { margin-left: 6px; margin-right: -6px
 paned.main-split.inside-before > separator { margin-left: -6px; margin-right: 6px; }
 .composer-box { border-radius: {radius.composer}; box-shadow: 0 0 0 1px @baude_rule; }
 .composer-head { background-color: @view_bg_color; }  /* (as the text under it is: Composer.head) */
+.meta-composer { background-color: {baude.meta-composer}; }
 .composer-box:disabled { opacity: 0.55; }
 .ref-pop contents { padding: 4px; }  /* (a list to pick from as you type: PickList) */
 .ref-pop listview { background: none; }

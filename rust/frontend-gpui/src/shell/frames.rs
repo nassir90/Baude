@@ -287,7 +287,7 @@ impl Render for Frame {
                     .fill_title(bar.w_full())
                     .into_any_element()
             };
-        let mut panes = if self.vertical { column() } else { row() };
+        let mut panes = if self.vertical { column() } else { div().flex().flex_row().min_w_0() };
 
         for (index, p) in self.panes.iter().enumerate() {
             if index > 0 {

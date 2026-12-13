@@ -784,6 +784,7 @@ impl Shell {
             parent.remove(&page.below)
         }
         page.statusbar.set_visible(!open);
+        page.below.set_margin_top(if open { 12 } else { 0 });
         page.below.set_margin_bottom(if open { 12 } else { 6 });
         page.sync_hint();
         page.echo.set_visible(open && !page.echo.text().is_empty());

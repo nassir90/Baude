@@ -905,10 +905,14 @@ impl Shell {
             inbox_inputs: Default::default(),
             view: ViewState::default(),
         };
-        shell.voice.drawer = launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working"));
+        shell.voice.drawer = launch.scene.iter().any(|s| matches!(s.as_str(), "voice:meta-shell" | "voice:quad-meta" | "voice:meta-working" | "voice:meta-typed"));
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;
             shell.meta.pending.begin("Open a new terminal on the right", 0);
+        }
+        if launch.scene.iter().any(|s| s == "voice:meta-typed") {
+            shell.sidebar = false;
+            shell.meta.input.update(cx, |input,cx| input.set_value("Open a new terminal on the right", window, cx));
         }
         if launch.scene.iter().any(|s| s == "voice:meta-page") {
             shell.aside = Some(Aside::Meta);

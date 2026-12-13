@@ -98,6 +98,8 @@ impl MetaPage {
         cx.subscribe_in(&input, window, |this: &mut Shell, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.meta_send(window, cx);
+            } else if matches!(event, InputEvent::Change) {
+                cx.notify();
             }
         })
         .detach();
@@ -654,7 +656,7 @@ impl Shell{
             .w_full()
             .flex_shrink_0()
             .px(px(12.))
-            .pt(px(4.))
+            .pt(px(12.))
             .pb(px(12.))
             .gap(px(4.))
             .when_some(reply, |el, text| el.child(div().truncate().child(text)))
@@ -666,9 +668,14 @@ impl Shell{
         let active=self.voice.meta && self.voice.call.is_some();
         let stop=active && self.voice.controls.stopping;
         let hearing=active && self.voice.call.as_ref().is_some_and(|c|c.hearing());
-        let icon=if stop{"adwaita/media-playback-stop-symbolic.svg"}else{"adwaita/audio-input-microphone-symbolic.svg"};
-        let plus=div().id("meta-files").cursor_pointer().p(px(5.))
-            .child(super::prefs_kit::icon("adwaita/list-add-symbolic.svg",16.))
+        let theme = cx.theme().clone();
+        let ink = if stop { theme.danger } else if active { theme.primary } else { theme.muted_foreground };
+        let icon = if stop { "adwaita/media-playback-stop-symbolic.svg" } else { "adwaita/audio-input-microphone-symbolic.svg" };
+        let button = |id: &'static str| div().id(id).size(px(28.)).flex_shrink_0()
+            .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
+        let plus = button("meta-files")
+            .hover(|s| s.bg(theme.foreground.opacity(0.1)))
+            .child(super::view::tinted("adwaita/list-add-symbolic.svg", theme.foreground))
             .on_click(cx.listener(|_,_,window,cx|{
                 let paths=cx.prompt_for_paths(gpui::PathPromptOptions{files:true,directories:false,multiple:true,prompt:None});
                 cx.spawn_in(window,async move |weak,cx|{
@@ -683,12 +690,18 @@ impl Shell{
                     }
                 }).detach();
             }));
-        let actions=row().items_center().child(plus)
-            .child(div().id("meta-mic").cursor_pointer().p(px(5.)).rounded(px(8.))
-                .bg(if stop{cx.theme().danger.opacity(0.22)}else if active{cx.theme().primary.opacity(0.14)}else{cx.theme().muted_foreground.opacity(0.14)})
-                .text_color(if stop{cx.theme().danger}else if active{cx.theme().primary}else{cx.theme().muted_foreground})
-                .opacity(if hearing{self.voice.controls.pulse()}else{1.})
-                .child(super::prefs_kit::icon(icon,18.))
+        let action = if !self.meta.input.read(cx).value().trim().is_empty() {
+            button("meta-send")
+                .bg(theme.foreground.opacity(0.1))
+                .hover(|s| s.bg(theme.foreground.opacity(0.15)))
+                .child(super::view::tinted("baude/baude-return-symbolic.svg", theme.foreground))
+                .on_click(cx.listener(|this, _, window, cx| this.meta_send(window, cx)))
+        } else {
+            button("meta-mic")
+                .bg(ink.opacity(if stop { 0.22 } else { 0.14 }))
+                .hover(move |s| s.bg(ink.opacity(0.22)))
+                .opacity(if hearing { self.voice.controls.pulse() } else { 1. })
+                .child(super::view::tinted(icon, ink))
                 .on_mouse_down(gpui::MouseButton::Left,cx.listener(|this,_,w,cx|this.voice_press(true,w,cx)))
                 .on_mouse_up(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
@@ -698,14 +711,16 @@ impl Shell{
                 .on_click(cx.listener(move|this,_,_,cx|{
                     if this.voice.held{this.voice.held=false;return}
                     if stop{this.voice_cancel(cx)}else if active{this.voice_click(cx)}else{this.start_voice(true,cx)}
-                 })));
-        let theme = cx.theme();
+                }))
+        };
+        let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
         row().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
-            .border_1().border_color(theme.input).bg(theme.list)
-            .child(super::prefs_kit::icon("baude/baude-meta-symbolic.svg", 16.))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.meta.input).appearance(false).h(px(28.))))
-            .child(actions)
+            .border_1().border_color(theme.input).bg(fill)
+            .child(super::view::tinted("baude/baude-meta-symbolic.svg", theme.muted_foreground))
+            .child(div().flex_1().min_w_0().child(Styled::h(
+                Input::new(&self.meta.input).appearance(false).px(px(0.)).py(px(0.)), px(28.))))
+            .child(row().gap(px(4.)).child(plus).child(action))
             .into_any_element()
     }
 }

@@ -267,6 +267,8 @@ paned.main-split.inside-before > separator { margin-left: -6px; margin-right: 6p
 .composer-box { border-radius: {radius.composer}; box-shadow: 0 0 0 1px @baude_rule; }
 .composer-head { background-color: @view_bg_color; }  /* (as the text under it is: Composer.head) */
 .meta-composer { background-color: {baude.meta-composer}; }
+/* (a form Meta brought up: edged and coloured as its box under it is, not a card's: owner, 2026-12-13) */
+.meta-form { border-radius: {radius.composer}; box-shadow: 0 0 0 1px @baude_rule; background-color: {baude.meta-composer}; }
 .composer-box:disabled { opacity: 0.55; }
 .ref-pop contents { padding: 4px; }  /* (a list to pick from as you type: PickList) */
 .ref-pop listview { background: none; }

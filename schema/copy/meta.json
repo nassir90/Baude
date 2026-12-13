@@ -34,6 +34,8 @@
     "call_interrupted": "{$call} · interrupted",
     "open_item": "Open {$name}",
     "form_unavailable": "(The {$form} form can't be had now: {$why})",
+    "form_cancelled": "Cancelled: nothing was changed",
+    "form_started": "Started on {$host}",
     "form_done": "Done: {$said}",
     "cancelled": "Cancelled",
     "submit": "Submit",

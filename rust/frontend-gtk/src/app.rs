@@ -2615,6 +2615,13 @@ impl Shell {
         self.sidebar.fill(self);
         self.pending.set(true);
         self.refresh_status();
+        // (what's written leaves the box as it's sent, as Python's did: not when its host has taken it, which for a
+        // long message or a new chat is a while, and its host's draft echoed back meanwhile kept it there; put back
+        // only if the send fails)
+        if call_id.is_none() {
+            crate::host_draft::sent(self);
+            self.drafts.borrow_mut().remove(&source);
+        }
         let task = tokio::spawn(async move {
             if let Some(item) = origin {
                 let uuid = client.send_chat_with(&item.id, &message, &attachments).await?;
@@ -2636,24 +2643,15 @@ impl Shell {
                 Ok(Some((target, session, asked)))
             }
         });
-        self.finish(
+        let (back, back_to) = (typed.clone(), source.clone());
+        self.finish_or(
             task,
             move |shell, result: Option<(String, Session, ChatAsked)>| {
                 shell.pending.set(false);
-                // (the box and the draft cleared if they still hold what was sent: as typed, not as sent, its bullets
-                // "-" again: a message with a list compared unequal and stayed in the box)
-                if call_id.is_none() && shell.drafts.borrow().get(&source) == Some(&typed) {
-                    shell.drafts.borrow_mut().remove(&source);
-                }
                 crate::attachments::sent(&shell, &source, sent_with);
                 let still_here = shell.view.borrow().selected_chat == source;
-                let newer = (still_here && shell.draft() != typed).then(|| shell.draft());
-                if !still_here && let Some(item) = source.as_ref() {
-                    crate::host_draft::sent_away(&shell, item);
-                }
-                if still_here && newer.is_none() && call_id.is_none() {
-                    crate::host_draft::sent(&shell);
-                }
+                // (written meanwhile, in the box the send left empty: carried into the chat it started)
+                let newer = still_here.then(|| shell.draft()).filter(|t| !t.trim().is_empty());
                 if let Some((host, session, asked)) = result {
                     let item = HostItem {
                         id: session.id.clone(),
@@ -2670,6 +2668,23 @@ impl Shell {
                 }
                 shell.refresh();
             },
+            move |shell| {
+                // (it didn't go: never lost. Back in its box, before anything written since; its chat left
+                // meanwhile, in what that chat keeps for its box)
+                if call_id.is_some() {
+                    return;
+                }
+                if shell.view.borrow().selected_chat == back_to {
+                    let now = shell.draft();
+                    let text = if now.trim().is_empty() { back.clone() } else { format!("{back}\n\n{now}") };
+                    shell.chat.input.buffer().set_text(&text);
+                } else {
+                    let mut drafts = shell.drafts.borrow_mut();
+                    let kept = drafts.get(&back_to).cloned().unwrap_or_default();
+                    let text = if kept.trim().is_empty() { back.clone() } else { format!("{back}\n\n{kept}") };
+                    drafts.insert(back_to.clone(), text);
+                }
+            },
         );
     }
 
@@ -2684,6 +2699,31 @@ impl Shell {
         };
         let task = tokio::spawn(async move { client.control_chat(&item.id, &setting).await });
         self.finish(task, |_, _| {});
+    }
+
+    /// finish's, and on failure (said in the status line) failed run too.
+    pub(crate) fn finish_or<T: Send + 'static>(
+        self: &Rc<Self>,
+        task: tokio::task::JoinHandle<Result<T, Error>>,
+        done: impl FnOnce(&Rc<Self>, T) + 'static,
+        failed: impl FnOnce(&Rc<Self>) + 'static,
+    ) {
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(shell) = weak.upgrade() else { return };
+            match result {
+                Ok(Ok(value)) => done(&shell, value),
+                Ok(Err(error)) => {
+                    shell.failed(error.to_string());
+                    failed(&shell);
+                }
+                Err(error) => {
+                    shell.failed(error.to_string());
+                    failed(&shell);
+                }
+            }
+        });
     }
 
     pub(crate) fn finish<T: Send + 'static>(

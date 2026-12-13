@@ -152,6 +152,8 @@ impl Frame {
     fn drawn(&self, open: bool, now: Instant) -> f32 {
         match self.slide {
             Some(slide) => slide.at(now) as f32,
+            // (dragged shut and still held: shut till it's let go, not open again once its slide's done)
+            None if self.held_shut => 0.,
             None if open => self.width.unwrap_or(PANEL_WIDTH),
             None => 0.,
         }
@@ -459,6 +461,13 @@ impl Shell {
                 this.rule_dragged(event, cx)
             }))
             .on_drop(cx.listener(|this, _: &RuleDrag, _, cx| this.rule_dropped(cx)))
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<super::view::SidebarDrag>, window, cx| {
+                this.sidebar_dragged(event, window, cx)
+            }))
+            .on_drop(cx.listener(|this, _: &super::view::SidebarDrag, _, cx| {
+                this.sidebar_drag = None;
+                cx.notify();
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if this.panel_keys(event, cx) {
                     cx.stop_propagation();

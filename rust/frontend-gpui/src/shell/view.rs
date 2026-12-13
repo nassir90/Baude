@@ -37,6 +37,32 @@ const SIDEBAR: Node = Node::new("box", &["baude-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
 pub(super) const SIDEBAR_WIDTH: f32 = 250.;
+/// The sidebar's narrowest, and its widest as a share of the window, dragged.
+pub(super) const SIDEBAR_LEAST: f32 = 180.;
+const SIDEBAR_MOST: f32 = 0.4;
+
+/// The sidebar's right edge being dragged (Shell::sidebar_drag holds where it started).
+#[derive(Clone)]
+pub(super) struct SidebarDrag;
+pub(super) struct SidebarDragGhost;
+impl gpui::Render for SidebarDragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Shell {
+    /// The sidebar dragged wider or narrower: between its least and a share of the window.
+    pub(super) fn sidebar_dragged(&mut self, event: &gpui::DragMoveEvent<SidebarDrag>, window: &Window, cx: &mut Context<Self>) {
+        let Some((x, from)) = self.sidebar_drag else { return };
+        let most = (f32::from(window.viewport_size().width) * SIDEBAR_MOST).max(SIDEBAR_LEAST);
+        let to = (from + f32::from(event.event.position.x) - x).clamp(SIDEBAR_LEAST, most);
+        if (to - self.sidebar_width).abs() >= 0.5 {
+            self.sidebar_width = to;
+            cx.notify();
+        }
+    }
+}
 
 /// Sizes from schema/tokens, read once per frame from the theme.
 #[derive(Clone, Copy)]
@@ -370,7 +396,7 @@ impl Render for Shell {
         self.probe_frame(window, cx);
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width)
-            - if self.sidebar { SIDEBAR_WIDTH } else { 0. }
+            - if self.sidebar { self.sidebar_width } else { 0. }
             - 8.;
         let panel = if self.quad.is_some(){None}else{self.side_panel_column(split, &skin, metrics, window, cx)};
         // (a click outside an open menu closes it; the menu itself hangs from its button)
@@ -657,7 +683,7 @@ impl Shell {
             width,
             height,
         };
-        let left = if self.sidebar { SIDEBAR_WIDTH } else { 0. };
+        let left = if self.sidebar { self.sidebar_width } else { 0. };
         let panel = panel_w > 0.;
         let right = if panel { panel_w } else { 8. };
         let stage = rect(
@@ -677,7 +703,7 @@ impl Shell {
         // frosted whole was a slab behind them)
         if self.sidebar && !self.skin.look.paper() {
             frost.push(baude_scene::Pane {
-                rect: rect(0., metrics.bar, SIDEBAR_WIDTH, h - metrics.bar),
+                rect: rect(0., metrics.bar, self.sidebar_width, h - metrics.bar),
                 radius: 0.,
             });
         }
@@ -1874,11 +1900,29 @@ impl Shell {
                 rows = rows.child(dress(skin, &kind, &key, els, bot_look).mx(px(12.)));
             }
         }
+        // (its right edge dragged to make it wider or narrower, as GTK's paned: owner, 2026-12-13)
+        let grip = div()
+            .id("sidebar-rule")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-3.))
+            .w(px(6.))
+            .cursor_col_resize()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                    this.sidebar_drag = Some((f32::from(event.position.x), this.sidebar_width));
+                }),
+            )
+            .on_drag(SidebarDrag, |_, _, _, cx: &mut App| gpui::AppContext::new(cx, |_| SidebarDragGhost));
         column()
-            .w(px(SIDEBAR_WIDTH))
+            .relative()
+            .w(px(self.sidebar_width))
             .flex_shrink_0()
             .child(head)
             .child(rows)
+            .child(grip)
             // (Update at its foot while a new version's there to restart onto: app_update.rs)
             .children(self.update_bar(cx))
             .when(!skin.scened(), |el| el.bg(theme.sidebar))
@@ -2115,7 +2159,7 @@ impl Shell {
         let theme = cx.theme().clone();
         // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
         let mut metrics = metrics;
-        let left = if self.sidebar { SIDEBAR_WIDTH } else { 0. };
+        let left = if self.sidebar { self.sidebar_width } else { 0. };
         let right = match self.panel_width_now() {
             w if w > 0. => w,
             _ => 8.,

@@ -54,7 +54,7 @@ fun ColumnScope.HostList(items: List<HostItem>, picked: Set<String>, several: Bo
         val lit = item.key in picked
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(6.dp))
             .background(if (lit) c.accentBg.copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent)
-            .combinedClickable(onClick = { pick(item.key, false) }, onLongClick = if (several) ({ pick(item.key, true) }) else null)
+            .combinedClickable(onClick = { pick(item.key, false) }.tapping(item.name, kind = "menu"), onLongClick = if (several) ({ pick(item.key, true) }) else null)
             .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item.icon?.let { Icon(it, null, tint = if (item.dim) c.dim else c.fg, modifier = Modifier.size(16.dp.icon)) }

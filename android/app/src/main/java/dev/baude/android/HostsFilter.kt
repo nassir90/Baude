@@ -48,7 +48,7 @@ object HostPicks {
 @Composable
 fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean = false,
                 label: (String) -> String = { Mesh.label(it) }, allWord: String = Wording.Subscriptions.allHosts,
-                noneWord: String = Wording.Subscriptions.noHosts, bare: Boolean = false,
+                noneWord: String = Wording.Subscriptions.noHosts, bare: Boolean = false, hosts: Boolean = true,
                 changed: (Set<String>?) -> Unit = {}): List<String> {
     val c = LocalBaude.current
     val ctx = LocalContext.current
@@ -68,7 +68,7 @@ fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean
             Popover(open, { open = false }) {
                 // (the one host list: a tap shows that host alone, a long-press adds one; none picked, all of them)
                 val lit = if (picks?.contains("all") == true || picks == null && every) emptySet() else shown.toSet()
-                HostList(all.map { if (label(it) == Mesh.label(it)) hostItem(it) else HostItem(it, label(it)) }, lit, several = true) { h, more ->
+                HostList(all.map { if (hosts) hostItem(it, label(it)) else HostItem(it, label(it)) }, lit, several = true) { h, more ->
                     val next = pickHost(lit, h, more)
                     pick(if (next.isEmpty() || next.containsAll(all)) setOf("all") else next)
                     if (!more) open = false

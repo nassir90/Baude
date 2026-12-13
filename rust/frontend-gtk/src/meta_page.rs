@@ -595,6 +595,54 @@ impl meta::Env for GtkEnv {
         let Some(shell) = self.0.upgrade() else { return };
         let page = &shell.meta;
         page.shown_clear();
+        // (Meta's changelog: its link, opening the app's changelog)
+        if what == "changelog" {
+            let button = gtk::Button::builder().label(format!("{} ›", say("changelog.title", &[]))).halign(gtk::Align::Start).css_classes(["flat"]).build();
+            let weak = Rc::downgrade(&shell);
+            button.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    crate::dialogs::changelog(&shell, None);
+                }
+            });
+            page.shown.append(&button);
+            return;
+        }
+        // (a button for the user to press, for what Meta doesn't do itself: open a host, move a chat to the trash)
+        if let Some(key) = what.strip_prefix("button:host:") {
+            let button = gtk::Button::builder()
+                .label(say("meta.open_item", &[("name", shell.host_name(key).into())]))
+                .halign(gtk::Align::Start)
+                .css_classes(["suggested-action"])
+                .build();
+            let (weak, key) = (Rc::downgrade(&shell), key.to_owned());
+            button.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.sidebar.pick_new_host(&key);
+                    shell.refresh();
+                }
+            });
+            page.shown.append(&button);
+            return;
+        }
+        if what == "button:trash"
+            && let Some(item) = items.first()
+        {
+            let title = shell.network.read(|app| app.session(item).map(client_core::desktop::chat_title)).unwrap_or_default();
+            let named = if title.is_empty() { say("common.untitled", &[]) } else { title.clone() };
+            let button = gtk::Button::builder()
+                .label(format!("{}…", say("trash.move_title", &[("title", named.as_str().into())])))
+                .halign(gtk::Align::Start)
+                .css_classes(["destructive-action"])
+                .build();
+            let (weak, item) = (Rc::downgrade(&shell), item.clone());
+            button.connect_clicked(move |_| {
+                if let Some(shell) = weak.upgrade() {
+                    crate::row_menu::ask_trash(&shell, &item, &named);
+                }
+            });
+            page.shown.append(&button);
+            return;
+        }
         if let Some(name) = what.strip_prefix("setting:") {
             // (its row: in Settings, where it's set; opened at the page that has it)
             // (its title, opening Settings: where its row is)

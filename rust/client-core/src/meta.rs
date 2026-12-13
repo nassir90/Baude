@@ -251,11 +251,18 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
         "groups" => crate::desktop::filter_groups(app, settings).into_iter().collect(),
         "hosts" => app.hosts.remotes.iter().map(|(key, r)| r.label().unwrap_or(key).to_owned()).collect(),
         "forms" => crate::meta_forms::FORMS.iter().map(|(name, what)| format!("{name}: {what}")).collect(),
+        "buttons" => BUTTONS.iter().map(|(action, does)| format!("button:{action} · {does}")).collect(),
         _ => return None,
     })
 }
 
-const PARTS: [&str; 5] = ["settings", "chats", "groups", "hosts", "forms"];
+const PARTS: [&str; 6] = ["settings", "chats", "groups", "hosts", "forms", "buttons"];
+
+/// The buttons show offers (button:<action>): what each does (baudemeta.buttons).
+const BUTTONS: [(&str, &str); 2] = [
+    ("trash", "Move to Trash… a chat (items: its id), to the system's trash or its host's; asks first, and can't be undone here"),
+    ("host", "Open a host (items: its name): the left bar lists its chats, and New session's on it"),
+];
 
 /// The light index, with the first message: the settings, how many chats, and the parts to open.
 pub fn index_text(settings: &Settings, app: &AppState) -> String {
@@ -573,11 +580,46 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             text(format!("{id}: {label}"))
         }
         "show" => {
+            let what = a.what.trim();
+            // (a button for the user to press: its action's, checked here; a host by its key to the head)
+            if let Some(action) = what.strip_prefix("button:") {
+                let first = a.items.first().map(|i| i.trim()).unwrap_or("");
+                match action {
+                    "host" => {
+                        let key = network.read(|app| {
+                            app.hosts
+                                .remotes
+                                .iter()
+                                .find(|(k, r)| r.label().unwrap_or(k).eq_ignore_ascii_case(first))
+                                .map(|(k, _)| k.clone())
+                        });
+                        let Some(key) = key else {
+                            let names: Vec<String> = network.read(|app| app.hosts.remotes.iter().map(|(k, r)| r.label().unwrap_or(k).to_owned()).collect());
+                            return error(format!("No host {first:?}: they're {}.", names.join(", ")));
+                        };
+                        env.show(&format!("button:host:{key}"), &[]);
+                    }
+                    "trash" => match chats_of(&a.items[..a.items.len().min(1)]) {
+                        Ok(items) if !items.is_empty() => env.show("button:trash", &items),
+                        Ok(_) => return error("button:trash needs the chat (items: its id)."),
+                        Err(e) => return error(e),
+                    },
+                    _ => {
+                        let names: Vec<&str> = BUTTONS.iter().map(|(n, _)| *n).collect();
+                        return error(format!("There's no button {action}: they're {} (app_index buttons).", names.join(", ")));
+                    }
+                }
+                return text(say("meta_prompt.shown", &[]));
+            }
+            if what == "changelog" {
+                env.show("changelog", &[]);
+                return text(say("meta_prompt.shown", &[]));
+            }
             let items = match chats_of(&a.items) {
                 Ok(i) => i,
                 Err(e) => return error(e),
             };
-            env.show(a.what.trim(), &items);
+            env.show(what, &items);
             text(say("meta_prompt.shown", &[]))
         }
         "highlight_chats" => {

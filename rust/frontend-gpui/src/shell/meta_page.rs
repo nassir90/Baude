@@ -649,7 +649,7 @@ impl Shell {
         let asks = Rc::new(super::tool_cards::Asks::default());
         let dark = theme.mode.is_dark();
         // (its selection, as window points for its views to shade this frame)
-        gpui_kit::text::set_shared_selection(window.window_handle().window_id(), self.chat_sel_points());
+        self.share_selection(window);
         let conversation = list(self.meta.list.clone(), move |index, window, cx| {
             let Some(block) = blocks.get(index) else { return div().into_any_element() };
             super::view::transcript_item(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, window, cx)
@@ -822,7 +822,8 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .px(px(metrics.chat_h))
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.sel_tile = None))
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                     .child(conversation),

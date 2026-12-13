@@ -637,11 +637,6 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
         .title(say("meta_settings.run_commands", &[]))
         .build();
     group.add(&commands_row);
-    let code_row = adw::SwitchRow::builder()
-        .title(say("meta_settings.code_mode", &[]))
-        .tooltip_text(say("meta_settings.code_mode_detail", &[("n", 10.into())]))
-        .build();
-    group.add(&code_row);
 
     let syncing = Rc::new(Cell::new(false));
     let levels = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
@@ -665,7 +660,6 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
     }
     for (row, key) in [
         (&commands_row, Flag::MetaCommands),
-        (&code_row, Flag::MetaCodeMode),
     ] {
         let (quiet, weak) = (Rc::clone(&syncing), Rc::downgrade(shell));
         row.connect_active_notify(move |row| {
@@ -742,7 +736,6 @@ fn meta_group(shell: &Rc<Shell>) -> adw::PreferencesGroup {
         commands_row.set_sensitive(takes);
         commands_row
             .set_subtitle(&meta_settings::commands_note(settings, &offered).unwrap_or_default());
-        code_row.set_active(meta_settings::code_mode(settings));
     };
     follow(shell, &group, syncing, show);
     group

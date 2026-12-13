@@ -713,7 +713,7 @@ impl Frame {
     }
 
     /// Its tool isn't on the host: what's missing and how it's installed, in the table's place.
-    pub fn show_missing(&self, dep: &Dep) {
+    pub fn show_missing(&self, dep: &Dep, feature: &str) {
         self.read();
         if let Some(t) = self.table.borrow().as_ref() {
             t.store.remove_all();
@@ -721,7 +721,7 @@ impl Frame {
         while let Some(c) = self.missing_holder.first_child() {
             self.missing_holder.remove(&c);
         }
-        self.missing_holder.append(&crate::settings::telemetry::missing(dep));
+        self.missing_holder.append(&crate::settings::telemetry::missing(dep, feature));
         self.table_stack.set_visible_child_name("missing");
         self.say("");
     }

@@ -6,8 +6,6 @@
     "effort": "Effort",
     "effort_default": "Default",
     "no_effort": "{$model} has no effort setting",
-    "code_mode": "Code mode",
-    "code_mode_detail": "Meta acts by writing up to {$n} lines of Python",
     "run_commands": "Run commands",
     "asks_each": "{$note}: Meta asks before each command",
     "only_reads": "{$model} only reads: Claude's models run commands",

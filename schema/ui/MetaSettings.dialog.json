@@ -8,7 +8,6 @@
     "meta.py:provider_row",
     "meta.py:effort_row",
     "meta.py:commands_row",
-    "meta.py:code_mode_row",
     "meta.py:shared_settings",
     "meta.py:model_picked",
     "meta.py:listed_models",
@@ -74,11 +73,6 @@
         {"name": "not started in Auto mode", "shows": "Subtitle 'Claude Code didn't start <model> in Auto mode here: Meta asks before each command'"}
       ],
       "decisions": [{"said": "Meta on Haiku was unhelpful; Claude's models should be able to run shell commands in Auto mode, smaller models maybe not", "rule": "In every app, Meta on Claude's models may run shell commands, edit files and fetch pages in Auto mode (Run commands, on by default), asking Allow or Deny for what Auto mode holds back; other models only read.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#99"}]}]
-    },
-    {
-      "name": "Code mode",
-      "shows": "A switch row titled 'Code mode' (no subtitle; on the desktop a tooltip 'Meta acts by writing up to 10 lines of Python'). On: Meta's tools for the app are replaced by one run_python tool that calls them from a few lines of Python (the slow model-setup tools stay separate). Default off. Only the user turns it on or off; Meta cannot.",
-      "copy": ["meta_settings.code_mode", "meta_settings.code_mode_detail"]
     },
     {
       "name": "other settings Meta can show or change",

@@ -1844,7 +1844,7 @@ impl Telemetry {
             std::thread::Builder::new()
                 .name("telemetry".into())
                 .spawn(move || {
-                    let has_lp = crate::deps::missing("line_profiler").is_none();
+                    let has_lp = true;
                     let was = machine::disk_bytes();
                     {
                         let mut inner = me.inner.lock().unwrap();
@@ -2033,7 +2033,7 @@ impl Telemetry {
 
     /// telemetry_set's: switched and kept, the state returned.
     pub(crate) fn set(&self, msg: &wire::TelemetrySet) -> std::io::Result<wire::TelemetryState> {
-        let has_lp = crate::deps::missing("line_profiler").is_none();
+        let has_lp = true;
         let (rerun, aim) = {
             let mut inner = self.inner.lock().unwrap();
             inner.has_lp = has_lp;
@@ -2867,7 +2867,7 @@ impl Telemetry {
             .and_then(|l| l.as_i64())
             .map_or(LIMIT, |l| l.clamp(1, 100_000) as usize);
         let what = msg.what.clone().unwrap_or_default();
-        let has_lp = crate::deps::missing("line_profiler").is_none();
+        let has_lp = true;
         self.inner.lock().unwrap().has_lp = has_lp;
         let mut cut_short = Vec::new();
         let asked = |w: What| what.contains(&w);

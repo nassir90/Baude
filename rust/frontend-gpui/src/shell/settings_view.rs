@@ -732,16 +732,6 @@ impl Shell {
             look,
             cx,
         ));
-        rows.push(self.switch_row(
-            "meta-code",
-            say("meta_settings.code_mode", &[]),
-            meta_settings::code_mode(&s),
-            true,
-            None,
-            Flag::MetaCodeMode,
-            look,
-            cx,
-        ));
         kit::group(
             Some(say("meta_settings.title", &[]).into()),
             None,

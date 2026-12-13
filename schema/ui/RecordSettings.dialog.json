@@ -147,14 +147,6 @@
             "meta_settings.asks_each",
             "meta_settings.only_reads"
           ]
-        },
-        {
-          "name": "Code mode",
-          "shows": "A switch \"Code mode\" (no subtitle; tooltip \"Meta acts by writing up to {n} lines of Python\").",
-          "copy": [
-            "meta_settings.code_mode",
-            "meta_settings.code_mode_detail"
-          ]
         }
       ]
     },

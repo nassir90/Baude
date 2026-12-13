@@ -44,6 +44,15 @@ pub trait Env {
     fn highlight(&self, chats: &[HostItem]);
     /// UI under Meta's reply: a setting's row ("setting:<name>"), or chats as rows to click ("chats", items).
     fn show(&self, what: &str, items: &[HostItem]);
+    /// One of the app's forms brought up under Meta's reply (open_form): its id, name and values as it opens, drawn
+    /// for the user to finish and submit (crate::meta_forms).
+    fn open_form(&self, _id: &str, _name: &str, _values: &crate::meta_forms::Values) -> Result<(), String> {
+        Err("This frontend has no forms yet".into())
+    }
+    /// Values put in a form that's up (fill_form): its name and values now, or why not (none such, submitted).
+    fn fill_form(&self, _id: &str, _values: &crate::meta_forms::Values) -> Result<(String, crate::meta_forms::Values), String> {
+        Err("This frontend has no forms yet".into())
+    }
 }
 
 /// Meta's system prompt (start's system): who it is, how it works, and (commands on) the part about commands.
@@ -241,11 +250,12 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
         }
         "groups" => crate::desktop::filter_groups(app, settings).into_iter().collect(),
         "hosts" => app.hosts.remotes.iter().map(|(key, r)| r.label().unwrap_or(key).to_owned()).collect(),
+        "forms" => crate::meta_forms::FORMS.iter().map(|(name, what)| format!("{name}: {what}")).collect(),
         _ => return None,
     })
 }
 
-const PARTS: [&str; 4] = ["settings", "chats", "groups", "hosts"];
+const PARTS: [&str; 5] = ["settings", "chats", "groups", "hosts", "forms"];
 
 /// The light index, with the first message: the settings, how many chats, and the parts to open.
 pub fn index_text(settings: &Settings, app: &AppState) -> String {
@@ -470,6 +480,9 @@ struct Args {
     chats: Vec<String>,
     group: String,
     groups: Vec<String>,
+    form: String,
+    id: String,
+    values: std::collections::BTreeMap<String, Value>,
 }
 
 fn text(t: impl Into<String>) -> ToolResult {
@@ -496,6 +509,48 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
             let f = a.filter.trim().to_lowercase();
             let rows: Vec<String> = rows.into_iter().filter(|r| f.is_empty() || r.to_lowercase().contains(&f)).collect();
             text(if rows.is_empty() { say("kube.no_value", &[]) } else { cut(&rows.join("\n"), INDEX_MOST) })
+        }
+        "open_form" | "fill_form" => {
+            let given: crate::meta_forms::Values = a
+                .values
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
+                .collect();
+            let (id, name, values) = if tool == "open_form" {
+                let name = a.form.trim().to_owned();
+                if crate::meta_forms::FORMS.iter().all(|(n, _)| *n != name) {
+                    let names: Vec<&str> = crate::meta_forms::FORMS.iter().map(|(n, _)| *n).collect();
+                    return error(format!("No form {name:?}: they're {} (app_index forms).", names.join(", ")));
+                }
+                let values = network.read(|app| crate::meta_forms::start_values(&name, app, &given));
+                let id = uuid::Uuid::new_v4().simple().to_string()[..6].to_owned();
+                if let Err(why) = env.open_form(&id, &name, &values) {
+                    return error(why);
+                }
+                (id, name, values)
+            } else {
+                match env.fill_form(a.id.trim(), &given) {
+                    Ok((name, values)) => (a.id.trim().to_owned(), name, values),
+                    Err(why) => return error(why),
+                }
+            };
+            let (problem, said) = network.read(|app| {
+                let form = crate::meta_forms::form(&name, app, &values);
+                (
+                    crate::meta_forms::check(&name, app, settings, &values),
+                    form.map(|f| (f.heading.clone(), crate::meta_forms::described(&f, &values))),
+                )
+            });
+            let (heading, fields) = said.unwrap_or_default();
+            let state = match &problem {
+                Some(p) => format!("Still wrong: {p}"),
+                None => "It's ready for the user to submit.".to_owned(),
+            };
+            text(if tool == "open_form" {
+                format!("Form {id} ({heading}) is up for the user to finish and submit; you don't submit it. Its fields: {fields}. {state}")
+            } else {
+                format!("Filled. {state}")
+            })
         }
         "set_setting" => {
             let Some(def) = SETTINGS.iter().find(|s| s.name == a.name.trim()) else {

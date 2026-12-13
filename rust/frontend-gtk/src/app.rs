@@ -3592,6 +3592,18 @@ impl Shell {
                 shell.meta.ask(&text.replace("\\n", "\n"));
                 quiet_since = Some(std::time::Instant::now());
             }
+            // (meta-form:NAME: Meta's page with one of its forms up, as open_form brings it, values as it starts)
+            if let Some(name) = shell.scene.iter().find_map(|s| s.strip_prefix("meta-form:")).filter(|_| !meta_asked) {
+                meta_asked = true;
+                shell.show_main("meta");
+                let mut given = client_core::meta_forms::Values::new();
+                if name == "add_host" {
+                    given.insert("destination".into(), "naza@".into());
+                }
+                let values = shell.network.read(|app| client_core::meta_forms::start_values(name, app, &given));
+                let _ = crate::meta_forms::open(&shell, &shell.meta.forms_box(), "scene", name, &values);
+                quiet_since = Some(std::time::Instant::now());
+            }
             // (model-menu: the header's model palette opened)
             // (model-menu:Q: Q typed in its search)
             let model_menu = shell.scene.iter().find_map(|s| if s == "model-menu" { Some("") } else { s.strip_prefix("model-menu:") }).map(str::to_owned);

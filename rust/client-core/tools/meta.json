@@ -62,6 +62,49 @@
   }
  },
  {
+  "name": "open_form",
+  "description": "Bring up one of the app's forms in your pane, under your reply, for the user to finish and submit (app_index forms: their names): when asked to help add or make something the app has a form for, bring the form up rather than asking for each thing in words. values fills what you know (field names: as it says back). You never submit it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "form"
+   ],
+   "properties": {
+    "form": {
+     "type": "string"
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "fill_form",
+  "description": "Put values in a form you brought up (its id, from open_form), as the user tells you them; it says what's still wrong. You never submit it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "id",
+    "values"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
   "name": "read_chat",
   "description": "A chat's conversation as text (its end, if it's long).",
   "inputSchema": {
@@ -271,55 +314,55 @@
    }
   }
  },
-{
- "name": "frame",
- "description": "Manage desktop windows. List first to discover ids. Open a new frame or split a frame with terminal, Emission browser tabs, Kubernetes or Docker. Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
- "inputSchema": {
-  "type": "object",
-  "required": [
-   "action"
-  ],
-  "properties": {
-   "action": {
-    "type": "string",
-    "enum": [
-     "list",
-     "open",
-     "split",
-     "focus",
-     "minimize",
-     "maximize",
-     "restore",
-     "resize"
-    ]
-   },
-   "id": {
-    "type": "integer"
-   },
-   "view": {
-    "type": "string",
-    "enum": [
-     "terminal",
-     "browser",
-     "kubernetes",
-     "docker",
-     "chat"
-    ]
-   },
-   "direction": {
-    "type": "string",
-    "enum": [
-     "horizontal",
-     "vertical"
-    ]
-   },
-   "width": {
-    "type": "integer"
-   },
-   "height": {
-    "type": "integer"
+ {
+  "name": "frame",
+  "description": "Manage desktop windows. List first to discover ids. Open a new frame or split a frame with terminal, Emission browser tabs, Kubernetes or Docker. Focus, minimize, maximize, restore or resize existing windows. Only act on explicit requests.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "action"
+   ],
+   "properties": {
+    "action": {
+     "type": "string",
+     "enum": [
+      "list",
+      "open",
+      "split",
+      "focus",
+      "minimize",
+      "maximize",
+      "restore",
+      "resize"
+     ]
+    },
+    "id": {
+     "type": "integer"
+    },
+    "view": {
+     "type": "string",
+     "enum": [
+      "terminal",
+      "browser",
+      "kubernetes",
+      "docker",
+      "chat"
+     ]
+    },
+    "direction": {
+     "type": "string",
+     "enum": [
+      "horizontal",
+      "vertical"
+     ]
+    },
+    "width": {
+     "type": "integer"
+    },
+    "height": {
+     "type": "integer"
+    }
    }
   }
  }
-}
 ]

@@ -616,7 +616,10 @@ pub(super) fn command(
     if on_main {
         let shell = owner.upgrade().ok_or("Window closed")?;
         let h = shell.read(cx).window;
-        let pane = args["pane"].as_str().unwrap_or(if action == "close" { "" } else { "chat" }).to_owned();
+        if action == "close" && args["pane"].as_str().is_none() {
+            return Err("Say which pane to close (pane: browser, terminal-1, terminal-2; list gives them)".into());
+        }
+        let pane = args["pane"].as_str().unwrap_or("chat").to_owned();
         return h
             .update(cx, |_, w, cx| -> Result<String, String> {
                 owner
@@ -744,7 +747,8 @@ impl Quad {
 
     pub fn chat_width(&self, window: &Window) -> f32 {
         let (w, h) = Self::dimensions(window);
-        self.cuts.pixels(w, h, GUTTER as i32)[0] as f32
+        // (the chat's pane as it's laid out now: whole width with no pane beside it)
+        self.layout(w, h, GUTTER as i32).0[0].map_or_else(|| self.cuts.pixels(w, h, GUTTER as i32)[0] as f32, |r| r[2] as f32)
     }
 }
 impl Shell {
@@ -850,7 +854,8 @@ impl Shell {
             self.toggle_quad(None, window, cx)?;
         }
         if let Some(q) = self.quad.as_mut() {
-            q.closed = std::array::from_fn(|i| i != base && i != target);
+            // (the chat always stays: the panes besides it, the one split and the new one closed)
+            q.closed = std::array::from_fn(|i| i != 0 && i != base && i != target);
             q.active = target;
         }
         cx.notify();
@@ -865,6 +870,7 @@ impl Shell {
         }
         let Some(q) = self.quad.as_mut() else { return Err("This window has only its chat".into()) };
         q.closed[i] = true;
+        // (the current one closed: the chat current, which always stays)
         if q.active == i {
             q.active = 0;
         }
@@ -923,8 +929,10 @@ impl Shell {
             fallback
         };
         let browser = q.browser.read(cx);
+        // (its native page shown only while its pane is: a closed one's would float over the others)
         browser.visible(
-            !self.pick_frame
+            !q.closed[1]
+                && !self.pick_frame
                 && self.menu.is_none()
                 && !self
                     .terminal

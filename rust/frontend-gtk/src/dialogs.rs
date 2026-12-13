@@ -941,19 +941,31 @@ pub fn restart_daemon(shell: &Rc<Shell>) {
 /// window's drafts, what's typed in each box now among them.
 fn restart_state(shell: &Rc<Shell>) -> restart::RestartState {
     let mut shells = vec![Rc::clone(shell)];
-    shells.extend(crate::app::desktops().into_iter().filter(|s| !Rc::ptr_eq(s, shell)));
+    shells.extend(crate::app::desktops().into_iter().filter(|s| !Rc::ptr_eq(s, shell) && s.window.is_visible()));
+    // (drafts are by chat: each window's kept ones, then what's typed in each box now over them (the restarting
+    // window's last, so it wins); an empty box drops its chat's draft only if no box has words for that chat)
     let mut drafts = std::collections::BTreeMap::new();
+    for s in &shells {
+        drafts.extend(s.drafts.borrow().clone());
+    }
+    let typed: Vec<_> = shells
+        .iter()
+        .map(|s| {
+            let buffer = s.chat.input.buffer();
+            (s.view.borrow().selected_chat.clone(), buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string())
+        })
+        .collect();
+    for (selected, _) in typed.iter().filter(|(_, t)| t.is_empty()) {
+        if !typed.iter().any(|(other, t)| other == selected && !t.is_empty()) {
+            drafts.remove(selected);
+        }
+    }
+    for (selected, text) in typed.iter().rev().filter(|(_, t)| !t.is_empty()) {
+        drafts.insert(selected.clone(), text.clone());
+    }
     let mut windows = Vec::new();
     for s in &shells {
-        let buffer = s.chat.input.buffer();
-        let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
         let selected = s.view.borrow().selected_chat.clone();
-        drafts.extend(s.drafts.borrow().clone());
-        if typed.is_empty() {
-            drafts.remove(&selected);
-        } else {
-            drafts.insert(selected.clone(), typed);
-        }
         windows.push(restart::WindowState {
             cwd: s.cwd.borrow().display().to_string(),
             session: selected.map(|item| item.id),

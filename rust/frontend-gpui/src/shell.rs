@@ -558,6 +558,10 @@ struct Shell {
     meta_forms: Vec<meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
+    /// ☰ → Databases while it's open (resources/databases.rs).
+    databases: Option<Box<resources::databases::DbView>>,
+    /// The databases scene's ask (select, rows, find:TEXT), done once its cards are in.
+    db_scene: Option<String>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
     cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
@@ -924,6 +928,8 @@ impl Shell {
             continuing: None,
             meta_forms: Vec::new(),
             remote_cwd: Default::default(),
+            databases: None,
+            db_scene: None,
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
             usage_for: None,

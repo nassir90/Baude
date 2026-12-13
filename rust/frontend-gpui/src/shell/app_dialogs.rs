@@ -2837,6 +2837,15 @@ impl Shell {
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),
             "feedback" => self.open_feedback(window, cx),
+            // (☰ → Databases on this machine's host; databases:select, :rows, :find:TEXT once its cards are in)
+            "databases" => {
+                self.db_scene = arg.clone().filter(|a| a != "sample");
+                self.open_databases(None, window, cx);
+                // (databases:sample: a made-up schema drawn, no server needed)
+                if arg.as_deref() == Some("sample") {
+                    self.databases_sample();
+                }
+            }
             // (Open a folder on <host>, for the open chat's host as if it were another's)
             "host-folder" => {
                 if let Some(host) = self.view.selected_chat.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new()) {

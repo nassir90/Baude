@@ -297,6 +297,9 @@ impl Shell {
         if action == Action::Terminal {
             return self.open_terminal(host, window, cx);
         }
+        if action == Action::Databases {
+            return self.open_databases(host, window, cx);
+        }
         if action == Action::Docker {
             return self.open_docker(host, None, window, cx);
         }

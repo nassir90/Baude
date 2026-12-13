@@ -352,6 +352,13 @@ impl Render for Shell {
         let panel = if self.quad.is_some(){None}else{self.side_panel_column(split, &skin, metrics, window, cx)};
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
+        // (the databases scene's ask, once its cards are in)
+        if let Some(ask) = self.db_scene.clone()
+            && self.databases.is_some()
+        {
+            self.databases_scene(&ask, window, cx);
+        }
+        let databases = self.databases_view(window, cx);
         let kube = self.kube_view(window, cx);
         let dismiss = self.menu.map(|_| {
             div()
@@ -427,6 +434,7 @@ impl Render for Shell {
             .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
             .children(docker)
             .children(kube)
+            .children(databases)
             .children(self.lightbox_view(window, cx))
             .children(self.row_menu_view(cx))
             .children(super::side_panel::signal::overlay(self, window, cx))

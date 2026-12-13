@@ -8,6 +8,7 @@
 //! order, filters, the status line's words. Each view (docker.rs, kube.rs) fills its frame and acts on what's done in
 //! it (Shell::res_* hands it to the view by Which).
 
+pub(in crate::shell) mod databases;
 pub(in crate::shell) mod dock;
 pub(in crate::shell) mod docker;
 pub(in crate::shell) mod kube;

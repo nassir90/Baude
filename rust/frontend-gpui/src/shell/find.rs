@@ -49,7 +49,12 @@ impl Shell {
     pub(super) fn find_look(&mut self, words: &str, cx: &mut Context<Self>) {
         let blocks = std::rc::Rc::clone(&self.shown);
         if let Some(f) = &mut self.find {
-            f.matches = find::matches(&blocks, words);
+            // (counted in the text as it's drawn (Markdown's words, not its marks), as the views mark them)
+            f.matches = blocks
+                .iter()
+                .enumerate()
+                .flat_map(|(i, b)| (0..find::occurrences(&drawn_text(find::block_text(b)), words).len()).map(move |n| (i, n)))
+                .collect();
             f.at = f.matches.len().checked_sub(1);
         }
         self.find_show(cx);
@@ -66,6 +71,12 @@ impl Shell {
         if let Some(block) = self.find_current() {
             self.list.pause_following_tail();
             self.list.scroll_to_reveal_item(block);
+            // (drawn again once it's laid out where it's scrolled to: the current match's place is read a frame on)
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -138,5 +149,30 @@ impl Shell {
                 .when(f.matches.is_empty() && !words.trim().is_empty(), |el| el)
                 .into_any_element(),
         )
+    }
+}
+
+/// Markdown's text as it's drawn: its words and code, not its marks, links' targets or fences (each paragraph, item
+/// and block a line of its own), so a match counted here is one a view marks.
+fn drawn_text(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    let mut out = String::new();
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Text(t) | Event::Code(t) => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => out.push('\n'),
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push('\n'),
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_links_target_and_marks_arent_counted() {
+        let drawn = super::drawn_text("see [docs](https://x/login) then **login**");
+        assert_eq!(client_core::find::occurrences(&drawn, "login").len(), 1);
     }
 }

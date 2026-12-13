@@ -499,8 +499,6 @@ fn word_ends(
     Some((Point::new(first.x + px(1.), first.y + half), Point::new(last.x + last_w - px(1.), last.y + half)))
 }
 
-/// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
-/// from a on, on b's line up to b, every line between whole.
 /// Where words are in text (bytes), any case, as a chat's find counts them (client_core::find::occurrences).
 fn occurrences(text: &str, words: &str) -> Vec<(usize, usize)> {
     let words = words.trim();
@@ -520,6 +518,8 @@ fn occurrences(text: &str, words: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
+/// from a on, on b's line up to b, every line between whole.
 fn in_flow(pos: Point<Pixels>, width: Pixels, a: Point<Pixels>, b: Point<Pixels>, line_height: Pixels) -> bool {
     let middle = pos.x + width.half();
     let bottom = pos.y + line_height;

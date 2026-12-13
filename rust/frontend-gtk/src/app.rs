@@ -2099,6 +2099,11 @@ impl Shell {
         crate::host_draft::shown(self, &kept);
         crate::attachments::redraw(self);
         self.show_main("chat");
+        // (its box ready to write in: no click to start)
+        let input = self.chat.input.clone();
+        glib::idle_add_local_once(move || {
+            input.grab_focus();
+        });
         self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.refresh();
@@ -2295,6 +2300,7 @@ impl Shell {
     pub fn open(self: &Rc<Self>, item: HostItem) {
         if self.view.borrow().selected_chat.as_ref() == Some(&item) {
             self.show_main("chat");
+            self.chat.input.grab_focus();
             return;
         }
         self.save_draft();
@@ -2321,6 +2327,11 @@ impl Shell {
         crate::host_draft::shown(self, &kept);
         crate::attachments::redraw(self);
         self.show_main("chat");
+        // (its box ready to write in: no click to start)
+        let input = self.chat.input.clone();
+        glib::idle_add_local_once(move || {
+            input.grab_focus();
+        });
         self.chat.transcript.clear_disclosed();
         self.refresh_transcript(true);
         self.redraw("sidebar");

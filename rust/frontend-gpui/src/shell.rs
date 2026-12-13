@@ -115,6 +115,8 @@ struct Launch {
     snapshot: Option<PathBuf>,
     /// A dialog, page or menu opened once the window's ready (scenes): settings[:page], changelog, mesh, menu…
     open: Option<String>,
+    /// A view moved out of another window (Move out): its kind (docker, kubernetes) and host, over this one.
+    view_out: Option<(String, String)>,
 }
 
 impl Launch {
@@ -558,6 +560,8 @@ struct Shell {
     meta_forms: Vec<meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
+    /// A view this window was opened to show (Move out from another): opened as it's first drawn.
+    view_out: Option<(String, String)>,
     /// The chat whose resume's Cancel was pressed and not answered: its Cancel off meanwhile.
     cancelling: Option<HostItem>,
     /// The chat and model the context usage was last shown for: another model picked asks it again.
@@ -924,6 +928,7 @@ impl Shell {
             continuing: None,
             meta_forms: Vec::new(),
             remote_cwd: Default::default(),
+            view_out: launch.view_out.clone(),
             login: chat_login::Login::with_scene(launch.scene.iter().find_map(|s| s.strip_prefix("login:")).map(str::to_owned)),
             cancelling: None,
             usage_for: None,
@@ -2865,6 +2870,26 @@ fn dialogs_running_font() -> String {
 impl Shell {
     /// ⌘N / Ctrl+N: another Baude window, as the app starts one (its chats and Settings' theme its own to pick),
     /// offset from this one, brought to the front.
+    /// A window of the app's own for a view moved out of this one (Move out): the whole Docker or Kubernetes view,
+    /// on the same host, over it.
+    pub(super) fn open_view_window(&mut self, kind: &str, host: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let package = load_theme(None).map_err(|e| e.to_string())?;
+        let here = window.bounds();
+        let bounds = Bounds { origin: here.origin + point(px(28.), px(28.)), size: here.size };
+        let launch = Launch { view_out: Some((kind.to_owned(), host)), ..Launch::default() };
+        let opening = open_shell(launch, package, self.runtime.clone(), self.network.clone(), bounds, cx);
+        cx.spawn(async move |_, cx| {
+            if let Ok(window) = opening.await {
+                let _ = cx.update(|cx| {
+                    cx.activate(true);
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                });
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
     pub(super) fn on_new_window(&mut self, _: &main_menu::NewWindow, window: &mut Window, cx: &mut Context<Self>) {
         let package = match load_theme(None) {
             Ok(package) => package,

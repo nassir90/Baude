@@ -911,14 +911,16 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Move out: the same view, on the same host, in a frame window of its own; then this one closed.
+    /// Move out: the same view, on the same host, whole (its pages, details, shells, logs), over a window of the app's
+    /// own; then this one closed.
     fn res_move_out(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
         let (kind, host) = match w {
             Which::Docker => ("docker", self.docker.as_ref().and_then(|d| d.host.clone())),
             Which::Kube => ("kubernetes", self.kube.as_ref().and_then(|k| k.host.clone())),
         };
-        match self.open_frame(kind, host, window, cx) {
-            Ok(_) => self.res_close(w, window, cx),
+        let Some(host) = host else { return };
+        match self.open_view_window(kind, host, window, cx) {
+            Ok(()) => self.res_close(w, window, cx),
             Err(e) => self.toast(e, cx),
         }
     }

@@ -17,8 +17,6 @@ use super::Shell;
 pub(super) enum SelPane {
     Chat,
     Meta,
-    /// A chat pane of its own (chat_tile.rs), by its number.
-    Tile(usize),
 }
 
 /// How far the pointer goes, pressed, before it's a drag (a click's a click: a link opened, the selection let go).
@@ -73,18 +71,13 @@ pub(super) struct ChatSel {
 
 impl Shell {
     /// The conversation shown now: Meta's while its page is in the chat's place, else the chat's.
-    /// (a chat pane of its own pressed in last (chat_tile.rs): its conversation)
     fn pane(&self) -> SelPane {
-        if let Some(n) = self.sel_tile.filter(|n| self.tile(*n).is_some()) {
-            return SelPane::Tile(n);
-        }
         if self.aside == Some(super::Aside::Meta) { SelPane::Meta } else { SelPane::Chat }
     }
 
     fn pane_list(&self) -> &gpui::ListState {
         match self.pane() {
             SelPane::Meta => self.meta.list(),
-            SelPane::Tile(n) => self.tile(n).map_or(&self.list, |t| &t.list),
             SelPane::Chat => &self.list,
         }
     }
@@ -92,16 +85,14 @@ impl Shell {
     fn pane_blocks(&self) -> &[std::sync::Arc<ChatBlock>] {
         match self.pane() {
             SelPane::Meta => &self.meta.blocks,
-            SelPane::Tile(n) => self.tile(n).map_or(&self.shown, |t| &t.blocks),
             SelPane::Chat => &self.shown,
         }
     }
 
-    /// The chat a selection's of: Meta's own, a chat pane's, or the open chat.
+    /// The chat a selection's of: Meta's own, or the open chat (the active well's).
     fn pane_chat(&self) -> Option<client_core::state::HostItem> {
         match self.pane() {
             SelPane::Meta => self.meta.chat(),
-            SelPane::Tile(n) => self.tile(n).map(|t| t.chat.clone()),
             SelPane::Chat => self.view.selected_chat.clone(),
         }
     }
@@ -109,12 +100,16 @@ impl Shell {
     /// The selection given to the window's text views to shade, kept to its pane's columns (a conversation beside it,
     /// split in, not shaded by it).
     pub(super) fn share_selection(&self, window: &Window) {
+        // (a well drawn with its state swapped in: the active one's selection is the window's, left as it is)
+        if self.drawing_inactive {
+            return;
+        }
         let id = window.window_handle().window_id();
-        // (only the window its pane's in: a frame's chat pane's selection isn't the Baude window's, nor its chat's a frame's)
         let frame = (id != self.window.window_id()).then(|| id.as_u64());
+        // (the active well's window: the Baude window, or the frame it's in)
         let here = match self.pane() {
-            SelPane::Tile(n) => self.tile(n).is_some_and(|t| t.frame == frame),
-            _ => frame.is_none(),
+            SelPane::Meta => frame.is_none(),
+            SelPane::Chat => self.active_frame == frame,
         };
         let points = self.chat_sel_points().filter(|_| here);
         let view = self.pane_list().viewport_bounds();

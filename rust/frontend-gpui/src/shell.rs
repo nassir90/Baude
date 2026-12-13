@@ -48,6 +48,7 @@ mod lightbox;
 pub(crate) mod docs_pane;
 mod host_pages;
 mod main_menu;
+mod fixes_page;
 mod terminal_view;
 mod meta_page;
 mod model_palette;
@@ -86,6 +87,8 @@ enum Menu {
 enum Aside {
     Meta,
     Shared,
+    /// ☰ → Ongoing Feedback (fixes_page).
+    Fixes,
 }
 
 #[derive(Default)]
@@ -509,6 +512,8 @@ struct Shell {
     skin: Rc<skin::Skin>,
     /// Meta's page (meta_page): its conversation, its tools' link and actions, its box.
     meta: meta_page::MetaPage,
+    /// ☰ → Ongoing Feedback's page (fixes_page).
+    fixes: fixes_page::FixesPage,
     /// ☰ → Terminal (terminal_view): its tabs, over the window or out in their own.
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// The terminal[:TEXT] scene: ☰ → Terminal on this machine's host once it's known, TEXT typed with Enter.
@@ -527,6 +532,8 @@ struct Shell {
     scene_down: bool,
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
+    /// The start going is the launch's own new chat's (start_draft's): it leaves a page opened meanwhile shown.
+    launch_start: bool,
     ready_file: Option<PathBuf>,
     /// Settings, ☰ and the app's dialogs (area.rs).
     area: area::Area,
@@ -634,6 +641,7 @@ impl Shell {
         let meta = meta_page::MetaPage::new(window, cx);
         let mut shell = Self {
             meta,
+            fixes: Default::default(),
             terminal: None,
             scene_terminal: launch.scene.iter().find_map(|s| if s == "terminal" { Some(String::new()) } else { s.strip_prefix("terminal:").map(str::to_owned) }),
             scene_terminal_tabs: launch.scene.iter().filter(|s| *s == "terminal-tab").count(),
@@ -827,6 +835,7 @@ impl Shell {
             scene_hovered: None,
             scene_down: false,
             start_draft,
+            launch_start: false,
             // (a snapshot waits on one of its own: its scene opened, the window settled)
             ready_file: std::env::var_os("BAUDE_READY_FILE")
                 .map(PathBuf::from)
@@ -1149,6 +1158,8 @@ impl Shell {
         {
             self.start_draft = false;
             self.new_host = Some(local);
+            // (the launch's own new chat: a page opened meanwhile (Ongoing Feedback, Meta) stays where it is)
+            self.launch_start = true;
             self.start(self.cwd.clone(), None, cx);
         }
         self.maybe_ready(cx);
@@ -1912,6 +1923,8 @@ impl Shell {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
+        // (the launch's own new chat's start: taken now, so a start that goes no further doesn't leave it for the next)
+        let launch = std::mem::take(&mut self.launch_start);
         if self.pending {
             return;
         }
@@ -1976,7 +1989,9 @@ impl Shell {
                         }
                         this.voice.bind_new(&chat, voice_epoch);
                         this.view.open_chat(chat.clone());
-                        this.aside = None;
+                        if !launch {
+                            this.aside = None;
+                        }
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;
                         this.reshape(None);

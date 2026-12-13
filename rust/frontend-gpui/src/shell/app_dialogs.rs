@@ -2073,6 +2073,7 @@ impl Shell {
                 self.network.remove(&key);
             }
             (AlertAction::Quit, "quit") => self.quit_all(true, cx),
+            (AlertAction::Fixes { what }, "go") => self.fixes_act(what, cx),
             (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
             (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
             _ => {}
@@ -2754,6 +2755,8 @@ impl Shell {
             }
             "inbox" => self.show_inbox(cx),
             "shared" => self.show_aside(super::Aside::Shared, cx),
+            // (☰ → Ongoing Feedback: fixes_page)
+            "fixes" => self.open_fixes(cx),
             "meta" => self.show_aside(super::Aside::Meta, cx),
             "changelog" => self.open_changelog(None, cx),
             "mesh" => self.open_mesh(cx),

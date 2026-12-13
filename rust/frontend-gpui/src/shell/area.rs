@@ -185,6 +185,10 @@ pub struct AccountForm {
 
 #[derive(Clone, Debug)]
 pub enum AlertAction {
+    /// Ongoing Feedback's Merge or Discard, asked first (fixes_page).
+    Fixes {
+        what: &'static str,
+    },
     RemoveAccount {
         host: String,
         remote: String,

@@ -245,7 +245,7 @@ impl Shell {
             Action::Changelog => self.open_changelog(None, cx),
             Action::Mesh => self.open_mesh(cx),
             Action::Feedback => self.open_feedback(window, cx),
-            Action::OngoingFeedback => self.toast(action.label(), cx),
+            Action::OngoingFeedback => self.open_fixes(cx),
             Action::Restart => self.restart_app(window, cx),
             Action::RestartDaemon => self.restart_daemon(cx),
             Action::Quit => self.quit_all(false, cx),

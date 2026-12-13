@@ -1143,6 +1143,13 @@ impl Shell {
         self.chat.transcript.jump_to(at)
     }
 
+    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
+    /// Code does (background_tasks); Codex, pi and Apple's model have no way to (windowdrafts.offers_background).
+    pub fn offers_background(&self) -> bool {
+        self.current_chat()
+            .is_some_and(|c| c.model.flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
+    }
+
     pub fn current_chat(&self) -> Option<Session> {
         let item = self.view.borrow().selected_chat.clone()?;
         self.network.read(|app| app.session(&item).cloned())
@@ -2491,7 +2498,14 @@ impl Shell {
                         shell.chat.input.grab_focus();
                     }
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
+                    // (send now's: each command and subagent running in the foreground moved to the background, so the
+                    // turn takes in what's sent now; unsaid if one can't be: windowdrafts.move_foreground)
+                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable(&shell.chat.transcript.asks()) } else { Vec::new() };
                     let task = tokio::spawn(async move {
+                        // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
+                        for tool_use_id in moving {
+                            let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+                        }
                         let queue = match what {
                             "send" => client.queue_send_now(&item.id, &id).await?,
                             _ => client.queue_drop(&item.id, &id).await?,

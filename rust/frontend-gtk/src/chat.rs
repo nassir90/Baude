@@ -227,6 +227,11 @@ impl TranscriptView {
         self.scope.borrow_mut().link_base = folder;
     }
 
+    /// Its chat's permission asks (as last set).
+    pub fn asks(&self) -> Vec<client_core::wire::types::Ask> {
+        self.scope.borrow().asks.clone()
+    }
+
     /// Its chat's permission asks, and what answers one.
     pub fn set_asks(&self, asks: Vec<client_core::wire::types::Ask>, answer: AnswerAsk) {
         let mut scope = self.scope.borrow_mut();
@@ -1754,6 +1759,62 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
             }
         });
         toggles.append(&view);
+    }
+    // (a command or subagent running in the foreground, its agent Claude Code's: Background moves it there, as Claude
+    // Code's Ctrl+B does; it goes on, and the turn takes in what's sent meanwhile: toolcards.offer_background)
+    let claude = shell.as_ref().is_some_and(|s| s.offers_background());
+    if claude && tool.backgroundable() && ask_for(tool).is_none() {
+        let back = gtk::Button::builder()
+            .label(say("tool_calls.to_background", &[]))
+            .tooltip_text(say("tool_calls.to_background_tip", &[]))
+            .valign(gtk::Align::Center)
+            .focus_on_click(false)
+            .css_classes(["tool-toggle"])
+            .build();
+        let (weak, id, what) = (shell.as_ref().map(Rc::downgrade), tool.id.clone(), shown.clone());
+        back.connect_clicked(move |button| {
+            let Some(shell) = crate::app::shell_for(button).or_else(|| weak.as_ref().and_then(std::rc::Weak::upgrade)) else { return };
+            let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
+            let Some(client) = shell.network.client(&item.host) else { return };
+            // (asked once: hidden till its result says it's moved, or back if it couldn't be)
+            button.set_sensitive(false);
+            let (button, window, network, what) = (button.downgrade(), shell.window.clone(), shell.network.clone(), what.clone());
+            let id = id.clone();
+            glib::spawn_future_local(async move {
+                let chat = item.clone();
+                let asked = tokio::spawn(async move {
+                    client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                // (its answer read off the chat as it comes, for up to 15 s: no answer leaves it greyed, as it may yet move)
+                let outcome = match asked {
+                    Err(why) => Err(Some(why)),
+                    Ok(request_id) => {
+                        let mut got = Ok(());
+                        for _ in 0..60 {
+                            glib::timeout_future(std::time::Duration::from_millis(250)).await;
+                            if let Some(answer) = network.read(|app| client_core::chat::background_outcome(app, &item, &request_id)) {
+                                got = answer;
+                                break;
+                            }
+                        }
+                        got
+                    }
+                };
+                if let Err(why) = outcome {
+                    if let Some(b) = button.upgrade() {
+                        b.set_sensitive(true);
+                    }
+                    let said = match why {
+                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
+                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
+                    };
+                    crate::dialogs::toast(&window, &said);
+                }
+            });
+        });
+        toggles.append(&back);
     }
     // (a result that only says the edit or write went through: no Output to open, the card says it: said_nothing)
     let output = tool.output.clone().filter(|text| !subagent && !client_core::history::said_nothing(name, text, failed));

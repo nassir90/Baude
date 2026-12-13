@@ -405,6 +405,11 @@ impl Render for Shell {
             div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(chat).children(panel).into_any_element()
         };
         Self::panel_frame_listeners(div(), cx)
+            // (someone using the window: an automatic update's restart waits a minute after)
+            .capture_any_mouse_down(|_, _, _| super::app_update::used())
+            .capture_key_down(|_, _, _| super::app_update::used())
+            .on_scroll_wheel(|_, _, _| super::app_update::used())
+            .on_mouse_move(|_, _, _| super::app_update::used())
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1847,6 +1852,8 @@ impl Shell {
             .flex_shrink_0()
             .child(head)
             .child(rows)
+            // (Update at its foot while a new version's there to restart onto: app_update.rs)
+            .children(self.update_bar(cx))
             .when(!skin.scened(), |el| el.bg(theme.sidebar))
     }
 

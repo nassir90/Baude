@@ -754,7 +754,13 @@ impl Shell {
     // ---- restarts, quit, copy, record, read-only
 
     /// ☰ → Restart Baude: this process replaced by a fresh one that puts the window back, drafts too.
-    pub(super) fn restart_app(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restart_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restart_onto(None, window, cx);
+    }
+
+    /// Restarted, onto program if given (an update's, app_update.rs), else this one: its window, chat and drafts put
+    /// back, as ☰ → Restart Baude does.
+    pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, _window: &mut Window, cx: &mut Context<Self>) {
         // (the open chat's box kept by its host now, not left to its debounce, which the restart would cut short)
         self.leave_draft(cx);
         // (what's in the box first, as GTK's restart_state: the open chat's own isn't in drafts till it's left)
@@ -793,7 +799,10 @@ impl Shell {
         if window.panel {
             args.push("--panel".to_owned());
         }
-        let error = restart::exec_self(&args);
+        let error = match &program {
+            Some(program) => restart::exec_at(program, &args),
+            None => restart::exec_self(&args),
+        };
         self.toast(error.to_string(), cx);
     }
 

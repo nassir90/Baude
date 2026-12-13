@@ -89,6 +89,11 @@ thread_local! {
     static WINDOWS: RefCell<Vec<WeakEntity<Shell>>> = RefCell::default();
 }
 
+/// Every window's shell, in the order they opened.
+pub(super) fn windows() -> Vec<WeakEntity<Shell>> {
+    WINDOWS.with_borrow(Clone::clone)
+}
+
 /// What a block's views are kept by in Meta's list: apart from the chat's (Shell::rekey's).
 const KEYS: usize = 1 << 48;
 

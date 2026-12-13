@@ -789,7 +789,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             val title = chatName(s) ?: Wording.Common.untitled
             // (a sub-Bot, a Bot under another: its picture small before its name, a chat row's height, as the
             // desktop's: BaudeInternal#648)
-            if (item.bot != null && item.depth > 0) {
+            if (item.bot != null && item.depth > 0 && !dead) {
                 val contact = Contact(item.hostId, s)
                 LaunchedEffect(contact.pictureKey) { Mesh.picture(contact) }
                 Avatar(contact.name, Mesh.pictures[contact.pictureKey], size = Tokens.Gap.subAvatar.icon)

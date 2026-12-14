@@ -943,6 +943,10 @@ impl Shell {
             .map(|m| m.label.clone())
             .or(model_value.clone())
             .unwrap_or_default();
+        // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
+        let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
+            .map(|i| super::prefs_kit::icon_path(&i))
+            .unwrap_or_else(|| "baude/baude-claude-symbolic.svg".into());
         let effort = self
             .current()
             .and_then(|chat| chat.effort.clone().flatten())
@@ -1215,10 +1219,7 @@ impl Shell {
                                 .gap(px(6.))
                                 .text_color(ink_of(&model_look))
                                 .when(!model_name.is_empty(), |el| {
-                                    el.child(tinted(
-                                        "baude/baude-claude-symbolic.svg",
-                                        ink_of(&model_look),
-                                    ))
+                                    el.child(svg().path(model_icon).size(px(16.)).flex_shrink_0().text_color(ink_of(&model_look)))
                                 })
                                 .child(model_name)
                                 .child(tinted(

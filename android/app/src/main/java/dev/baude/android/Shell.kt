@@ -149,6 +149,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     // (the app's hooks into its pages (Meta's, links'): the main pane's chat's only, set once what's gone is disposed,
     // so a second pane of it, or a swap, never takes them or clears them)
     val primary = LocalPaneIndex.current != 1
+    val inPane = LocalPaneFoot.current != null // (one of two panes: its bar and model row at the screen's top)
     androidx.compose.runtime.SideEffect {
         if (primary) {
             Meta.pages = { all }
@@ -213,7 +214,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     fun Page(key: String, here: Boolean, beside: Boolean) {
         when (key) {
             "chat" -> Column(Modifier.fillMaxSize().watchTouches()) {
-                if (!wide) chatControls(false)
+                if (!wide && !inPane) chatControls(false)
                 ChatBanner(chat, open, subscriptions = { screen("subscriptions") })
                 Box(Modifier.weight(1f)) {
                     ChatPage(chat, name, stop = { interrupt(chat) }, foot = { StatusBar(chat) { show(it) } }, openPage = { show(it) }, open = open)
@@ -254,6 +255,9 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(if (over) clear else c.frame)) {
         androidx.compose.runtime.CompositionLocalProvider(LocalOverScene provides over) {
+        // (its bar, and upright its model row: with two panes, at the screen's top, the pane touched last's, as
+        // the desktop's header is the focused pane's)
+        PaneTop { Column {
         Bar(name, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
             lead = if (bot != null) ({ Avatar(name, contact?.let { Mesh.pictures[it.pictureKey] }, size = Tokens.Gap.avatar) }) else null,
             end = {
@@ -268,6 +272,8 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 ChatMenu(at, sid, feedback, screen, writes = chat.chrome.writes.value,
                     tool = { s, h -> if (h == at) screen(s) else tool(s, h) })
             })
+        if (inPane && !wide) chatControls(false)
+        } }
         }
         androidx.compose.runtime.CompositionLocalProvider(LocalChatPlace provides place, LocalBaude provides onGlass) {
         if (split) SideBySide(Modifier.weight(1f).fillMaxWidth().then(frosted), close = toggle, chat = { Page("chat", true, false) }) {

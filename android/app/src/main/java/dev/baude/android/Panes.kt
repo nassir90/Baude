@@ -22,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
@@ -99,40 +102,20 @@ object Panes {
     }
 }
 
-/** The screen up (main), with the other pane (second: its screen drawn by other) under it, or beside it turned. */
+/** The screen up (main), with the other pane (second: its screen drawn by other) under it, or beside it turned: as
+ * GPUI's panes, each its content only, an inset card on the frame, the gutter between them the divider (grabbed:
+ * dragged to share the room, to an edge to close the pane pushed out; held, Swap and Close); one header at the top
+ * and one bottom bar at the foot, the pane touched last's. */
 @Composable
 fun PaneFrame(main: @Composable () -> Unit, other: @Composable (List<String>) -> Unit) {
     val o = Panes.second.value
     if (o == null) { main(); return }
     val c = LocalBaude.current
+    val density = LocalDensity.current
     val wide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    var room by remember { mutableIntStateOf(1) } // (px: the frame's height, or width turned)
     val share = Panes.share.floatValue
-    var held by remember { mutableStateOf(false) } // (the divider held: its Swap and Close shown)
-    val rule = @Composable {
-        // (the divider: a 1px border, as the desktop's, in a wider strip that takes the drag; dragged, the room's
-        // shared, and to an edge, the pane it pushes out closes; held, Swap and Close)
-        val drag = rememberDraggableState { d -> Panes.share.floatValue = (Panes.share.floatValue + d / room).coerceIn(0.05f, 0.95f) }
-        val m = Modifier.draggable(drag, if (wide) Orientation.Horizontal else Orientation.Vertical, onDragStarted = { held = false },
-            onDragStopped = {
-                val v = Panes.share.floatValue
-                when {
-                    v > 0.88f -> { Panes.close(); Panes.share.floatValue = 0.5f }                   // (the other pushed out)
-                    v < 0.12f -> { Panes.swap(); Panes.close(); Panes.share.floatValue = 0.5f }     // (the first pushed out)
-                    else -> Panes.share.floatValue = v.coerceIn(0.2f, 0.8f)
-                }
-            }).pointerInput(Unit) { detectTapGestures(onLongPress = { held = true }, onTap = { held = false }) }
-        Box(if (wide) m.fillMaxHeight().width(12.dp) else m.fillMaxWidth().height(12.dp), contentAlignment = Alignment.Center) {
-            Box(if (wide) Modifier.fillMaxHeight().width(1.dp).background(c.border) else Modifier.fillMaxWidth().height(1.dp).background(c.border))
-            if (held) androidx.compose.ui.window.Popup(alignment = Alignment.Center, onDismissRequest = { held = false }) {
-                Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.dialog).border(1.dp, c.border, RoundedCornerShape(8.dp))
-                    .padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(Wording.Panes.swap) { held = false; Panes.swap()?.let { toast(it) } }
-                    Button(Wording.Panes.close) { held = false; Panes.close() }
-                }
-            }
-        }
-    }
+    var held by remember { mutableStateOf(false) }    // (the divider held: its Swap and Close shown)
+    var grabbed by remember { mutableStateOf(false) } // (the divider pressed: its rule lit, as GPUI's on hover)
     // (a touch in a pane, seen first and left for it: that pane the active one)
     fun Modifier.touched(i: Int) = pointerInput(i) {
         awaitPointerEventScope {
@@ -143,31 +126,62 @@ fun PaneFrame(main: @Composable () -> Unit, other: @Composable (List<String>) ->
         }
     }
     val active = Panes.active.intValue
-    val foot = WindowInsets.navigationBars // (the foot's: the bar under the panes takes the navigation bar's room)
     @Composable fun pane(i: Int, content: @Composable () -> Unit) =
         androidx.compose.runtime.CompositionLocalProvider(LocalPaneFoot provides PaneFoot(active == i), LocalPaneIndex provides i) {
-            androidx.compose.runtime.key(i, active == i) { content() }
+            content() // (never made anew as the active pane changes: only where its bars are drawn does)
         }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        if (wide) Row(Modifier.weight(1f).fillMaxWidth().onSizeChanged { room = it.width.coerceAtLeast(1) }) {
-            Box(Modifier.weight(share).fillMaxHeight().touched(0).consumeWindowInsets(foot)) { pane(0) { main() } }
-            rule()
-            Box(Modifier.weight(1f - share).fillMaxHeight().touched(1).consumeWindowInsets(foot)) { pane(1) { other(o) } }
-        } else Column(Modifier.weight(1f).fillMaxWidth().onSizeChanged { room = it.height.coerceAtLeast(1) }) {
-            Box(Modifier.weight(share).fillMaxWidth().touched(0).consumeWindowInsets(foot)) { pane(0) { main() } }
-            rule()
-            // (under the first: clear of the status bar already)
-            Box(Modifier.weight(1f - share).fillMaxWidth().touched(1).consumeWindowInsets(foot.union(WindowInsets.statusBars))) { pane(1) { other(o) } }
+    // (the header's and foot's bars take the status and navigation bars' room: the panes don't again)
+    val bars = WindowInsets.navigationBars.union(WindowInsets.statusBars)
+    Column(Modifier.fillMaxSize().background(c.frame).imePadding()) {
+        Box(Modifier.fillMaxWidth()) { PaneFoot.top.value?.invoke() }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val room = with(density) { (if (wide) maxWidth else maxHeight).toPx() }.coerceAtLeast(1f)
+            if (wide) Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(share).fillMaxHeight().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
+                Box(Modifier.weight(1f - share).fillMaxHeight().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }
+            } else Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(share).fillMaxWidth().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
+                Box(Modifier.weight(1f - share).fillMaxWidth().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }
+            }
+            // (the divider: over the gutter between the cards, drawing nothing till it's grabbed)
+            val drag = rememberDraggableState { d -> Panes.share.floatValue = (Panes.share.floatValue + d / room).coerceIn(0.05f, 0.95f) }
+            val at = (if (wide) maxWidth else maxHeight) * share - 12.dp
+            Box((if (wide) Modifier.offset(x = at).fillMaxHeight().width(24.dp) else Modifier.offset(y = at).fillMaxWidth().height(24.dp))
+                .draggable(drag, if (wide) Orientation.Horizontal else Orientation.Vertical,
+                    onDragStarted = { held = false; grabbed = true },
+                    onDragStopped = {
+                        grabbed = false
+                        val v = Panes.share.floatValue
+                        when {
+                            v > 0.88f -> { Panes.close(); Panes.share.floatValue = 0.5f }                   // (the other pushed out)
+                            v < 0.12f -> { Panes.swap(); Panes.close(); Panes.share.floatValue = 0.5f }     // (the first pushed out)
+                            else -> Panes.share.floatValue = v.coerceIn(0.2f, 0.8f)
+                        }
+                    })
+                .pointerInput(Unit) {
+                    detectTapGestures(onPress = { grabbed = true; tryAwaitRelease(); grabbed = false },
+                        onLongPress = { held = true }, onTap = { held = false })
+                }, contentAlignment = Alignment.Center) {
+                if (grabbed || held) Box(if (wide) Modifier.fillMaxHeight().width(2.dp).background(c.accentBg.copy(alpha = 0.75f))
+                    else Modifier.fillMaxWidth().height(2.dp).background(c.accentBg.copy(alpha = 0.75f)))
+                if (held) androidx.compose.ui.window.Popup(alignment = Alignment.Center, onDismissRequest = { held = false }) {
+                    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.dialog).border(1.dp, c.border, RoundedCornerShape(8.dp))
+                        .padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Button(Wording.Panes.swap) { held = false; Panes.swap()?.let { toast(it) } }
+                        Button(Wording.Panes.close) { held = false; Panes.close() }
+                    }
+                }
+            }
         }
-        // (the active pane's bottom bar, at the screen's foot)
-        Box(Modifier.fillMaxWidth().background(c.frame)) { PaneFoot.bar.value?.invoke() }
+        Box(Modifier.fillMaxWidth()) { PaneFoot.bar.value?.invoke() }
     }
 }
 
 /** Where a pane's screen puts its bottom bar while two panes are up: at the screen's foot, the active pane's only. */
 class PaneFoot(val active: Boolean) {
     companion object {
-        val bar = mutableStateOf<(@Composable () -> Unit)?>(null)
+        val bar = mutableStateOf<(@Composable () -> Unit)?>(null) // (the active pane's bottom bar)
+        val top = mutableStateOf<(@Composable () -> Unit)?>(null) // (and its header)
     }
 }
 
@@ -179,15 +193,23 @@ val LocalPaneIndex = androidx.compose.runtime.staticCompositionLocalOf { 0 }
 /** A screen's bottom bar (a chat's page switcher, a terminal's keys): drawn where it is with one pane; with two, at
  * the screen's foot while its pane's the one touched last, and not at all in the other. */
 @Composable
-fun PaneBottom(content: @Composable () -> Unit) {
+fun PaneBottom(content: @Composable () -> Unit) = PaneSlot(PaneFoot.bar, content)
+
+/** A screen's header (its bar, a chat's model row): as PaneBottom, at the screen's top. */
+@Composable
+fun PaneTop(content: @Composable () -> Unit) = PaneSlot(PaneFoot.top, content)
+
+@Composable
+private fun PaneSlot(slot: androidx.compose.runtime.MutableState<(@Composable () -> Unit)?>, content: @Composable () -> Unit) {
     val foot = LocalPaneFoot.current
     when {
         foot == null -> content()
-        foot.active -> {
+        else -> {
             val now by androidx.compose.runtime.rememberUpdatedState(content)
-            androidx.compose.runtime.DisposableEffect(Unit) {
-                PaneFoot.bar.value = { now() }
-                onDispose { if (foot.active) PaneFoot.bar.value = null }
+            val mine = remember { @Composable { now() } }
+            androidx.compose.runtime.DisposableEffect(foot.active) {
+                if (foot.active) slot.value = mine
+                onDispose { if (slot.value === mine) slot.value = null }
             }
         }
     }

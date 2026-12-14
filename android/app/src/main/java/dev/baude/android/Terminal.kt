@@ -129,9 +129,11 @@ fun TerminalScreen(hostId: String, back: () -> Unit) {
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().background(c.frame)) {
         val title = t.title.ifBlank { Wording.Multiplex.terminalMenu } + if (t.ended != null) " (${Wording.Multiplex.ended})" else ""
-        Bar(title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) }, end = {
-            IconButton(Adwaita.WindowClose, Wording.Multiplex.close) { t.close(); back() }
-        })
+        PaneTop { // (with two panes: at the screen's top, the active one's)
+            Bar(title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) }, end = {
+                IconButton(Adwaita.WindowClose, Wording.Multiplex.close) { t.close(); back() }
+            })
+        }
         Box(Modifier.weight(1f).navigationBarsPadding().imePadding().inside(c)) {
             Column(Modifier.fillMaxSize()) {
                 t.said?.let { GreyBanner(it) }

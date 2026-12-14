@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -138,7 +139,13 @@ fun PaneFrame(main: @Composable () -> Unit, other: @Composable (List<String>) ->
             val room = with(density) { (if (wide) maxWidth else maxHeight).toPx() }.coerceAtLeast(1f)
             if (wide) Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(share).fillMaxHeight().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
-                Box(Modifier.weight(1f - share).fillMaxHeight().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }
+                // (each card's inset at its sides: side by side, the second's start laid over the first's end, so the
+                // gutter's one inset wide, as it is upright, not two)
+                Box(Modifier.weight(1f - share).fillMaxHeight().touched(1).consumeWindowInsets(bars).layout { m, k ->
+                    val over = Gap.inside.roundToPx()
+                    val p = m.measure(k.copy(minWidth = k.minWidth + over, maxWidth = k.maxWidth + over))
+                    layout(k.maxWidth, p.height) { p.place(-over, 0) }
+                }) { pane(1) { other(o) } }
             } else Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(share).fillMaxWidth().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
                 Box(Modifier.weight(1f - share).fillMaxWidth().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }

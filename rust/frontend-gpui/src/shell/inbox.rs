@@ -52,6 +52,10 @@ pub(super) struct InboxInputs {
     pub(super) open_first: bool,
     /// An ask's page just opened: its box given the cursor as it's next drawn.
     pub(super) focus_write: bool,
+    /// The search over the Inbox (what it says the view's inbox_query), made as the page's first drawn.
+    search: Option<Entity<InputState>>,
+    /// The Bots or Hosts filter's list open.
+    filter_open: Option<&'static str>,
 }
 
 impl Shell {
@@ -87,6 +91,7 @@ impl Shell {
         // (as wide as the chat's column, or the window's with Settings → Full-width text on, as the chat is)
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
+        col = col.child(self.inbox_filters(window, cx));
         for ask in &inbox.asks {
             col = col.child(self.ask_card(ask, false, window, cx));
         }
@@ -327,10 +332,24 @@ impl Shell {
         // over its words: inboxview.comment_item)
         for (k, comment) in ask.ask.comments.iter().flatten().enumerate() {
             let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx);
+            // (yours its asker's not taken in yet: Queued, and Send now to give it to them at once (inboxview._pending_row))
+            let queued = (comment.by.is_none() && comment.pending).then(|| {
+                let (host, ask_id, comment_id) = (ask.host.clone(), id.clone(), comment.id.clone());
+                div().flex().justify_end().items_center().gap(px(8.)).w_full()
+                    .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(say("inbox.comment_pending", &[])))
+                    .child(div().id(gpui::SharedString::from(format!("send-now-{id}-{k}"))).cursor_pointer()
+                        .px(px(10.)).py(px(4.)).rounded(px(6.)).font_weight(FontWeight::BOLD)
+                        .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                        .child(say("inbox.send_comment_now", &[]))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let (a, c) = (ask_id.clone(), comment_id.clone());
+                            this.inbox_act(&host, move |client| async move { client.inbox_send_now(&a, &c).await }, cx);
+                        })))
+            });
             card = card.child(match comment.by.as_ref() {
-                None => div().flex().justify_end().w_full().child(
+                None => div().flex().flex_col().gap(px(4.)).w_full().child(div().flex().justify_end().w_full().child(
                     div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
-                ),
+                )).children(queued),
                 Some(by) => div().flex().flex_col().gap(px(2.))
                     .child(div().font_weight(FontWeight::BOLD).child(by.clone()))
                     .child(words),
@@ -413,10 +432,38 @@ impl Shell {
         let (host, id3) = (ask.host.clone(), id.clone());
         buttons = buttons.child(div().id(gpui::SharedString::from(format!("dismiss-{id}"))).cursor_pointer()
             .px(px(14.)).py(px(6.)).font_weight(FontWeight::BOLD).child(say("code_apart.dismiss", &[]))
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.dismiss_tip", &[])).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let id = id3.clone();
                 this.inbox_act(&host, move |c| async move { c.inbox_dismiss(&id, false).await }, cx);
             })));
+        // (Dismiss's other half: without its asker told (inboxview's split button, Dismiss quietly))
+        {
+            use gpui_kit::{button::{Button, ButtonVariants as _}, menu::{DropdownMenu as _, PopupMenuItem}};
+            let (host, id4, me) = (ask.host.clone(), id.clone(), cx.entity().downgrade());
+            buttons = buttons.child(
+                Button::new(gpui::SharedString::from(format!("dismiss-more-{id}")))
+                    .ghost()
+                    .icon(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg"))
+                    .dropdown_menu(move |menu, _, _| {
+                        let (host, id4, me) = (host.clone(), id4.clone(), me.clone());
+                        menu.item(PopupMenuItem::new(say("inbox.dismiss_quietly", &[])).on_click(move |_, _, cx| {
+                            let (host, id) = (host.clone(), id4.clone());
+                            let _ = me.update(cx, |this, cx| this.inbox_act(&host, move |c| async move { c.inbox_dismiss(&id, true).await }, cx));
+                        }))
+                    }),
+            );
+        }
+        // (stopped (its task or chat gone): Remove takes it off, as inboxview's ⋯ Remove when it's gone)
+        if ask.stopped() {
+            let (host, id5) = (ask.host.clone(), id.clone());
+            buttons = buttons.child(div().id(gpui::SharedString::from(format!("remove-{id}"))).cursor_pointer()
+                .px(px(14.)).py(px(6.)).font_weight(FontWeight::BOLD).child(say("common.remove", &[]))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id5.clone();
+                    this.inbox_act(&host, move |c| async move { c.inbox_remove(&id).await }, cx);
+                })));
+        }
         card = card.child(buttons);
         // (words written under it, answering it; on its page pinned at the page's foot instead: ask_page)
         if full {
@@ -745,4 +792,99 @@ fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pict
             entry.1.insert(ask.to_owned(), pictures);
         }
     });
+}
+
+impl Shell {
+    /// The Inbox's search and its Bots and Hosts filters (inboxview.InboxPage's SearchEntry, bots_filter, hosts):
+    /// what's typed narrows it to the asks and chats that say it; a filter picks the Bots or hosts shown (none: all;
+    /// a click one alone, Shift/Ctrl/⌘ adds or takes out), as the sidebar's.
+    fn inbox_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.inbox_inputs.search.is_none() {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("inbox.search", &[])).default_value(self.view.inbox_query.clone()));
+            cx.subscribe_in(&search, window, |this: &mut Shell, input, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.view.inbox_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            })
+            .detach();
+            self.inbox_inputs.search = Some(search);
+        }
+        let search = self.inbox_inputs.search.clone().expect("made above");
+        let theme = cx.theme().clone();
+        let dim = theme.muted_foreground;
+        let bots: Vec<String> = self.network.read(inbox::inbox_bots);
+        let hosts: Vec<super::host_list::Item> = self
+            .frame
+            .hosts
+            .iter()
+            .map(|h| super::host_list::Item { key: h.remote.clone(), name: h.name.clone(), icon: Some(super::prefs_kit::icon_path(h.icon())) })
+            .collect();
+        let face = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(3.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(12.))
+                .text_color(dim)
+                .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                .child(label)
+                .child(gpui::svg().path("adwaita/pan-down-symbolic.svg").size(px(14.)).text_color(dim))
+        };
+        let mut row = div().flex().items_center().gap(px(8.)).w_full()
+            .child(div().flex_1().min_w_0().child(frontend_gpui::fields::search_field(Input::new(&search), cx)));
+        for (which, label, count) in [
+            ("inbox-bots", say("inbox.all_bots", &[]), self.view.inbox_bots.len()),
+            ("inbox-hosts", say("subscriptions.all_hosts", &[]), self.view.inbox_hosts.len()),
+        ] {
+            if which == "inbox-bots" && bots.is_empty() {
+                continue;
+            }
+            let open = self.inbox_inputs.filter_open == Some(which);
+            let list = open.then(|| {
+                let (items, picked): (Vec<super::host_list::Item>, Vec<String>) = if which == "inbox-bots" {
+                    (
+                        bots.iter().map(|b| super::host_list::Item { key: b.clone(), name: b.clone(), icon: None }).collect(),
+                        self.view.inbox_bots.iter().cloned().collect(),
+                    )
+                } else {
+                    (hosts.clone(), self.view.inbox_hosts.iter().cloned().collect())
+                };
+                let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, _: &mut Window, cx: &mut Context<Shell>| {
+                    let set = if which == "inbox-bots" { &mut this.view.inbox_bots } else { &mut this.view.inbox_hosts };
+                    client_core::desktop::pick_filter(set, &key, additive);
+                    if !additive {
+                        this.inbox_inputs.filter_open = None;
+                    }
+                    cx.notify();
+                });
+                gpui::deferred(
+                    gpui::anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .child(super::prefs_kit::drop_list(vec![self.host_list(which, items, &picked, true, on_pick, cx).into_any_element()], super::prefs_kit::Look::of(cx), 240.)),
+                )
+                .with_priority(2)
+            });
+            row = row.child(
+                div().relative()
+                    .child(face(which, super::view::filter_label(&label, count)).on_click(cx.listener(move |this, _, window, cx| {
+                        if this.inbox_inputs.filter_open == Some(which) {
+                            this.inbox_inputs.filter_open = None;
+                            this.host_list_closed(window, cx);
+                        } else {
+                            this.inbox_inputs.filter_open = Some(which);
+                            this.host_list_opened(window, cx);
+                        }
+                        cx.notify();
+                    })))
+                    .children(list),
+            );
+        }
+        row.into_any_element()
+    }
 }

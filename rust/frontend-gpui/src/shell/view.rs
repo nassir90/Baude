@@ -2873,7 +2873,7 @@ fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
     lower + amplitude * (1. - (1. - progress).powi(3))
 }
 
-fn filter_label(label: &str, count: usize) -> String {
+pub(super) fn filter_label(label: &str, count: usize) -> String {
     if count == 0 {
         label.to_owned()
     } else {

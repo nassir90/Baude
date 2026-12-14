@@ -170,7 +170,8 @@ impl Sidebar {
             .build();
         find_row.append(&search);
         top.append(&find_row);
-        let filters = gtk::Box::builder().spacing(2).margin_top(2).build();
+        // (the Hosts and Groups filters centred under the search: owner, 2026-12-14)
+        let filters = gtk::Box::builder().spacing(2).margin_top(2).halign(gtk::Align::Center).build();
         let hosts_menu = filter_button(&say("subscriptions.hosts", &[]));
         let groups_menu = filter_button(&say("sidebar.groups_tip", &[]));
         filters.append(&hosts_menu);

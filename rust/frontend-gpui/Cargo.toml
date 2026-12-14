@@ -11,7 +11,7 @@ product-name = "Baude GPUI"
 identifier = "ie.mpts.baude.gpui"
 formats = ["app"]
 # (Baude's logo, pre-Sayonara's, on the app: made from schema/icons/apps/baude.svg)
-icons = ["../packaging/icons/baude-1024.png"]
+icons = ["../packaging/icons/baude-512@2x.png"]
 
 [features]
 gpui = ["gpui-kit/webview","dep:raw-window-handle","dep:objc2","dep:objc2-foundation","dep:objc2-web-kit","dep:objc2-app-kit","dep:block2","dep:gtk3","dep:webkit2gtk","dep:x11-dl","dep:baude-voice", "baude-theme/presents", "dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:serde_json", "dep:tokio", "dep:image", "dep:env_logger", "dep:jiff", "dep:resvg", "dep:allsorts", "dep:fontdb", "dep:futures", "dep:baude-scene", "dep:x11rb", "dep:include_dir", "dep:pulldown-cmark", "dep:anyhow", "dep:ureq", "dep:core-foundation", "dep:core-foundation-sys", "dep:alacritty_terminal", "dep:smallvec"]

@@ -1446,8 +1446,10 @@ impl Shell {
                 .child(icon(path).text_color(theme.foreground))
                 .child(label)
         };
-        // (GTK's menu buttons: a button's height, 34)
+        // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
         let filters = row()
+            .w_full()
+            .justify_center()
             .h(px(34.))
             .gap(px(2.))
             .mt(px(2.))

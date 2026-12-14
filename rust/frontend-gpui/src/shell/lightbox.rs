@@ -470,10 +470,12 @@ impl Shell {
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         };
         let (s1, s2, s3) = (shown.clone(), shown.clone(), shown.clone());
+        // (clear of the Mac's close, minimise and zoom buttons at the window's corner, as the header is: its title was
+        // under them; full screen, they're hidden)
         let bar = row()
             .h(px(BAR))
             .gap(px(8.))
-            .pl(px(16.))
+            .pl(px(frontend_gpui::header::start_inset(window.is_fullscreen()).max(16.)))
             .pr(px(12.))
             .pt(px(4.))
             .opacity(e)

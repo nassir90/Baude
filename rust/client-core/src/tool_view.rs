@@ -392,6 +392,30 @@ fn waiting_ask<'a>(tool: &ToolCall, asks: &'a [crate::wire::types::Ask]) -> Opti
     asks.iter().rev().find(|a| a.tool.as_ref().and_then(Option::as_deref) == Some(tool.name.as_str()) && fits(a))
 }
 
+/// The asks no running call shown in blocks waits on (an agent whose ask's input isn't its call's, as Codex's
+/// computer-use approvals: owner, 2026-12-14, "the chat goes yellow… I don't see any permission prompt"): each
+/// drawn on its own at the chat's end, answered there, so no ask is left with nothing to press.
+pub fn unplaced_asks<'a>(
+    blocks: &[std::sync::Arc<crate::history::ChatBlock>],
+    asks: &'a [crate::wire::types::Ask],
+) -> Vec<&'a crate::wire::types::Ask> {
+    use crate::history::ChatBlock;
+    let mut placed: Vec<&str> = Vec::new();
+    for block in blocks {
+        let calls: Vec<&ToolCall> = match block.as_ref() {
+            ChatBlock::Tool(call) => vec![call],
+            ChatBlock::Tools(run) => run.calls().collect(),
+            _ => continue,
+        };
+        for call in calls {
+            if let Some(ask) = ask_for(call, asks).or_else(|| question_ask_for(call, asks)) {
+                placed.push(ask.request_id.as_str());
+            }
+        }
+    }
+    asks.iter().filter(|a| !placed.contains(&a.request_id.as_str())).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +487,23 @@ mod tests {
         assert_eq!(output_view(&read), OutputView::Read { lang: "py".into() });
         assert_eq!(read_lines("     1→def f():\nplain"), vec![("     1→", "def f():"), ("", "plain")]);
     }
-}
 
+    #[test]
+    fn an_ask_no_running_call_fits_is_unplaced() {
+        use crate::wire::types::Ask;
+        let mut running = call("mcp__cua_repl__js", serde_json::json!({"code": "let ch=await cua.getApp('Google Chrome')", "title": "Locating the browser window"}));
+        running.ended = false;
+        let mut bash = call("Bash", serde_json::json!({"command": "ls"}));
+        bash.ended = false;
+        let blocks = vec![std::sync::Arc::new(crate::history::ChatBlock::Tool(running)), std::sync::Arc::new(crate::history::ChatBlock::Tool(bash))];
+        let ask = |id: &str, tool: &str, input: serde_json::Value| Ask {
+            request_id: id.into(),
+            tool: Some(Some(tool.into())),
+            input: Some(input.as_object().map(|m| m.clone().into_iter().collect())),
+        };
+        // (Codex's approval: its params aren't the call's input)
+        let asks = vec![ask("1", "mcp__cua_repl__js", serde_json::json!({"app": "Google Chrome"})), ask("2", "Bash", serde_json::json!({"command": "ls"}))];
+        let left: Vec<&str> = unplaced_asks(&blocks, &asks).iter().map(|a| a.request_id.as_str()).collect();
+        assert_eq!(left, vec!["1"]);
+    }
+}

@@ -267,6 +267,8 @@ pub struct ChatPane {
     /// last drawn for.
     /// The lines at the chat's end (client_core::chat::end_lines) and what they were last drawn for.
     pub end_lines: gtk::Box,
+    /// The asks no call in the chat waits on, each a card of its own at its end (chat::unplaced_ask_card).
+    unplaced: gtk::Box,
     /// The column the end lines and sign-in card are in: the chat's width, or the window's with Full-width text.
     ends_clamp: adw::Clamp,
     /// The chat's sign-in card (crate::chat_login).
@@ -1715,15 +1717,23 @@ impl Shell {
     /// The open chat's permission asks, put in its running calls' cards (TranscriptView::set_asks) as they change.
     fn refresh_asks(self: &Rc<Self>) {
         let item = self.view.borrow().selected_chat.clone();
-        let asks = self.current_chat().and_then(|c| c.asks.clone()).unwrap_or_default();
+        let mut asks = self.current_chat().and_then(|c| c.asks.clone()).unwrap_or_default();
+        // (the unplaced-ask scene: a computer-use approval no call shown fits, as Codex's are)
+        if self.scene.iter().any(|s| s == "unplaced-ask") {
+            asks.push(client_core::wire::types::Ask {
+                request_id: "scene".into(),
+                tool: Some(Some("mcp__cua_repl__js".into())),
+                input: Some(Some([("title".to_owned(), serde_json::json!("Locating the browser window"))].into_iter().collect())),
+            });
+        }
         let ids: Vec<String> = asks.iter().map(|a| a.request_id.clone()).collect();
-        if !self.changed("asks", (&item, &ids)) {
+        // (and as the chat's calls change: an ask with no call shown yet placed once its call is)
+        let parts = Arc::clone(&self.parts.borrow());
+        if !self.changed("asks", (&item, &ids, parts.len())) {
             return;
         }
         let (weak, asked_in) = (Rc::downgrade(self), item.clone());
-        self.chat().transcript.set_asks(
-            asks,
-            Rc::new(move |request: String, tool: String, how: crate::chat::AskAnswer| {
+        let answer: crate::chat::AnswerAsk = Rc::new(move |request: String, tool: String, how: crate::chat::AskAnswer| {
                 use client_core::inbox::PermissionAnswer;
                 let Some(shell) = weak.upgrade() else { return };
                 // (the chat the ask came from, whichever's open now)
@@ -1749,8 +1759,16 @@ impl Shell {
                 }
                 let task = tokio::spawn(async move { client.answer_permission_as(&item.id, &request, answer).await });
                 shell.finish(task, |shell, ()| shell.refresh());
-            }),
-        );
+            });
+        // (an ask no call shown waits on: a card of its own at the chat's end, never nothing to press)
+        let holder = self.chat().unplaced.clone();
+        while let Some(child) = holder.first_child() {
+            holder.remove(&child);
+        }
+        for ask in client_core::tool_view::unplaced_asks(&parts, &asks) {
+            holder.append(&crate::chat::unplaced_ask_card(ask, answer.clone()));
+        }
+        self.chat().transcript.set_asks(asks, answer);
         self.chat().transcript.redraw_running();
     }
 
@@ -4771,6 +4789,8 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
     // (and under them the chat's sign-in card, when there's one: chatinput.LoginCard)
     let login_card = crate::chat_login::LoginCard::new();
     let ends = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    let unplaced = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    ends.append(&unplaced);
     ends.append(&end_lines);
     login_card.root.set_margin_start(px("gap.chat-h"));
     login_card.root.set_margin_end(px("gap.chat-h"));
@@ -4987,6 +5007,7 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
         voice_ui,
         root,
         end_lines,
+        unplaced,
         ends_clamp,
         login_card,
         end_drawn: RefCell::default(),

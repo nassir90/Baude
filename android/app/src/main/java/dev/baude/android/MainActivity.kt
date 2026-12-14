@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
                         inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) }, shared = { go(listOf("shared")) },
                         note = { if (Shares.pending.value != null) ShareBanner(::back) })
                 }
+                if (now[0] != "meta") MetaShellSheet(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }
                 if (feedbackCapturePending.value) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(LocalBaude.current.frame).navigationBarsPadding().padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {

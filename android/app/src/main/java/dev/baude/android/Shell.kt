@@ -253,6 +253,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 if (bot != null) PhoneBrowserButton(at, sid, name) // (Phone Use: a Bot's browser on this phone)
                 if (wide) IconButton(Adwaita.SidebarShowRight, Wording.SidePanel.toggleTip,
                     background = if (split) c.fg.copy(alpha = 0.10f) else null, onClick = toggle)
+                MetaShellButton() // (Meta's shell over the chat, before ☰)
                 ChatMenu(at, sid, feedback, screen, writes = chat.chrome.writes.value,
                     tool = { s, h -> if (h == at) screen(s) else tool(s, h) })
             })

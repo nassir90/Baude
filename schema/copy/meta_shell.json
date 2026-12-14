@@ -1,0 +1,9 @@
+{
+  "description": "Meta's shell on the phone: the sheet the wrench at a bar's top right brings up over any screen (GPUI's Meta shell).",
+  "messages": {
+    "ask": "Ask Meta",
+    "tip": "Meta shell: ask Meta from here",
+    "drag_full": "Drag up for Meta in full",
+    "let_go_full": "Let go for Meta in full"
+  }
+}

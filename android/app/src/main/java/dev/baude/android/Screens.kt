@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -206,6 +207,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val look = rememberComposerLook(field.text, caretLine, known, atRange)
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var fieldX by remember { mutableStateOf(0f) }
+    var boxFocused by remember { mutableStateOf(false) }
     var boxX by remember { mutableStateOf(0f) }
     var composerWidth by remember { mutableStateOf(0) }
     fun apply(v: androidx.compose.ui.text.input.TextFieldValue) {
@@ -447,11 +449,21 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             else { afterMic = then; mic.launch(android.Manifest.permission.RECORD_AUDIO) }
         }
         val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        // (the box's focus as the hold began: the keyboard given back after it if it was up, though the microphone's
+        // prompt or the system took it meanwhile; never brought up if it wasn't)
+        var typing by remember { mutableStateOf(false) }
+        fun keyboardBack() {
+            if (!typing) return
+            focus.requestFocus()
+            keyboard?.show()
+        }
         fun held(tier: Hold) = when (tier) {
             Hold.Dictate -> withMic {
                 Dictation(ctx, chat, text = { text }, write = { text = it }) { why -> why?.let { toast(it) } }.start()
+                keyboardBack()
             }
-            Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through()) } else Unit
+            Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through()); keyboardBack() } else Unit
             Hold.Configure -> voiceOptions = true
             Hold.Tap -> Unit
         }
@@ -575,6 +587,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                 .padding(horizontal = 6.dp)
                                 .onGloballyPositioned { fieldX = it.positionInRoot().x }
                                 .focusRequester(focus)
+                                .onFocusChanged { boxFocused = it.isFocused }
                                 .onPreviewKeyEvent { e -> key(e) }.onKeyEvent {
                                     if (it.key == androidx.compose.ui.input.key.Key.Escape && reverting != null) {
                                         if (it.type == androidx.compose.ui.input.key.KeyEventType.KeyUp) cancelRevert()
@@ -596,7 +609,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         chat.sender == null && dictation == null && empty -> VoiceButton(chat) // (a call's ended from it too)
                         else -> { // (a skin's buttons.send: its fill and ink; never Stop's)
                             val own = LocalSkin.current?.send
-                            HoldSend(enabled = sendable && !empty, tint = own?.ink ?: c.fg, fill = own?.fill ?: c.fg.copy(alpha = 0.10f),
+                            HoldSend(enabled = sendable && !empty, pressed = { typing = boxFocused }, tint = own?.ink ?: c.fg, fill = own?.fill ?: c.fg.copy(alpha = 0.10f),
                                 dictating = dictation != null, send = { send() }, stopDictating = { dictation?.stop() },
                                 released = { tier -> held(tier) }, canCall = chat.sender == null)
                         }

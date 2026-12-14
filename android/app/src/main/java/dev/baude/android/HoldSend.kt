@@ -90,6 +90,7 @@ internal fun HoldSend(
     dictating: Boolean,
     send: () -> Unit,
     released: (Hold) -> Unit,
+    pressed: () -> Unit = {}, // (a hold begun: the box's state then noted, the keyboard's)
     stopDictating: () -> Unit,
     canCall: Boolean = true, // (none where no call can be had, Meta's box: Call's time is Configure's, as GPUI's input_only)
     preview: Long? = null, // (scenes: a hold this long, drawn still)
@@ -119,16 +120,25 @@ internal fun HoldSend(
         }
         .pointerInput(enabled, dictating, canCall) {
             awaitEachGesture {
-                awaitFirstDown()
+                val down = awaitFirstDown()
                 if (dictating) {
                     waitForUpOrCancellation()?.let { stopDictating() }
                     return@awaitEachGesture
                 }
                 val from = System.currentTimeMillis()
+                pressed()
                 held = 0
                 val ticker = scope.launch { while (isActive) { held = System.currentTimeMillis() - from; delay(16) } }
                 val up = try {
-                    waitForUpOrCancellation()
+                    // (the finger followed wherever it goes: the keyboard closing or opening mid-hold moves the box
+                    // out from under it, and letting go still does what the chip said, never nothing or what's
+                    // slid there instead)
+                    var last: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) { last = change; break }
+                    }
+                    last
                 } finally { // (the gesture cancelled too, its keys changed mid-hold: the chip shut)
                     ticker.cancel()
                     held = -1

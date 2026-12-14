@@ -829,9 +829,8 @@ fn alt_drag(frame: &Rc<Frame>) {
             let start = weak.upgrade().filter(|_| alt).and_then(|f| f.tiles.drop_at(x, y)).map(|(id, _)| id);
             // (only with Alt and more than one pane)
             let many = weak.upgrade().is_some_and(|f| f.tiles.ids().len() > 1);
-            if start.is_some() && many {
-                g.set_state(gtk::EventSequenceState::Claimed);
-            } else {
+            // (claimed only once it moves (drag_update): an Alt-click stays the pane's own)
+            if start.is_none() || !many {
                 g.set_state(gtk::EventSequenceState::Denied);
             }
             *from.borrow_mut() = start.filter(|_| many);
@@ -849,6 +848,10 @@ fn alt_drag(frame: &Rc<Frame>) {
             if from.borrow().is_none() {
                 return;
             }
+            if dx.hypot(dy) < 8.0 {
+                return;
+            }
+            g.set_state(gtk::EventSequenceState::Claimed);
             let Some((target, side)) = at(&f, g, dx, dy, &from.borrow()) else { return };
             let Some(w) = f.tiles.wells.borrow().get(&target).cloned() else { return };
             w.add_css_class(match side {
@@ -874,6 +877,11 @@ fn alt_drag(frame: &Rc<Frame>) {
             }
         });
     }
+    // (a drag cut short (a grab taken, the window gone from under it): its shading let go too)
+    drag.connect_cancel(move |_, _| {
+        unshade();
+        from.borrow_mut().take();
+    });
     frame.tiles.body.add_controller(drag);
 }
 

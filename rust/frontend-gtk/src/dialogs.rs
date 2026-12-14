@@ -2400,6 +2400,23 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                     }
                 });
             }
+            // (an ask in its chat, under the call that made it, as Inbox items in a chat are drawn (chat::asks_in_chat):
+            // a sample ask at the open chat's end)
+            "ask-in-chat" => {
+                let ask: client_core::wire::types::InboxAsk = match serde_json::from_value(serde_json::json!({
+                    "id": "scene-ask", "session": "scene", "at": 1_765_700_000.0, "status": "waiting",
+                    "versions": [{"at": 1_765_700_000.0, "title": "Merge PR #1457: GPUI Settings brought up to GTK",
+                        "body": "It fills the GPUI Settings gaps the audit found: Restart on binary change, Telemetry tips, a search in the Hosts filter.",
+                        "pictures": [], "buttons": [{"label": "Merge", "style": "primary"}, {"label": "Not yet"}], "form": []}]
+                })) {
+                    Ok(ask) => ask,
+                    Err(e) => return eprintln!("baude: ask-in-chat: {e}"),
+                };
+                let ask = client_core::inbox::AskRef { host: host.clone(), ask, asker: "Baude".into(), host_label: "studio".into(), alive: true, bot_face: None };
+                let holder = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ask-in-chat"]).build();
+                holder.append(&shell.inbox.ask_card(&shell, &ask, false));
+                shell.chat().end_lines.append(&holder);
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

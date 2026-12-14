@@ -547,6 +547,8 @@ impl Shell {
             Some(Overlay::TranscriptSearch) => self.transcript_search = None,
             _ => {}
         }
+        // (its field had the focus, likely: the chat's box given it back, never left on what's gone (focus_drawn))
+        self.focus_box = true;
         self.area.drop = None;
         cx.notify();
     }

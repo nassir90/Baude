@@ -130,7 +130,9 @@ impl Recorder {
 
     /// The message to send now (hello carries none), taking the queue; None with nothing to tell.
     pub fn message(&mut self, hello: bool) -> Option<Telemetry> {
-        if self.queue.is_empty() && !hello {
+        // (the app's panics since (crash.rs): told as errors)
+        let errors = crate::crash::take();
+        if self.queue.is_empty() && !hello && errors.is_empty() {
             return None;
         }
         let events = std::mem::take(&mut self.queue);
@@ -146,7 +148,7 @@ impl Recorder {
             profile_error: None,
             commit: Some(crate::prefs::started().map(|c| c.chars().take(12).collect())),
             wire: Some(Some(i64::from(crate::wire::constants::VERSION).into())),
-            errors: None,
+            errors: (!errors.is_empty()).then_some(errors),
             counters: None,
             memory: None,
         })
@@ -154,6 +156,9 @@ impl Recorder {
 
     /// A message the host didn't keep: its events back in the queue, for when it's there.
     pub fn give_back(&mut self, msg: &Telemetry) {
+        if let Some(errors) = &msg.errors {
+            crate::crash::give_back(errors.clone());
+        }
         if let Some(events) = &msg.events {
             let mut back = events.clone();
             back.append(&mut self.queue);

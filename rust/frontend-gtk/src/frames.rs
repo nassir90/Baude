@@ -162,7 +162,9 @@ impl Tiles {
 
     /// Panes a and b swapped (Alt-dragged one onto the other's middle).
     pub(crate) fn swap(&self, a: &str, b: &str) {
-        if a == b {
+        // (both there, else one's id would be given to the other)
+        let ids = self.ids();
+        if a == b || !ids.iter().any(|i| i == a) || !ids.iter().any(|i| i == b) {
             return;
         }
         if let Some(tree) = self.tree.borrow_mut().as_mut() {
@@ -173,7 +175,8 @@ impl Tiles {
 
     /// Pane a moved beside b, on side (Alt-dragged onto its edge): taken out where it was, split in there.
     pub(crate) fn move_beside(&self, a: &str, b: &str, side: Side) {
-        if a == b {
+        let ids = self.ids();
+        if a == b || !ids.iter().any(|i| i == a) || !ids.iter().any(|i| i == b) {
             return;
         }
         {
@@ -1287,6 +1290,11 @@ const PANE_KINDS: [(&str, &str, &str); 5] = [
 
 impl Frame {
     /// Pane a moved onto b: its middle (side None) swaps them, else beside it at side (as Alt-dragged).
+    /// Whether pane id is one of its panes.
+    pub(crate) fn has_pane(&self, id: &str) -> bool {
+        self.tiles.ids().iter().any(|i| i == id)
+    }
+
     pub(crate) fn move_pane(&self, a: &str, b: &str, side: Option<Side>) {
         match side {
             None => self.tiles.swap(a, b),

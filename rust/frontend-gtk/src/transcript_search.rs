@@ -130,10 +130,11 @@ pub(crate) fn open(shell: &Rc<Shell>) {
                     say("meta.found", &[("n", (found.len() as i64).into())])
                 });
                 *shown.borrow_mut() = found;
+                // (Enter pressed over the quick hits: the row picked then, found again here, opened)
                 if pick_first.replace(false)
                     && let Some(pick) = pick_slot.borrow().clone()
                 {
-                    pick(0);
+                    pick(at);
                 }
             });
         })

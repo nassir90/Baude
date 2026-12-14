@@ -234,10 +234,6 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(element) = &mut request_layout.element {
-            element.paint(window, cx);
-        }
-
         // Take the builder before setting up element state to avoid borrow issues
         let builder = self.menu.clone();
 
@@ -250,9 +246,16 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
                 // When right mouse click, to build content menu, and show it at the mouse position.
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase.bubble()
-                        && event.button == MouseButton::Right
+                    // (a new click: none's claimed it yet)
+                    if phase.capture() {
+                        CLAIMED.set(false);
+                        return;
+                    }
+                    // (the innermost one's: a menu inside another's (a picture's in a transcript's) claims the click,
+                    // and the one around it lets it be)
+                    if event.button == MouseButton::Right
                         && bounds.contains(&event.position)
+                        && claim_right_click()
                     {
                         {
                             let mut shared_state = shared_state.borrow_mut();
@@ -298,5 +301,22 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                 });
             },
         );
+        // (its own listener above first, then what's in it: a window's mouse listeners run the last first, so a menu
+        // inside this one (a picture's in a transcript's) hears a right-click before this one does)
+        if let Some(element) = &mut request_layout.element {
+            element.paint(window, cx);
+        }
     }
+}
+
+thread_local! {
+    /// A right-click taken by a menu already (the innermost one under it): those around it let it be. Let go of as each
+    /// mouse-down begins (its capture phase).
+    static CLAIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A right-click's menu: true for the first to ask (the innermost, its listener the first to run), false for any
+/// after it. A menu of another kind (an input's) asks too.
+pub(crate) fn claim_right_click() -> bool {
+    !CLAIMED.replace(true)
 }

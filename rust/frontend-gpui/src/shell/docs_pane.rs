@@ -879,8 +879,8 @@ impl DocsPane {
                         && *at == line
                     {
                         let size = match look.kind {
-                            LineKind::Heading(n) => 15. * 1.05 * HEADINGS[n as usize - 1].0,
-                            _ => 15. * 1.05,
+                            LineKind::Heading(n) => self.body * HEADINGS[n as usize - 1].0,
+                            _ => self.body,
                         };
                         let el = div()
                             .id(("editing", line))
@@ -936,7 +936,7 @@ impl DocsPane {
                 _ => 0.,
             };
             if let LineKind::Heading(n) = kind {
-                after_heading = Some(HEADINGS[n as usize - 1].3 * 15. * 1.05 / 11.);
+                after_heading = Some(HEADINGS[n as usize - 1].3 * self.body / 11.);
             }
             lines.push(div().pt(px(pad)).child(el));
         }

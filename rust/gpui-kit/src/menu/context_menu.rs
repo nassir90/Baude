@@ -250,10 +250,14 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
 
                 // When right mouse click, to build content menu, and show it at the mouse position.
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    // (the innermost one's: a menu inside another's (a picture's in a transcript's) claims the click,
+                    // and the one around it lets it be)
                     if phase.bubble()
                         && event.button == MouseButton::Right
                         && bounds.contains(&event.position)
+                        && !window.default_prevented()
                     {
+                        window.prevent_default();
                         {
                             let mut shared_state = shared_state.borrow_mut();
                             // Clear any existing menu view to allow immediate replacement

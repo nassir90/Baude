@@ -22,6 +22,7 @@ use gpui_kit::{
     ActiveTheme, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
+    menu::ContextMenuExt as _,
     text::{TextView, TextViewStyle},
 };
 
@@ -2803,6 +2804,22 @@ impl Shell {
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
                             .child(transcript)
+                            // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
+                            // picture's own menu where it's on one)
+                            .context_menu({
+                                use gpui_kit::menu::PopupMenuItem;
+                                let (me, me2) = (cx.entity().downgrade(), cx.entity().downgrade());
+                                let selected = self.chat_sel_text().is_some_and(|t| !t.is_empty());
+                                move |menu, _, _| {
+                                    let (me, me2) = (me.clone(), me2.clone());
+                                    menu.item(PopupMenuItem::new(say("common.copy", &[])).disabled(!selected).on_click(move |_, _, cx| {
+                                        let _ = me.update(cx, |this, cx| this.chat_sel_copy(cx));
+                                    }))
+                                    .item(PopupMenuItem::new(say("common.select_all", &[])).on_click(move |_, _, cx| {
+                                        let _ = me2.update(cx, |this, cx| this.chat_select_all(cx));
+                                    }))
+                                }
+                            })
                             // (its scrollbar at its side, shown as it's scrolled or pointed at, as GTK's overlay scrollbar:
                             // every well's, a pane's too)
                             .child(

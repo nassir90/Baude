@@ -524,3 +524,9 @@ paned.frame-split.main-tiles > separator { min-width: 0; min-height: 0; }
 
 /* (a chat open in another of the window's panes: a faint shade, the active pane's selected row's, lighter; no edge) */
 row.open-in-pane { background-color: alpha(currentColor, 0.05); }
+/* A pane Alt-dragged over another: where it'd go (its middle swaps them; an edge puts it beside there) */
+.drop-swap { box-shadow: inset 0 0 0 9999px alpha(@accent_bg_color, 0.18); border-radius: 8px; }
+.drop-left { box-shadow: inset 6px 0 0 0 @accent_bg_color, inset 9999px 0 0 0 alpha(@accent_bg_color, 0.06); }
+.drop-right { box-shadow: inset -6px 0 0 0 @accent_bg_color, inset -9999px 0 0 0 alpha(@accent_bg_color, 0.06); }
+.drop-above { box-shadow: inset 0 6px 0 0 @accent_bg_color, inset 0 9999px 0 0 alpha(@accent_bg_color, 0.06); }
+.drop-below { box-shadow: inset 0 -6px 0 0 @accent_bg_color, inset 0 -9999px 0 0 alpha(@accent_bg_color, 0.06); }

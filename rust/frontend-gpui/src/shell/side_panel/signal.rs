@@ -65,6 +65,8 @@ struct Win {
     hovered: Option<String>,
     pop: Option<Pop>,
     menu: bool,
+    /// When a press outside closed the menu: the button's own press, closing it, doesn't open it again (#662).
+    menu_closed: Option<std::time::Instant>,
     /// The chat's replies as they're drawn, in order (the reader's), and the reply the link clicked last is in.
     replies: Vec<String>,
     message: Option<String>,
@@ -383,7 +385,13 @@ pub fn set_signal(
 /// The transcript laid out again (its replies' links changed).
 fn relink(shell: &mut Shell) {
     let n = shell.shown.len();
-    shell.list.reset(n);
+    // (measured again where they are: a reset forgot where the chat was scrolled to and, till it was drawn again,
+    // where each block is, a press to select dropped (chat_sel_down))
+    if shell.list.item_count() == n {
+        shell.list.remeasure_items(0..n);
+    } else {
+        shell.list.reset(n);
+    }
 }
 
 /// Each change Signal says: the replies linked again when what's known of the names changed, the window drawn.
@@ -455,7 +463,10 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .tooltip(tip)
         .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
         .on_click(cx.listener(|_, _, _, cx| {
-            with(|w| w.menu = !w.menu);
+            with(|w| {
+                let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
+                w.menu = !w.menu && !just_closed;
+            });
             cx.notify();
         }));
     let menu = open.then(|| {
@@ -512,7 +523,12 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 cx,
             ))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| {
-                with(|w| w.menu = false);
+                with(|w| {
+                    if w.menu {
+                        w.menu = false;
+                        w.menu_closed = Some(std::time::Instant::now());
+                    }
+                });
                 cx.notify();
             }));
         div().absolute().top_full().right_0().mt(px(4.)).child(
@@ -578,7 +594,10 @@ pub fn reply(
     let mut base = window.text_style();
     base.color = theme.foreground;
     base.font_size = px(metrics.body).into();
-    let mut out = column().gap(px(6.));
+    // (blocks as far apart as the chat's Markdown has them: a list's items none, other blocks 0.35rem; not a gap of
+    // their own that spread a reply out once its links were found)
+    let mut out = column();
+    let mut prev_depth: Option<usize> = None;
     let mut block: Option<(
         String,
         Vec<(Range<usize>, Style)>,
@@ -600,15 +619,21 @@ pub fn reply(
         usize,
     )>,
                  out: &mut gpui::Div,
-                 n: &mut usize| {
+                 n: &mut usize,
+                 prev_depth: &mut Option<usize>,
+                 window: &mut Window,
+                 cx: &mut App| {
         if let Some((plain, runs, linked, level, depth)) = block.take() {
             if plain.trim().is_empty() {
                 return;
             }
             *n += 1;
-            out.extend([paragraph(
-                index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base,
-            )]);
+            let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
+            *prev_depth = Some(depth);
+            let drawn = paragraph(
+                index, *n, plain, runs, linked, level, depth, &found, shell, metrics, &theme, &base, window, cx,
+            );
+            out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
         }
     };
     for (event, range) in parser {
@@ -623,7 +648,10 @@ pub fn reply(
                 }
                 Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) => {
                     raw_from = None;
-                    out = out.child(markdown("reply-raw", &text[start..range.end], window, cx));
+                    // (spaced from what's before it as any block)
+                    let gap = prev_depth.is_some();
+                    prev_depth = Some(0);
+                    out = out.child(div().when(gap, |d| d.mt(gpui::rems(0.35))).child(markdown("reply-raw", &text[start..range.end], window, cx)));
                 }
                 _ => {}
             }
@@ -631,11 +659,12 @@ pub fn reply(
         }
         match event {
             Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
-                flush(&mut block, &mut out, &mut n);
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 raw_from = Some((range.start, 1));
             }
             Event::Rule => {
-                flush(&mut block, &mut out, &mut n);
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
+                prev_depth = Some(0);
                 out = out.child(div().h(px(1.)).my(px(6.)).bg(theme.border));
             }
             Event::Start(Tag::Paragraph) => {
@@ -644,22 +673,22 @@ pub fn reply(
                 }
             }
             Event::Start(Tag::Heading { level, .. }) => {
-                flush(&mut block, &mut out, &mut n);
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 block = Some((String::new(), Vec::new(), Vec::new(), level as u8, 0));
             }
             Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
-                flush(&mut block, &mut out, &mut n)
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx)
             }
             Event::Start(Tag::List(first)) => {
-                flush(&mut block, &mut out, &mut n);
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 lists.push(first);
             }
             Event::End(TagEnd::List(_)) => {
-                flush(&mut block, &mut out, &mut n);
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 lists.pop();
             }
             Event::Start(Tag::Item) => {
-                flush(&mut block, &mut out, &mut n);
+                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 let depth = lists.len().max(1);
                 let marker = match lists.last_mut() {
                     Some(Some(k)) => {
@@ -683,7 +712,7 @@ pub fn reply(
                     depth,
                 ));
             }
-            Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n),
+            Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
             Event::Start(Tag::Strong) => styles.push(Style::Bold),
             Event::Start(Tag::Emphasis) => styles.push(Style::Italic),
             Event::Start(Tag::Strikethrough) => styles.push(Style::Strike),
@@ -728,7 +757,7 @@ pub fn reply(
             _ => {}
         }
     }
-    flush(&mut block, &mut out, &mut n);
+    flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
     Some(out.into_any_element())
 }
 
@@ -757,6 +786,8 @@ fn paragraph(
     metrics: Metrics,
     theme: &Theme,
     base: &gpui::TextStyle,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     // (what goes in: a count after a name with several matches, a place for a found one's logo before it)
     let mut plain = plain;
@@ -896,6 +927,52 @@ fn paragraph(
     let (r2, r3) = (ranges.clone(), ranges.clone());
     ranges.extend(extra.iter().map(|(r, _)| r.clone()));
     let weak = shell.clone();
+    // (what's seen: the same runs as text under the chat's shared selection, selected and copied by the drag across
+    // the chat (chat_select.rs); the interactive text over it, its ink clear, only for its links' clicks, hover and
+    // tips, and where its logos go: both laid out alike)
+    let mut highlights = Vec::new();
+    let mut mono_ranges = Vec::new();
+    let mut at = 0;
+    for run in &text_runs {
+        let r = at..at + run.len;
+        at += run.len;
+        if run.font.family == mono {
+            mono_ranges.push(r.clone());
+        }
+        highlights.push((
+            r,
+            gpui::HighlightStyle {
+                color: Some(run.color),
+                font_weight: Some(run.font.weight),
+                font_style: Some(run.font.style),
+                background_color: run.background_color,
+                underline: run.underline,
+                strikethrough: run.strikethrough,
+                ..Default::default()
+            },
+        ));
+    }
+    let seen = gpui_kit::text::SharedText::new(
+        SharedString::from(format!("reply-seen:{index}:{n}")),
+        SharedString::from(plain.clone()),
+        highlights,
+        window,
+        cx,
+    )
+    .mono(mono_ranges)
+    // (a list's items copied a line apart; a paragraph or heading a paragraph of its own, a blank line between)
+    .lines(depth > 0);
+    let clear = gpui::transparent_black();
+    let text_runs: Vec<gpui::TextRun> = text_runs
+        .into_iter()
+        .map(|mut run| {
+            run.color = clear;
+            run.background_color = None;
+            run.underline = run.underline.map(|u| gpui::UnderlineStyle { color: Some(clear), ..u });
+            run.strikethrough = None;
+            run
+        })
+        .collect();
     let styled = StyledText::new(plain).with_runs(text_runs);
     let layout = styled.layout().clone();
     let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
@@ -986,7 +1063,8 @@ fn paragraph(
         .relative()
         .text_size(px(size))
         .when(depth > 0, |el| el.pl(px(6. + 18. * (depth - 1) as f32)))
-        .child(text)
+        // (the seen text and the clear one over it in one box inside the item's indent: laid out at the same place)
+        .child(div().relative().child(seen).child(div().absolute().top_0().left_0().size_full().child(text)))
         .child(logos_layer)
         .into_any_element()
 }

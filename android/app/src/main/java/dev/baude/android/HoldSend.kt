@@ -36,19 +36,24 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-/** How long ↵ was held, as GPUI's held Space is read (voice/src/dictation.rs: DICTATE, CALL, CONFIGURE): let go before
- * 190 ms it sends; after, the hold's chip says what letting go does, growing out of the button. */
+/** How long ↵ was held, as GPUI's held Space is read (voice/src/dictation.rs: CALL, CONFIGURE): let go before
+ * 400 ms it sends; after, the hold's chip says what letting go does, growing out of the button. */
 internal enum class Hold(val label: String) {
     Tap(""), Dictate("Dictate"), Call("Call"), Configure("Configure");
 
     companion object {
-        const val DICTATE = 190L
+        // (GPUI's 190 is a held key's; a finger's tap on a phone runs longer: from Android's long-press time)
+        const val DICTATE = 400L
         const val CALL = 850L
         const val CONFIGURE = 1650L
 
@@ -86,12 +91,14 @@ internal fun HoldSend(
     send: () -> Unit,
     released: (Hold) -> Unit,
     stopDictating: () -> Unit,
+    canCall: Boolean = true, // (none where no call can be had, Meta's box: Call's time is Configure's, as GPUI's input_only)
     preview: Long? = null, // (scenes: a hold this long, drawn still)
 ) {
+    fun tierOf(ms: Long) = Hold.of(ms).let { if (it == Hold.Call && !canCall) Hold.Configure else it }
     val c = LocalBaude.current
     var held by remember { mutableLongStateOf(preview ?: -1L) }
     val scope = rememberCoroutineScope()
-    val tier = if (held >= 0) Hold.of(held) else Hold.Tap
+    val tier = if (held >= 0) tierOf(held) else Hold.Tap
     val open = if (dictating) 1f else if (held >= 0) Hold.expansion(held) else 0f
     val ink = if (dictating) c.accentBg else c.dim
     val ground = when {
@@ -102,7 +109,15 @@ internal fun HoldSend(
     Box(Modifier.height(Gap.composerButton).width(Gap.composerButton + 80.dp * open)
         .clip(RoundedCornerShape(8.dp)).background(ground)
         .alpha(if (enabled || dictating) 1f else 0.4f)
-        .pointerInput(enabled, dictating) {
+        // (a screen reader's, and the tests': a click sends (or stops dictating), a long click opens the options)
+        .semantics {
+            contentDescription = if (dictating) "Stop dictating" else Wording.Common.send
+            onClick(if (dictating) "Stop dictating" else Wording.Common.send) {
+                if (dictating) stopDictating() else if (enabled) send(); true
+            }
+            if (!dictating) onLongClick("Voice options") { released(Hold.Configure); true }
+        }
+        .pointerInput(enabled, dictating, canCall) {
             awaitEachGesture {
                 awaitFirstDown()
                 if (dictating) {
@@ -112,15 +127,18 @@ internal fun HoldSend(
                 val from = System.currentTimeMillis()
                 held = 0
                 val ticker = scope.launch { while (isActive) { held = System.currentTimeMillis() - from; delay(16) } }
-                val up = waitForUpOrCancellation()
-                ticker.cancel()
-                val was = Hold.of(System.currentTimeMillis() - from)
-                held = -1
+                val up = try {
+                    waitForUpOrCancellation()
+                } finally { // (the gesture cancelled too, its keys changed mid-hold: the chip shut)
+                    ticker.cancel()
+                    held = -1
+                }
+                val was = tierOf(System.currentTimeMillis() - from)
                 if (up == null) return@awaitEachGesture
                 if (was == Hold.Tap) { if (enabled) send() } else released(was)
             }
         }, contentAlignment = Alignment.Center) {
-        if (open == 0f) Icon(Adwaita.Return, Wording.Common.send, tint = tint, modifier = Modifier.size(18.dp.icon))
+        if (open == 0f) Icon(Adwaita.Return, null, tint = tint, modifier = Modifier.size(18.dp.icon))
         else {
             Box(Modifier.fillMaxHeight().fillMaxWidth(if (dictating) 0f else Hold.fill(held.coerceAtLeast(0)))
                 .align(Alignment.CenterStart).background(Color.White.copy(alpha = 0.32f)))
@@ -134,51 +152,72 @@ internal fun HoldSend(
 }
 
 /** Your words, heard by the phone's own recognizer (on-device where it has one), written into the box as they come:
- * after what was there (base), the partial words replaced by the final ones. One utterance; stop() keeps what's heard. */
+ * after what's there, the partial words replaced by the final ones. Written in the box meanwhile is kept: the words
+ * go on after it. One utterance; stop() waits for the last words (a second at most) and keeps them. */
 internal class Dictation(
     private val context: Context,
-    private val base: String,
+    private val owner: Any, // (the chat whose box it writes: CloseDictationWith's)
+    private val text: () -> String,
     private val write: (String) -> Unit,
     private val ended: (String?) -> Unit, // (null: ended well; else why not)
 ) : RecognitionListener {
     private var recognizer: SpeechRecognizer? = null
     private var closed = false
+    private var base = ""
+    private var wrote: String? = null
 
+    /** Started, as the box's dictation: Dictating.now set first, so one that ends at once (no recognizer) clears it. */
     fun start() {
+        Dictating.now.value?.stop()
+        Dictating.now.value = this
+        base = text()
         val local = onDevice(context)
         if (!local && !SpeechRecognizer.isRecognitionAvailable(context)) return end("No Android speech recognizer installed")
-        recognizer = (if (local && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            else SpeechRecognizer.createSpeechRecognizer(context)).also {
-            it.setRecognitionListener(this)
-            it.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        try {
+            recognizer = (if (local && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                else SpeechRecognizer.createSpeechRecognizer(context)).also {
+                it.setRecognitionListener(this)
+                it.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+            }
+        } catch (e: Exception) {
+            end("Android speech recognition failed: ${e.message}")
         }
     }
 
+    fun owns(key: Any) = owner == key
+
+    /** Stopped: the recognizer told to finish, its last words (onResults) kept, or the end a second later regardless. */
     fun stop() {
-        recognizer?.stopListening()
-        end(null)
+        if (closed) return
+        recognizer?.stopListening() ?: return end(null)
+        Mesh.later(1000) { end(null) }
     }
 
     private fun end(why: String?) {
         if (closed) return
         closed = true
         recognizer?.destroy()
+        if (Dictating.now.value === this) Dictating.now.value = null
         ended(why)
     }
 
     private fun put(words: String) {
         if (closed || words.isBlank()) return
-        write(if (base.isBlank()) words else base.trimEnd() + " " + words)
+        val now = text()
+        if (wrote != null && now != wrote) base = now // (written in the box meanwhile: kept, the words after it)
+        val all = if (base.isBlank()) words else base.trimEnd() + " " + words
+        wrote = all
+        write(all)
     }
 
     private fun words(data: Bundle?) = data?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
     override fun onPartialResults(results: Bundle?) = put(words(results))
     override fun onResults(results: Bundle?) { put(words(results)); end(null) }
     override fun onError(error: Int) = end(when (error) {
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH -> null
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_CLIENT -> null
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> Wording.Voice.microphoneDenied
         else -> "Android speech recognition failed ($error)"
     })
@@ -190,12 +229,11 @@ internal class Dictation(
     override fun onEvent(eventType: Int, params: Bundle?) {}
 }
 
-/** The box's dictation, if one's running: one at a time, closed with the screen that started it. */
 internal object Dictating {
     val now = mutableStateOf<Dictation?>(null)
 }
 
 @Composable
 internal fun CloseDictationWith(key: Any) {
-    DisposableEffect(key) { onDispose { Dictating.now.value?.stop() } }
+    DisposableEffect(key) { onDispose { Dictating.now.value?.takeIf { it.owns(key) }?.stop() } }
 }

@@ -449,11 +449,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
         fun held(tier: Hold) = when (tier) {
             Hold.Dictate -> withMic {
-                Dictating.now.value?.stop()
-                Dictating.now.value = Dictation(ctx, text, write = { text = it }) { why ->
-                    Dictating.now.value = null
-                    why?.let { toast(it) }
-                }.also { it.start() }
+                Dictation(ctx, chat, text = { text }, write = { text = it }) { why -> why?.let { toast(it) } }.start()
             }
             Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through()) } else Unit
             Hold.Configure -> voiceOptions = true
@@ -597,12 +593,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         busy && stop != null && empty && dictation == null ->
                             IconButton(Adwaita.MediaPlaybackStop, Wording.Composer.stop, tint = c.destructive,
                                 background = c.destructive.copy(alpha = 0.22f), side = Gap.composerButton, onClick = stop)
-                        chat.sender == null && dictation == null && (Voice.call?.chat === chat || empty) -> VoiceButton(chat)
+                        chat.sender == null && dictation == null && empty -> VoiceButton(chat) // (a call's ended from it too)
                         else -> { // (a skin's buttons.send: its fill and ink; never Stop's)
                             val own = LocalSkin.current?.send
                             HoldSend(enabled = sendable && !empty, tint = own?.ink ?: c.fg, fill = own?.fill ?: c.fg.copy(alpha = 0.10f),
                                 dictating = dictation != null, send = { send() }, stopDictating = { dictation?.stop() },
-                                released = { tier -> held(tier) })
+                                released = { tier -> held(tier) }, canCall = chat.sender == null)
                         }
                     }
                 }

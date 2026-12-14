@@ -97,8 +97,9 @@ impl Shell {
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         col = col.child(self.inbox_filters(window, cx));
-        // (a selected ask that's gone, answered or dismissed elsewhere, no longer selected)
-        let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter().chain(&inbox.replied).map(AskRef::item).collect();
+        // (a selected ask that's gone (answered or dismissed elsewhere, stopped, or hidden by the search) no longer
+        // selected: only what's shown is dismissed)
+        let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(AskRef::item).collect();
         self.inbox_inputs.picked.retain(|i| listed.contains(i));
         if let Some(bar) = self.dismiss_bar(&inbox, cx) {
             col = col.child(bar);
@@ -305,7 +306,8 @@ impl Shell {
         // (in the list a card; on its page laid out on the page, no card frame, its title in the bar: inboxview.AskPage)
         let listed = !full && !in_chat;
         let picked = listed && self.inbox_inputs.picked.contains(&item);
-        let pickable = listed && !ask.stopped();
+        // (only a waiting one: an answered one whose words are yet to be taken has nothing to dismiss)
+        let pickable = listed && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting);
         let mut card = div().flex().flex_col().gap(px(8.))
             .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             // (selected: lit in the accent, as the sidebar's selected rows)

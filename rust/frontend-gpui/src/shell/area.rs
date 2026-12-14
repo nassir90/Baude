@@ -99,6 +99,8 @@ pub enum Overlay {
     Settings,
     /// ⌘K (palette.rs: its state is the shell's palette).
     Palette,
+    /// ⌘⇧F (transcript_search.rs: its state is the shell's transcript_search).
+    TranscriptSearch,
     Changelog {
         commit: Option<String>,
         all: bool,
@@ -540,8 +542,10 @@ impl Shell {
     }
 
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.area.overlays.pop(), Some(Overlay::Palette)) {
-            self.palette = None;
+        match self.area.overlays.pop() {
+            Some(Overlay::Palette) => self.palette = None,
+            Some(Overlay::TranscriptSearch) => self.transcript_search = None,
+            _ => {}
         }
         self.area.drop = None;
         cx.notify();

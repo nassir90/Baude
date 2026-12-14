@@ -71,6 +71,7 @@ mod settings_view;
 mod side_panel;
 mod sidebar_tree;
 mod tool_cards;
+mod transcript_search;
 mod skin;
 mod view;
 mod voice;
@@ -457,6 +458,8 @@ struct Shell {
     attachments: BTreeMap<Option<HostItem>, Vec<attachments::Held>>,
     /// ⌘K while it's open, the @ list while an @word's typed, and the box as last followed (palette.rs).
     palette: Option<palette::Palette>,
+    /// ⌘⇧F open (transcript_search.rs).
+    transcript_search: Option<transcript_search::TranscriptSearch>,
     at_list: Option<palette::AtList>,
     /// The / list over the box (palette::SlashList).
     slash_list: Option<palette::SlashList>,
@@ -852,6 +855,7 @@ impl Shell {
             attached: None,
             attachments: BTreeMap::new(),
             palette: None,
+            transcript_search: None,
             at_list: None,
             slash_list: None,
             at_last: None,

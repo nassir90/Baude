@@ -500,6 +500,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_open_palette))
+            .on_action(cx.listener(Self::on_open_transcript_search))
             .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_new_session))
             .on_action(cx.listener(Self::on_send_feedback))

@@ -47,6 +47,7 @@ impl Shell {
             let el = match &self.area.overlays[i] {
                 Overlay::Settings => self.settings_dialog(window, cx),
                 Overlay::Palette => self.palette_view(look, cx),
+                Overlay::TranscriptSearch => self.transcript_search_view(look, cx),
                 Overlay::Changelog { .. } => self.changelog_view(i, look, cx),
                 Overlay::Mesh => self.mesh_view(look, cx),
                 Overlay::WaitingFor { .. } => self.waiting_view(i, look, cx),
@@ -2842,6 +2843,8 @@ impl Shell {
                 }
             }
             "inbox" => self.show_inbox(cx),
+            // (transcript-search[:QUERY]: ⌘⇧F, what's typed searched)
+            "transcript-search" => self.open_transcript_search(arg.as_deref().unwrap_or_default(), window, cx),
             // (docker[:<page>[,select|logs|logs:<name>|remove|filter:<n>]]: ☰ → Docker on this machine's host)
             // (kube[:<context>[,<page resource>[,select|logs|delete|owner]]]: ☰ → Kubernetes on this machine's host)
             "kube" => self.open_kube(None, Some(super::resources::kube::scene_ask(arg.as_deref())), window, cx),

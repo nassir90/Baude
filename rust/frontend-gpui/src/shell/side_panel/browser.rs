@@ -42,7 +42,6 @@ pub struct State {
     pane: Option<Entity<BrowserPane>>,
 }
 
-
 pub fn render(
     shell: &mut Shell,
     skin: &Rc<Skin>,

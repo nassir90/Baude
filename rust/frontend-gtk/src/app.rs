@@ -702,6 +702,13 @@ impl Shell {
             self.activate_well(next);
         }
         self.wells.borrow_mut().remove(id)?;
+        // (the keys given back to the active well's box: never left on a pane that's gone)
+        let input = self.chat().input.clone();
+        glib::idle_add_local_once(move || {
+            if input.is_mapped() {
+                input.grab_focus();
+            }
+        });
         // (what's typed in its box kept as its chat's draft)
         if let Some(well) = self.well_panes.borrow_mut().remove(&id) {
             let buffer = well.pane.input.buffer();

@@ -435,6 +435,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     Column(Modifier.fillMaxSize()) {
         Bar("Baude", left = true, start = { HealthLight() }, end = {
             IconButton(Adwaita.Phone, Wording.ThisPhone.title, onClick = phone) // (its own agents: PhoneScreen)
+            MetaShellButton() // (Meta's shell over Home, before ☰)
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })
         note()
@@ -451,7 +452,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 HostPick()
             }
             InboxRow(inbox) // (right over the search: what's waiting on you, Inbox.kt)
-            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { meta() } // (Meta, under the
+            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { MetaShell.toggle() } // (its shell, as the wrench: dragged up, Meta in full) // (Meta, under the
             // Inbox, opened full screen: BaudeInternal#428)
             SidebarAction(Adwaita.TextXGeneric, Wording.SharedDocs.title, Modifier.fillMaxWidth()) { shared() } // (the
             // Shared docs, a notebook of their own, under Meta: BaudeInternal#448)
@@ -1022,7 +1023,7 @@ fun Heading(text: String) {
 fun Menu(items: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(Adwaita.ViewMore, Wording.ChatHeader.menu) { open = true }
+        IconButton(Adwaita.OpenMenu, Wording.ChatHeader.menu) { open = true }
         Popover(open, { open = false }) {
             for ((label, go) in items) MenuChoice(label, false) { open = false; go() }
         }

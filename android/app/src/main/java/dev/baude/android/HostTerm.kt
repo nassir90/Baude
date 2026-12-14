@@ -193,16 +193,18 @@ object Terms {
         live.firstOrNull { it.hostId == hostId && it.id == tid && it.ended == null }
             ?: HostTerm(hostId, attachTo = tid).also { add(it) }
 
-    /** The host's Terminal page's terminal: the one this phone had there, attached to again if it's still running
-     * (kept in the settings: the app may have gone since), or a new one (the host's login shell). */
-    fun plain(hostId: String): HostTerm {
-        plain[hostId]?.let { if (it.ended == null) return it else forget(it) }
+    /** The host's Terminal page's terminal in a pane (slot: the pane, 0 or 1: each its own shell, as two terminals
+     * on a desktop are): the one this phone had there, attached to again if it's still running (kept in the settings:
+     * the app may have gone since), or a new one (the host's login shell). */
+    fun plain(hostId: String, slot: Int = 0): HostTerm {
+        val at = if (slot == 0) hostId else "$hostId#$slot"
+        plain[at]?.let { if (it.ended == null) return it else forget(it) }
         val prefs = Mesh.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-        val key = "terminal.$hostId"
+        val key = "terminal.$at"
         return HostTerm(hostId, attachTo = prefs.getString(key, null)).also { t ->
             t.onOpened = { prefs.edit().putString(key, it).apply() }
             t.onEnd = { prefs.edit().remove(key).apply() }
-            plain[hostId] = t
+            plain[at] = t
             add(t)
         }
     }
@@ -213,8 +215,11 @@ object Terms {
 
     fun forget(t: HostTerm) {
         live.remove(t)
-        if (plain.entries.removeAll { it.value === t })
-            Mesh.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().remove("terminal.${t.hostId}").apply()
+        val gone = plain.entries.filter { it.value === t }.map { it.key }
+        gone.forEach { at ->
+            plain.remove(at)
+            Mesh.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().remove("terminal.$at").apply()
+        }
     }
 
     /** The app on screen or not (MainActivity's start and stop): each terminal's connection let go of, or made again

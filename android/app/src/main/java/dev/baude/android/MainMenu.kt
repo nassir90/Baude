@@ -33,8 +33,9 @@ class Hosts(val op: String, val active: String?, val on: (String) -> Unit)
 fun MainMenu(sections: List<List<MenuItem>>) {
     var open by remember { mutableStateOf(false) }
     val shown = sections.filter { it.isNotEmpty() }
+    MetaShellButton() // (Meta's shell beside every bar's ☰)
     Box {
-        IconButton(Adwaita.ViewMore, Wording.ChatHeader.menu) { open = true }
+        IconButton(Adwaita.OpenMenu, Wording.ChatHeader.menu) { open = true }
         Popover(open, { open = false }, ticks = if (shown.flatten().any { it.checked != null }) Ticks.START else Ticks.NONE) {
             shown.forEachIndexed { i, items ->
                 if (i > 0 && items.first().content == null) MenuDivider()
@@ -111,6 +112,7 @@ fun ChatMenu(hostId: String, sid: String, feedback: () -> Unit, screen: (String)
             family(Wording.Window.databaseSchemas, "databases", hostId, { tool("databases", it) }) { screen("databases") },
             family(Wording.Multiplex.terminalMenu, "terminal", hostId, { tool("terminal", it) }) { screen("terminal") },
         ),
+        paneItems(),
         listOf(usage(hostId to sid) { screen("subscriptions") }),
         listOf(
             MenuItem(Wording.Window.settingsTitle) { screen("settings") },
@@ -131,6 +133,7 @@ fun HomeMenu(settings: () -> Unit, changelog: () -> Unit, mesh: () -> Unit, feed
     val host = picked()?.takeIf { it != "phone" }
     MainMenu(listOf(
         listOf(fullWidth()),
+        paneItems(),
         listOfNotNull(
             family(Wording.Window.kubernetes, "kube", host, { tool("kubernetes", it) }) { host?.let { tool("kubernetes", it) } },
             family(Wording.Window.docker, "docker", host, { tool("docker", it) }) { host?.let { tool("docker", it) } },
@@ -162,3 +165,10 @@ private fun usage(chat: Pair<String, String>?, go: () -> Unit) =
 
 /** Whether a chat is archived on its host: read-only till it's unarchived (baudewindow's chat_archived). */
 fun isArchived(hostId: String, sid: String) = sid.isNotEmpty() && Mesh.session(hostId, sid)?.archived == true
+
+/** ☰'s panes: Open in Other Pane… (any screen: PanePicker), and while there are two, Swap Panes and Close Other Pane. */
+internal fun paneItems(): List<MenuItem> = listOf(MenuItem(Wording.Panes.openIn) { PanePicker.open.value = true }) +
+    if (Panes.second.value == null) emptyList() else listOf(
+        MenuItem(Wording.Panes.swap) { Panes.swap()?.let { toast(it) } },
+        MenuItem(Wording.Panes.close) { Panes.close() },
+    )

@@ -48,8 +48,8 @@ object TelemetryStore {
     private var cpuBefore: Pair<Long, Long>? = null // (when, this process's CPU ms: the sample before's)
     @Volatile var on = true
         private set
-    @Volatile private var front: Pair<String, String>? = null // (this phone's app's chat in front, as its last
-    // chat_front said, till its chat_left: Info's front)
+    @Volatile private var front: Set<Pair<String, String>> = emptySet() // (this phone's app's chats in front (either
+    // pane), as each chat_front said, till its chat_left: Info's front)
 
     private fun dir() = File(root!!, "telemetry")
     /** The version of this app's code, on each row it makes (telemetry.version's): its commit and wire version. */
@@ -86,7 +86,7 @@ object TelemetryStore {
         m.on?.let { now ->
             if (now != on) {
                 on = now
-                if (on) run() else { sampling?.cancel(false); sampling = null; cpuBefore = null; front = null }
+                if (on) run() else { sampling?.cancel(false); sampling = null; cpuBefore = null; front = emptySet() }
             }
         }
         dir().mkdirs()
@@ -117,8 +117,8 @@ object TelemetryStore {
         val before = front
         for (e in rows) {
             val chat = e.getString("host") to e.getString("session")
-            if (e.getString("kind") == "chat_front") front = chat
-            else if (e.getString("kind") == "chat_left" && front == chat) front = null
+            if (e.getString("kind") == "chat_front") front = front + chat
+            else if (e.getString("kind") == "chat_left") front = front - chat
         }
         return front != before
     }
@@ -192,7 +192,7 @@ object TelemetryStore {
         .take(limit)
 
     /** The chats in front on this phone now (Info's front, a TelemetryFront each): what no head notifies of. */
-    fun fronts(): JSONArray = JSONArray(listOfNotNull(front).map { (h, s) -> JSONObject().put("host", h).put("session", s) })
+    fun fronts(): JSONArray = JSONArray(front.map { (h, s) -> JSONObject().put("host", h).put("session", s) })
 
     private fun event(e: JSONObject, app: String): JSONObject? {
         val kind = e.optString("kind").takeIf { it in KINDS } ?: return null

@@ -164,8 +164,8 @@ fun CommitCard(state: GitState, hostId: String, sid: String, cwd: String, sha: S
                 if (made != null) Box(Modifier.clip(RoundedCornerShape(8.dp)).background(Tokens.Git.chat.copy(alpha = Tokens.Git.chatPatch.toFloat()))
                     .clickable {
                         val id = made.toolUseId.orEmpty()
-                        if (id in Mesh.openChat(hostId, sid).calls.byId) {
-                            Mesh.openChat(hostId, sid).jump.value = id
+                        if (id in Mesh.openChat(hostId, sid, hold = false).calls.byId) {
+                            Mesh.openChat(hostId, sid, hold = false).jump.value = id
                             openPage("chat")
                         } else toast(Wording.Git.chatFurtherUp)
                     }.padding(horizontal = 16.dp, vertical = 9.dp)) {

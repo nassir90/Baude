@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.composed
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.draw.drawBehind
@@ -140,9 +141,14 @@ fun StatusDot(state: String, asking: Boolean) {
 @Composable
 fun Bar(title: String, start: (@Composable RowScope.() -> Unit)? = null, end: (@Composable RowScope.() -> Unit)? = null,
         subtitle: String? = null, lead: (@Composable () -> Unit)? = null, left: Boolean = false) {
-    // (over a theme's scene: its buttons in the header's ink, as its title)
-    if (LocalOverScene.current) OnScene(LocalSkin.current) { BarIn(title, start, end, subtitle, lead, left) }
-    else BarIn(title, start, end, subtitle, lead, left)
+    // (with two panes: any screen's bar at the screen's top, the pane touched last's (PaneTop); over a theme's
+    // scene: its buttons in the header's ink, as its title)
+    val over = LocalOverScene.current // (its screen's: read here, not where the header's drawn)
+    val skin = LocalSkin.current
+    PaneTop {
+        if (over) OnScene(skin) { BarIn(title, start, end, subtitle, lead, left) }
+        else BarIn(title, start, end, subtitle, lead, left)
+    }
 }
 
 @Composable
@@ -269,8 +275,14 @@ fun Button(label: String, suggested: Boolean = false, destructive: Boolean = fal
 
 /** Set into the frame as Baude's inside is (widgets.inside, .baude-inside): Gap.inside in from the frame's sides and
  * bottom, square, its 1px edge the rule, the inside's fill. */
-fun Modifier.inside(c: BaudeColors): Modifier = this.padding(start = Gap.inside, end = Gap.inside, bottom = Gap.inside)
-    .border(1.dp, c.border, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp)).background(c.inside).padding(1.dp)
+fun Modifier.inside(c: BaudeColors): Modifier = composed {
+    val g = LocalInsideGap.current
+    padding(start = g, end = g, bottom = g)
+        .border(1.dp, c.border, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp)).background(c.inside).padding(1.dp)
+}
+
+/** The inside's margins from the frame: Gap.inside; none in a pane, whose frame (PaneFrame) lays the cards out. */
+val LocalInsideGap = androidx.compose.runtime.staticCompositionLocalOf { Gap.inside }
 
 /** A box with Baude's one edge (.tool-card's: a 1px rule, rounded 8). */
 fun Modifier.card(c: BaudeColors): Modifier =

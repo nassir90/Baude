@@ -118,6 +118,10 @@ if [ -n "${SHOT:-}" ]; then
     case "$SHOT" in
         chat) shot chat default light --session "$(id login)" --panel ;;
         empty) shot empty default light ;;
+        # (⌘P's picker over a split window; the same window with its terminal Alt-dragged onto the chat's middle, swapped)
+        pane-picker) shot pane-picker default light --session "$(id login)" --scene split-main:terminal:right --open pane-picker ;;
+        pane-split) shot pane-split default light --session "$(id login)" --scene split-main:terminal:right ;;
+        pane-swap) shot pane-swap default light --session "$(id login)" --scene split-main:terminal:right --open pane-move:terminal-1:chat ;;
         long) shot long default light --session "$(id long)" ;;
         *) target=${SHOT//\{login\}/$(id login)}
            shot "$(echo "$SHOT" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-40)" default light --session "$(id login)" --open "$target" ;;

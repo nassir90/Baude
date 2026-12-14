@@ -86,6 +86,19 @@ impl Node {
         }
     }
 
+    /// Leaves a and b swapped in place.
+    fn swap(&mut self, a: &str, b: &str) {
+        match self {
+            Node::Leaf(id) if id == a => *id = b.to_owned(),
+            Node::Leaf(id) if id == b => *id = a.to_owned(),
+            Node::Leaf(_) => {}
+            Node::Split { first, second, .. } => {
+                first.swap(a, b);
+                second.swap(a, b);
+            }
+        }
+    }
+
     fn leaves(&self, out: &mut Vec<String>) {
         match self {
             Node::Leaf(id) => out.push(id.clone()),
@@ -145,6 +158,56 @@ impl Tiles {
         self.wells.borrow_mut().insert(id.to_owned(), widget);
         self.layout();
         Ok(())
+    }
+
+    /// Panes a and b swapped (Alt-dragged one onto the other's middle).
+    pub(crate) fn swap(&self, a: &str, b: &str) {
+        if a == b {
+            return;
+        }
+        if let Some(tree) = self.tree.borrow_mut().as_mut() {
+            tree.swap(a, b);
+        }
+        self.layout();
+    }
+
+    /// Pane a moved beside b, on side (Alt-dragged onto its edge): taken out where it was, split in there.
+    pub(crate) fn move_beside(&self, a: &str, b: &str, side: Side) {
+        if a == b {
+            return;
+        }
+        {
+            let mut tree = self.tree.borrow_mut();
+            let Some(node) = tree.as_mut() else { return };
+            if !node.close(a) {
+                return;
+            }
+            if !node.split(b, a, side) {
+                // (b gone with it: a put back at the end)
+                let mut all = Vec::new();
+                node.leaves(&mut all);
+                if let Some(last) = all.last().cloned() {
+                    node.split(&last, a, Side::Right);
+                }
+            }
+        }
+        self.layout();
+    }
+
+    /// The pane under (x, y) of the body, and where in it: None its middle (a swap), else the edge nearest.
+    fn drop_at(&self, x: f64, y: f64) -> Option<(String, Option<Side>)> {
+        for (id, well) in self.wells.borrow().iter() {
+            let Some(b) = well.compute_bounds(&self.body) else { continue };
+            let (fx, fy) = ((x - f64::from(b.x())) / f64::from(b.width()), (y - f64::from(b.y())) / f64::from(b.height()));
+            if !(0.0..=1.0).contains(&fx) || !(0.0..=1.0).contains(&fy) {
+                continue;
+            }
+            // (its middle: a swap; nearer an edge than a quarter of the way in: that side)
+            let edges = [(fx, Side::Left), (1.0 - fx, Side::Right), (fy, Side::Above), (1.0 - fy, Side::Below)];
+            let (near, side) = edges.iter().copied().fold((f64::MAX, Side::Right), |a, e| if e.0 < a.0 { e } else { a });
+            return Some((id.clone(), (near < 0.25).then_some(side)));
+        }
+        None
     }
 
     /// Pane id taken away, its room given to the one beside it; its widget, to let go of.
@@ -399,6 +462,7 @@ pub fn open(shell: &Rc<Shell>, kind: &str, host: Option<String>) -> Result<Strin
         terminals: RefCell::default(),
     });
     frame.add(shell, kind, None, Side::Right)?;
+    alt_drag(&frame);
     let menu = gtk::MenuButton::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text("Split frame")
@@ -740,6 +804,79 @@ pub(crate) fn split_menu() -> gtk::MenuButton {
     menu
 }
 
+/// A frame's panes dragged with Alt (Option) held: onto another's middle swaps them, onto its edge moves it beside it
+/// there; where it'd go shaded as it's dragged (drop-swap, drop-left…). A plain drag stays the pane's own.
+fn alt_drag(frame: &Rc<Frame>) {
+    let drag = gtk::GestureDrag::new();
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let shaded: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
+    let unshade = {
+        let shaded = Rc::clone(&shaded);
+        Rc::new(move || {
+            if let Some(w) = shaded.borrow_mut().take() {
+                for c in ["drop-swap", "drop-left", "drop-right", "drop-above", "drop-below"] {
+                    w.remove_css_class(c);
+                }
+            }
+        })
+    };
+    // (the pane it started on, held while it's dragged)
+    let from: Rc<RefCell<Option<String>>> = Rc::default();
+    {
+        let (weak, from) = (Rc::downgrade(frame), Rc::clone(&from));
+        drag.connect_drag_begin(move |g, x, y| {
+            let alt = g.current_event_state().contains(gtk::gdk::ModifierType::ALT_MASK);
+            let start = weak.upgrade().filter(|_| alt).and_then(|f| f.tiles.drop_at(x, y)).map(|(id, _)| id);
+            // (only with Alt and more than one pane)
+            let many = weak.upgrade().is_some_and(|f| f.tiles.ids().len() > 1);
+            if start.is_some() && many {
+                g.set_state(gtk::EventSequenceState::Claimed);
+            } else {
+                g.set_state(gtk::EventSequenceState::Denied);
+            }
+            *from.borrow_mut() = start.filter(|_| many);
+        });
+    }
+    let at = |f: &Frame, g: &gtk::GestureDrag, dx: f64, dy: f64, from: &Option<String>| {
+        let (sx, sy) = g.start_point()?;
+        f.tiles.drop_at(sx + dx, sy + dy).filter(|(t, _)| Some(t) != from.as_ref())
+    };
+    {
+        let (weak, from, shaded, unshade) = (Rc::downgrade(frame), Rc::clone(&from), Rc::clone(&shaded), Rc::clone(&unshade));
+        drag.connect_drag_update(move |g, dx, dy| {
+            unshade();
+            let Some(f) = weak.upgrade() else { return };
+            if from.borrow().is_none() {
+                return;
+            }
+            let Some((target, side)) = at(&f, g, dx, dy, &from.borrow()) else { return };
+            let Some(w) = f.tiles.wells.borrow().get(&target).cloned() else { return };
+            w.add_css_class(match side {
+                None => "drop-swap",
+                Some(Side::Left) => "drop-left",
+                Some(Side::Right) => "drop-right",
+                Some(Side::Above) => "drop-above",
+                Some(Side::Below) => "drop-below",
+            });
+            *shaded.borrow_mut() = Some(w);
+        });
+    }
+    {
+        let (weak, from, unshade) = (Rc::downgrade(frame), Rc::clone(&from), Rc::clone(&unshade));
+        drag.connect_drag_end(move |g, dx, dy| {
+            unshade();
+            let Some(me) = from.borrow_mut().take() else { return };
+            let Some(f) = weak.upgrade() else { return };
+            let Some((target, side)) = at(&f, g, dx, dy, &Some(me.clone())) else { return };
+            match side {
+                None => f.tiles.swap(&me, &target),
+                Some(side) => f.tiles.move_beside(&me, &target, side),
+            }
+        });
+    }
+    frame.tiles.body.add_controller(drag);
+}
+
 /// The main window's frame: its chat area (the main column) the first pane of its tiles, split as any frame's.
 pub(crate) fn main_frame(window: &adw::ApplicationWindow, headers: &gtk::Stack, chat: &gtk::Widget) -> Rc<Frame> {
     let frame = Rc::new(Frame {
@@ -775,6 +912,7 @@ pub(crate) fn main_frame(window: &adw::ApplicationWindow, headers: &gtk::Stack, 
         }
     }
     let _ = frame.tiles.split("chat", chat.clone(), None, Side::Right);
+    alt_drag(&frame);
     frame
 }
 
@@ -1128,4 +1266,90 @@ pub(crate) fn preview_activity(shell: &Rc<Shell>) {
             }
         }
     })
+}
+
+/// The kinds ⌘P offers, as GPUI's pane picker: each picked by its first letter too.
+const PANE_KINDS: [(&str, &str, &str); 5] = [
+    ("chat", "Chat", "user-available-symbolic"),
+    ("terminal", "Terminal", "utilities-terminal-symbolic"),
+    ("browser", "Browser", "web-browser-symbolic"),
+    ("kubernetes", "Kubernetes", "network-server-symbolic"),
+    ("docker", "Docker", "package-x-generic-symbolic"),
+];
+
+impl Frame {
+    /// Pane a moved onto b: its middle (side None) swaps them, else beside it at side (as Alt-dragged).
+    pub(crate) fn move_pane(&self, a: &str, b: &str, side: Option<Side>) {
+        match side {
+            None => self.tiles.swap(a, b),
+            Some(side) => self.tiles.move_beside(a, b, side),
+        }
+    }
+
+    /// The pane holding the window's focus (where ⌘P puts a new one beside), else its chat.
+    fn focused_pane(&self) -> String {
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        focus
+            .and_then(|f| {
+                self.tiles.wells.borrow().iter().find(|(_, w)| f == **w || f.is_ancestor(*w)).map(|(id, _)| id.clone())
+            })
+            .unwrap_or_else(|| "chat".into())
+    }
+}
+
+/// ⌘P / Ctrl+P: a new pane, its kind picked from a small list (↑ ↓ Enter, or a kind's first letter), split in beside
+/// the pane with the focus, to its right.
+pub(crate) fn pane_picker(shell: &Rc<Shell>) {
+    let pane = shell.main_frame.focused_pane();
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["boxed-list"]).build();
+    for (_, title, icon) in PANE_KINDS {
+        let row = adw::ActionRow::builder().title(title).activatable(true).build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        let key = gtk::Label::builder().label(&title[..1]).css_classes(["dim-label"]).build();
+        row.add_suffix(&key);
+        list.append(&row);
+    }
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(12).margin_end(12).margin_top(12).margin_bottom(12).build();
+    column.append(&list);
+    let dialog = adw::Dialog::builder().title("New Pane").content_width(280).child(&column).build();
+    let pick: Rc<dyn Fn(usize)> = {
+        let (weak, d, pane) = (Rc::downgrade(shell), dialog.downgrade(), pane.clone());
+        Rc::new(move |i: usize| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            let (Some(shell), Some((kind, ..))) = (weak.upgrade(), PANE_KINDS.get(i)) else { return };
+            if let Err(e) = shell.main_frame.split_main(&shell, kind, Some(&pane), Side::Right) {
+                crate::dialogs::toast(&shell.window, &e);
+            }
+        })
+    };
+    {
+        let pick = Rc::clone(&pick);
+        list.connect_row_activated(move |_, row| pick(row.index().max(0) as usize));
+    }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        if state.intersects(gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::META_MASK | gtk::gdk::ModifierType::ALT_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        let Some(c) = key.to_unicode().map(|c| c.to_ascii_uppercase()) else { return glib::Propagation::Proceed };
+        match PANE_KINDS.iter().position(|(_, title, _)| title.starts_with(c)) {
+            Some(i) => {
+                pick(i);
+                glib::Propagation::Stop
+            }
+            None => glib::Propagation::Proceed,
+        }
+    });
+    dialog.add_controller(keys);
+    if let Some(first) = list.row_at_index(0) {
+        list.select_row(Some(&first));
+        first.grab_focus();
+    }
+    dialog.present(Some(&shell.window));
+    if let Some(first) = list.row_at_index(0) {
+        first.grab_focus();
+    }
 }

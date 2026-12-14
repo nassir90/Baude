@@ -1129,6 +1129,8 @@ impl Shell {
                 gdk::Key::_0 | gdk::Key::KP_0 => shell.zoom_by(None),
                 // (⌘K / Ctrl+K: every name, searched: pickers.RefPalette)
                 gdk::Key::k | gdk::Key::K => crate::palette::open_palette(&shell),
+                // (⌘P / Ctrl+P: a new pane, its kind picked, beside the one with the focus)
+                gdk::Key::p | gdk::Key::P if !state.contains(gdk::ModifierType::SHIFT_MASK) => crate::frames::pane_picker(&shell),
                 // (⌘⇧F / Ctrl+Shift+F: every chat's words on every host searched)
                 gdk::Key::f | gdk::Key::F if state.contains(gdk::ModifierType::SHIFT_MASK) => crate::transcript_search::open(&shell),
                 // (a new window: ⌘N on a Mac, Ctrl+Shift+N elsewhere; Ctrl+N a new chat, as Python's)

@@ -2351,6 +2351,15 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::settings::open(&shell, arg.as_deref());
             }
             "inbox" => shell.show_main("inbox"),
+            // (⌘P's pane picker)
+            "pane-picker" => crate::frames::pane_picker(&shell),
+            // (pane-move:A:B[:SIDE]: pane A Alt-dragged onto B's middle (swapped), or its SIDE edge)
+            "pane-move" => {
+                let parts: Vec<&str> = arg.as_deref().unwrap_or("").split(':').collect();
+                if let [a, b, rest @ ..] = parts.as_slice() {
+                    shell.main_frame.move_pane(a, b, rest.first().map(|s| crate::frames::Side::of(&serde_json::json!({"side": s}))));
+                }
+            }
             // (transcript-search:QUERY: ⌘⇧F's search with QUERY typed)
             "transcript-search" => {
                 crate::transcript_search::open(&shell);

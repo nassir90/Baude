@@ -27,6 +27,7 @@
     "untrusted": ".input {$n :number} .match $n one {{Claude doesn't trust {$folder} yet, so the permission rule its settings give is ignored.}} * {{Claude doesn't trust {$folder} yet, so the {$n} permission rules its settings give are ignored.}}",
     "trust": "Trust This Folder",
     "trusted_next": "Trusted: Claude takes its rules from its next start here",
-    "agent_message": "A message from {$from}"
+    "agent_message": "A message from {$from}",
+    "codex_thread_busy": "Codex couldn't open this chat: another Codex is still writing to it. Once that one ends (or is closed), send again"
   }
 }

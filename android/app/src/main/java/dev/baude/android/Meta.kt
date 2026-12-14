@@ -304,7 +304,8 @@ object Meta {
             listen(h)
             val msg = Msg.Start(prompt = index() + "\n\n" + before + ran + text, cwd = "~",
                 mode = if (commands) "auto" else "default", effort = effort,
-                ephemeral = true, grace = GRACE_S, title = "Meta", system = SYSTEM + if (commands) COMMANDS_SYSTEM else "",
+                // (kept, as desktop Meta's: the host gives app_tools only to a kept chat, never an ephemeral one)
+                grace = GRACE_S, title = "Meta", system = SYSTEM + if (commands) COMMANDS_SYSTEM else "",
                 allowedTools = listOf("Read", "Grep", "Glob"),
                 disallowedTools = if (commands) null else COMMAND_TOOLS, attach = true, appTools = listOf(MetaTools.NAME)).json()
             entry?.let { msg.put("model", it.value) }

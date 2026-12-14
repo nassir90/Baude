@@ -850,6 +850,8 @@ impl Shell {
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        // (one host list open at a time: the Inbox's filter's closed as a menu opens)
+        self.inbox_inputs.filter_open = None;
         // (the press that closed it, outside it, was on its own button: closed it stays, not opened again)
         if self.menu != Some(menu)
             && self.menu_closed.take().is_some_and(|(m, at)| m == menu && at.elapsed() < std::time::Duration::from_millis(250))

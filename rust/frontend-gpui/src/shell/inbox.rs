@@ -54,13 +54,16 @@ pub(super) struct InboxInputs {
     pub(super) focus_write: bool,
     /// The search over the Inbox (what it says the view's inbox_query), made as the page's first drawn.
     search: Option<Entity<InputState>>,
-    /// The Bots or Hosts filter's list open.
-    filter_open: Option<&'static str>,
+    /// The Bots or Hosts filter's list open; which one was closed by a press outside it, and when (its own button's
+    /// press, closing it, doesn't open it again).
+    pub(super) filter_open: Option<&'static str>,
+    filter_closed: Option<(&'static str, std::time::Instant)>,
 }
 
 impl Shell {
     pub(super) fn show_inbox(&mut self, cx: &mut Context<Self>) {
         self.view.inbox_open = true;
+        self.inbox_inputs.filter_open = None;
         self.aside = None;
         cx.notify();
     }
@@ -296,6 +299,7 @@ impl Shell {
             .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.inbox_inputs.open = Some(opens.clone());
+                    this.inbox_inputs.filter_open = None;
                     this.inbox_inputs.focus_write = true;
                     this.inbox_inputs.open_drawn = None;
                     this.inbox_inputs.history = false;
@@ -330,10 +334,12 @@ impl Shell {
         card = card.child(gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-body-{id}-{number}")), body, window, cx));
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
+        // (Queued and Send now for the latest version's own, as the web's comments_now)
+        let now_ids: Vec<String> = inboxask::comments_now(ask).into_iter().map(|c| c.id).collect();
         for (k, comment) in ask.ask.comments.iter().flatten().enumerate() {
             let words = gpui_kit::text::TextView::markdown(gpui::SharedString::from(format!("ask-c-{id}-{k}")), comment.text.clone(), window, cx);
             // (yours its asker's not taken in yet: Queued, and Send now to give it to them at once (inboxview._pending_row))
-            let queued = (comment.by.is_none() && comment.pending).then(|| {
+            let queued = (comment.by.is_none() && comment.pending && now_ids.contains(&comment.id)).then(|| {
                 let (host, ask_id, comment_id) = (ask.host.clone(), id.clone(), comment.id.clone());
                 div().flex().justify_end().items_center().gap(px(8.)).w_full()
                     .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child(say("inbox.comment_pending", &[])))
@@ -430,6 +436,8 @@ impl Shell {
                 }));
         }
         let (host, id3) = (ask.host.clone(), id.clone());
+        // (stopped: nothing to dismiss, Remove alone, as the web's)
+        if !ask.stopped() {
         buttons = buttons.child(div().id(gpui::SharedString::from(format!("dismiss-{id}"))).cursor_pointer()
             .px(px(14.)).py(px(6.)).font_weight(FontWeight::BOLD).child(say("code_apart.dismiss", &[]))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("inbox.dismiss_tip", &[])).build(window, cx))
@@ -453,6 +461,7 @@ impl Shell {
                         }))
                     }),
             );
+        }
         }
         // (stopped (its task or chat gone): Remove takes it off, as inboxview's ⋯ Remove when it's gone)
         if ask.stopped() {
@@ -842,7 +851,7 @@ impl Shell {
             ("inbox-bots", say("inbox.all_bots", &[]), self.view.inbox_bots.len()),
             ("inbox-hosts", say("subscriptions.all_hosts", &[]), self.view.inbox_hosts.len()),
         ] {
-            if which == "inbox-bots" && bots.is_empty() {
+            if which == "inbox-bots" && bots.is_empty() && self.view.inbox_bots.is_empty() {
                 continue;
             }
             let open = self.inbox_inputs.filter_open == Some(which);
@@ -866,17 +875,40 @@ impl Shell {
                 gpui::deferred(
                     gpui::anchored()
                         .snap_to_window_with_margin(px(8.))
-                        .child(super::prefs_kit::drop_list(vec![self.host_list(which, items, &picked, true, on_pick, cx).into_any_element()], super::prefs_kit::Look::of(cx), 240.)),
+                        .child(
+                            div()
+                                // (a press outside it, or Esc, closes it, the keys going back where they were)
+                                .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                                    if this.inbox_inputs.filter_open == Some(which) {
+                                        this.inbox_inputs.filter_open = None;
+                                        this.inbox_inputs.filter_closed = Some((which, std::time::Instant::now()));
+                                        this.host_list_closed(window, cx);
+                                        cx.notify();
+                                    }
+                                }))
+                                .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                                    if ev.keystroke.key == "escape" {
+                                        this.inbox_inputs.filter_open = None;
+                                        this.host_list_closed(window, cx);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(super::prefs_kit::drop_list(vec![self.host_list(which, items, &picked, true, on_pick, cx).into_any_element()], super::prefs_kit::Look::of(cx), 240.)),
+                        ),
                 )
                 .with_priority(2)
             });
             row = row.child(
                 div().relative()
                     .child(face(which, super::view::filter_label(&label, count)).on_click(cx.listener(move |this, _, window, cx| {
+                        let just_closed = this.inbox_inputs.filter_closed.take().is_some_and(|(w, at)| w == which && at.elapsed() < std::time::Duration::from_millis(250));
                         if this.inbox_inputs.filter_open == Some(which) {
                             this.inbox_inputs.filter_open = None;
                             this.host_list_closed(window, cx);
-                        } else {
+                        } else if !just_closed {
+                            // (one host list open at a time: the sidebar's closed, its search this one's)
+                            this.menu = None;
                             this.inbox_inputs.filter_open = Some(which);
                             this.host_list_opened(window, cx);
                         }

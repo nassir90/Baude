@@ -35,6 +35,8 @@ pub mod disk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dock;
 pub mod macos_cursor;
+#[cfg(target_os = "macos")]
+pub mod mac_input;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
 pub mod dots;

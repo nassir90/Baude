@@ -1871,13 +1871,13 @@ fn input(
             }
             // (Stop while the agent waits on an ask: the ask refused first, as Claude Code's own Esc does; else the
             // interrupt waits behind the answer the agent's blocked on, and Stop seemed not to work: owner, 2026-12-14)
-            if kind == "interrupt" && !session.asks.is_empty() {
+            if kind == "interrupt" && !session.asks.is_empty() && session.process.as_ref().is_some_and(|p| !p.stopping) {
                 let waiting: Vec<String> = session.asks.keys().cloned().collect();
                 for rid in waiting {
                     let Some(held) = session.asks.remove(&rid) else { continue };
                     session.ask_due.remove(&rid);
                     if held["request"]["tool_name"] == "AskUserQuestion" {
-                        crate::inbox::question_closed(server, &sid, &rid, true);
+                        crate::inbox::question_closed(server, &sid, &rid, false);
                     }
                     let request_id = if held["request_id"].is_null() { json!(rid) } else { held["request_id"].clone() };
                     if let Some(proc) = &session.process {

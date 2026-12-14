@@ -356,7 +356,13 @@ impl HostState {
                     self.chat_drafts
                         .insert(id.clone(), frame.draft.take().flatten());
                     self.queues.insert(id.clone(), frame.queue.take().flatten());
-                    self.transcripts.entry(id.clone()).or_default().clear_live();
+                    let transcript = self.transcripts.entry(id.clone()).or_default();
+                    transcript.clear_live();
+                    // (what this window said that its host has queued: shown queued, not as said too)
+                    if let Some(queue) = self.queues.get(&id).and_then(Option::as_ref) {
+                        let ids: Vec<String> = queue.turns.iter().map(|t| t.id.clone()).collect();
+                        transcript.unsay(&ids);
+                    }
                     self.attached.insert(id, *frame);
                 }
             }

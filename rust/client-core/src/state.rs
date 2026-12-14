@@ -473,6 +473,16 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_message_said_stays_through_an_attach_again() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(serde_json::json!({"type": "stream_event"}));
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "a"}));
+        transcript.clear_live();
+        assert_eq!(transcript.live.len(), 1);
+        assert_eq!(transcript.live[0]["uuid"], "a");
+    }
+
+    #[test]
     fn a_message_its_host_queued_is_no_longer_shown_as_said() {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::json!({"type": "assistant"}));
@@ -521,9 +531,12 @@ impl Transcript {
         self.settled -= gone_before_settled;
     }
 
-    /// Its live frames dropped, their room given back (a new attach's come from the start).
+    /// Its live frames dropped, their room given back (a new attach's come from the start); but not the messages
+    /// said here (`_said`) the transcript hasn't yet: an agent waiting on an ask writes them only once it takes them
+    /// in, and dropped, they vanished till then (owner, 2026-12-14: "messages are sent in and hidden"). The
+    /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
     pub fn clear_live(&mut self) {
-        self.live = Vec::new();
+        self.live.retain(|f| f.get("type").and_then(Value::as_str) == Some("_said"));
         self.settled = 0;
     }
 

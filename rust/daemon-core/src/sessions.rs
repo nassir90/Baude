@@ -1869,6 +1869,24 @@ fn input(
                 session.queue_held = session.busy;
                 ensure(server, session)?;
             }
+            // (Stop while the agent waits on an ask: the ask refused first, as Claude Code's own Esc does; else the
+            // interrupt waits behind the answer the agent's blocked on, and Stop seemed not to work: owner, 2026-12-14)
+            if kind == "interrupt" && !session.asks.is_empty() {
+                let waiting: Vec<String> = session.asks.keys().cloned().collect();
+                for rid in waiting {
+                    let Some(held) = session.asks.remove(&rid) else { continue };
+                    session.ask_due.remove(&rid);
+                    if held["request"]["tool_name"] == "AskUserQuestion" {
+                        crate::inbox::question_closed(server, &sid, &rid, true);
+                    }
+                    let request_id = if held["request_id"].is_null() { json!(rid) } else { held["request_id"].clone() };
+                    if let Some(proc) = &session.process {
+                        proc.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request_id,
+                            "response":{"behavior":"deny","message":"The user stopped this turn."}}}));
+                    }
+                }
+                server.dirty = true;
+            }
             if kind == "get_context_usage" && session.meta.context_usage.is_some() {
                 // What it last said, categories too: the listing has its count only.
                 server.send(

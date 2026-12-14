@@ -32,6 +32,8 @@ pub(super) struct TranscriptSearch {
     /// What the search asked last was for (its find words come from it).
     asked_for: String,
     shown: Rc<Vec<Found>>,
+    /// The search what's shown came from (its quick pass's hits shown before it's answered).
+    shown_for: u64,
     pick: usize,
     /// Enter pressed before what's typed has been searched: the first of its hits opened once they come.
     pick_first: bool,
@@ -59,6 +61,7 @@ impl Shell {
             answered: 0,
             asked_for: String::new(),
             shown: Rc::default(),
+            shown_for: 0,
             pick: 0,
             pick_first: false,
             scroll: ScrollHandle::new(),
@@ -106,6 +109,7 @@ impl Shell {
         if query.trim().is_empty() {
             ts.answered = n;
             ts.shown = Rc::default();
+            ts.shown_for = n;
             ts.pick = 0;
             cx.notify();
             return;
@@ -126,6 +130,7 @@ impl Shell {
                     return;
                 }
                 ts.shown = Rc::new(found);
+                ts.shown_for = n;
                 ts.pick = 0;
                 ts.scroll.scroll_to_item(0);
                 cx.notify();
@@ -143,16 +148,17 @@ impl Shell {
                     }
                     ts.answered = n;
                     // (the row picked among the quick pass's hits kept picked, if the whole search found it too)
-                    let picked = ts.shown.get(ts.pick).map(|h| (h.chat.clone(), h.offset));
+                    // (only this search's own: an older search's row isn't kept)
+                    let picked = (ts.shown_for == n).then(|| ts.shown.get(ts.pick).map(|h| (h.chat.clone(), h.offset))).flatten();
                     let kept = picked.and_then(|p| found.iter().position(|h| (h.chat.clone(), h.offset) == p));
                     ts.shown = Rc::new(found);
+                    ts.shown_for = n;
                     ts.pick = kept.unwrap_or(0);
-                    if kept.is_none() {
-                        ts.scroll.scroll_to_item(0);
-                    }
+                    ts.scroll.scroll_to_item(ts.pick);
                     let first = std::mem::take(&mut ts.pick_first);
                     if first {
-                        this.ts_choose(0, window, cx);
+                        let at = this.transcript_search.as_ref().map_or(0, |ts| ts.pick);
+                        this.ts_choose(at, window, cx);
                     }
                     cx.notify();
                 });
@@ -175,7 +181,9 @@ impl Shell {
     fn ts_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ts) = self.transcript_search.as_mut() else { return };
         let typed = ts.query.read(cx).value().to_string();
-        if ts.answered != ts.asked || ts.asked_for != typed {
+        // (the quick pass's hits shown for what's typed: the one picked among them opened now)
+        let quick_shown = ts.asked_for == typed && ts.shown_for == ts.asked && !ts.shown.is_empty();
+        if !quick_shown && (ts.answered != ts.asked || ts.asked_for != typed) {
             ts.pick_first = true;
             // (typing hasn't paused yet: searched now, the wait for the pause let go)
             if ts.asked_for != typed {
@@ -293,7 +301,7 @@ impl Shell {
                         .gap(px(6.))
                         .min_w_0()
                         .text_size(px(12.))
-                        .child(super::view::host_chip(host, 0.85 * 12., &theme).flex_shrink_0())
+                        .child(super::view::host_chip(host, 0.85 * 12., &theme).flex_shrink_0().max_w(px(200.)).truncate())
                         .child(div().truncate().text_color(look.dim).child(head)),
                 )
                 .child(div().line_clamp(3).child(StyledText::new(SharedString::from(text)).with_highlights(highlights)))

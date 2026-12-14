@@ -177,8 +177,6 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    // (its own logo on the Dock, pre-Sayonara's, not the generic one)
-    client_core::app_list::show_logo("emission");
     let frontend = launch.frontend.clone().or_else(named_frontend).unwrap_or_else(|| {
         if cfg!(all(feature = "gtk", any(target_os = "linux", target_os = "macos"))) || !cfg!(feature = "gpui") {
             "gtk".into()
@@ -188,7 +186,11 @@ fn main() -> ExitCode {
     });
     match frontend.as_str() {
         #[cfg(all(feature = "gtk", any(target_os = "linux", target_os = "macos")))]
-        "gtk" => gtk::run(launch),
+        "gtk" => {
+            // (its own logo on the Dock, pre-Sayonara's, not the generic one; GPUI's set once its application's made)
+            client_core::app_list::show_logo("emission");
+            gtk::run(launch)
+        }
         #[cfg(feature = "gpui")]
         "gpui" => frontend_gpui::emission::run(frontend_gpui::emission::Launch {
             profile:launch.profile, url:launch.url, size:launch.size, theme:launch.theme,

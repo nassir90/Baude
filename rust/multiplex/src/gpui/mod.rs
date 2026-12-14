@@ -40,6 +40,8 @@ pub fn run(launch: Launch) -> ExitCode {
     };
     term::set_themed(launch.theme.is_some());
     gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+        // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
+        client_core::app_list::show_logo("multiplex");
         gpui_kit::init(cx);
         let fonts: Vec<Cow<'static, [u8]>> =
             client_core::fonts::BUNDLED.iter().map(|(_, bytes)| Cow::Borrowed(*bytes)).collect();

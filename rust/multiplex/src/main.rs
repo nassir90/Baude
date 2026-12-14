@@ -180,14 +180,16 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     }
-    // (its own logo on the Dock, pre-Sayonara's, not the generic one)
-    client_core::app_list::show_logo("multiplex");
     let frontend = launch.frontend.clone().or_else(named_frontend).unwrap_or_else(|| {
         if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") { "gtk".into() } else { "gpui".into() }
     });
     match frontend.as_str() {
         #[cfg(feature = "gtk")]
-        "gtk" => gtk::run(launch),
+        "gtk" => {
+            // (its own logo on the Dock, pre-Sayonara's, not the generic one; GPUI's set once its application's made)
+            client_core::app_list::show_logo("multiplex");
+            gtk::run(launch)
+        }
         #[cfg(feature = "gpui")]
         "gpui" => gpui::run(launch),
         other => {

@@ -118,15 +118,7 @@ impl Shell {
         // the menu it's in pads it from the popover's edges once, as GTK's palette's 6: not again here)
         column()
             .gap(px(4.))
-            .child(
-                div()
-                    .h(px(34.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .bg(ink.fg.opacity(0.08))
-                    .child(Input::new(&self.model_search).appearance(false)),
-            )
+            .child(frontend_gpui::fields::search_field(Input::new(&self.model_search), cx))
             .child(
                 div()
                     .id(SharedString::from(format!("{prefix}-model-list")))

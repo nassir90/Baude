@@ -41,7 +41,7 @@ pub fn list<T: 'static>(
         .flex_col()
         .gap(px(2.))
         .text_size(px(TEXT))
-        .child(div().pb(px(4.)).child(Input::new(search)));
+        .child(div().pb(px(4.)).child(crate::fields::search_field(Input::new(search), cx)));
     for item in items
         .into_iter()
         .filter(|i| query.is_empty() || i.name.to_lowercase().contains(&query))

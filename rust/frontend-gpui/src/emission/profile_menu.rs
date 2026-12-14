@@ -6,7 +6,7 @@ use super::*;
 use client_core::emission::{
     control::sites_of,
     profiles::{
-        DEFAULT, Profile, forget_profile, hand_over, note_leftover, rename_profile,
+        DEFAULT, Profile, forget_profile, hand_over, rename_profile,
     },
     protocol::{AddCookiesReply, AddCookiesRequest, Cookie},
 };
@@ -224,6 +224,8 @@ impl EmissionView {
     /// window gone once it's done.
     fn ask_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.model.profile.borrow().clone();
+        // (out of sight while it's asked: where the system's dialog is drawn in the window, the page would be over it)
+        let restore = hide_page(&self.model);
         let (cancel, remove) = (say("common.cancel", &[]), say("common.remove", &[]));
         let asked = window.prompt(
             PromptLevel::Warning,
@@ -234,7 +236,9 @@ impl EmissionView {
         );
         let model = self.model.clone();
         cx.spawn_in(window, async move |_, cx| {
-            if asked.await != Ok(1) {
+            let answer = asked.await;
+            restore();
+            if answer != Ok(1) {
                 return;
             }
             let _ = cx.update(|_, cx| remove_profile(model, name, cx));
@@ -432,62 +436,89 @@ fn add_cookies(pid: &str, bot_id: &str, cookies: Vec<Cookie>) -> Result<usize, S
     got
 }
 
-/// name's profile (this window's) gone: Default opened (in the Emission that has it, else a window of its own), this
-/// window's pages closed and its socket let go of, the profile's data deleted, then this window's gone.
+/// name's profile (this window's) gone: its pages written down and closed (its store let go of) and its socket let
+/// go of, its data deleted (asked again while its closed pages let go of it, as GTK's), then forgotten, Default
+/// opened, and this window gone. Its data not deleted: kept (said why), the window still going (its pages back as
+/// it's opened again). Till then the profile's lock is this process's: it can't be opened elsewhere meanwhile.
 fn remove_profile(model: Rc<Model>, name: String, cx: &mut App) {
     let pid = model.profile_id.borrow().clone();
-    if let Some(default) = profile_id(DEFAULT)
-        && !hand_over(&default, &[])
-    {
-        open_profile(DEFAULT);
-    }
+    model.keep(true);
     model.done.set(true);
     model.listener.take();
     for tab in model.tabs.take() {
         tab.web.close();
     }
-    let forgotten = move |why: Option<String>| {
+    let handle = *model.handle.borrow();
+    drop(model);
+    cx.spawn(async move |cx| {
+        let why = forget_data(&pid, cx).await;
         if let Some(why) = why {
-            eprintln!("emission: couldn't remove “{name}”'s data: {why}");
+            let shown = handle.and_then(|h| {
+                h.update(cx, |_, window, cx| {
+                    let ok = say("common.ok", &[]);
+                    window.prompt(
+                        PromptLevel::Warning,
+                        &format!("Couldn't remove “{name}”"),
+                        Some(&format!("{why}. It's kept: open it again from the profile menu, and its pages come back.")),
+                        &[ok.as_str()],
+                        cx,
+                    )
+                })
+                .ok()
+            });
+            if let Some(shown) = shown {
+                let _ = shown.await;
+            }
+        } else {
+            passwords::forget(&pid);
+            forget_profile(&name);
+            keep_pages(&pid, &[], 0, None);
+            client_core::emission::history::forget(&data_home(), &pid);
+            let _ = std::fs::remove_file(data_home().join("profiles").join(format!("{pid}.lock")));
+            profiles::unlock_profile(&pid);
+            // (Default in its place: in the Emission that has it, else a window of its own; off the main thread, a
+            // socket asked)
+            cx.background_executor()
+                .spawn(async move {
+                    if let Some(default) = profile_id(DEFAULT)
+                        && !hand_over(&default, &[])
+                    {
+                        open_profile(DEFAULT);
+                    }
+                })
+                .await;
         }
-        note_leftover(&pid, true); // (deleted again next time: its closed pages may still write here)
-        passwords::forget(&pid);
-        forget_profile(&name);
-        keep_pages(&pid, &[], 0, None);
-        client_core::emission::history::forget(&data_home(), &pid);
-        let _ = std::fs::remove_file(data_home().join("profiles").join(format!("{pid}.lock")));
-        profiles::unlock_profile(&pid);
-    };
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// The profile's data deleted: why not, if it wasn't. On macOS its WebKit store (asked again, for a while, till its
+/// closed pages have let go of it); elsewhere its folder.
+async fn forget_data(pid: &str, cx: &mut AsyncApp) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let store = model.profile_id.borrow().clone();
-        drop(model);
-        cx.spawn(async move |cx| {
-            // (its closed pages let go of the store a moment after: asked again till they have, for a while)
-            let mut why = None;
-            for _ in 0..20 {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                web::forget_store(&store, move |why| {
-                    let _ = tx.send(why);
-                });
-                why = rx.await.unwrap_or(None);
-                if why.is_none() {
-                    break;
-                }
+        let mut why = None;
+        for _ in 0..20 {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            web::forget_store(pid, move |why| {
+                let _ = tx.send(why);
+            });
+            why = rx.await.unwrap_or(None);
+            if why.is_none() {
+                break;
             }
-            forgotten(why);
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
+        }
+        why
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let why = std::fs::remove_dir_all(data_home().join("profiles").join(&model.profile_id.borrow()))
-            .err()
-            .filter(|e| e.kind() != std::io::ErrorKind::NotFound)
-            .map(|e| e.to_string());
-        forgotten(why);
-        cx.quit();
+        let folder = data_home().join("profiles").join(pid);
+        cx.background_executor()
+            .spawn(async move {
+                std::fs::remove_dir_all(folder).err().filter(|e| e.kind() != std::io::ErrorKind::NotFound).map(|e| e.to_string())
+            })
+            .await
     }
 }

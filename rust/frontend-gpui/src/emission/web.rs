@@ -425,8 +425,8 @@ pub fn block_tracking(view: &wry::WebView, on: bool) {
         let store: Option<Retained<AnyObject>> = msg_send![&*config, websiteDataStore];
         let Some(store) = store else { return };
         let set = sel!(_setResourceLoadStatisticsEnabled:);
-        let responds: bool = msg_send![&*store, respondsToSelector: set];
-        if responds {
+        let responds: Bool = msg_send![&*store, respondsToSelector: set];
+        if responds.as_bool() {
             let _: () = msg_send![&*store, _setResourceLoadStatisticsEnabled: Bool::new(on)];
         }
     }

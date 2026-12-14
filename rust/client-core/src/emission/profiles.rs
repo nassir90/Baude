@@ -487,6 +487,22 @@ pub fn call<Req: Serialize, Res: DeserializeOwned>(
     }
 }
 
+/// (Off Unix, no profile has a socket (lines::Server listens on Unix sockets): none answers, as none's there.)
+#[cfg(not(unix))]
+pub fn call<Req: Serialize, Res: DeserializeOwned>(
+    _pid: &str,
+    _msg: &Req,
+    _timeout: std::time::Duration,
+) -> Result<Res, String> {
+    Err("no browser answers here: its socket is Unix's".to_string())
+}
+
+/// (Off Unix: never taken, as no Emission listens for it.)
+#[cfg(not(unix))]
+pub fn hand_over(_pid: &str, _urls: &[String]) -> bool {
+    false
+}
+
 /// urls opened in the Emission that has pid's profile: whether it took them.
 #[cfg(unix)]
 pub fn hand_over(pid: &str, urls: &[String]) -> bool {

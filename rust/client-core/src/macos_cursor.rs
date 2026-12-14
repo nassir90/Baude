@@ -88,7 +88,8 @@ pub fn mend_zoom_cursor() {
 #[cfg(not(target_os = "macos"))]
 pub fn mend_zoom_cursor() {}
 
-/// GPUI's heads: the cursor GPUI asks for its vertical-text I-beam (a style no head uses) made the magnifying glass,
+/// GPUI's heads: the cursor GPUI asks for its vertical-text I-beam (a style no head's own views use; a web page's
+/// vertical text (CSS writing-mode) in a page shown in the app shows the glass too, rare enough) made the magnifying glass,
 /// so a picture that opens large shows it with that style (gpui_kit::text::PICTURE_CURSOR), GPUI setting and clearing
 /// it as it does any of its own. Once, on the main thread.
 #[cfg(target_os = "macos")]

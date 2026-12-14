@@ -29,6 +29,8 @@ impl InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // (this right-click's the box's: a menu round it (a transcript's) lets it be)
+        let _ = crate::menu::claim_right_click();
         // Show Mouse context menu
         if !self.selected_range.contains(offset) {
             self.move_to(offset, None, cx);

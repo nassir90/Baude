@@ -2809,7 +2809,8 @@ impl Shell {
                             .context_menu({
                                 use gpui_kit::menu::PopupMenuItem;
                                 let (me, me2) = (cx.entity().downgrade(), cx.entity().downgrade());
-                                let selected = self.chat_sel_text().is_some_and(|t| !t.is_empty());
+                                // (something selected: not its text gathered at each draw, only whether there is one)
+                                let selected = self.chat_sel.is_some();
                                 move |menu, _, _| {
                                     let (me, me2) = (me.clone(), me2.clone());
                                     menu.item(PopupMenuItem::new(say("common.copy", &[])).disabled(!selected).on_click(move |_, _, cx| {

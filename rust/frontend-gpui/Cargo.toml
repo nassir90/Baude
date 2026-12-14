@@ -49,7 +49,7 @@ fontdb = { version = "0.23", optional = true }
 objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, features = ["NSString", "NSError", "NSData", "NSDictionary", "NSURL"] }
 objc2-web-kit = { version = "0.3", optional = true, features = ["WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKPDFConfiguration", "block2", "objc2-app-kit"] }
-objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSPasteboard"] }
+objc2-app-kit = { version = "0.3", optional = true, features = ["NSImage", "NSBitmapImageRep", "NSImageRep", "NSPasteboard", "NSView", "NSWindow", "NSResponder"] }
 block2 = { version = "0.6", optional = true }
 core-foundation = { version = "0.10", optional = true }
 core-foundation-sys = { version = "0.8", optional = true }

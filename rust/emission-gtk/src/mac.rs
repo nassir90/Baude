@@ -17,6 +17,7 @@ use std::{
 };
 
 use block2::{Block, RcBlock};
+use client_core::mac_input;
 use client_core::emission::{
     address::download_path,
     control::{Fut, PageState, Picture, Web},
@@ -33,7 +34,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSEventType, NSImage,
+    NSEvent, NSEventType, NSImage,
     NSView, NSWindow,
 };
 use objc2_foundation::{
@@ -743,124 +744,14 @@ impl Page {
         self.run(&code, page, Some(&info)).await
     }
 
-    // ---- real input
+}
 
-    fn uptime() -> f64 {
-        unsafe {
-            let info: Retained<AnyObject> =
-                msg_send![AnyClass::get(c"NSProcessInfo").unwrap(), processInfo];
-            msg_send![&info, systemUptime]
-        }
-    }
-
-    /// (x, y) on the page (CSS pixels from its top left) in its window's terms.
-    fn in_window(&self, view: &WKWebView, x: f64, y: f64) -> NSPoint {
-        let p = NSPoint::new(x, if view.isFlipped() { y } else { view.bounds().size.height - y });
-        view.convertPoint_toView(p, None)
-    }
-
-    fn mouse(&self, kind: NSEventType, x: f64, y: f64, count: isize, flags: usize) -> Option<Retained<NSEvent>> {
-        let view = self.view()?;
-        let number = view.window().map_or(0, |w| w.windowNumber());
-        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-            kind,
-            self.in_window(&view, x, y),
-            NSEventModifierFlags(flags),
-            Self::uptime(),
-            number,
-            None,
-            0,
-            count,
-            if matches!(kind, NSEventType::MouseMoved | NSEventType::LeftMouseDragged) { 0.0 } else { 1.0 },
-        )
-    }
-
+impl Page {
+    /// event given to the page as its sel (route_events': AppKit's own, taken off GTK's way to it).
     fn send(&self, sel: Sel, event: Option<Retained<NSEvent>>) {
-        if let (Some(view), Some(event)) = (self.view(), event) {
-            let _: *mut AnyObject = unsafe { msg_send![&view, performSelector: sel, withObject: &*event] };
+        if let Some(view) = self.view() {
+            mac_input::send(&view, sel, event);
         }
-    }
-
-    /// keys sent with the page its window's first responder (given back to whatever had them after).
-    fn keys_here<T>(&self, f: impl FnOnce() -> T) -> T {
-        let (Some(view), Some(win)) = (self.view(), self.window()) else {
-            return f();
-        };
-        let before = win.firstResponder();
-        let mine = before.as_ref().is_some_and(|r| {
-            std::ptr::eq(Retained::as_ptr(r) as *const c_void, Retained::as_ptr(&view) as *const c_void)
-        });
-        if mine {
-            return f();
-        }
-        win.makeFirstResponder(Some(&view));
-        let got = f();
-        if let Some(b) = before {
-            win.makeFirstResponder(Some(&b));
-        }
-        got
-    }
-
-    fn key_event(&self, kind: NSEventType, chars: &str, plain: &str, code: u16, flags: usize) -> Option<Retained<NSEvent>> {
-        let view = self.view()?;
-        let number = view.window().map_or(0, |w| w.windowNumber());
-        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            kind,
-            NSPoint::new(0.0, 0.0),
-            NSEventModifierFlags(flags),
-            Self::uptime(),
-            number,
-            None,
-            &ns(chars),
-            &ns(plain),
-            false,
-            code,
-        )
-    }
-
-    fn real_key(&self, name: &str, mods: &[String]) -> Result<(), String> {
-        let view = self.view().ok_or("its tab's closed")?;
-        let (code, chars) = match mac_key(name) {
-            Some(k) => k,
-            None if name.chars().count() == 1 => {
-                let c = name.chars().next().unwrap_or(' ');
-                (char_code(c.to_ascii_lowercase()), name.to_string())
-            }
-            None => return Err(format!("no key {name}")),
-        };
-        let flags = mod_flags(mods);
-        let shown = if mods.iter().any(|m| m == "shift") && chars.chars().count() == 1 {
-            chars.to_uppercase()
-        } else {
-            chars.clone()
-        };
-        let mut sorted: Vec<&str> = mods.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        let command = mac_command(name, &sorted);
-        let keyed = self.keyed();
-        if mods.iter().any(|m| m == "cmd") {
-            if keyed {
-                let took: Bool = match self.key_event(NSEventType::KeyDown, &shown, &chars, code, flags) {
-                    Some(e) => unsafe { msg_send![&view, performKeyEquivalent: &*e] },
-                    None => Bool::NO,
-                };
-                if took.as_bool() {
-                    return Ok(());
-                }
-            }
-            if let Some(c) = command {
-                let _: () = unsafe { msg_send![&view, doCommandBySelector: c] };
-            }
-            return Ok(());
-        }
-        self.send(sel!(keyDown:), self.key_event(NSEventType::KeyDown, &shown, &chars, code, flags));
-        self.send(sel!(keyUp:), self.key_event(NSEventType::KeyUp, &shown, &chars, code, flags));
-        if let Some(c) = command
-            && !keyed
-        {
-            let _: () = unsafe { msg_send![&view, doCommandBySelector: c] };
-        }
-        Ok(())
     }
 }
 
@@ -980,116 +871,42 @@ impl Web for Page {
         })
     }
 
+    // (real input: AppKit's own events given to the page's view, as a person's are: client_core::mac_input, GPUI's
+    // Emission's too)
     fn move_to(&self, x: f64, y: f64) {
-        self.send(sel!(mouseMoved:), self.mouse(NSEventType::MouseMoved, x, y, 0, 0));
+        if let Some(view) = self.view() {
+            mac_input::move_to(&view, x, y);
+        }
     }
 
     fn click(&self, x: f64, y: f64, button: &str, count: u32, mods: &[String], press_ms: Option<u64>) {
-        let flags = mod_flags(mods);
-        let (down, up, dsel, usel) = match button {
-            "middle" => (NSEventType::OtherMouseDown, NSEventType::OtherMouseUp, sel!(otherMouseDown:), sel!(otherMouseUp:)),
-            "right" => (NSEventType::RightMouseDown, NSEventType::RightMouseUp, sel!(rightMouseDown:), sel!(rightMouseUp:)),
-            _ => (NSEventType::LeftMouseDown, NSEventType::LeftMouseUp, sel!(mouseDown:), sel!(mouseUp:)),
-        };
-        self.move_to(x, y);
-        match press_ms {
-            Some(ms) => {
-                self.send(dsel, self.mouse(down, x, y, 1, flags));
-                std::thread::sleep(std::time::Duration::from_millis(ms.min(5000)));
-                self.send(usel, self.mouse(up, x, y, 1, flags));
-            }
-            None => {
-                for n in 1..=count.max(1) as isize {
-                    self.send(dsel, self.mouse(down, x, y, n, flags));
-                    self.send(usel, self.mouse(up, x, y, n, flags));
-                }
-            }
+        if let Some(view) = self.view() {
+            mac_input::click(&view, x, y, button, count, mods, press_ms);
         }
     }
 
     fn drag(&self, path: &[(f64, f64)]) {
-        let Some(&(x, y)) = path.first() else { return };
-        self.move_to(x, y);
-        self.send(sel!(mouseDown:), self.mouse(NSEventType::LeftMouseDown, x, y, 1, 0));
-        let mut last = (x, y);
-        for &(x, y) in &path[1..] {
-            self.send(sel!(mouseDragged:), self.mouse(NSEventType::LeftMouseDragged, x, y, 1, 0));
-            last = (x, y);
+        if let Some(view) = self.view() {
+            mac_input::drag(&view, path);
         }
-        self.send(sel!(mouseUp:), self.mouse(NSEventType::LeftMouseUp, last.0, last.1, 1, 0));
     }
 
     fn key(&self, name: &str, mods: &[String]) -> Result<(), String> {
-        self.keys_here(|| self.real_key(name, mods))
+        let view = self.view().ok_or("its tab's closed")?;
+        mac_input::key(&view, name, mods)
     }
 
     fn type_char(&self, ch: char) -> bool {
-        if ch == '\n' {
-            return self.key("Enter", &[]).is_ok();
-        }
-        let base = unshifted(ch).unwrap_or(ch.to_ascii_lowercase());
-        let code = if ch == ' ' { 49 } else { char_code(base) };
-        let flags = if ch.is_uppercase() || unshifted(ch).is_some() { SHIFT } else { 0 };
-        let text = ch.to_string();
-        let plain = base.to_string();
-        self.keys_here(|| {
-            self.send(sel!(keyDown:), self.key_event(NSEventType::KeyDown, &text, &plain, code, flags));
-            self.send(sel!(keyUp:), self.key_event(NSEventType::KeyUp, &text, &plain, code, flags));
-        });
-        true
+        self.view().is_some_and(|view| mac_input::type_char(&view, ch))
     }
 
     fn wheel(&self, x: f64, y: f64, dx: i64, dy: i64) -> Result<(), String> {
         let view = self.view().ok_or("its tab's closed")?;
-        let win = view.window().ok_or("its page isn't in a window")?;
-        let here = self.in_window(&view, x, y);
-        let screen = win.convertPointToScreen(here);
-        let top = unsafe {
-            let screens: Retained<NSArray<AnyObject>> = msg_send![AnyClass::get(c"NSScreen").unwrap(), screens];
-            match screens.firstObject() {
-                Some(s) => {
-                    let f: NSRect = msg_send![&s, frame];
-                    f.size.height
-                }
-                None => 0.0,
-            }
-        };
-        self.move_to(x, y);
-        let steps = ((dx.abs().max(dy.abs()) as f64 / 100.0).round() as i64).clamp(1, 12);
-        let (sx, sy) = ((dx as f64 / steps as f64).round() as i32, (dy as f64 / steps as f64).round() as i32);
-        let number = win.windowNumber();
-        for i in 0..steps {
-            if i > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            let mut made = None;
-            for (wx, wy) in [(screen.x, top - screen.y), (here.x, top - here.y)] {
-                unsafe {
-                    let ev = CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, -sy, -sx, 0);
-                    if ev.is_null() {
-                        continue;
-                    }
-                    CGEventSetLocation(ev, NSPoint::new(wx, wy));
-                    for field in [91u32, 92] {
-                        CGEventSetIntegerValueField(ev, field, number as i64);
-                    }
-                    let e: Option<Retained<NSEvent>> =
-                        msg_send![AnyClass::get(c"NSEvent").unwrap(), eventWithCGEvent: ev];
-                    CFRelease(ev);
-                    let ours = e.as_ref().and_then(|e| e.window(mtm())).is_some_and(|w| w == win);
-                    made = e;
-                    if ours {
-                        break;
-                    }
-                }
-            }
-            self.send(sel!(scrollWheel:), made);
-        }
-        Ok(())
+        mac_input::wheel(&view, x, y, dx, dy)
     }
 
     fn keyed(&self) -> bool {
-        self.window().is_some_and(|w| w.isKeyWindow())
+        self.view().is_some_and(|view| mac_input::keyed(&view))
     }
 }
 
@@ -1125,75 +942,10 @@ fn picture_of(image: &NSImage) -> Option<Picture> {
     })
 }
 
-fn mod_flags(mods: &[String]) -> usize {
-    mods.iter()
-        .map(|m| match m.as_str() {
-            "shift" => SHIFT,
-            "ctrl" => CTRL,
-            "alt" => ALT,
-            "cmd" | "meta" => CMD,
-            _ => 0,
-        })
-        .fold(0, |a, b| a | b)
-}
 
-/// A named key's code and what it types.
-fn mac_key(name: &str) -> Option<(u16, String)> {
-    let (code, chars) = match name {
-        "Enter" | "Return" => (36, "\r"),
-        "Tab" => (48, "\t"),
-        "Space" => (49, " "),
-        "Backspace" => (51, "\u{7f}"),
-        "Escape" => (53, "\u{1b}"),
-        "Delete" => (117, "\u{f728}"),
-        "Left" | "ArrowLeft" => (123, "\u{f702}"),
-        "Right" | "ArrowRight" => (124, "\u{f703}"),
-        "Down" | "ArrowDown" => (125, "\u{f701}"),
-        "Up" | "ArrowUp" => (126, "\u{f700}"),
-        "Home" => (115, "\u{f729}"),
-        "End" => (119, "\u{f72b}"),
-        "PageUp" => (116, "\u{f72c}"),
-        "PageDown" => (121, "\u{f72d}"),
-        _ => return None,
-    };
-    Some((code, chars.to_string()))
-}
 
-/// A US keyboard's key code for a character.
-fn char_code(c: char) -> u16 {
-    const KEYS: &str = "asdfhgzxcv bqweryt123465=97-80]ou[ip lj'k;\\,/nm.";
-    if c == '`' {
-        return 50;
-    }
-    KEYS.chars()
-        .position(|k| k == c && k != ' ')
-        .map_or(0, |i| i as u16)
-}
 
-/// The key a shifted character's typed with, on a US keyboard.
-fn unshifted(c: char) -> Option<char> {
-    const SHIFTED: &str = "!@#$%^&*()_+{}|:\"<>?~";
-    const BASE: &str = "1234567890-=[]\\;',./`";
-    SHIFTED.chars().position(|s| s == c).and_then(|i| BASE.chars().nth(i))
-}
 
-/// The editing a key runs in a window that isn't key (only Return's comes with its events there).
-fn mac_command(name: &str, mods: &[&str]) -> Option<Sel> {
-    Some(match (name, mods) {
-        ("Enter", []) => sel!(insertNewline:),
-        ("a", ["cmd"]) => sel!(selectAll:),
-        ("c", ["cmd"]) => sel!(copy:),
-        ("x", ["cmd"]) => sel!(cut:),
-        ("v", ["cmd"]) => sel!(paste:),
-        ("z", ["cmd"]) => sel!(undo:),
-        ("z", ["cmd", "shift"]) => sel!(redo:),
-        ("Left", ["cmd"]) => sel!(moveToBeginningOfLine:),
-        ("Right", ["cmd"]) => sel!(moveToEndOfLine:),
-        ("Up", ["cmd"]) => sel!(moveToBeginningOfDocument:),
-        ("Down", ["cmd"]) => sel!(moveToEndOfDocument:),
-        _ => return None,
-    })
-}
 
 fn emission_world() -> Retained<WKContentWorld> {
     unsafe { WKContentWorld::worldWithName(&ns("emission"), mtm()) }
@@ -1898,7 +1650,7 @@ fn take_key(event: &NSEvent, kind: NSEventType) -> bool {
         mods.sort_unstable();
         let cmd = flags & CMD != 0;
         let editing = cmd
-            .then(|| mac_command(&name, &mods))
+            .then(|| mac_input::mac_command(&name, &mods))
             .flatten()
             .filter(|s| [sel!(selectAll:), sel!(copy:), sel!(cut:), sel!(paste:), sel!(undo:), sel!(redo:)].contains(s));
         if let Some(command) = editing {
@@ -1970,9 +1722,6 @@ unsafe extern "C" {
     fn CGPathAddRect(path: *mut c_void, m: *const c_void, rect: NSRect);
     fn CGPathAddRoundedRect(path: *mut c_void, m: *const c_void, rect: NSRect, w: f64, h: f64);
     fn CGPathRelease(path: *mut c_void);
-    fn CGEventCreateScrollWheelEvent2(source: *const c_void, units: u32, count: u32, w1: i32, w2: i32, w3: i32) -> *mut c_void;
-    fn CGEventSetLocation(event: *mut c_void, at: NSPoint);
-    fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     fn CGImageGetWidth(image: *mut c_void) -> usize;
     fn CGImageGetHeight(image: *mut c_void) -> usize;
     fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
@@ -1980,11 +1729,6 @@ unsafe extern "C" {
     fn CGBitmapContextCreate(data: *mut c_void, w: usize, h: usize, bits: usize, row: usize, space: *mut c_void, info: u32) -> *mut c_void;
     fn CGContextDrawImage(ctx: *mut c_void, rect: NSRect, image: *mut c_void);
     fn CGContextRelease(ctx: *mut c_void);
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFRelease(cf: *mut c_void);
 }
 
 #[link(name = "QuartzCore", kind = "framework")]

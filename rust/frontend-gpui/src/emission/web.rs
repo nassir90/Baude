@@ -170,6 +170,48 @@ impl WryWeb {
     }
 }
 
+impl WryWeb {
+    /// The page's view, as AppKit has it (real input's).
+    #[cfg(target_os = "macos")]
+    fn ns_view(&self) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+        use wry::WebViewExtMacOS;
+        self.view().map(|v| objc2::rc::Retained::into_super(objc2::rc::Retained::into_super(v.webview())))
+    }
+
+    /// A click made by script: the page's own events (isTrusted false), where there's no real input.
+    fn script_click(&self, x: f64, y: f64, button: &str, count: u32, mods: &[String]) {
+        // (the page's own events, made by script: no real input through wry)
+        if let Some(v) = self.view() {
+            let mods = serde_json::to_string(mods).unwrap_or_default();
+            let b = if button == "middle" { 1 } else { 0 };
+            let _ = v.evaluate_script(&format!(
+                "(() => {{ const el = document.elementFromPoint({x}, {y}); if (!el) return; const m = {mods}; const o = \
+                 {{bubbles: true, cancelable: true, clientX: {x}, clientY: {y}, button: {b}, shiftKey: m.includes('shift'), \
+                 ctrlKey: m.includes('ctrl'), altKey: m.includes('alt'), metaKey: m.includes('cmd')}}; for (let i = 1; i \
+                 <= {count}; i++) {{ el.dispatchEvent(new PointerEvent('pointerdown', o)); el.dispatchEvent(new \
+                 MouseEvent('mousedown', {{...o, detail: i}})); if (el.focus) el.focus(); el.dispatchEvent(new \
+                 PointerEvent('pointerup', o)); el.dispatchEvent(new MouseEvent('mouseup', {{...o, detail: i}})); \
+                 el.dispatchEvent(new MouseEvent('click', {{...o, detail: i}})); }} }})()"
+            ));
+        }
+    }
+
+    /// A key made by script (the page's own events), where there's no real input.
+    fn script_key(&self, name: &str, mods: &[String]) -> Result<(), String> {
+        let v = self.view().ok_or("its tab's closed")?;
+        let mods = serde_json::to_string(mods).unwrap_or_default();
+        let key = serde_json::to_string(name).unwrap_or_default();
+        v.evaluate_script(&format!(
+            "(() => {{ const el = document.activeElement || document.body, m = {mods}, k = {key}; const o = {{key: k, \
+             bubbles: true, cancelable: true, shiftKey: m.includes('shift'), ctrlKey: m.includes('ctrl'), altKey: \
+             m.includes('alt'), metaKey: m.includes('cmd')}}; const go = el.dispatchEvent(new KeyboardEvent('keydown', o)); \
+             if (go && k === 'Enter' && el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); \
+             el.dispatchEvent(new KeyboardEvent('keyup', o)); }})()"
+        ))
+        .map_err(|e| e.to_string())
+    }
+}
+
 impl Web for WryWeb {
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>> {
         let Some(view) = self.view() else {
@@ -278,58 +320,68 @@ impl Web for WryWeb {
         Box::pin(async { Err("this browser can't write a PDF of its page".to_string()) })
     }
 
-    fn move_to(&self, _x: f64, _y: f64) {}
-
-    fn click(
-        &self,
-        x: f64,
-        y: f64,
-        button: &str,
-        count: u32,
-        mods: &[String],
-        _press_ms: Option<u64>,
-    ) {
-        // (the page's own events, made by script: no real input through wry)
-        if let Some(v) = self.view() {
-            let mods = serde_json::to_string(mods).unwrap_or_default();
-            let b = if button == "middle" { 1 } else { 0 };
-            let _ = v.evaluate_script(&format!(
-                "(() => {{ const el = document.elementFromPoint({x}, {y}); if (!el) return; const m = {mods}; const o = \
-                 {{bubbles: true, cancelable: true, clientX: {x}, clientY: {y}, button: {b}, shiftKey: m.includes('shift'), \
-                 ctrlKey: m.includes('ctrl'), altKey: m.includes('alt'), metaKey: m.includes('cmd')}}; for (let i = 1; i \
-                 <= {count}; i++) {{ el.dispatchEvent(new PointerEvent('pointerdown', o)); el.dispatchEvent(new \
-                 MouseEvent('mousedown', {{...o, detail: i}})); if (el.focus) el.focus(); el.dispatchEvent(new \
-                 PointerEvent('pointerup', o)); el.dispatchEvent(new MouseEvent('mouseup', {{...o, detail: i}})); \
-                 el.dispatchEvent(new MouseEvent('click', {{...o, detail: i}})); }} }})()"
-            ));
+    // (macOS: real input, AppKit's own events given to the page's view as a person's are (client_core::mac_input,
+    // GTK's Emission's too), so a site sees trusted events; elsewhere the page's own events, made by script)
+    fn move_to(&self, x: f64, y: f64) {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view() {
+            client_core::mac_input::move_to(&v, x, y);
         }
+        let _ = (x, y);
     }
 
-    fn drag(&self, _path: &[(f64, f64)]) {}
+    fn click(&self, x: f64, y: f64, button: &str, count: u32, mods: &[String], press_ms: Option<u64>) {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view() {
+            return client_core::mac_input::click(&v, x, y, button, count, mods, press_ms);
+        }
+        self.script_click(x, y, button, count, mods);
+        let _ = press_ms;
+    }
+
+    fn drag(&self, path: &[(f64, f64)]) {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view() {
+            client_core::mac_input::drag(&v, path);
+        }
+        let _ = path;
+    }
 
     fn key(&self, name: &str, mods: &[String]) -> Result<(), String> {
-        let v = self.view().ok_or("its tab's closed")?;
-        let mods = serde_json::to_string(mods).unwrap_or_default();
-        let key = serde_json::to_string(name).unwrap_or_default();
-        v.evaluate_script(&format!(
-            "(() => {{ const el = document.activeElement || document.body, m = {mods}, k = {key}; const o = {{key: k, \
-             bubbles: true, cancelable: true, shiftKey: m.includes('shift'), ctrlKey: m.includes('ctrl'), altKey: \
-             m.includes('alt'), metaKey: m.includes('cmd')}}; const go = el.dispatchEvent(new KeyboardEvent('keydown', o)); \
-             if (go && k === 'Enter' && el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); \
-             el.dispatchEvent(new KeyboardEvent('keyup', o)); }})()"
-        ))
-        .map_err(|e| e.to_string())
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view() {
+            return client_core::mac_input::key(&v, name, mods);
+        }
+        self.script_key(name, mods)
     }
 
-    fn type_char(&self, _ch: char) -> bool {
+    fn type_char(&self, ch: char) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view() {
+            return client_core::mac_input::type_char(&v, ch);
+        }
+        let _ = ch;
         false // (typed by the page's own editing: insertText)
     }
 
-    fn wheel(&self, _x: f64, _y: f64, _dx: i64, _dy: i64) -> Result<(), String> {
+    fn wheel(&self, x: f64, y: f64, dx: i64, dy: i64) -> Result<(), String> {
+        // (a window on screen only: a wheel's event finds its window by where it is on the screen, and a Bot's is
+        // never shown; there the page's scrolled by script)
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view()
+            && v.window().is_some_and(|w| w.isVisible())
+        {
+            return client_core::mac_input::wheel(&v, x, y, dx, dy);
+        }
+        let _ = (x, y, dx, dy);
         Err("no real wheel here".into())
     }
 
     fn keyed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.ns_view() {
+            return client_core::mac_input::keyed(&v);
+        }
         false
     }
 }

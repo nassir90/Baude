@@ -75,7 +75,7 @@ security-framework = "3"
 tokio-socks = "0.5"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebsiteDataStore"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSString", "NSURL", "NSGeometry", "NSArray", "NSUUID", "NSEnumerator", "NSProcessInfo"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder", "NSCursor", "NSWindow", "NSEvent", "NSGraphicsContext"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder", "NSCursor", "NSWindow", "NSEvent", "NSGraphicsContext", "NSView"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 uuid = { version = "1", features = ["v4", "js"] }

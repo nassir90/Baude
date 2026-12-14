@@ -452,9 +452,11 @@ fn mods(m: &Modifiers) -> Mods {
 
 fn flat_icon(id: &'static str, path: &'static str, tip: String) -> Button {
     // (its icon 16 px, as the sidebar's and the header's are: a small button's own icon is 14, too small beside them)
+    // (square, as the header's icon buttons are: a child makes a button pad as a labelled one)
     Button::new(id)
         .ghost()
         .small()
+        .size(px(28.))
         .child(Icon::empty().path(path).size(px(16.)))
         .tooltip(tip)
 }
@@ -553,7 +555,8 @@ impl Render for BrowserPane {
         // (the bar's spare room, at least ADDRESS_PX: its wrapper flexes and the field fills it, as the composer's field
         // takes its row's; a width reckoned from the icons' guessed size left a gap before them)
         let address = div().flex_1().min_w(px(core::ADDRESS_PX as f32)).child(
-            frontend_gpui::fields::search_field(Input::new(&self.address).disabled(!drives), cx),
+            frontend_gpui::fields::search_field(Input::new(&self.address).disabled(!drives), cx)
+                .when(!drives, |el| el.opacity(0.5)),
         );
         let new = flat_icon(
             "b-new",

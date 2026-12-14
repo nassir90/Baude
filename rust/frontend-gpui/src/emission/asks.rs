@@ -134,22 +134,6 @@ impl Model {
         }
     }
 
-    /// tab's page gone to url: a site's sign-in it was asked for elsewhere let go of (answered no: the page that asked
-    /// is gone, and an answer for it would sign the new one in nowhere).
-    pub(super) fn left_page(self: &Rc<Self>, tab: &str, url: &str) {
-        let host = url_host(url);
-        let stale: Vec<String> = self
-            .waiting
-            .borrow()
-            .iter()
-            .filter(|w| w.about.tab.as_deref() == Some(tab) && w.about.kind == "sign_in" && w.about.host.as_deref() != Some(host.as_str()))
-            .map(|w| w.about.id.clone())
-            .collect();
-        for id in stale {
-            let _ = self.answer_waiting(&PromptAnswer { id: Some(id), accept: false, ..Default::default() });
-        }
-    }
-
     /// The oldest prompt not shown yet, shown to a person (a Bot's never are), unless one's showing.
     fn show_next(self: &Rc<Self>) {
         if self.agent || self.dialog.borrow().is_some() || self.waiting.borrow().iter().any(|w| w.shown) {

@@ -524,6 +524,7 @@ impl Model {
         let (title, loading) = (Rc::clone(&web.title), Rc::clone(&web.loading));
         #[cfg(target_os = "macos")]
         let nav_page = Rc::downgrade(&web);
+        let tab_id = id.clone();
         let built = self.with_window(move |window, _cx| {
             #[cfg(not(target_os = "macos"))]
             let mut contexts = me.upgrade().map(|m| m.contexts.borrow_mut().remove(&pid));
@@ -567,7 +568,20 @@ impl Model {
                     }else{web::answered(&pending, req.body())}
                 })
                 .with_document_title_changed_handler(move |t| *title.borrow_mut() = t)
-                .with_on_page_load_handler(move |ev, _url| loading.set(matches!(ev, wry::PageLoadEvent::Started)))
+                .with_on_page_load_handler({
+                    let (owner, tab) = (me.clone(), tab_id.clone());
+                    move |ev, _url| {
+                        let started = matches!(ev, wry::PageLoadEvent::Started);
+                        loading.set(started);
+                        // (a new document committed (wry's Started is WebKit's didCommitNavigation on macOS: never a
+                        // #fragment, a pushState, a download or a 204): what the old one left waiting answered no,
+                        // as GTK's)
+                        #[cfg(target_os = "macos")]
+                        if started && let Some(m) = owner.upgrade() {
+                            m.cancel_waiting(Some(&tab));
+                        }
+                    }
+                })
                 .with_new_window_req_handler(move |url, _| {
                     if let Ok(mut a) = asked.lock() {
                         a.push(url);
@@ -736,9 +750,6 @@ impl Model {
                 || now.can_back != was.can_back
             {
                 changed = true;
-                if now.url != was.url && !now.url.is_empty() {
-                    self.left_page(&t.id, &now.url);
-                }
                 if !now.loading
                     && !now.url.is_empty()
                     && t.web.failure.borrow().as_deref() != Some(now.url.as_str())

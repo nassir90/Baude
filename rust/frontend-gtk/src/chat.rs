@@ -2725,7 +2725,7 @@ fn reveals(
 
 /// Find's shading in a block's widgets (chatfind.ChatFind.shade): each label's occurrences of query, any case, on a
 /// light accent; the current one (current: its nth in the block) stronger. An empty query takes the shading off.
-fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
+pub(crate) fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
     let mut nth = 0;
     let mut labels = Vec::new();
     let mut stack = vec![widget.clone()];

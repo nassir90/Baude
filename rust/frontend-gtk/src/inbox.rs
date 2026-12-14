@@ -58,6 +58,13 @@ pub struct InboxPage {
     shown: RefCell<Option<Inbox>>,
     /// What's typed into each ask's form, by ask id, kept as the page is drawn again.
     values: RefCell<HashMap<String, Vec<FormValue>>>,
+    /// Over the list: its search and its Bots and Hosts filters (inboxview.InboxPage), wired once a shell's there,
+    /// the filters' lists made again only as what they list changes.
+    search: gtk::SearchEntry,
+    bots_menu: gtk::MenuButton,
+    hosts_menu: gtk::MenuButton,
+    wired: std::cell::Cell<bool>,
+    filters_for: RefCell<Option<(Vec<String>, Vec<(String, String)>, Vec<String>, Vec<String>)>>,
     /// Asks' pictures being fetched, or that failed and when (asked again 30 s on), by host, ask, version, name.
     fetching: RefCell<HashMap<(String, String, usize, String), Option<std::time::Instant>>>,
 }
@@ -65,8 +72,20 @@ pub struct InboxPage {
 impl InboxPage {
     pub fn new() -> Rc<Self> {
         let list = column(12);
-        margins(&list, 24, 16);
-        let clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&list).build();
+        // (its search and filters over it, as the left bar's: inboxview.InboxPage's)
+        let top = gtk::Box::builder().spacing(6).build();
+        let search = gtk::SearchEntry::builder().placeholder_text(say("inbox.search", &[])).hexpand(true).build();
+        top.append(&search);
+        let filter = |tip: String| gtk::MenuButton::builder().valign(gtk::Align::Center).tooltip_text(tip).css_classes(["flat", "dim-label", "caption"]).build();
+        let bots_menu = filter(say("inbox.bots_tip", &[]));
+        let hosts_menu = filter(say("subscriptions.hosts", &[]));
+        top.append(&bots_menu);
+        top.append(&hosts_menu);
+        let outer = column(12);
+        margins(&outer, 24, 16);
+        outer.append(&top);
+        outer.append(&list);
+        let clamp = adw::Clamp::builder().maximum_size(INBOX_MAX).child(&outer).build();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -109,6 +128,11 @@ impl InboxPage {
             shown: RefCell::default(),
             values: RefCell::default(),
             fetching: RefCell::default(),
+            search,
+            bots_menu,
+            hosts_menu,
+            wired: std::cell::Cell::new(false),
+            filters_for: RefCell::default(),
         });
         let weak = Rc::downgrade(&me);
         back.connect_clicked(move |_| {
@@ -236,6 +260,8 @@ impl InboxPage {
 
     /// Drawn again if what it shows changed (the network's state, the view's search and filters).
     pub fn refresh(self: &Rc<Self>, shell: &Rc<Shell>) {
+        self.wire_top(shell);
+        self.fill_filters(shell);
         let now = client_core::rt::now();
         let inbox = {
             let view = shell.view.borrow();
@@ -252,6 +278,65 @@ impl InboxPage {
         self.draw(shell, &inbox);
         *self.shown.borrow_mut() = Some(inbox);
         self.draw_page(shell);
+    }
+
+    /// The search typed into: the list drawn again for it (its words shaded in what's found, as every find's are).
+    fn wire_top(self: &Rc<Self>, shell: &Rc<Shell>) {
+        if self.wired.replace(true) {
+            return;
+        }
+        let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+        self.search.connect_search_changed(move |entry| {
+            let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
+            shell.view.borrow_mut().inbox_query = entry.text().to_string();
+            page.refresh(&shell);
+        });
+    }
+
+    /// The Bots and Hosts filters' labels (all, or those picked) and lists (the one host list, as the left bar's
+    /// filters: a click picks one, Shift/⌘-click adds, none picked is all), made again only as what they list changes.
+    fn fill_filters(self: &Rc<Self>, shell: &Rc<Shell>) {
+        let (bots, hosts) = shell.network.read(|app| {
+            let hosts: Vec<(String, String)> = app.hosts.remotes.iter().map(|(k, r)| (k.clone(), r.label().unwrap_or(k).to_owned())).collect();
+            (inbox::inbox_bots(app), hosts)
+        });
+        let (picked_bots, picked_hosts): (Vec<String>, Vec<String>) = {
+            let view = shell.view.borrow();
+            (view.inbox_bots.iter().cloned().collect(), view.inbox_hosts.iter().cloned().collect())
+        };
+        let key = (bots.clone(), hosts.clone(), picked_bots.clone(), picked_hosts.clone());
+        if self.filters_for.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        *self.filters_for.borrow_mut() = Some(key);
+        let label = |picked: &[String], name: &dyn Fn(&str) -> String, all: String| {
+            if picked.is_empty() { all } else { picked.iter().map(|k| name(k)).collect::<Vec<_>>().join(", ") }
+        };
+        self.bots_menu.set_label(&label(&picked_bots, &|k| k.to_owned(), say("inbox.all_bots", &[])));
+        let names: HashMap<String, String> = hosts.iter().cloned().collect();
+        self.hosts_menu.set_label(&label(&picked_hosts, &|k| names.get(k).cloned().unwrap_or_else(|| k.to_owned()), say("subscriptions.all_hosts", &[])));
+        let popover = |items: Vec<crate::host_list::Item>, picked: &[String], search: String, bots: bool| {
+            let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+            let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, additive| {
+                let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
+                {
+                    let mut view = shell.view.borrow_mut();
+                    let picks = if bots { &mut view.inbox_bots } else { &mut view.inbox_hosts };
+                    client_core::desktop::pick_filter(picks, &key, additive);
+                }
+                if !additive {
+                    if bots { page.bots_menu.popdown() } else { page.hosts_menu.popdown() }
+                }
+                page.refresh(&shell);
+            });
+            let pop = gtk::Popover::new();
+            pop.set_child(Some(&crate::host_list::list(items, picked, &search, true, on_pick)));
+            pop
+        };
+        let bot_items = bots.into_iter().map(|b| crate::host_list::Item { key: b.clone(), name: b, icon: "avatar-default-symbolic".into() }).collect();
+        self.bots_menu.set_popover(Some(&popover(bot_items, &picked_bots, say("inbox.search_bots", &[]), true)));
+        let host_items = hosts.into_iter().map(|(key, name)| crate::host_list::Item { key, name, icon: "network-server-symbolic".into() }).collect();
+        self.hosts_menu.set_popover(Some(&popover(host_items, &picked_hosts, say("subscriptions.search_hosts", &[]), false)));
     }
 
     fn draw(self: &Rc<Self>, shell: &Rc<Shell>, inbox: &Inbox) {
@@ -300,6 +385,11 @@ impl InboxPage {
             let over = gtk::Overlay::builder().child(&group).build();
             over.add_overlay(&lines);
             self.list.append(&over);
+        }
+        // (the search's words shaded where they're found, as the left bar's and every find's are)
+        let query = shell.view.borrow().inbox_query.trim().to_owned();
+        if !query.is_empty() {
+            crate::chat::shade(self.list.upcast_ref(), &query, None);
         }
         if let Some(empty) = &inbox.empty {
             let label = paragraph(empty);
@@ -393,6 +483,26 @@ impl InboxPage {
             .valign(gtk::Align::Start)
             .build();
         head.append(&when);
+        // (one its run or chat left unanswered: ⋯ → Remove, gone from the Inbox (inboxview.menu's, when gone()))
+        if ask.stopped() {
+            let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text(say("inbox.more", &[])).valign(gtk::Align::Start).css_classes(["flat"]).build();
+            let pop = gtk::Popover::new();
+            let remove = gtk::Button::builder().label(say("common.remove", &[])).css_classes(["flat"]).build();
+            let (weak, host, id, popw) = (Rc::downgrade(shell), ask.host.clone(), ask.ask.id.clone(), pop.downgrade());
+            let note = gtk::Label::new(None);
+            remove.connect_clicked(move |_| {
+                if let Some(p) = popw.upgrade() {
+                    p.popdown();
+                }
+                if let Some(shell) = weak.upgrade() {
+                    let id = id.clone();
+                    act(&shell, &host, note.clone(), move |c| async move { c.inbox_remove(&id).await });
+                }
+            });
+            pop.set_child(Some(&remove));
+            more.set_popover(Some(&pop));
+            head.append(&more);
+        }
         card.append(&head);
         let from = gtk::Button::builder()
             .label(ask.from_line())
@@ -425,8 +535,12 @@ impl InboxPage {
             self.fetch_picture(shell, &ask.host, &ask.ask.id, number, name);
         }
         card.append(&crate::chat::markdown(&body));
+        // (what Send to model now says if it can't)
+        let queued_note = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).css_classes(["error", "caption"]).build();
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
         // over its words: inboxview.comment_item)
+        // (Queued and Send now only for the latest version's own: inboxask::comments_now)
+        let now_ids: Vec<String> = inboxask::comments_now(ask).into_iter().map(|c| c.id).collect();
         for comment in ask.ask.comments.iter().flatten() {
             match &comment.by {
                 None => {
@@ -435,6 +549,22 @@ impl InboxPage {
                     bubble.add_css_class("user-bubble");
                     bubble.add_css_class("ask-comment");
                     card.append(&bubble);
+                    // (not taken into its asker's turn yet: Queued, and Send to model now (inboxview._pending_row))
+                    if comment.pending && now_ids.contains(&comment.id) {
+                        let comment_id = comment.id.clone();
+                        let row = gtk::Box::builder().spacing(8).halign(gtk::Align::End).build();
+                        row.append(&gtk::Label::builder().label(say("inbox.comment_pending", &[])).css_classes(["dim-label", "caption"]).build());
+                        let now = gtk::Button::builder().label(say("inbox.send_comment_now", &[])).css_classes(["flat"]).build();
+                        let (weak, host, ask_id, note) = (Rc::downgrade(shell), ask.host.clone(), ask.ask.id.clone(), queued_note.clone());
+                        now.connect_clicked(move |_| {
+                            if let Some(shell) = weak.upgrade() {
+                                let (id, comment) = (ask_id.clone(), comment_id.clone());
+                                act(&shell, &host, note.clone(), move |c| async move { c.inbox_send_now(&id, &comment).await });
+                            }
+                        });
+                        row.append(&now);
+                        card.append(&row);
+                    }
                 }
                 Some(by) => {
                     let reply = column(2);
@@ -445,16 +575,19 @@ impl InboxPage {
                 }
             }
         }
+        card.append(&queued_note);
         let note = gtk::Label::builder()
             .xalign(0.0)
             .wrap(true)
             .visible(false)
             .css_classes(["error", "caption"])
             .build();
+        // (answered or withdrawn; or stopped, nothing left to answer it: Remove alone, on its head)
         if matches!(
             ask.ask.status,
             InboxAskStatus::Answered | InboxAskStatus::Withdrawn
-        ) {
+        ) || ask.stopped()
+        {
             card.append(&note);
             return if full { card.upcast() } else { frame.upcast() };
         }
@@ -512,20 +645,34 @@ impl InboxPage {
             });
             buttons.insert(&pressed, -1);
         }
-        let dismiss = gtk::Button::builder()
+        // (Dismiss, its asker told; its menu's Dismiss Without Telling, not: inboxview's split button)
+        let dismiss = adw::SplitButton::builder()
             .label(say("code_apart.dismiss", &[]))
             .tooltip_text(say("inbox.dismiss_tip", &[]))
             .css_classes(["flat"])
             .build();
-        let (weak, host, id_d, note_d) = (Rc::downgrade(shell), ask.host.clone(), id.clone(), note.clone());
-        dismiss.connect_clicked(move |_| {
-            if let Some(shell) = weak.upgrade() {
-                let id = id_d.clone();
-                act(&shell, &host, note_d.clone(), move |c| async move {
-                    c.inbox_dismiss(&id, false).await
-                });
+        let dismissing = {
+            let (weak, host, id_d, note_d) = (Rc::downgrade(shell), ask.host.clone(), id.clone(), note.clone());
+            Rc::new(move |quiet: bool| {
+                if let Some(shell) = weak.upgrade() {
+                    let id = id_d.clone();
+                    act(&shell, &host, note_d.clone(), move |c| async move { c.inbox_dismiss(&id, quiet).await });
+                }
+            })
+        };
+        let loud = Rc::clone(&dismissing);
+        dismiss.connect_clicked(move |_| loud(false));
+        let quiet_pop = gtk::Popover::new();
+        let quietly = gtk::Button::builder().label(say("inbox.dismiss_quietly", &[])).css_classes(["flat"]).build();
+        let pop = quiet_pop.downgrade();
+        quietly.connect_clicked(move |_| {
+            if let Some(p) = pop.upgrade() {
+                p.popdown();
             }
+            dismissing(true);
         });
+        quiet_pop.set_child(Some(&quietly));
+        dismiss.set_popover(Some(&quiet_pop));
         buttons.insert(&dismiss, -1);
         card.append(&buttons);
         // (words written under it: its asker's answered in them, not the chat)

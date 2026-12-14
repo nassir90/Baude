@@ -58,6 +58,8 @@ pub(super) struct InboxInputs {
     /// press, closing it, doesn't open it again).
     pub(super) filter_open: Option<&'static str>,
     filter_closed: Option<(&'static str, std::time::Instant)>,
+    /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
+    picked: std::collections::BTreeSet<HostItem>,
 }
 
 impl Shell {
@@ -95,6 +97,12 @@ impl Shell {
         let full = self.area.settings.full_width();
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         col = col.child(self.inbox_filters(window, cx));
+        // (a selected ask that's gone, answered or dismissed elsewhere, no longer selected)
+        let listed: std::collections::BTreeSet<HostItem> = inbox.asks.iter().chain(&inbox.replied).map(AskRef::item).collect();
+        self.inbox_inputs.picked.retain(|i| listed.contains(i));
+        if let Some(bar) = self.dismiss_bar(&inbox, cx) {
+            col = col.child(bar);
+        }
         for ask in &inbox.asks {
             col = col.child(self.ask_card(ask, false, false, window, cx));
         }
@@ -295,10 +303,25 @@ impl Shell {
         let item = ask.item();
         let opens = item.clone();
         // (in the list a card; on its page laid out on the page, no card frame, its title in the bar: inboxview.AskPage)
+        let listed = !full && !in_chat;
+        let picked = listed && self.inbox_inputs.picked.contains(&item);
+        let pickable = listed && !ask.stopped();
         let mut card = div().flex().flex_col().gap(px(8.))
-            .when(!full && !in_chat, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
+            .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
+            // (selected: lit in the accent, as the sidebar's selected rows)
+            .when(picked, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
             .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
-                .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                    // (Shift- or ⌘-click (Ctrl elsewhere): selected or not, for Dismiss Selected; a click opens it)
+                    let m = ev.modifiers();
+                    if pickable && (m.shift || m.platform || m.control) {
+                        if !this.inbox_inputs.picked.remove(&opens) {
+                            this.inbox_inputs.picked.insert(opens.clone());
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    this.inbox_inputs.picked.clear();
                     this.inbox_inputs.open = Some(opens.clone());
                     this.inbox_inputs.filter_open = None;
                     this.inbox_inputs.focus_write = true;
@@ -481,6 +504,85 @@ impl Shell {
         }
         let write = self.ask_write(ask, window, cx);
         card.child(self.reply_box(&write, ask.item(), cx)).into_any_element()
+    }
+
+    /// Over the asks: how many are selected, and Dismiss Selected (or, none selected, Dismiss All: every ask shown
+    /// that can be), with its other half, without their askers told (BaudeInternal#665). None: nothing to dismiss.
+    fn dismiss_bar(&mut self, inbox: &inbox::Inbox, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let picked: Vec<HostItem> = self.inbox_inputs.picked.iter().cloned().collect();
+        let all: Vec<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(AskRef::item).collect();
+        let (asks, label, tip) = if picked.is_empty() {
+            (all, say("inbox.dismiss_all", &[]), format!("{}. {}", say("inbox.dismiss_all_tip", &[]), say("inbox.pick_tip", &[])))
+        } else {
+            (picked.clone(), say("inbox.dismiss_picked", &[]), say("inbox.dismiss_tip", &[]))
+        };
+        // (one ask alone: its own card's Dismiss says it)
+        if asks.len() < 2 && picked.is_empty() {
+            return None;
+        }
+        use gpui_kit::{button::{Button, ButtonVariants as _}, menu::{DropdownMenu as _, PopupMenuItem}};
+        let me = cx.entity().downgrade();
+        let quietly = asks.clone();
+        let tip: gpui::SharedString = tip.into();
+        let go = asks.clone();
+        Some(div().flex().items_center().gap(px(6.)).w_full()
+            .child(div().flex_1().text_size(px(12.)).text_color(theme.muted_foreground)
+                .children((!picked.is_empty()).then(|| say("inbox.picked_count", &[("n", (picked.len() as i64).into())]))))
+            .child(div().id("inbox-dismiss-many").cursor_pointer()
+                .px(px(12.)).py(px(4.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
+                .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                .child(label)
+                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.ask_dismiss_many(go.clone(), false, cx))))
+            .child(Button::new("inbox-dismiss-many-more")
+                .ghost()
+                .icon(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg"))
+                .dropdown_menu(move |menu, _, _| {
+                    let (me, asks) = (me.clone(), quietly.clone());
+                    menu.item(PopupMenuItem::new(say("inbox.dismiss_quietly", &[])).on_click(move |_, _, cx| {
+                        let asks = asks.clone();
+                        let _ = me.update(cx, |this, cx| this.ask_dismiss_many(asks, true, cx));
+                    }))
+                }))
+            .into_any_element())
+    }
+
+    /// Several asks to dismiss: asked first (each asker's told, or not); one alone dismissed at once.
+    fn ask_dismiss_many(&mut self, asks: Vec<HostItem>, quiet: bool, cx: &mut Context<Self>) {
+        if asks.len() < 2 {
+            return self.dismiss_many(asks, quiet, cx);
+        }
+        let body = say(if quiet { "inbox.dismiss_all_quietly_body" } else { "inbox.dismiss_all_body" }, &[]);
+        self.area.overlays.push(super::area::Overlay::Alert {
+            id: "inbox-dismiss-many",
+            heading: say("inbox.dismiss_all_heading", &[("n", (asks.len() as i64).into())]),
+            body: Some(body),
+            choices: vec![
+                super::area::Choice::plain("cancel", say("common.cancel", &[])),
+                super::area::Choice::destructive("dismiss", say(if quiet { "inbox.dismiss_quietly" } else { "code_apart.dismiss" }, &[])),
+            ],
+            action: super::area::AlertAction::DismissMany { asks, quiet },
+        });
+        cx.notify();
+    }
+
+    /// The asks dismissed, every host's at once (inbox::dismiss_many); those that couldn't be said in a toast.
+    pub(super) fn dismiss_many(&mut self, asks: Vec<HostItem>, quiet: bool, cx: &mut Context<Self>) {
+        for a in &asks {
+            self.inbox_inputs.picked.remove(a);
+        }
+        cx.notify();
+        let network = self.network.clone();
+        let task = self.runtime.spawn(async move { inbox::dismiss_many(&network, &asks, quiet).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Err((n, why))) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    this.toast(say("inbox.dismiss_many_failed", &[("n", (n as i64).into()), ("why", why.into())]), cx)
+                });
+            }
+        })
+        .detach();
     }
 
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.

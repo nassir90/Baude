@@ -2146,6 +2146,7 @@ impl Shell {
             (AlertAction::KubeDelete { name, namespace, context, server, host, force }, "delete") => self.kube_delete(&name, &namespace, &context, &server, &host, force, cx),
             (AlertAction::RotateAnyway { item, demote }, "go") => self.rotate(item, demote, true, cx),
             (AlertAction::Trash { items }, "trash") => self.trash(items, cx),
+            (AlertAction::DismissMany { asks, quiet }, "dismiss") => self.dismiss_many(asks, quiet, cx),
             _ => {}
         }
     }

@@ -924,14 +924,14 @@ impl Shell{
             .pt(px(12.))
             .pb(px(12.))
             .gap(px(4.))
-            .children(reply.map(|text| self.meta_echo(text, cx)))
+            .children(reply.map(|text| self.meta_echo(text, window, cx)))
             .child(self.meta_composer(cx))
             .into_any_element()
     }
 
     /// Meta's last reply over the shell's box: up to three lines, room above it, the rest behind Show more (a new
     /// reply three lines again).
-    fn meta_echo(&mut self, text: String, cx: &mut Context<Self>) -> AnyElement {
+    fn meta_echo(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.meta.echo.0 != text {
             self.meta.echo = (text.clone(), false);
         }
@@ -942,7 +942,13 @@ impl Shell{
             .mt(px(8.))
             .mb(px(6.))
             .gap(px(2.))
-            .child(div().when(!open, |el| el.line_clamp(3).text_ellipsis()).child(text))
+            // (formatted as the chat's replies are, Markdown and all; three lines of it till Show more)
+            .child({
+                let lines = f32::from(window.line_height()) * 3.;
+                div()
+                    .when(!open, |el| el.max_h(px(lines)).overflow_hidden())
+                    .child(gpui_kit::text::TextView::markdown("meta-echo", text, window, cx).selectable(true))
+            })
             .when(long, |el| {
                 el.child(
                     div()

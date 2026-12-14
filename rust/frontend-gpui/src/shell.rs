@@ -518,6 +518,8 @@ struct Shell {
     restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
     active_frame: Option<u64>,
     drawing_inactive: bool,
+    /// The well being drawn now (its pictures' keys its own: lightbox::scope).
+    drawing_well: client_core::wells::WellId,
     /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
     sidebar_width: f32,
     sidebar_drag: Option<(f32, f32)>,
@@ -907,6 +909,7 @@ impl Shell {
             restored_ids: BTreeMap::new(),
             active_frame: None,
             drawing_inactive: false,
+            drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
             sidebar_drag: None,
             put_in_box: None,

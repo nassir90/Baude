@@ -1218,7 +1218,15 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
             .bg(theme.foreground.opacity(0.08))
             .px(px(12.))
             .py(px(8.))
-            .child(head)
+            // (who it went to, its picture before: a Bot's, else its initials)
+            .child(
+                gpui::div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(super::view::sender_face(c.shell, Some(line.title.as_str()), line.open.as_ref(), false, cx))
+                    .child(head),
+            )
             .child(
                 div()
                     .when(!more, |el| el.max_h(px(MESSAGE_CUT)).overflow_hidden())

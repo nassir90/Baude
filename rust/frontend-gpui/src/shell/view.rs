@@ -2806,6 +2806,39 @@ fn menu_button(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face, GTK's sender_face), only when that
+/// chat's a Bot (owner, 2026-12-14: "ONLY BOTS GET ICONS"): 18 px round, its picture as the left bar has it, its initials
+/// till that's loaded, set into the page with the left bar's inset shade. Any other chat: none.
+pub(super) fn sender_face(
+    shell: &gpui::WeakEntity<Shell>,
+    name: Option<&str>,
+    chat: Option<&client_core::state::HostItem>,
+    bot: bool,
+    cx: &App,
+) -> Option<AnyElement> {
+    const FACE: f32 = 18.;
+    let name = name.map(str::trim).filter(|n| !n.is_empty())?;
+    let shell = shell.upgrade()?;
+    let shell = shell.read(cx);
+    let (is_bot, stamp) = chat.map_or((false, None), |chat| {
+        shell.network.read(|app| {
+            let b = app.session(chat).and_then(|s| s.bot.clone().flatten());
+            (b.is_some(), b.and_then(|b| b.picture.flatten()).map(|p| p.to_string()))
+        })
+    });
+    if !(is_bot || bot) {
+        return None;
+    }
+    let picture = chat.zip(stamp).and_then(|(chat, stamp)| shell.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
+    Some(match picture {
+        Some(picture) => super::side_panel::git::shaded(
+            img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
+            FACE,
+        ),
+        None => super::side_panel::git::initials(name, FACE),
+    })
+}
+
 pub(super) fn transcript_item(
     skin: &Skin,
     item: &ChatBlock,
@@ -2892,13 +2925,22 @@ pub(super) fn transcript_item(
                     .bg(theme.foreground.opacity(0.08))
                     .px(px(12.))
                     .py(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(metrics.caption))
-                            .text_color(theme.muted_foreground)
-                            .text_right()
-                            .child(sender.from_line().join(" · ")),
-                    )
+                    // (who it's from, its picture beside: a Bot's, else its initials)
+                    .child({
+                        let chat = sender.host.clone().zip(sender.session.clone()).map(|(host, id)| client_core::state::HostItem { host, id });
+                        row()
+                            .justify_end()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(sender_face(shell, sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref(), sender.kind == "bot", cx))
+                            .child(
+                                div()
+                                    .text_size(px(metrics.caption))
+                                    .text_color(theme.muted_foreground)
+                                    .text_right()
+                                    .child(sender.from_line().join(" · ")),
+                            )
+                    })
                     .child(markdown("sender", said.trim(), window, cx)),
             )
         }

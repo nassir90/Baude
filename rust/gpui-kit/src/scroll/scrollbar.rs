@@ -622,7 +622,9 @@ impl Element for Scrollbar {
                     } else {
                         Self::style_for_hovered_bar(cx)
                     }
-                } else if is_offset_changed {
+                // (Baude) the pointer on the bar: its hovered look on every frame (the idle branch's), not swapped
+                // for the scrolling look on each frame the offset moved (a thumb 6 and 8 wide in turn, flickering)
+                } else if is_offset_changed && !is_hovered_on_bar {
                     self.style_for_normal(cx)
                 } else if is_always_to_show {
                     if is_hovered_on_thumb {
@@ -668,6 +670,11 @@ impl Element for Scrollbar {
 
                     idle_state
                 };
+
+            // (Baude) shown only as it's scrolled, an overlay: never a track behind its thumb, hovered or dragged
+            // either (GTK's overlay scrollbar)
+            let bar_bg = if matches!(scrollbar_show, ScrollbarShow::Scrolling) { gpui::transparent_black() } else { bar_bg };
+            let bar_border = if matches!(scrollbar_show, ScrollbarShow::Scrolling) { gpui::transparent_black() } else { bar_border };
 
             // The clickable area of the thumb
             let thumb_length = thumb_end - thumb_start - inset * 2;

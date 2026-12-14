@@ -54,8 +54,9 @@ pub async fn search(network: &crate::network::Network, query: &str, limit: usize
             fuzzy: Some(Some(true)),
         };
         async move {
-            let reply: Result<wire::SearchChatsReply, _> = client.call(&request).await;
-            reply.map(|r| (key, name, r.hits)).ok()
+            // (a host that doesn't answer soon left out: the others' hits not held up for it)
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(4), client.call::<_, wire::SearchChatsReply>(&request)).await;
+            reply.ok()?.map(|r| (key, name, r.hits)).ok()
         }
     });
     let mut found: Vec<Found> = futures_util::future::join_all(asks)
@@ -93,6 +94,22 @@ fn found_of(host: &str, host_name: &str, hit: wire::SearchChatsReplyHitsItem) ->
         score: hit.score.clone().flatten().map_or(0, |s| num(&s)),
         text: hit.text,
     }
+}
+
+/// What a found message's chat is searched for once it's open (its find bar): the query, if the text has it as typed;
+/// else the longest run of letters the fuzzy match picked out.
+pub fn find_words(hit: &Found, query: &str) -> String {
+    let query = query.trim();
+    if hit.text.to_lowercase().contains(&query.to_lowercase()) {
+        return query.to_owned();
+    }
+    let chars: Vec<char> = hit.text.chars().collect();
+    hit.marks
+        .iter()
+        .max_by_key(|(a, b)| b.saturating_sub(*a))
+        .map(|&(a, b)| chars[a.min(chars.len())..b.min(chars.len())].iter().collect::<String>())
+        .filter(|w| !w.trim().is_empty())
+        .unwrap_or_else(|| query.to_owned())
 }
 
 /// The marks (in characters) as byte ranges in text: what a head shades with its find tint (found.match), as every

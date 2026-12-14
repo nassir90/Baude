@@ -49,12 +49,19 @@ pub(crate) fn open(shell: &Rc<Shell>) {
     // (each search numbered: an older one's answer, come after a newer one began, dropped)
     let asked = Rc::new(Cell::new(0u64));
     let waiting = Rc::new(RefCell::new(None::<glib::SourceId>));
+    // (Enter pressed before what's typed has been searched: the first of its hits opened once they come)
+    let pick_first = Rc::new(Cell::new(false));
+    let answered = Rc::new(Cell::new(0u64));
+    let pick_slot: Rc<RefCell<Option<Rc<dyn Fn(usize)>>>> = Rc::default();
     let run = {
-        let (shell, list, count, shown, asked) = (Rc::clone(shell), list.clone(), count.clone(), Rc::clone(&shown), Rc::clone(&asked));
+        let (shell, list, count, shown, asked) = (Rc::clone(shell), list.downgrade(), count.downgrade(), Rc::clone(&shown), Rc::clone(&asked));
+        let (answered, pick_first, pick_slot) = (Rc::clone(&answered), Rc::clone(&pick_first), Rc::clone(&pick_slot));
         Rc::new(move |query: String| {
             let n = asked.get() + 1;
             asked.set(n);
+            let (Some(list), Some(count)) = (list.upgrade(), count.upgrade()) else { return };
             if query.trim().is_empty() {
+                answered.set(n);
                 while let Some(child) = list.first_child() {
                     list.remove(&child);
                 }
@@ -65,11 +72,14 @@ pub(crate) fn open(shell: &Rc<Shell>) {
             count.set_label(&say("transcript_search.searching", &[]));
             let network = shell.network.clone();
             let task = tokio::spawn(async move { Ok(client_core::transcript_search::search(&network, &query, LIMIT).await) });
-            let (list, count, shown, asked) = (list.clone(), count.clone(), Rc::clone(&shown), Rc::clone(&asked));
+            let (list, count, shown, asked) = (list.downgrade(), count.downgrade(), Rc::clone(&shown), Rc::clone(&asked));
+            let (answered, pick_first, pick_slot) = (Rc::clone(&answered), Rc::clone(&pick_first), Rc::clone(&pick_slot));
             shell.finish(task, move |_, found| {
+                let (Some(list), Some(count)) = (list.upgrade(), count.upgrade()) else { return };
                 if asked.get() != n {
                     return;
                 }
+                answered.set(n);
                 while let Some(child) = list.first_child() {
                     list.remove(&child);
                 }
@@ -85,6 +95,11 @@ pub(crate) fn open(shell: &Rc<Shell>) {
                     say("meta.found", &[("n", (found.len() as i64).into())])
                 });
                 *shown.borrow_mut() = found;
+                if pick_first.replace(false)
+                    && let Some(pick) = pick_slot.borrow().clone()
+                {
+                    pick(0);
+                }
             });
         })
     };
@@ -102,31 +117,48 @@ pub(crate) fn open(shell: &Rc<Shell>) {
             }));
         });
     }
-    let pick = {
-        let (shell, shown, dialog, entry) = (Rc::clone(shell), Rc::clone(&shown), dialog.downgrade(), entry.clone());
+    let pick: Rc<dyn Fn(usize)> = {
+        let (shell, shown, dialog, entry) = (Rc::downgrade(shell), Rc::clone(&shown), dialog.downgrade(), entry.downgrade());
         Rc::new(move |at: usize| {
+            let (Some(shell), Some(entry)) = (shell.upgrade(), entry.upgrade()) else { return };
             let Some(hit) = shown.borrow().get(at).cloned() else { return };
+            let words = client_core::transcript_search::find_words(&hit, &entry.text());
             if let Some(d) = dialog.upgrade() {
                 d.close();
             }
             shell.open(hit.chat.clone());
-            // (its words found in it, once it's drawn: the chat's own find bar, its matches shaded)
-            let (weak, words) = (Rc::downgrade(&shell), entry.text().to_string());
-            glib::timeout_add_local_once(Duration::from_millis(400), move || {
-                if let Some(shell) = weak.upgrade() {
-                    shell.chat().find.open_with(&shell, &words);
+            // (its words found in it once it's open and drawn (looked for a while): its find bar, its matches shaded)
+            let (weak, tries) = (Rc::downgrade(&shell), Cell::new(0));
+            glib::timeout_add_local(Duration::from_millis(100), move || {
+                let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+                tries.set(tries.get() + 1);
+                let open = shell.view.borrow().selected_chat.as_ref() == Some(&hit.chat);
+                if !open && tries.get() > 5 {
+                    return glib::ControlFlow::Break;
                 }
+                if open && (shell.chat_len() > 0 || tries.get() > 60) {
+                    shell.chat().find.open_with(&shell, &words);
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
             });
         })
     };
+    *pick_slot.borrow_mut() = Some(Rc::clone(&pick));
     {
         let pick = Rc::clone(&pick);
         list.connect_row_activated(move |_, row| pick(row.index().max(0) as usize));
     }
     {
-        let (pick, list) = (Rc::clone(&pick), list.clone());
+        let (pick, list, waiting, asked, answered, pick_first) =
+            (Rc::clone(&pick), list.downgrade(), Rc::clone(&waiting), Rc::clone(&asked), Rc::clone(&answered), Rc::clone(&pick_first));
         entry.connect_activate(move |_| {
-            let at = list.selected_row().map_or(0, |r| r.index().max(0) as usize);
+            // (what's typed not searched yet: its first hit opened once it is)
+            if waiting.borrow().is_some() || answered.get() != asked.get() {
+                pick_first.set(true);
+                return;
+            }
+            let at = list.upgrade().and_then(|l| l.selected_row()).map_or(0, |r| r.index().max(0) as usize);
             pick(at);
         });
     }
@@ -161,7 +193,8 @@ pub(crate) fn open(shell: &Rc<Shell>) {
 fn row(hit: &Found) -> gtk::ListBoxRow {
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
     let when = if hit.at > 0.0 { client_core::when::time_ago(hit.at) } else { String::new() };
-    let who = say(if hit.user { "transcript_search.you" } else { "transcript_search.agent" }, &[]);
+    // (yours marked You; a reply in the chat is the chat's: its name already says whose)
+    let who = if hit.user { say("transcript_search.you", &[]) } else { String::new() };
     let head = [hit.title.as_str(), hit.host.as_str(), who.as_str(), when.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())

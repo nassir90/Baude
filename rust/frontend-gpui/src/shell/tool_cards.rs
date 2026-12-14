@@ -1542,7 +1542,8 @@ impl Shell {
                                 row()
                                     .gap(px(6.))
                                     .child(button("allow", say("common.allow", &[]), AskHow::Allow, Some(true)))
-                                    .child(button("always", always, AskHow::Always(tool.clone()), None))
+                                    // (no tool named: nothing to allow always)
+                                    .when(!tool.is_empty(), |el| el.child(button("always", always, AskHow::Always(tool.clone()), None)))
                                     .child(button("deny", say("common.deny", &[]), AskHow::Deny, Some(false))),
                             ),
                     )

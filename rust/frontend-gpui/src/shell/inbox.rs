@@ -62,6 +62,8 @@ pub(super) struct InboxInputs {
     picked: std::collections::BTreeSet<HostItem>,
     /// The ask whose Forward… list is open (inboxview.forward_popover), and the message to go with it.
     forward_open: Option<HostItem>,
+    /// Which ask's Forward… a press outside closed, and when (its own face's press, closing it, doesn't open it again).
+    forward_closed: Option<(HostItem, std::time::Instant)>,
     forward_note: Option<Entity<InputState>>,
     /// The proposal each ask's form was last filled from: filled once as it comes, what's typed after it kept.
     filled_from: BTreeMap<String, String>,
@@ -664,7 +666,12 @@ impl Shell {
             .on_click({
                 let item = item.clone();
                 cx.listener(move |this, _, window, cx| {
-                    if this.inbox_inputs.forward_open.take().is_none() {
+                    let just_closed = this.inbox_inputs.forward_closed.take()
+                        .is_some_and(|(i, at)| i == item && at.elapsed() < std::time::Duration::from_millis(250));
+                    if this.inbox_inputs.forward_open.as_ref() == Some(&item) {
+                        this.inbox_inputs.forward_open = None;
+                        this.host_list_closed(window, cx);
+                    } else if !just_closed {
                         this.menu = None;
                         this.inbox_inputs.filter_open = None;
                         this.inbox_inputs.forward_open = Some(item.clone());
@@ -672,8 +679,6 @@ impl Shell {
                             note.update(cx, |s, cx| s.set_value("", window, cx));
                         }
                         this.list_opened(&say("inbox.search_bots", &[]), window, cx);
-                    } else {
-                        this.host_list_closed(window, cx);
                     }
                     cx.notify();
                 })
@@ -717,7 +722,8 @@ impl Shell {
                     div()
                         // (a press outside it, or Esc, closes it)
                         .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
-                            if this.inbox_inputs.forward_open.take().is_some() {
+                            if let Some(item) = this.inbox_inputs.forward_open.take() {
+                                this.inbox_inputs.forward_closed = Some((item, std::time::Instant::now()));
                                 this.host_list_closed(window, cx);
                                 cx.notify();
                             }

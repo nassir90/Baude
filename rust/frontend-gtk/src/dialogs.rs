@@ -2417,6 +2417,24 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 holder.append(&shell.inbox.ask_card(&shell, &ask, false));
                 shell.chat().end_lines.append(&holder);
             }
+            // (done asks as the Inbox's Dismissed section shows them: dismissed without telling, withdrawn, a button pressed)
+            "ask-done" => {
+                let version = serde_json::json!([{"at": 1_765_700_000.0, "title": "Deploy the Android build", "body": "Ready to ship 0.1.42 to phones.", "pictures": [], "buttons": [{"label": "Ship it", "style": "primary"}, {"label": "Not yet"}], "form": []}]);
+                for (id, status, answer) in [
+                    ("a", "answered", serde_json::json!({"button": -1, "label": "", "values": {}, "at": 1_765_700_100.0, "dismissed": true, "quiet": true})),
+                    ("b", "withdrawn", serde_json::Value::Null),
+                    ("c", "answered", serde_json::json!({"button": 0, "label": "Ship it", "values": {}, "at": 1_765_700_100.0})),
+                ] {
+                    let ask: client_core::wire::types::InboxAsk = match serde_json::from_value(serde_json::json!({
+                        "id": id, "session": "scene", "at": 1_765_700_000.0, "status": status, "versions": version, "answer": answer
+                    })) {
+                        Ok(ask) => ask,
+                        Err(e) => return eprintln!("baude: ask-done: {e}"),
+                    };
+                    let ask = client_core::inbox::AskRef { host: host.clone(), ask, asker: "Baude".into(), host_label: "studio".into(), alive: true, bot_face: None };
+                    shell.chat().end_lines.append(&shell.inbox.ask_card(&shell, &ask, false));
+                }
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

@@ -377,6 +377,37 @@ impl InboxPage {
                 self.list.append(&self.ask_card(shell, ask, false));
             }
         }
+        // (Dismissed, folded till it's opened (kept open or shut): the asks answered or withdrawn these two days, newest
+        // first under a heading for each day, as the left bar's days: inboxview.fill_dismissed)
+        if !inbox.dismissed.is_empty() {
+            let open = shell.view.borrow().dismissed_inbox_open;
+            let head = gtk::Box::builder().spacing(4).build();
+            head.append(&gtk::Label::builder().label(say("inbox.dismissed", &[])).xalign(0.0).css_classes(["heading", "dim-label"]).build());
+            head.append(&gtk::Image::from_icon_name(if open { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+            let toggle = gtk::Button::builder().child(&head).halign(gtk::Align::Start).margin_top(8).css_classes(["flat", "inbox-heading", "inbox-fold"]).build();
+            let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+            toggle.connect_clicked(move |_| {
+                let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
+                {
+                    let mut view = shell.view.borrow_mut();
+                    view.dismissed_inbox_open = !view.dismissed_inbox_open;
+                }
+                // (the same asks, folded or not: drawn again here, refresh sees nothing changed)
+                let shown = page.shown.borrow().clone();
+                if let Some(inbox) = shown {
+                    page.draw(&shell, &inbox);
+                }
+            });
+            self.list.append(&toggle);
+            if open {
+                for day in &inbox.dismissed {
+                    self.list.append(&gtk::Label::builder().label(day.label.as_str()).xalign(0.0).margin_start(4).css_classes(["inbox-day", "dim-label", "caption-heading"]).build());
+                    for ask in &day.asks {
+                        self.list.append(&self.ask_card(shell, ask, false));
+                    }
+                }
+            }
+        }
         if !inbox.warnings.is_empty() {
             self.list.append(&heading(&say("usage_alerts.warnings", &[])));
             for warning in &inbox.warnings {
@@ -611,6 +642,31 @@ impl InboxPage {
             .visible(false)
             .css_classes(["error", "caption"])
             .build();
+        // (done: how, when nothing was said to it (AskCard.done_summary): Withdrawn, Dismissed, or Dismissed without
+        // telling; what was pressed or written shows as it's said)
+        let answer = ask.ask.answer.clone().flatten();
+        let said = answer.as_ref().is_some_and(|a| a.button.as_i64().is_some_and(|b| b >= 0) || a.text.as_ref().and_then(|t| t.as_deref()).is_some_and(|t| !t.is_empty()));
+        let done = match ask.ask.status {
+            InboxAskStatus::Withdrawn => Some("inbox.withdrawn"),
+            InboxAskStatus::Answered if !said || answer.as_ref().and_then(|a| a.dismissed.flatten()).unwrap_or(false) => {
+                Some(if answer.as_ref().and_then(|a| a.quiet.flatten()).unwrap_or(false) { "inbox.dismissed_quietly" } else { "inbox.dismissed" })
+            }
+            _ => None,
+        };
+        if let Some(key) = done {
+            card.append(&gtk::Label::builder().label(say(key, &[])).xalign(0.0).css_classes(["dim-label"]).build());
+        } else if let Some(answer) = answer.as_ref().filter(|_| ask.ask.status == InboxAskStatus::Answered) {
+            // (the button pressed, or the words written, as your bubble: unless the thread already holds them)
+            let words = answer.text.clone().flatten().filter(|t| !t.is_empty()).unwrap_or_else(|| answer.label.clone());
+            let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none() && c.text == words);
+            if !words.is_empty() && !in_thread {
+                let bubble = crate::chat::markdown(&words);
+                bubble.set_halign(gtk::Align::End);
+                bubble.add_css_class("user-bubble");
+                bubble.add_css_class("ask-comment");
+                card.append(&bubble);
+            }
+        }
         // (answered or withdrawn; or stopped, nothing left to answer it: Remove alone, on its head)
         if matches!(
             ask.ask.status,

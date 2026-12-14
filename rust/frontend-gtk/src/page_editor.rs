@@ -226,7 +226,7 @@ impl PageEditor {
         add(t);
         let t = tag("pre");
         t.set_family(Some("monospace"));
-        t.set_left_margin(34 - MARGIN);
+        t.set_left_margin(34); // (a ``` block: in from the page's text, as diaryeditor's pre (a tag's margin is the line's whole margin))
         t.set_right_margin(34);
         t.set_scale(0.9);
         t.set_paragraph_background(Some("rgba(128,128,128,0.10)"));

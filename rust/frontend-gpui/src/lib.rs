@@ -36,3 +36,33 @@ pub mod emission;
 pub mod fields;
 #[cfg(feature = "gpui")]
 pub mod host_list;
+
+/// The keys GPUI's again (macOS), a click having come to GPUI's own content: a native page (a WKWebView laid over
+/// the window: Emission's, the Browser page's) takes AppKit's first responder as it's clicked, and GPUI makes its view
+/// the first responder only as its window's made, so from then on every key went to the page and no GPUI field got
+/// any (GTK's Emission gives them back the same way: keys_to_gtk). A click on the page itself is the page's, never
+/// GPUI's, so the page keeps them while it's the one used.
+#[cfg(feature = "gpui")]
+pub fn keys_to_gpui(window: &gpui::Window) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, runtime::AnyObject};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::AppKit(raw) = handle.as_raw() else { return };
+        // SAFETY: GPUI's own view of this live window, on the main thread (a click's handler).
+        unsafe {
+            let view = raw.ns_view.as_ptr().cast::<AnyObject>();
+            let win: *mut AnyObject = msg_send![view, window];
+            if win.is_null() {
+                return;
+            }
+            let first: *mut AnyObject = msg_send![win, firstResponder];
+            if first != view {
+                let _: objc2::runtime::Bool = msg_send![win, makeFirstResponder: view];
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}

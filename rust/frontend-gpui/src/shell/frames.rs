@@ -379,6 +379,8 @@ impl Render for Frame {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // (a click on GPUI's own: its keys back from a browser pane's native page that had them)
+            .capture_any_mouse_down(|_, window, _| frontend_gpui::keys_to_gpui(window))
             .track_focus(&self.focus)
             .capture_key_up(cx.listener(move |this, event: &gpui::KeyUpEvent, _, cx| {
                 if let Some(owner) = this.owner.upgrade() && owner.read(cx).voice.drawer_frame == Some(handle) {

@@ -42,6 +42,7 @@ pub struct State {
     pane: Option<Entity<BrowserPane>>,
 }
 
+
 pub fn render(
     shell: &mut Shell,
     skin: &Rc<Skin>,
@@ -1087,6 +1088,9 @@ impl Render for BrowserPane {
             .id("browser")
             .size_full()
             .relative()
+            // (its bar clicked (the address): the keys back from its native page that had them, in a window of its own
+            // too)
+            .capture_any_mouse_down(|_, window, _| frontend_gpui::keys_to_gpui(window))
             .on_key_down(cx.listener(Self::on_key))
             .child(bar)
             .children(strip)

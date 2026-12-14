@@ -1512,6 +1512,8 @@ impl Render for EmissionView {
             )
             .children(offers)
             .children(Root::render_dialog_layer(window, cx))
+            // (a click on the bar, a dialog: the keys back from the page that had them)
+            .capture_any_mouse_down(|_, window, _| crate::keys_to_gpui(window))
             .into_any_element()
     }
 }

@@ -128,6 +128,8 @@ pub struct Terminal {
     pub glow: Glow,
     layout: std::rc::Rc<StdCell<Layout>>,
     selecting: bool,
+    /// Focused as last drawn: a change told the program, if it asked (focus reporting, CSI ?1004h: vim, tmux).
+    was_focused: bool,
 }
 
 impl EventEmitter<Emitted> for Terminal {}
@@ -202,6 +204,7 @@ impl Terminal {
             glow: Glow::new(glow_tokens()),
             layout: Default::default(),
             selecting: false,
+            was_focused: false,
         };
         // (a terminal never laid out is started a moment on anyway)
         cx.spawn(async move |this, cx| {
@@ -804,6 +807,15 @@ impl Render for Terminal {
             && cursor.point.line.0 + offset >= 0;
         let cursor_at = (cursor.point.line.0 + offset, cursor.point.column.0);
         let focused = self.focus.is_focused(window);
+        // (the window's focus moved to or from it: ESC [ I or ESC [ O, as a terminal tells a program that asked)
+        // (the window gone to the back (another app in front) counted as out, as xterm's)
+        let reported = focused && window.is_window_active();
+        if reported != self.was_focused {
+            self.was_focused = reported;
+            if self.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+                self.send_input(if reported { b"\x1b[I" } else { b"\x1b[O" });
+            }
+        }
         let entity: Entity<Self> = cx.entity();
         let layout = std::rc::Rc::clone(&self.layout);
         let font_size = font_size();

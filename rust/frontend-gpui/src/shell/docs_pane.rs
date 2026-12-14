@@ -74,6 +74,9 @@ impl Render for Nothing {
 /// The line being written in: its input, and what it's told.
 struct Editing {
     line: usize,
+    /// The line's own mark (a heading's #s, a bullet's -, a quote's >): kept as it was, drawn rather than written in
+    /// the box (pre-Sayonara's page kept it unseen on the caret's line too), put back before what's typed.
+    prefix: String,
     input: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
@@ -391,7 +394,7 @@ impl DocsPane {
             // (one line of the page: a line break pasted in it is a space)
             let value = editing.input.read(cx).value().replace(['\n', '\r'], " ");
             if let Some(line) = self.lines.get_mut(editing.line) {
-                *line = value;
+                *line = format!("{}{value}", editing.prefix);
             }
         }
         let kept = self.lines.join("\n");
@@ -426,13 +429,16 @@ impl DocsPane {
         }
         self.typed(cx);
         let line = line.min(self.lines.len().saturating_sub(1));
-        let text = self.lines.get(line).cloned().unwrap_or_default();
+        let whole = self.lines.get(line).cloned().unwrap_or_default();
+        let mark = self.marker_of(line).min(whole.len());
+        let (prefix, text) = (whole[..mark].to_owned(), whole[mark..].to_owned());
         // (as many lines as the paragraph wraps to, wrapped as it was drawn: a long one written in place, not run out on
-        // one line that scrolls)
-        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 400));
+        // one line that scrolls; its **bold**, links and code drawn as they're typed, as the chat's box)
+        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 400).styled(super::markdown_input::styler()));
         input.update(cx, |state, cx| {
             state.set_value(text.clone(), window, cx);
-            let col = col.min(text.len());
+            let col = col.saturating_sub(mark).min(text.len());
+            let col = (0..=col).rev().find(|c| text.is_char_boundary(*c)).unwrap_or(0);
             let character = text[..col].chars().count() as u32;
             state.set_cursor_position(
                 gpui_kit::input::Position { line: 0, character },
@@ -445,16 +451,28 @@ impl DocsPane {
             &input,
             window,
             |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.typed(cx),
+                InputEvent::Change => {
+                    this.typed(cx);
+                    // (a mark typed or taken away at its start ("- ", "# ", "> "): the line drawn as it now reads,
+                    // its mark out of the box, the caret where it was)
+                    if let Some(e) = &this.editing {
+                        let (line, had) = (e.line, e.prefix.len());
+                        let now = this.marker_of(line);
+                        if now != had {
+                            let at = had + input.read(cx).cursor();
+                            this.edit(line, at, window, cx);
+                        }
+                    }
+                }
                 InputEvent::PressEnter { .. } => {
                     // (Enter's caught before the box's own (the editing row's capture): this is never reached)
-                    let _ = (input, window);
                 }
                 _ => {}
             },
         )];
         self.editing = Some(Editing {
             line,
+            prefix,
             input,
             _subs: subs,
         });
@@ -468,13 +486,32 @@ impl DocsPane {
             let s = editing.input.read(cx);
             (s.value().to_string(), s.cursor())
         };
-        let line = editing.line;
+        let (line, prefix) = (editing.line, editing.prefix.clone());
         let at = at.min(value.len());
-        self.lines[line] = value[..at].replace('\n', " ");
-        self.lines.insert(line + 1, value[at..].replace('\n', " "));
+        let heading = prefix.starts_with('#');
+        // (Enter on an empty item: the list ended there, the line plain, as a list's ended in a text box)
+        if !prefix.is_empty() && !heading && value.trim().is_empty() {
+            self.lines[line] = String::new();
+            self.editing = None;
+            self.typed(cx);
+            self.edit(line, 0, window, cx);
+            return;
+        }
+        self.lines[line] = format!("{prefix}{}", value[..at].replace('\n', " "));
+        // (the next line an item of the same list, or the quote going on; under a heading, plain)
+        let next = if heading { String::new() } else { prefix };
+        let start = next.len();
+        self.lines.insert(line + 1, format!("{next}{}", value[at..].replace('\n', " ")));
         self.editing = None;
         self.typed(cx);
-        self.edit(line + 1, 0, window, cx);
+        self.edit(line + 1, start, window, cx);
+    }
+
+    /// How much of a line is its own mark, drawn rather than written while it's written in (markdown_page's marker).
+    fn marker_of(&self, line: usize) -> usize {
+        let core = &self.core;
+        let written = |name: &str| core.has_file(&core.page_named(name));
+        page::line_looks(&self.lines.join("\n"), &written).get(line).map_or(0, |l| l.marker)
     }
 
     /// Where in the line as written a click at pos on row's drawing lands (its words' place, markup counted back in).
@@ -514,7 +551,7 @@ impl DocsPane {
         let Some(editing) = &self.editing else {
             return false;
         };
-        let line = editing.line;
+        let (line, prefix) = (editing.line, editing.prefix.clone());
         let (value, at) = {
             let s = editing.input.read(cx);
             (s.value().to_string(), s.cursor())
@@ -531,17 +568,28 @@ impl DocsPane {
                     if this.editing.as_ref().is_none_or(|e| e.line != line) || input.read(cx).cursor() != at {
                         return;
                     }
+                    // (as far into the next line's text as into this one's: its mark counted in)
                     if up && line > 0 {
-                        this.edit(line - 1, at, window, cx);
+                        let mark = this.marker_of(line - 1);
+                        this.edit(line - 1, at + mark, window, cx);
                     } else if !up && line + 1 < this.lines.len() {
-                        this.edit(line + 1, at, window, cx);
+                        let mark = this.marker_of(line + 1);
+                        this.edit(line + 1, at + mark, window, cx);
                     }
                 });
                 false
             }
+            // (Backspace before the text of a heading, item or quote: it's a plain line, its text kept)
+            "backspace" if at == 0 && !prefix.is_empty() => {
+                self.lines[line] = value;
+                self.editing = None;
+                self.typed(cx);
+                self.edit(line, 0, window, cx);
+                true
+            }
             "backspace" if at == 0 && line > 0 => {
                 let before = self.lines[line - 1].len();
-                self.lines[line - 1].push_str(&value);
+                self.lines[line - 1].push_str(&format!("{prefix}{value}"));
                 self.lines.remove(line);
                 self.editing = None;
                 self.typed(cx);
@@ -678,6 +726,7 @@ impl DocsPane {
         spans: &[(Range<usize>, Look)],
         (struck, green, current): (bool, bool, bool),
         caret_line: bool,
+        writing: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -834,15 +883,18 @@ impl DocsPane {
         let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         let link_to: Vec<LinkTo> = links.into_iter().map(|(_, t)| t).collect();
         let weak = cx.entity().downgrade();
-        let text_el =
-            InteractiveText::new(("line", index), styled).on_click(ranges, move |i, _, cx| {
+        let text_el: AnyElement = match writing {
+            // (the line written in: its box in its words' place, drawn as the line reads around it)
+            Some(writing) => writing,
+            None => InteractiveText::new(("line", index), styled).on_click(ranges, move |i, _, cx| {
                 if let Some(to) = link_to.get(i).cloned() {
                     let _ = weak.update(cx, |pane, cx| {
                         pane.link_clicked = true;
                         pane.follow(to, cx);
                     });
                 }
-            });
+            }).into_any_element(),
+        };
         let mut el = div()
             .w_full()
             .pt(px(top))
@@ -899,6 +951,8 @@ impl DocsPane {
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // (the page's lines' height, as its drawn paragraphs have it: the one being written in drawn so too)
+        let line_height = window.text_style().line_height;
         if let Some((line, col)) = self.want_edit.take() {
             self.edit(line, col, window, cx);
         }
@@ -926,6 +980,7 @@ impl DocsPane {
                     let look = looks.get(line).cloned().unwrap_or(page::LineLook {
                         kind: LineKind::Plain,
                         spans: Vec::new(),
+                        marker: 0,
                     });
                     if let Some((at, input)) = &editing
                         && *at == line
@@ -934,10 +989,13 @@ impl DocsPane {
                             LineKind::Heading(n) => self.body * HEADINGS[n as usize - 1].0,
                             _ => self.body,
                         };
+                        // (its lines as far apart as the page's drawn ones: the box's own 1.25rem, whatever the words'
+                        // size, put a wrapped paragraph's lines over each other)
+                        let writing = Input::new(input).appearance(false).text_size(px(size)).line_height(line_height).h_auto().into_any_element();
+                        // (drawn as the line reads: its bullet, its hang, a heading's size; only the box in its words' place)
+                        let drawn = self.render_line(i, &self.lines[line].clone(), look.kind, &look.spans, (struck, false, current), true, Some(writing), cx);
                         let el = div()
                             .id(("editing", line))
-                            .pt(px(3.))
-                            .text_size(px(size))
                             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                                 if this.line_keys(e, window, cx) {
                                     cx.stop_propagation();
@@ -949,7 +1007,7 @@ impl DocsPane {
                                 this.split_line(window, cx);
                                 cx.stop_propagation();
                             }))
-                            .child(Input::new(input).appearance(false).text_size(px(size)).h_auto())
+                            .child(drawn)
                             .into_any_element();
                         (el, look.kind)
                     } else {
@@ -960,6 +1018,7 @@ impl DocsPane {
                             &look.spans,
                             (struck, false, current),
                             line == caret_at,
+                            None,
                             cx,
                         );
                         let len = self.lines[line].len();
@@ -987,7 +1046,7 @@ impl DocsPane {
                     kind,
                     spans,
                 } => (
-                    self.render_line(i, &text, kind, &spans, (false, true, current), false, cx),
+                    self.render_line(i, &text, kind, &spans, (false, true, current), false, None, cx),
                     kind,
                 ),
             };

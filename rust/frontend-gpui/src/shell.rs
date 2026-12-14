@@ -42,6 +42,7 @@ mod attachments;
 mod capture;
 mod chat_login;
 mod chat_select;
+mod revert;
 mod desktop_tell;
 mod fade_text;
 mod find;
@@ -525,6 +526,8 @@ struct Shell {
     restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
     active_frame: Option<u64>,
     drawing_inactive: bool,
+    /// A message of yours being taken back, not sent yet (revert.rs).
+    reverting: Option<revert::Reverting>,
     /// ⌘P's picker of a new pane's kind, open: the one picked (frames.rs).
     pane_picker: Option<usize>,
     /// The well being drawn now (its pictures' keys its own: lightbox::scope).
@@ -918,6 +921,7 @@ impl Shell {
             restored_ids: BTreeMap::new(),
             active_frame: None,
             drawing_inactive: false,
+            reverting: None,
             pane_picker: None,
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
@@ -2653,6 +2657,10 @@ impl Shell {
 
     /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (a revert waiting: made first, then what's in the box sent: revert.rs)
+        if self.commit_revert(window, cx) {
+            return;
+        }
         // (what's typed and sent shown at the end, the reply followed as it comes; a voice call's turns leave the
         // conversation where it's scrolled to: owner, 2026-12-13)
         if !self.composer.read(cx).value().trim().is_empty() {

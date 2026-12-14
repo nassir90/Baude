@@ -156,6 +156,8 @@ pub enum ControlRequest {
     /// A command or subagent running in the foreground moved to the background (Claude Code's Ctrl+B), where it goes
     /// on and the turn takes in what's sent meanwhile.
     BackgroundTasks { tool_use_id: String },
+    /// A message of yours and everything after it taken back (claude's rewind; its turn stopped if it's running).
+    RewindConversation { target_message_uuid: String, interrupt_if_running: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

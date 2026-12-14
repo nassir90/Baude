@@ -862,6 +862,23 @@ struct DecodedPage {
 }
 
 impl ChatHistory {
+    /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
+    /// revert names to take it and all after it back.
+    pub fn user_uuids(&self) -> Vec<Option<String>> {
+        let mut by_end: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
+        for (uuid, end) in &self.ends {
+            by_end.insert(*end, uuid.as_str());
+        }
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| matches!(b, ChatBlock::User(_)))
+            .map(|(i, _)| by_end.get(&(i + 1)).map(|u| (*u).to_owned()))
+            .collect()
+    }
+}
+
+impl ChatHistory {
     /// The calls of the chat Claude Code could move to the background now (send now's: windowdrafts.move_foreground).
     /// A call waiting on a permission (one of `asks`) is left as it is.
     pub fn backgroundable(&self, asks: &[crate::wire::types::Ask]) -> Vec<String> {

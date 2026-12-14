@@ -607,16 +607,23 @@ impl Terminal {
         cx.stop_propagation();
     }
 
-    fn mouse_release(&mut self, at: gpui::Point<Pixels>, mods: gpui::Modifiers, cx: &mut Context<Self>) {
-        if let Some((button, _)) = self.reporting.take() {
-            let cell = self.screen_cell(at);
-            self.report(button, cell, mods, true);
+    /// button let go: its press's release told the program (another button's release lets this one's be).
+    fn mouse_release(&mut self, button: u8, at: gpui::Point<Pixels>, mods: gpui::Modifiers, cx: &mut Context<Self>) {
+        if self.reporting.is_some_and(|(held, _)| held == button) {
+            self.reporting = None;
+            // (the program's mouse mode since turned off (it quit): nothing told, no stray report into a shell)
+            if self.term.mode().intersects(TermMode::MOUSE_MODE) {
+                let cell = self.screen_cell(at);
+                self.report(button, cell, mods, true);
+            }
             cx.stop_propagation();
         }
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // (a press still held from before (its release missed): let go of)
+        self.reporting = None;
         if self.reports(event.modifiers) {
             return self.mouse_press(event, 0, window, cx);
         }
@@ -634,6 +641,10 @@ impl Terminal {
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // (to the program: a held button's drag (its drag or motion mode), or the pointer's moves (motion mode))
         let mode = self.term.mode();
+        // (no button held now: a press whose release was missed let go of)
+        if self.reporting.is_some() && event.pressed_button.is_none() {
+            self.reporting = None;
+        }
         if let Some((button, last)) = self.reporting {
             let cell = self.screen_cell(event.position);
             if cell != last && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
@@ -661,7 +672,7 @@ impl Terminal {
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.reporting.is_some() {
-            return self.mouse_release(event.position, event.modifiers, cx);
+            return self.mouse_release(0, event.position, event.modifiers, cx);
         }
         self.selecting = false;
         if self.term.selection.as_ref().is_some_and(|s| s.is_empty()) {
@@ -1031,8 +1042,12 @@ impl Render for Terminal {
             // (the middle and right buttons given to a program that asks for the mouse (vim, htop), as VTE does)
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_press(ev, 1, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_press(ev, 2, window, cx)))
-            .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(ev.position, ev.modifiers, cx)))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(ev.position, ev.modifiers, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(1, ev.position, ev.modifiers, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(2, ev.position, ev.modifiers, cx)))
+            // (let go of outside it (over another pane, a popup): the program told so too, the press not left held)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(0, ev.position, ev.modifiers, cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(1, ev.position, ev.modifiers, cx)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(2, ev.position, ev.modifiers, cx)))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))

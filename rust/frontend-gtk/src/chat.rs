@@ -927,6 +927,63 @@ pub enum AskAnswer {
 /// What answers an ask: (request id, tool, answer).
 pub type AnswerAsk = Rc<dyn Fn(String, String, AskAnswer)>;
 
+/// An ask no call in the chat waits on (client_core::tool_view::unplaced_asks): a card of its own at the chat's end,
+/// amber as an asking call's, its tool and what it would do, Allow, Always allow <tool>, Deny.
+pub fn unplaced_ask_card(ask: &client_core::wire::types::Ask, answer: AnswerAsk) -> gtk::Box {
+    let tool = ask.tool.clone().flatten().unwrap_or_default();
+    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "tool-card", "asking"]).build();
+    card.set_margin_start(px("gap.chat-h"));
+    card.set_margin_end(px("gap.chat-h"));
+    let head = gtk::Label::builder()
+        .label(if tool.is_empty() { say("asks.a_tool", &[]) } else { tool_label(&tool) })
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["heading"])
+        .margin_start(10)
+        .margin_end(10)
+        .margin_top(8)
+        .build();
+    card.append(&head);
+    // (what it would do: its input's description or title, else its input, shortened)
+    let input = ask.input.clone().flatten().unwrap_or_default();
+    let what = input
+        .get("description")
+        .or_else(|| input.get("title"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| serde_json::to_string(&input).unwrap_or_default());
+    if !what.is_empty() && what != "{}" {
+        card.append(&gtk::Label::builder().label(what).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).lines(6).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["dim-label"]).margin_start(10).margin_end(10).build());
+    }
+    let buttons = gtk::Box::builder().spacing(6).margin_start(10).margin_end(10).margin_bottom(8).build();
+    let always = say("asks.always_allow", &[("tool", tool_label(&tool).as_str().into())]);
+    for (word, how, class) in [
+        (say("common.allow", &[]), 2, Some("suggested-action")),
+        (always, 1, None),
+        (say("common.deny", &[]), 0, Some("destructive-action")),
+    ] {
+        let button = gtk::Button::builder().label(word).build();
+        if let Some(class) = class {
+            button.add_css_class(class);
+        }
+        let (answer, id, tool, all) = (answer.clone(), ask.request_id.clone(), tool.clone(), buttons.downgrade());
+        button.connect_clicked(move |_| {
+            if let Some(all) = all.upgrade() {
+                all.set_sensitive(false);
+            }
+            let how = match how {
+                0 => AskAnswer::Deny,
+                1 => AskAnswer::Always,
+                _ => AskAnswer::Allow,
+            };
+            answer(id.clone(), tool.clone(), how);
+        });
+        buttons.append(&button);
+    }
+    card.append(&buttons);
+    card
+}
+
 thread_local! {
     /// The view whose rows are being drawn now (Drawing::of), if any.
     static DRAWING: RefCell<Option<Scope>> = const { RefCell::new(None) };

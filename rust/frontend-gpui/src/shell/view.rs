@@ -2589,6 +2589,7 @@ impl Shell {
             .child(client_core::chat::cost_text(Some(cost), model.as_deref()))
             .child(meter);
         let empty = self.history.blocks.is_empty();
+        let unplaced = self.unplaced_ask_cards(metrics, cx);
         inside = inside
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
@@ -2652,6 +2653,9 @@ impl Shell {
                     .children(queued_alone)
                     .into_any_element()
             })
+            // (an ask no call shown waits on, as Codex's computer-use approvals: a card of its own at the chat's end, an
+            // empty chat's too, never a chat waiting with nothing to press (owner, 2026-12-14))
+            .children(unplaced)
             .child(
                 column()
                     .flex_shrink_0()

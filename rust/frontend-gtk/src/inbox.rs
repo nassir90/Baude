@@ -64,6 +64,8 @@ pub struct InboxPage {
     bots_menu: gtk::MenuButton,
     hosts_menu: gtk::MenuButton,
     wired: std::cell::Cell<bool>,
+    /// The words the list is shaded for.
+    shaded: RefCell<String>,
     filters_for: RefCell<Option<(Vec<String>, Vec<(String, String)>, Vec<String>, Vec<String>)>>,
     /// Asks' pictures being fetched, or that failed and when (asked again 30 s on), by host, ask, version, name.
     fetching: RefCell<HashMap<(String, String, usize, String), Option<std::time::Instant>>>,
@@ -132,6 +134,7 @@ impl InboxPage {
             bots_menu,
             hosts_menu,
             wired: std::cell::Cell::new(false),
+            shaded: RefCell::default(),
             filters_for: RefCell::default(),
         });
         let weak = Rc::downgrade(&me);
@@ -273,6 +276,12 @@ impl InboxPage {
             shell.network.read(|app| inbox::inbox(app, &filters, now))
         };
         if self.shown.borrow().as_ref() == Some(&inbox) {
+            // (the same asks found for other words: those shaded)
+            let query = shell.view.borrow().inbox_query.trim().to_owned();
+            if *self.shaded.borrow() != query {
+                crate::chat::shade(self.list.upcast_ref(), &query, None);
+                *self.shaded.borrow_mut() = query;
+            }
             return;
         }
         self.draw(shell, &inbox);
@@ -304,17 +313,23 @@ impl InboxPage {
             let view = shell.view.borrow();
             (view.inbox_bots.iter().cloned().collect(), view.inbox_hosts.iter().cloned().collect())
         };
-        let key = (bots.clone(), hosts.clone(), picked_bots.clone(), picked_hosts.clone());
-        if self.filters_for.borrow().as_ref() == Some(&key) {
-            return;
-        }
-        *self.filters_for.borrow_mut() = Some(key);
         let label = |picked: &[String], name: &dyn Fn(&str) -> String, all: String| {
             if picked.is_empty() { all } else { picked.iter().map(|k| name(k)).collect::<Vec<_>>().join(", ") }
         };
         self.bots_menu.set_label(&label(&picked_bots, &|k| k.to_owned(), say("inbox.all_bots", &[])));
         let names: HashMap<String, String> = hosts.iter().cloned().collect();
         self.hosts_menu.set_label(&label(&picked_hosts, &|k| names.get(k).cloned().unwrap_or_else(|| k.to_owned()), say("subscriptions.all_hosts", &[])));
+        // (its lists made again only as what they list or light changes, and never one that's open: a Shift-click's
+        // pick keeps it open, lit there by the list itself; made again once it closes)
+        let open = |m: &gtk::MenuButton| m.popover().is_some_and(|p| p.is_visible());
+        if open(&self.bots_menu) || open(&self.hosts_menu) {
+            return;
+        }
+        let key = (bots.clone(), hosts.clone(), picked_bots.clone(), picked_hosts.clone());
+        if self.filters_for.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        *self.filters_for.borrow_mut() = Some(key);
         let popover = |items: Vec<crate::host_list::Item>, picked: &[String], search: String, bots: bool| {
             let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
             let on_pick: Rc<dyn Fn(String, bool)> = Rc::new(move |key, additive| {
@@ -331,6 +346,16 @@ impl InboxPage {
             });
             let pop = gtk::Popover::new();
             pop.set_child(Some(&crate::host_list::list(items, picked, &search, true, on_pick)));
+            let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+            pop.connect_closed(move |_| {
+                // (after: not while its own closed is being said)
+                let (page, weak) = (page.clone(), weak.clone());
+                glib::idle_add_local_once(move || {
+                    if let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) {
+                        page.fill_filters(&shell);
+                    }
+                });
+            });
             pop
         };
         let bot_items = bots.into_iter().map(|b| crate::host_list::Item { key: b.clone(), name: b, icon: "avatar-default-symbolic".into() }).collect();
@@ -391,6 +416,7 @@ impl InboxPage {
         if !query.is_empty() {
             crate::chat::shade(self.list.upcast_ref(), &query, None);
         }
+        *self.shaded.borrow_mut() = query;
         if let Some(empty) = &inbox.empty {
             let label = paragraph(empty);
             label.add_css_class("dim-label");
@@ -483,13 +509,15 @@ impl InboxPage {
             .valign(gtk::Align::Start)
             .build();
         head.append(&when);
-        // (one its run or chat left unanswered: ⋯ → Remove, gone from the Inbox (inboxview.menu's, when gone()))
+        // (one its run or chat left unanswered: ⋯ → Remove, gone from the Inbox (inboxview.menu's, when gone()); what
+        // stops it said under its head)
+        let removed_note = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).css_classes(["error", "caption"]).build();
         if ask.stopped() {
             let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text(say("inbox.more", &[])).valign(gtk::Align::Start).css_classes(["flat"]).build();
             let pop = gtk::Popover::new();
             let remove = gtk::Button::builder().label(say("common.remove", &[])).css_classes(["flat"]).build();
             let (weak, host, id, popw) = (Rc::downgrade(shell), ask.host.clone(), ask.ask.id.clone(), pop.downgrade());
-            let note = gtk::Label::new(None);
+            let note = removed_note.clone();
             remove.connect_clicked(move |_| {
                 if let Some(p) = popw.upgrade() {
                     p.popdown();
@@ -504,6 +532,7 @@ impl InboxPage {
             head.append(&more);
         }
         card.append(&head);
+        card.append(&removed_note);
         let from = gtk::Button::builder()
             .label(ask.from_line())
             .halign(gtk::Align::Start)

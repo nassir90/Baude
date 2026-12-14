@@ -2041,7 +2041,8 @@ fn tool_card(tool: &ToolCall, disclosed: &Disclosed) -> gtk::Box {
                 p.set_texture(&texture);
             }
         });
-        crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), picture_shown(tool, image));
+        let held = picture.downgrade();
+        crate::lightbox::interactive(&picture, Rc::new(move || held.upgrade().map(|p| crate::lightbox::conversation_of(p.upcast_ref())).unwrap_or_default()), picture_shown(tool, image));
         grid.attach(&picture, 0, 5 + n as i32, 1, 1);
     }
     // (a Meta call that changed things: Keep and Undo for what it changed, on its line: metacards.batch_controls)
@@ -2207,7 +2208,8 @@ fn sent_pictures(images: &[client_core::history::ToolImage]) -> gtk::Box {
                 picture.set_texture(&texture);
             }
         });
-        crate::lightbox::interactive(&picture, Rc::new(crate::lightbox::conversation), sent_shown(image));
+        let held = picture.downgrade();
+        crate::lightbox::interactive(&picture, Rc::new(move || held.upgrade().map(|p| crate::lightbox::conversation_of(p.upcast_ref())).unwrap_or_default()), sent_shown(image));
         row.append(&picture);
     }
     row

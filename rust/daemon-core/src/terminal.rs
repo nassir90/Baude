@@ -243,7 +243,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
     };
     let req = asked.req.clone();
     if server.terminals.by_conn.contains_key(&conn) {
-        return Some("one terminal a connection".to_owned());
+        return Some("This connection already has a terminal open: one at a time".to_owned());
     }
     if let Some(tid) = asked.attach.clone().filter(|t| !t.is_empty()) {
         let Some(term) = server.terminals.get(&tid) else {

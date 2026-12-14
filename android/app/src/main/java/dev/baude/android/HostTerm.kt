@@ -42,9 +42,11 @@ class HostTerm(val hostId: String, private val argv: List<String>? = null, priva
         if (closed || ended != null) return true
         if (conn != null) return true
         val g = ++gen
+        var asked = false // (asked once on this connection: its "up" can come again, and a second ask is refused)
         conn = Mesh.watch(hostId, { _, m -> heard(g, m) }) { c ->
             if (g != gen) return@watch
-            if (c.state == "up") c.send(request().json())
+            if (c.state != "up") asked = false // (gone and back: a new connection there, asked again)
+            else if (!asked) { asked = true; c.send(request().json()) }
         }
         if (conn == null) said = Connection.NOT_CONNECTED
         return conn != null
@@ -130,6 +132,7 @@ class HostTerm(val hostId: String, private val argv: List<String>? = null, priva
             onEnd(-1)
             return
         }
+        if (id != null && e == ONE_A_CONNECTION) return // (asked again while it's this connection's already: it is)
         said = e
     }
 
@@ -162,6 +165,8 @@ class HostTerm(val hostId: String, private val argv: List<String>? = null, priva
 
     companion object {
         const val REQ = 1 // (the terminal's own: no request of the connection's is numbered so)
+        /** The host's refusal of a second terminal on one connection (daemon-core terminal.rs). */
+        const val ONE_A_CONNECTION = "This connection already has a terminal open: one at a time"
 
         /** The control character Ctrl and c make (Ctrl+C: 3), or null for one it doesn't change. */
         fun controlled(c: Int): Int? = when (c) {

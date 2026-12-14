@@ -2351,6 +2351,13 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::settings::open(&shell, arg.as_deref());
             }
             "inbox" => shell.show_main("inbox"),
+            // (transcript-search:QUERY: ⌘⇧F's search with QUERY typed)
+            "transcript-search" => {
+                crate::transcript_search::open(&shell);
+                if let Some(query) = arg.clone() {
+                    crate::transcript_search::type_query(&shell, &query);
+                }
+            }
             // (the Inbox's first ask opened on its own page, once its asks are read)
             "inbox-ask" => {
                 shell.show_main("inbox");

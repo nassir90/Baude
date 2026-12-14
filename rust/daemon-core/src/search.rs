@@ -62,68 +62,178 @@ fn said(rec: Rec) -> Option<(wire::SearchChatsReplyHitsItemWho, String, Option<S
     Some((who, rec.message.content, rec.timestamp))
 }
 
-struct Hit {
-    offset: usize,
+/// A message of a transcript, as the index keeps it: where its line starts, when, who, its text.
+struct Msg {
+    offset: u64,
     at: Option<String>,
+    epoch: f64,
     who: wire::SearchChatsReplyHitsItemWho,
     text: String,
 }
 
-fn search(path: &PathBuf, pattern: &regex::Regex, limit: usize, since: Option<f64>) -> Vec<Hit> {
-    let mut hits = Vec::new();
-    let Ok(file) = fs::File::open(path) else {
-        return hits;
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let (mut at, mut raw) = (0usize, Vec::new());
-    loop {
-        raw.clear();
-        match reader.read_until(b'\n', &mut raw) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let offset = at;
-                at += n;
-                let has = |needle: &[u8]| raw.windows(needle.len()).any(|w| w == needle);
-                if !has(b"\"user\"") && !has(b"\"assistant\"") {
-                    continue;
+/// A transcript's messages, read as far as len (only what's been written since is read the next time).
+#[derive(Default)]
+struct Indexed {
+    len: u64,
+    msgs: Vec<Msg>,
+}
+
+/// Every transcript searched, by its path: read once, then only what's been added to it (a search across all of
+/// them is the index's, not a read of every file again: owner, 2026-12-14, "super performant").
+static INDEX: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<Indexed>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// path's index, brought up to its end (read again whole if it's shorter than it was: rewritten).
+fn indexed(path: &PathBuf) -> std::sync::Arc<std::sync::Mutex<Indexed>> {
+    let entry = std::sync::Arc::clone(INDEX.lock().unwrap_or_else(|e| e.into_inner()).entry(path.clone()).or_default());
+    {
+        let mut index = entry.lock().unwrap_or_else(|e| e.into_inner());
+        let len = fs::metadata(path).map_or(0, |m| m.len());
+        if len < index.len {
+            *index = Indexed::default();
+        }
+        if len > index.len
+            && let Ok(mut file) = fs::File::open(path)
+        {
+            use std::io::{Seek, SeekFrom};
+            if file.seek(SeekFrom::Start(index.len)).is_ok() {
+                let mut reader = std::io::BufReader::new(file);
+                let mut raw = Vec::new();
+                let mut at = index.len;
+                loop {
+                    raw.clear();
+                    let Ok(n) = reader.read_until(b'\n', &mut raw) else { break };
+                    // (a line not yet written whole: read the next time, from its start)
+                    if n == 0 || raw.last() != Some(&b'\n') {
+                        break;
+                    }
+                    let offset = at;
+                    at += n as u64;
+                    let has = |needle: &[u8]| raw.windows(needle.len()).any(|w| w == needle);
+                    if !has(b"\"user\"") && !has(b"\"assistant\"") {
+                        continue;
+                    }
+                    let Some((who, text, when)) = crate::given::parse::<Rec>(&raw).and_then(said) else { continue };
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let epoch = ref_epoch_str(when.as_deref()).unwrap_or(0.0);
+                    index.msgs.push(Msg { offset, at: when, epoch, who, text });
                 }
-                let Some((who, text, when)) = crate::given::parse::<Rec>(&raw).and_then(said) else {
-                    continue;
-                };
-                if str::trim(&text).is_empty() {
-                    continue;
-                }
-                if since.is_some_and(|since| {
-                    since != 0.0 && ref_epoch_str(when.as_deref()).unwrap_or(0.0) < since
-                }) {
-                    continue;
-                }
-                let Some(m) = pattern.find(&text) else {
-                    continue;
-                };
-                // (in characters, as Python counts them)
-                let chars: Vec<char> = text.chars().collect();
-                let (m0, m1) = (
-                    text[..m.start()].chars().count(),
-                    text[..m.end()].chars().count(),
-                );
-                let (start, end) = (m0.saturating_sub(SNIPPET), (m1 + SNIPPET).min(chars.len()));
-                let snippet: String = chars[start..end].iter().collect();
-                let text = format!(
-                    "{}{snippet}{}",
-                    if start > 0 { "…" } else { "" },
-                    if end < chars.len() { "…" } else { "" }
-                );
-                hits.push(Hit {
-                    offset,
-                    at: when,
-                    who,
-                    text,
-                });
+                index.len = at;
             }
         }
     }
-    hits.reverse();
+    entry
+}
+
+/// A message found: its chat (an index into the chats searched), how well it matched, and the matched characters.
+struct Hit {
+    chat: usize,
+    offset: u64,
+    at: Option<String>,
+    epoch: f64,
+    who: wire::SearchChatsReplyHitsItemWho,
+    score: u32,
+    /// The text around the match, and its marks in it: [start, end) in characters.
+    text: String,
+    marks: Vec<(usize, usize)>,
+}
+
+/// text cut to the matched characters (sorted, in characters) with SNIPPET either side, … where it's cut; the marks
+/// as runs in what's returned.
+fn snippet(text: &str, matched: &[usize]) -> (String, Vec<(usize, usize)>) {
+    let chars: Vec<char> = text.chars().collect();
+    let (first, last) = (matched.first().copied().unwrap_or(0), matched.last().copied().unwrap_or(0));
+    let start = first.saturating_sub(SNIPPET / 2);
+    let end = (last.max(first + SNIPPET) + SNIPPET / 2).min(chars.len());
+    let lead = usize::from(start > 0);
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for &i in matched.iter().filter(|i| **i >= start && **i < end) {
+        let at = i - start + lead;
+        match marks.last_mut() {
+            Some(run) if run.1 == at => run.1 += 1,
+            _ => marks.push((at, at + 1)),
+        }
+    }
+    (out, marks)
+}
+
+/// How a query's matched: fuzzily (nucleo, fzf's scoring: word starts and runs of letters count most), or as a
+/// pattern (the text as typed, or a regex).
+enum Matching {
+    /// Its words (each matched on its own), and the whole query in lower case (found as it is: ranked first).
+    Fuzzy(nucleo_matcher::pattern::Pattern, String),
+    Pattern(regex::Regex),
+}
+
+/// How far apart a word's letters may be in a match: its length again and a little (typed letters, not letters strewn
+/// across a long message).
+fn compact(len: usize, matched: &[u32]) -> bool {
+    match (matched.iter().min(), matched.iter().max()) {
+        (Some(a), Some(b)) => ((b - a) as usize) < len * 2 + 2,
+        _ => false,
+    }
+}
+
+/// The messages of one chat's index that match, the best (fuzzy) or the newest first, at most limit.
+fn search(chat: usize, index: &Indexed, matching: &Matching, limit: usize, since: Option<f64>) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    let fresh = |m: &Msg| since.is_none_or(|since| m.epoch >= since);
+    match matching {
+        Matching::Fuzzy(pattern, whole) => {
+            let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT);
+            let (mut buf, mut indices, mut word) = (Vec::new(), Vec::new(), Vec::new());
+            'messages: for m in index.msgs.iter().filter(|m| fresh(m)) {
+                indices.clear();
+                let mut score = 0u32;
+                // (every word found, each in a compact run of its letters)
+                for atom in &pattern.atoms {
+                    word.clear();
+                    let hay = nucleo_matcher::Utf32Str::new(&m.text, &mut buf);
+                    let Some(s) = atom.indices(hay, &mut matcher, &mut word) else { continue 'messages };
+                    if !compact(atom.needle_text().len(), &word) {
+                        continue 'messages;
+                    }
+                    score += u32::from(s);
+                    indices.extend_from_slice(&word);
+                }
+                if pattern.atoms.is_empty() {
+                    continue;
+                }
+                // (the query as typed, found as it is: before every scattered match)
+                if !whole.is_empty() && m.text.to_lowercase().contains(whole.as_str()) {
+                    score += 1000;
+                }
+                let mut matched: Vec<usize> = indices.iter().map(|i| *i as usize).collect();
+                matched.sort_unstable();
+                matched.dedup();
+                let (text, marks) = snippet(&m.text, &matched);
+                hits.push(Hit { chat, offset: m.offset, at: m.at.clone(), epoch: m.epoch, who: m.who, score, text, marks });
+            }
+            hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.epoch.total_cmp(&a.epoch)));
+        }
+        Matching::Pattern(pattern) => {
+            for m in index.msgs.iter().rev().filter(|m| fresh(m)) {
+                let Some(found) = pattern.find(&m.text) else { continue };
+                let (from, to) = (m.text[..found.start()].chars().count(), m.text[..found.end()].chars().count());
+                let matched: Vec<usize> = (from..to.max(from + 1)).collect();
+                let (text, marks) = snippet(&m.text, &matched);
+                hits.push(Hit { chat, offset: m.offset, at: m.at.clone(), epoch: m.epoch, who: m.who, score: 0, text, marks });
+                if hits.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
     hits.truncate(limit);
     hits
 }
@@ -158,17 +268,17 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
     {
         return Some(fail(say("host_errors.search_regex_here", &[])));
     }
-    let source = if regex {
-        query.clone()
+    let fuzzy = asked.fuzzy.flatten() == Some(true) && !regex;
+    let matching = if fuzzy {
+        use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+        let pattern = Pattern::parse(&query, CaseMatching::Ignore, Normalization::Smart);
+        Matching::Fuzzy(pattern, query.trim().to_lowercase())
     } else {
-        regex::escape(&query)
-    };
-    let pattern = match regex::RegexBuilder::new(&source)
-        .case_insensitive(true)
-        .build()
-    {
-        Ok(pattern) => pattern,
-        Err(e) => return Some(fail(format!("query: {e}"))),
+        let source = if regex { query.clone() } else { regex::escape(&query) };
+        match regex::RegexBuilder::new(&source).case_insensitive(true).build() {
+            Ok(pattern) => Matching::Pattern(pattern),
+            Err(e) => return Some(fail(format!("query: {e}"))),
+        }
     };
     let bots = asked.bots == Some(true);
     let found: Vec<_> = server
@@ -198,22 +308,32 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
         .filter(|s| *s != 0.0);
     let host = host.clone();
     tokio::task::spawn_blocking(move || {
-        let mut chats: Vec<(String, Option<String>, Option<String>, PathBuf, u128)> = found
+        use rayon::prelude::*;
+        let chats: Vec<(String, Option<String>, Option<String>, PathBuf)> = found
             .into_iter()
-            .filter_map(|(sid, title, bot, finder)| {
-                let path = finder.find()?;
-                let mtime = mtime_ns(&path).unwrap_or(0);
-                Some((sid, title, bot, path, mtime))
+            .filter_map(|(sid, title, bot, finder)| Some((sid, title, bot, finder.find()?)))
+            .collect();
+        // (every chat's index brought up to date and searched at once, a thread each as there are cores)
+        let mut hits: Vec<Hit> = chats
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(at, (_, _, _, path))| {
+                let index = indexed(path);
+                let index = index.lock().unwrap_or_else(|e| e.into_inner());
+                search(at, &index, &matching, limit, since)
             })
             .collect();
-        chats.sort_by(|a, b| b.4.cmp(&a.4));
-        let mut hits: Vec<wire::SearchChatsReplyHitsItem> = Vec::new();
-        for (sid, title, bot, path, mtime) in &chats {
-            if since.is_some_and(|since| (*mtime as f64) / 1e9 < since) {
-                break;
-            }
-            for h in search(path, &pattern, limit, since) {
-                hits.push(wire::SearchChatsReplyHitsItem {
+        if fuzzy {
+            hits.sort_by(|a, b| b.score.cmp(&a.score).then(b.epoch.total_cmp(&a.epoch)));
+        } else {
+            hits.sort_by(|a, b| b.epoch.total_cmp(&a.epoch));
+        }
+        hits.truncate(limit);
+        let hits = hits
+            .into_iter()
+            .map(|h| {
+                let (sid, title, bot, _) = &chats[h.chat];
+                wire::SearchChatsReplyHitsItem {
                     session: sid.clone(),
                     title: Some(title.clone()),
                     bot: bot.clone(),
@@ -221,15 +341,11 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
                     at: Some(h.at),
                     who: h.who,
                     text: h.text,
-                });
-            }
-        }
-        hits.sort_by(|a, b| {
-            let ea = ref_epoch_str(a.at.as_ref().and_then(|o| o.as_deref())).unwrap_or(0.0);
-            let eb = ref_epoch_str(b.at.as_ref().and_then(|o| o.as_deref())).unwrap_or(0.0);
-            eb.total_cmp(&ea)
-        });
-        hits.truncate(limit);
+                    score: Some(Some((h.score as i64).into())),
+                    marks: Some(Some(h.marks.into_iter().map(|(a, b)| vec![(a as i64).into(), (b as i64).into()]).collect())),
+                }
+            })
+            .collect();
         host.lock().unwrap().send(conn, wire::SearchChatsReply { req, hits, ..Default::default() });
     });
     None
@@ -251,5 +367,55 @@ mod tests {
         assert_eq!((who, text.as_str(), at), (wire::SearchChatsReplyHitsItemWho::User, "hi there", None));
         assert!(read(r#"{"type":"system","message":{"content":"x"}}"#).is_none());
         assert_eq!(read(r#"{"type":"user","message":5}"#).map(|s| s.1), Some(String::new()));
+    }
+
+    #[test]
+    fn a_snippets_marks_are_its_matched_runs() {
+        let (text, marks) = snippet("deploy the gtk release now", &[11, 12, 13]);
+        assert_eq!(text, "deploy the gtk release now");
+        assert_eq!(marks, vec![(11, 14)]);
+        let long = format!("{}needle{}", "x".repeat(300), "y".repeat(300));
+        let (text, marks) = snippet(&long, &(300..306).collect::<Vec<_>>());
+        assert!(text.starts_with('…') && text.ends_with('…'));
+        let picked: String = text.chars().skip(marks[0].0).take(marks[0].1 - marks[0].0).collect();
+        assert_eq!(picked, "needle");
+    }
+
+    #[test]
+    fn fuzzy_finds_letters_in_order_and_ranks_the_closest_first() {
+        use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+        let msg = |text: &str, epoch: f64| Msg { offset: 0, at: None, epoch, who: wire::SearchChatsReplyHitsItemWho::User, text: text.into() };
+        let index = Indexed { len: 0, msgs: vec![
+            msg("the auto update button at the foot of the sidebar", 1.0),
+            msg("autoupdate", 2.0),
+            msg("nothing to see here at all", 3.0),
+        ] };
+        let pattern = Pattern::parse("autoupd", CaseMatching::Ignore, Normalization::Smart);
+        let hits = search(0, &index, &Matching::Fuzzy(pattern, "autoupd".into()), 10, None);
+        assert_eq!(hits.first().map(|h| h.text.as_str()), Some("autoupdate"));
+        assert!(hits.iter().all(|h| !h.text.starts_with("nothing")));
+    }
+
+    /// Every transcript under ~/.claude/projects indexed and searched, timed (run by hand: --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn the_whole_machines_transcripts_are_searched_fast() {
+        use rayon::prelude::*;
+        let root = std::env::home_dir().unwrap().join(".claude/projects");
+        let paths: Vec<PathBuf> = fs::read_dir(&root).unwrap().flatten()
+            .flat_map(|d| fs::read_dir(d.path()).into_iter().flatten().flatten())
+            .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
+        let t = std::time::Instant::now();
+        let count: usize = paths.par_iter().map(|p| indexed(p).lock().unwrap().msgs.len()).sum();
+        let bytes: u64 = paths.iter().map(|p| fs::metadata(p).map_or(0, |m| m.len())).sum();
+        eprintln!("indexed {} transcripts, {} messages, {} MB in {:?}", paths.len(), count, bytes / 1_000_000, t.elapsed());
+        for q in ["auto update", "gpui wells", "sherpa onnx static", "cloudflare"] {
+            use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+            let m = Matching::Fuzzy(Pattern::parse(q, CaseMatching::Ignore, Normalization::Smart), q.to_lowercase());
+            let t = std::time::Instant::now();
+            let mut hits: Vec<Hit> = paths.par_iter().enumerate().flat_map_iter(|(i, p)| { let ix = indexed(p); let ix = ix.lock().unwrap(); search(i, &ix, &m, 30, None) }).collect();
+            hits.sort_by(|a, b| b.score.cmp(&a.score));
+            eprintln!("{q:?}: {} hits in {:?}; best: {:?}", hits.len(), t.elapsed(), hits.first().map(|h| h.text.chars().take(80).collect::<String>()));
+        }
     }
 }

@@ -19,15 +19,72 @@
       "items": {
         "type": "object",
         "properties": {
-          "session": {"type": "string", "description": "The chat's id."},
-          "title": {"type": ["string", "null"], "description": "Its title."},
-          "bot": {"type": "string", "description": "Its Bot's name, if it's a Bot."},
-          "offset": {"type": "integer", "description": "Where the message's line starts in its transcript, in bytes (read_chat's offset)."},
-          "at": {"type": ["string", "null"], "description": "When it was said (ISO)."},
-          "who": {"enum": ["user", "assistant"], "description": "Who said it."},
-          "text": {"type": "string", "description": "The match, with the text either side of it."}
+          "session": {
+            "type": "string",
+            "description": "The chat's id."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its title."
+          },
+          "bot": {
+            "type": "string",
+            "description": "Its Bot's name, if it's a Bot."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Where the message's line starts in its transcript, in bytes (read_chat's offset)."
+          },
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was said (ISO)."
+          },
+          "who": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "description": "Who said it."
+          },
+          "text": {
+            "type": "string",
+            "description": "The match, with the text either side of it."
+          },
+          "score": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "How well it matched (fuzzy: higher is better), to put hits from several hosts in one order."
+          },
+          "marks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "description": "The matched characters in text: [start, end) pairs, in characters, to shade as finds are."
+          }
         },
-        "required": ["session", "offset", "who", "text"],
+        "required": [
+          "session",
+          "offset",
+          "who",
+          "text"
+        ],
         "additionalProperties": false
       }
     }

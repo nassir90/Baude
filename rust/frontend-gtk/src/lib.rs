@@ -26,6 +26,7 @@ mod fixes_page;
 mod host_draft;
 #[cfg(feature = "gtk")]
 mod palette;
+mod transcript_search;
 #[cfg(feature = "gtk")]
 mod slash_list;
 #[cfg(feature = "gtk")]

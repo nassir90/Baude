@@ -119,6 +119,7 @@ pub mod themes;
 pub mod tool_view;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_report;
+pub mod transcript_search;
 pub mod when;
 
 pub use baude_wire as wire;

@@ -1,0 +1,189 @@
+//! ⌘⇧F / Ctrl+Shift+F: every chat's words on every host searched as it's typed (client_core::transcript_search, each
+//! host's daemon searching its own index, fuzzily), the hits the best first, their matches shaded as every find in
+//! the app is (found.match); one picked opens its chat with the words found in it (its find bar, Find).
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+use adw::prelude::*;
+use client_core::{copy::say, transcript_search::Found};
+use gtk::glib;
+use gtk4 as gtk;
+use libadwaita as adw;
+
+use crate::app::Shell;
+
+thread_local!(static ENTRY: RefCell<Option<glib::WeakRef<gtk::SearchEntry>>> = const { RefCell::new(None) });
+
+/// query typed in the search open (a scene's).
+pub(crate) fn type_query(_shell: &Rc<Shell>, query: &str) {
+    if let Some(entry) = ENTRY.with(|e| e.borrow().as_ref().and_then(glib::WeakRef::upgrade)) {
+        entry.set_text(query);
+    }
+}
+
+/// How many hits are shown at most.
+const LIMIT: usize = 60;
+
+/// Its dialog opened over shell's window (one at a time in each).
+pub(crate) fn open(shell: &Rc<Shell>) {
+    thread_local!(static OPEN: RefCell<Vec<glib::WeakRef<adw::Dialog>>> = RefCell::default());
+    let here = shell.window.upcast_ref::<gtk::Window>().clone();
+    if OPEN.with(|o| o.borrow().iter().filter_map(glib::WeakRef::upgrade).any(|d| d.root().and_downcast::<gtk::Window>().as_ref() == Some(&here))) {
+        return;
+    }
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_start(6).margin_end(6).margin_top(8).margin_bottom(6).build();
+    let entry = gtk::SearchEntry::builder().placeholder_text(say("transcript_search.placeholder", &[])).hexpand(true).build();
+    column.append(&entry);
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).css_classes(["ref-list", "navigation-sidebar"]).build();
+    let scroll = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    column.append(&scroll);
+    let count = gtk::Label::builder().xalign(1.0).hexpand(true).css_classes(["dim-label", "caption"]).build();
+    column.append(&count);
+    let dialog = adw::Dialog::builder().content_width(820).content_height(560).child(&column).build();
+    dialog.upcast_ref::<gtk::Widget>().update_property(&[gtk::accessible::Property::Label(&say("transcript_search.title", &[]))]);
+    let shown: Rc<RefCell<Vec<Found>>> = Rc::default();
+    // (each search numbered: an older one's answer, come after a newer one began, dropped)
+    let asked = Rc::new(Cell::new(0u64));
+    let waiting = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let run = {
+        let (shell, list, count, shown, asked) = (Rc::clone(shell), list.clone(), count.clone(), Rc::clone(&shown), Rc::clone(&asked));
+        Rc::new(move |query: String| {
+            let n = asked.get() + 1;
+            asked.set(n);
+            if query.trim().is_empty() {
+                while let Some(child) = list.first_child() {
+                    list.remove(&child);
+                }
+                count.set_label("");
+                shown.borrow_mut().clear();
+                return;
+            }
+            count.set_label(&say("transcript_search.searching", &[]));
+            let network = shell.network.clone();
+            let task = tokio::spawn(async move { Ok(client_core::transcript_search::search(&network, &query, LIMIT).await) });
+            let (list, count, shown, asked) = (list.clone(), count.clone(), Rc::clone(&shown), Rc::clone(&asked));
+            shell.finish(task, move |_, found| {
+                if asked.get() != n {
+                    return;
+                }
+                while let Some(child) = list.first_child() {
+                    list.remove(&child);
+                }
+                for hit in &found {
+                    list.append(&row(hit));
+                }
+                if let Some(first) = list.row_at_index(0) {
+                    list.select_row(Some(&first));
+                }
+                count.set_label(&if found.is_empty() {
+                    say("meta.nothing_found", &[])
+                } else {
+                    say("meta.found", &[("n", (found.len() as i64).into())])
+                });
+                *shown.borrow_mut() = found;
+            });
+        })
+    };
+    // (searched once typing pauses, not at each letter)
+    {
+        let (run, waiting) = (Rc::clone(&run), Rc::clone(&waiting));
+        entry.connect_search_changed(move |e| {
+            if let Some(id) = waiting.borrow_mut().take() {
+                id.remove();
+            }
+            let (run, query, w) = (Rc::clone(&run), e.text().to_string(), Rc::clone(&waiting));
+            *waiting.borrow_mut() = Some(glib::timeout_add_local_once(Duration::from_millis(90), move || {
+                w.borrow_mut().take();
+                run(query);
+            }));
+        });
+    }
+    let pick = {
+        let (shell, shown, dialog, entry) = (Rc::clone(shell), Rc::clone(&shown), dialog.downgrade(), entry.clone());
+        Rc::new(move |at: usize| {
+            let Some(hit) = shown.borrow().get(at).cloned() else { return };
+            if let Some(d) = dialog.upgrade() {
+                d.close();
+            }
+            shell.open(hit.chat.clone());
+            // (its words found in it, once it's drawn: the chat's own find bar, its matches shaded)
+            let (weak, words) = (Rc::downgrade(&shell), entry.text().to_string());
+            glib::timeout_add_local_once(Duration::from_millis(400), move || {
+                if let Some(shell) = weak.upgrade() {
+                    shell.chat().find.open_with(&shell, &words);
+                }
+            });
+        })
+    };
+    {
+        let pick = Rc::clone(&pick);
+        list.connect_row_activated(move |_, row| pick(row.index().max(0) as usize));
+    }
+    {
+        let (pick, list) = (Rc::clone(&pick), list.clone());
+        entry.connect_activate(move |_| {
+            let at = list.selected_row().map_or(0, |r| r.index().max(0) as usize);
+            pick(at);
+        });
+    }
+    // (↑ ↓ through the hits from the search field)
+    let keys = gtk::EventControllerKey::new();
+    {
+        let list = list.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let step = match key {
+                gtk::gdk::Key::Down => 1,
+                gtk::gdk::Key::Up => -1,
+                _ => return glib::Propagation::Proceed,
+            };
+            let at = list.selected_row().map_or(-1, |r| r.index()) + step;
+            if let Some(row) = list.row_at_index(at.max(0)) {
+                list.select_row(Some(&row));
+                row.grab_focus();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+    entry.add_controller(keys);
+    OPEN.with(|o| o.borrow_mut().push(dialog.downgrade()));
+    ENTRY.with(|e| *e.borrow_mut() = Some(entry.downgrade()));
+    dialog.present(Some(&shell.window));
+    entry.grab_focus();
+}
+
+/// A hit's row: its chat and host and when on top, the text around the match under, the match shaded.
+fn row(hit: &Found) -> gtk::ListBoxRow {
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
+    let when = if hit.at > 0.0 { client_core::when::time_ago(hit.at) } else { String::new() };
+    let who = say(if hit.user { "transcript_search.you" } else { "transcript_search.agent" }, &[]);
+    let head = [hit.title.as_str(), hit.host.as_str(), who.as_str(), when.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    column.append(&gtk::Label::builder().label(head).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["caption", "dim-label"]).build());
+    let text = hit.text.replace('\n', " ");
+    let body = gtk::Label::builder().label(&text).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).lines(3).ellipsize(gtk::pango::EllipsizeMode::End).build();
+    // (shaded as every find in the app is: the found.match tint)
+    let [r, g, b, a] = crate::widgets::token_color("found.match").unwrap_or([0xff, 0xc8, 0x00, 89]);
+    let attrs = gtk::pango::AttrList::new();
+    for (start, end) in client_core::transcript_search::byte_marks(&text, &hit.marks) {
+        let mut bg = gtk::pango::AttrColor::new_background(u16::from(r) * 257, u16::from(g) * 257, u16::from(b) * 257);
+        bg.set_start_index(start as u32);
+        bg.set_end_index(end as u32);
+        attrs.insert(bg);
+        let mut alpha = gtk::pango::AttrInt::new_background_alpha(u16::from(a) * 257);
+        alpha.set_start_index(start as u32);
+        alpha.set_end_index(end as u32);
+        attrs.insert(alpha);
+    }
+    body.set_attributes(Some(&attrs));
+    column.append(&body);
+    gtk::ListBoxRow::builder().child(&column).build()
+}

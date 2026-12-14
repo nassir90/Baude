@@ -20,9 +20,9 @@ pub struct Shown {
 }
 
 thread_local! {
-    /// Every picture of each window's conversation drawn now, in order (TranscriptView::sync keeps it): what ← and →
-    /// step through, by the window it's in.
-    static CONVERSATION: std::cell::RefCell<std::collections::HashMap<usize, Vec<Shown>>> = std::cell::RefCell::default();
+    /// Every picture of each conversation drawn now, in order (TranscriptView::sync keeps it): what ← and → step
+    /// through, by the conversation it's in (each pane's own: two panes on one chat never share or swap theirs).
+    static CONVERSATION: std::cell::RefCell<std::collections::HashMap<usize, (glib::WeakRef<gtk::Widget>, Vec<Shown>)>> = std::cell::RefCell::default();
     /// The windows the large view's open over (one at a time in each).
     static OPEN: std::cell::RefCell<std::collections::HashSet<usize>> = std::cell::RefCell::default();
 }
@@ -34,26 +34,48 @@ fn window_key(w: &gtk::Window) -> usize {
     p as usize
 }
 
-/// The conversation's pictures in the window widget is in, as it's drawn now.
-pub fn set_conversation(widget: &impl IsA<gtk::Widget>, pictures: Vec<Shown>) {
-    let Some(window) = widget.as_ref().root().and_downcast::<gtk::Window>() else { return };
+/// A widget, as these keep what's its.
+fn widget_key(w: &gtk::Widget) -> usize {
+    use gtk::glib::translate::ToGlibPtr;
+    let p: *mut gtk::ffi::GtkWidget = w.to_glib_none().0;
+    p as usize
+}
+
+/// The pictures of the conversation drawn in list (a pane's transcript), as it's drawn now.
+pub fn set_conversation(list: &impl IsA<gtk::Widget>, pictures: Vec<Shown>) {
+    let list = list.as_ref();
     CONVERSATION.with_borrow_mut(|c| {
-        c.insert(window_key(&window), pictures);
+        // (those of conversations gone let go of)
+        c.retain(|_, (w, _)| w.upgrade().is_some());
+        c.insert(widget_key(list), (list.downgrade(), pictures));
     });
+}
+
+/// The pictures of the conversation widget is drawn in (its pane's: the nearest conversation it's inside), else of
+/// the window being used.
+pub fn conversation_of(widget: &gtk::Widget) -> Vec<Shown> {
+    let mut at = Some(widget.clone());
+    while let Some(w) = at {
+        if let Some(found) = CONVERSATION.with_borrow(|c| c.get(&widget_key(&w)).map(|(_, p)| p.clone())) {
+            return found;
+        }
+        at = w.parent();
+    }
+    conversation()
 }
 
 /// A window closed: what's kept of it let go.
 pub fn forget(window: &gtk::Window) {
     let key = window_key(window);
-    CONVERSATION.with_borrow_mut(|c| c.remove(&key));
+    CONVERSATION.with_borrow_mut(|c| c.retain(|_, (w, _)| w.upgrade().is_some_and(|w| w.root().as_ref().map(|r| r.upcast_ref::<gtk::Widget>()) != Some(window.upcast_ref()))));
     OPEN.with_borrow_mut(|o| o.remove(&key));
 }
 
-/// What ← and → step through from a picture of the conversation: the window being used's (where it's clicked).
+/// What ← and → step through from a picture of the conversation: the active pane's of the window being used.
 pub fn conversation() -> Vec<Shown> {
     let Some(shell) = crate::app::active_shell() else { return Vec::new() };
-    let key = window_key(shell.window.upcast_ref());
-    CONVERSATION.with_borrow(|c| c.get(&key).cloned().unwrap_or_default())
+    let list = shell.chat().transcript.list.clone().upcast::<gtk::Widget>();
+    CONVERSATION.with_borrow(|c| c.get(&widget_key(&list)).map(|(_, p)| p.clone()).unwrap_or_default())
 }
 
 const ZOOM_MOST: f64 = 8.0;
@@ -236,7 +258,7 @@ pub fn click_first(root: &gtk::Widget) -> bool {
                     let (list, at) = among(crate::chat::markdown_pictures_beside(&w), &me);
                     open(&w, list, at);
                 }
-                None => open(&w, conversation(), 0),
+                None => open(&w, conversation_of(&w), 0),
             }
             return true;
         }

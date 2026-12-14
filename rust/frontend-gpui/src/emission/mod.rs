@@ -8,6 +8,7 @@ mod credentials;
 #[cfg(target_os = "macos")]
 pub mod host;
 mod profile_menu;
+mod asks;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -76,6 +77,9 @@ pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
     hidden: Cell<bool>,
+    /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
+    /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
+    unseen: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     agent: bool,
@@ -99,6 +103,13 @@ pub struct Model {
     /// A Bot's browser hosted in Baude (host.rs): what's done as it's let go of (its profile's lock let go of a moment
     /// on, unless it's taken again), in place of Drop's.
     released: RefCell<Option<Box<dyn Fn()>>>,
+    /// A page's asks waiting (asks.rs): its alert, confirm, prompt, sign-in or files, the oldest first; how many made.
+    waiting: RefCell<Vec<asks::Waiting>>,
+    asked: Cell<u32>,
+    /// The prompt whose dialog is up (a person's window).
+    dialog: RefCell<Option<String>>,
+    /// A picture of the page while a dialog's over it (the page itself out of sight).
+    frozen: RefCell<Option<Arc<gpui::RenderImage>>>,
     #[cfg(not(target_os = "macos"))]
     contexts: RefCell<std::collections::HashMap<String, wry::WebContext>>,
 }
@@ -367,7 +378,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                         // never come. Let go of after a moment (Baude may be about to show it), as
                                         // GTK's: the Bot's again in an Emission of its own, which draws them where
                                         // no one sees, and its watchers (their sockets closed now) find it there)
-                                        if m.released.borrow().is_some() && m.hidden.get() {
+                                        if m.released.borrow().is_some() && (m.hidden.get() || m.unseen.get()) {
                                             let since = *unseen.get_or_insert_with(Instant::now);
                                             if since.elapsed() > Duration::from_secs(2) {
                                                 hub.borrow_mut().clear();
@@ -444,6 +455,7 @@ impl Model {
             weak: weak.clone(),
             hosted,
             hidden: Cell::new(false),
+            unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
             agent: agent,
@@ -464,6 +476,10 @@ impl Model {
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
             released: RefCell::default(),
+            waiting: RefCell::default(),
+            asked: Cell::new(0),
+            dialog: RefCell::default(),
+            frozen: RefCell::default(),
             #[cfg(not(target_os = "macos"))]
             contexts: RefCell::new(std::collections::HashMap::new()),
         })
@@ -512,6 +528,7 @@ impl Model {
         let (title, loading) = (Rc::clone(&web.title), Rc::clone(&web.loading));
         #[cfg(target_os = "macos")]
         let nav_page = Rc::downgrade(&web);
+        let tab_id = id.clone();
         let built = self.with_window(move |window, _cx| {
             #[cfg(not(target_os = "macos"))]
             let mut contexts = me.upgrade().map(|m| m.contexts.borrow_mut().remove(&pid));
@@ -555,7 +572,20 @@ impl Model {
                     }else{web::answered(&pending, req.body())}
                 })
                 .with_document_title_changed_handler(move |t| *title.borrow_mut() = t)
-                .with_on_page_load_handler(move |ev, _url| loading.set(matches!(ev, wry::PageLoadEvent::Started)))
+                .with_on_page_load_handler({
+                    let (owner, tab) = (me.clone(), tab_id.clone());
+                    move |ev, _url| {
+                        let started = matches!(ev, wry::PageLoadEvent::Started);
+                        loading.set(started);
+                        // (a new document committed (wry's Started is WebKit's didCommitNavigation on macOS: never a
+                        // #fragment, a pushState, a download or a 204): what the old one left waiting answered no,
+                        // as GTK's)
+                        #[cfg(target_os = "macos")]
+                        if started && let Some(m) = owner.upgrade() {
+                            m.cancel_waiting(Some(&tab));
+                        }
+                    }
+                })
                 .with_new_window_req_handler(move |url, _| {
                     if let Ok(mut a) = asked.lock() {
                         a.push(url);
@@ -595,7 +625,7 @@ impl Model {
             // has nothing on screen to click or read. Drawn, its place is page()'s)
             // (one hosted in another window and shown there (a frame's, the quad's) not: it's placed as it's drawn, and
             // till then it'd lie over the window's other panes)
-            let unseen = me.upgrade().is_none_or(|m| !m.hosted || m.hidden.get());
+            let unseen = me.upgrade().is_none_or(|m| !m.hosted || m.hidden.get() || m.unseen.get());
             let view = view.inspect(|v| {
                 if !unseen {
                     return;
@@ -621,6 +651,9 @@ impl Model {
                 // (the profile's tracking prevention, as it was left: Prevent Cross-Site Tracking)
                 #[cfg(target_os = "macos")]
                 web::block_tracking(&view, profiles::blocks_tracking(&self.profile_id.borrow()));
+                // (what WebKit asks of the page (its dialogs, a sign-in, files) to this window: asks.rs)
+                #[cfg(target_os = "macos")]
+                asks::hooks::register(&view, self, &id);
                 *web.view.borrow_mut() = Some(Rc::new(view))
             }
             Some(Err(why)) => eprintln!("emission: a page couldn't be made: {why}"),
@@ -641,7 +674,13 @@ impl Model {
             let mut tabs = self.tabs.borrow_mut();
             tabs.iter().position(|t| t.id == id).map(|i| tabs.remove(i))
         };
+        // (its page's asks let go of first: cancelled, as closing their dialogs would)
+        self.cancel_waiting(Some(id));
         if let Some(t) = tab {
+            #[cfg(target_os = "macos")]
+            if let Some(view) = t.web.view() {
+                asks::hooks::unregister(&view);
+            }
             t.web.close();
         }
         if self.selected.borrow().as_deref() == Some(id) {
@@ -777,7 +816,7 @@ impl Browser for Model {
         *self.selected.borrow_mut() = Some(id.to_string());
         for t in self.tabs.borrow().iter() {
             if let Some(v) = t.web.view() {
-                let _ = v.set_visible(!self.hidden.get() && t.id == id);
+                let _ = v.set_visible(!self.hidden.get() && !self.unseen.get() && t.id == id);
             }
         }
         self.refresh();
@@ -800,6 +839,14 @@ impl Browser for Model {
 
     fn downloads(&self) -> Vec<DownloadInfo> {
         self.downloads.borrow().clone()
+    }
+
+    fn prompts(&self, tab: Option<&str>) -> Vec<client_core::emission::protocol::PromptInfo> {
+        self.waiting_prompts(tab)
+    }
+
+    fn answer_prompt(&self, ans: &client_core::emission::protocol::PromptAnswer) -> Result<(), String> {
+        self.weak.upgrade().ok_or("the browser's closing")?.answer_waiting(ans)
     }
 
     fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
@@ -1193,7 +1240,7 @@ impl Render for EmissionView {
         let visible = owner.clone();
         let show_menu = move |open: bool| {
             if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
-                let _ = view.set_visible(!open && !m.hidden.get());
+                let _ = view.set_visible(!open && !m.hidden.get() && !m.unseen.get());
             }
         };
         let show_nodes = show_menu.clone();
@@ -1481,12 +1528,14 @@ impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
     pub fn page(&self) -> Option<impl IntoElement + use<>> {
         let drawn = Rc::clone(&self.model);
+        let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().child(
+            div().flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
-                        // (drawn: shown, if it was hidden (host.rs hides a Bot's each frame till it's drawn))
-                        if drawn.hidden.replace(false) {
+                        // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's
+                        // so each frame till it's drawn), not hidden (a dialog over it))
+                        if drawn.unseen.replace(false) && !drawn.hidden.get() {
                             let _ = v.set_visible(true);
                         }
                         let _ = v.set_bounds(wry::Rect {
@@ -1506,10 +1555,19 @@ impl EmissionView {
             )
         })
     }
+    /// Out of sight till it's drawn again (page()): its place isn't drawn this frame (host.rs's).
+    pub fn out_of_sight(&self) {
+        if !self.model.unseen.replace(true)
+            && let Some(v) = self.model.current().and_then(|t| t.web.view())
+        {
+            let _ = v.set_visible(false);
+        }
+    }
+
     pub fn visible(&self, visible: bool) {
         if self.model.hidden.replace(!visible) == visible {
             if let Some(v) = self.model.current().and_then(|t| t.web.view()) {
-                let _ = v.set_visible(visible);
+                let _ = v.set_visible(visible && !self.model.unseen.get());
             }
         }
     }
@@ -1551,7 +1609,7 @@ impl EmissionView {
     /// Whether its page is in sight: drawn in the window's last frame (host.rs hides it each frame till it's drawn,
     /// and a frame stays on screen however long till the next).
     pub fn in_sight(&self) -> bool {
-        !self.model.hidden.get()
+        !self.model.hidden.get() && !self.model.unseen.get()
     }
 
     /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.
@@ -1612,6 +1670,8 @@ impl Drop for EmissionView {
             let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
         }
         self.model.routing.take();
+        // (its pages' asks answered no: WebKit wants each told before it lets them go)
+        self.model.cancel_waiting(None);
         // (let go of already (host.rs), its tabs written down then: not written again, as none)
         if self.model.hosted && !self.model.done.replace(true) {
             self.model.keep(true);

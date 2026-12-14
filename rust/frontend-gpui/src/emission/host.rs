@@ -68,12 +68,12 @@ pub fn here(bot: &str, name: Option<&str>) -> Option<Here> {
     HERE.with_borrow(|h| h.get(&pid).cloned())
 }
 
-/// Every Bot's browser hosted in window hidden: whatever draws one this frame (page()) shows it again. A Baude
+/// Every Bot's browser hosted in window out of sight: whatever draws one this frame (page()) shows it again. A Baude
 /// window's, as it's drawn: a native page is over everything, so it's out of sight unless its place is drawn.
 pub fn hide_in(window: WindowId, cx: &App) {
     HERE.with_borrow(|h| {
         for here in h.values().filter(|here| here.window == window) {
-            here.view.read(cx).visible(false);
+            here.view.read(cx).out_of_sight();
         }
     });
 }
@@ -257,7 +257,7 @@ async fn take_over(pid: &str, cx: &mut AsyncApp) -> Result<(), String> {
         };
         let view = EmissionView::bot(profile, p.clone(), release, window, cx);
         // (out of sight till a Browser page draws it)
-        view.read(cx).visible(false);
+        view.read(cx).out_of_sight();
         Here { view, window: window.window_handle().window_id() }
     });
     match made {

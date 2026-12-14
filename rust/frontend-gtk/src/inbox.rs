@@ -658,7 +658,9 @@ impl InboxPage {
         } else if let Some(answer) = answer.as_ref().filter(|_| ask.ask.status == InboxAskStatus::Answered) {
             // (the button pressed, or the words written, as your bubble: unless the thread already holds them)
             let words = answer.text.clone().flatten().filter(|t| !t.is_empty()).unwrap_or_else(|| answer.label.clone());
-            let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none() && c.text == words);
+            // (anything you wrote under it is the thread's already, drawn there (several pieces of writing are answered
+            // as one, joined): only a button pressed with nothing written after it shown here, as web's Said)
+            let in_thread = ask.ask.comments.iter().flatten().any(|c| c.by.is_none());
             if !words.is_empty() && !in_thread {
                 let bubble = crate::chat::markdown(&words);
                 bubble.set_halign(gtk::Align::End);

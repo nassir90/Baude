@@ -10,13 +10,18 @@ use std::{
     sync::Mutex,
 };
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(unix)]
+use serde::Deserialize;
+use serde::{Serialize, de::DeserializeOwned};
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 pub use super::protocol::Profile;
+// (a profile's socket's replies: Unix's only)
+#[cfg(unix)]
+use super::protocol::{ErrorReply, OkReply, OpenRequest};
 use super::protocol::{
-    ErrorReply, OkReply, OpenPagesData, OpenPagesFile, OpenRequest, ProfileEntry, ProfilesFileRead,
+    OpenPagesData, OpenPagesFile, ProfileEntry, ProfilesFileRead,
     ProfilesFileWrite, TrackingFile,
 };
 
@@ -485,6 +490,22 @@ pub fn call<Req: Serialize, Res: DeserializeOwned>(
         ProfileCallReply::Error(e) => Err(e.error),
         ProfileCallReply::Ok(v) => Ok(v),
     }
+}
+
+/// (Off Unix, no profile has a socket (lines::Server listens on Unix sockets): none answers, as none's there.)
+#[cfg(not(unix))]
+pub fn call<Req: Serialize, Res: DeserializeOwned>(
+    _pid: &str,
+    _msg: &Req,
+    _timeout: std::time::Duration,
+) -> Result<Res, String> {
+    Err("no browser answers here: its socket is Unix's".to_string())
+}
+
+/// (Off Unix: never taken, as no Emission listens for it.)
+#[cfg(not(unix))]
+pub fn hand_over(_pid: &str, _urls: &[String]) -> bool {
+    false
 }
 
 /// urls opened in the Emission that has pid's profile: whether it took them.

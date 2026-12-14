@@ -584,6 +584,11 @@ impl Render for Shell {
                 let key=&ev.keystroke;
                 if this.voice_key_down(ev, window, cx) { return; }
                 if this.pane_picker.is_some() && this.pane_picker_key(&key.key, key.modifiers, window, cx) { cx.stop_propagation(); return; }
+                // (Esc on a revert not sent: put back as it was)
+                if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.row_menu_open.is_none()
+                    && this.lightbox.is_none() && this.at_list.is_none() && this.slash_list.is_none() && this.cancel_revert(window, cx) {
+                    cx.stop_propagation(); return;
+                }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
                 if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
                 // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it;
@@ -2325,10 +2330,69 @@ impl Shell {
         // (its pictures kept as this well's (lightbox::scope): another pane on the same chat neither hidden by a flight out
         // of one here nor the place it flies from)
         let well = self.drawing_well;
+        // (your own messages, each with its ⟳ (revert.rs); a revert waiting: it and what's after it hidden)
+        let own = Rc::new(self.own_turns());
+        // (only in its own chat, found by its uuid wherever it is now)
+        let hidden_from = self
+            .reverting
+            .as_ref()
+            .filter(|r| self.view.selected_chat.as_ref() == Some(&r.chat))
+            .and_then(|r| own.iter().find(|(_, (u, _))| *u == r.uuid).map(|(i, _)| *i));
+        let reverter = cx.entity().downgrade();
+        let revert_tip = say("chat_turns.revert", &[]);
+        let fg = theme.foreground;
         let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
+            if hidden_from.is_some_and(|from| index >= from) {
+                return div().into_any_element();
+            }
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
+            if let Some((uuid, text)) = own.get(&index).cloned() {
+                let item = transcript_item(
+                    &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
+                );
+                let group = SharedString::from(format!("own-turn-{index}"));
+                let (weak, tip) = (reverter.clone(), revert_tip.clone());
+                // (⟳ just outside the bubble, level with its foot, shown as the pointer's over the message)
+                let row = row()
+                    .group(group.clone())
+                    .w_full()
+                    .items_end()
+                    .child(div().flex_1().min_w_0().child(item))
+                    .child(
+                        div()
+                            .id(("revert", index))
+                            .size(px(24.))
+                            .mb(px(item_metrics.message / 2. + 8.))
+                            .mr(px(4.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .opacity(0.)
+                            .group_hover(group, |s| s.opacity(1.))
+                            .hover(|s| s.bg(fg.opacity(0.08)))
+                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                            .child(tinted("adwaita/view-refresh-symbolic.svg", fg.opacity(0.6)).into_any_element())
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
+                            }),
+                    );
+                // (the last block: the queued messages under it still, as the others' are)
+                if index + 1 == shown.len()
+                    && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty())
+                {
+                    return column()
+                        .w_full()
+                        .child(row)
+                        .child(queued_turns(chat, &queued, &entity, item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
+                        .into_any_element();
+                }
+                return row.into_any_element();
+            }
             // (the last block: the queued messages under it, scrolled with the chat, the chat's end padding under them)
             if index + 1 == shown.len()
                 && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty())

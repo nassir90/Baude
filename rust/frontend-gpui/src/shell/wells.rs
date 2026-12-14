@@ -69,6 +69,7 @@ pub(super) struct Well {
     mesh_lines: Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
     questions: std::collections::HashMap<String, Rc<super::tool_cards::QuestionForm>>,
     pending: bool,
+    reverting: Option<super::revert::Reverting>,
 }
 
 impl Well {
@@ -116,6 +117,7 @@ impl Shell {
         swap(&mut self.mesh_lines, &mut w.mesh_lines);
         swap(&mut self.questions, &mut w.questions);
         swap(&mut self.pending, &mut w.pending);
+        swap(&mut self.reverting, &mut w.reverting);
         swap(&mut self.active_of, &mut w.of);
         swap(&mut self.active_side, &mut w.side);
     }
@@ -214,6 +216,7 @@ impl Shell {
             mesh_lines: Rc::default(),
             questions: Default::default(),
             pending: false,
+            reverting: None,
         });
         self.refresh(cx);
         id

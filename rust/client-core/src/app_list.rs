@@ -163,9 +163,30 @@ pub fn installed() -> bool {
     APPS.iter().all(|app| launchers(app, false)[0].exists())
 }
 
+/// The apps' logos (pre-Sayonara's, schema/icons/apps), built in: an app installed from the site has no checkout
+/// to read them from.
+const LOGOS: [(&str, &str); 7] = [
+    ("baude", include_str!("../../../schema/icons/apps/baude.svg")),
+    ("baude-notification", include_str!("../../../schema/icons/apps/baude-notification.svg")),
+    ("record", include_str!("../../../schema/icons/apps/record.svg")),
+    ("emission", include_str!("../../../schema/icons/apps/emission.svg")),
+    ("emission-16", include_str!("../../../schema/icons/apps/emission-16.svg")),
+    ("multiplex", include_str!("../../../schema/icons/apps/multiplex.svg")),
+    ("multiplex-16", include_str!("../../../schema/icons/apps/multiplex-16.svg")),
+];
+
+/// An app's logo: the checkout's (an edit to it seen at once), else the one built in.
 fn icon_svg(icon: &str) -> String {
     fs::read_to_string(prefs::checkout().join(format!("schema/icons/apps/{icon}.svg")))
+        .ok()
+        .or_else(|| LOGOS.iter().find(|(name, _)| *name == icon).map(|(_, svg)| (*svg).to_owned()))
         .unwrap_or_default()
+}
+
+/// A companion app's logo set on its Dock tile as it starts (macOS; nothing elsewhere: its window icon and
+/// launcher carry it): emission, multiplex, record.
+pub fn show_logo(icon: &str) {
+    crate::dock::set_icon(&logo(icon, None));
 }
 
 /// An app's logo (schema/icons/apps/<icon>.svg) with its tile (its first rect's fill) in the accent; as drawn for
@@ -313,7 +334,16 @@ fn install_bins() -> io::Result<Vec<PathBuf>> {
     }
     let me = std::env::current_exe()?;
     let here = me.parent().map(Path::to_path_buf).unwrap_or_default();
-    let exe = |name: &str| Some(here.join(name)).filter(|p| p.is_file());
+    // (a companion app beside this one: the one for this app's frontend (emission-gpui beside Baude GPUI), else the
+    // other's, else one named plainly (an older build))
+    let flavour = if me.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains("gpui")) { ["gpui", "gtk"] } else { ["gtk", "gpui"] };
+    let exe = |name: &str| {
+        flavour
+            .iter()
+            .map(|f| here.join(format!("{name}-{f}")))
+            .chain(std::iter::once(here.join(name)))
+            .find(|p| p.is_file())
+    };
     let daemon = exe("baude-daemon").or_else(|| which("baude-daemon"));
     let folder = bins_folder();
     fs::create_dir_all(&folder)?;
@@ -458,6 +488,14 @@ fn install_one(app: &App, svg: &str, command: &[String]) -> io::Result<Vec<PathB
         }
     }
     Ok(paths)
+}
+
+/// The commands in ~/.local/bin (baude, record, emission, multiplex, the daemon's) written again from this app's
+/// programs, as it starts: those Baude wrote (or none there), never another's. Pre-Sayonara's bins.refresh: a
+/// companion's always found (the daemon starts Emission through emission on the PATH), the apps never said not to
+/// be installed (owner, 2026-12-14). Its errors aren't the start's: said back, not raised.
+pub fn refresh_bins() -> io::Result<Vec<PathBuf>> {
+    install_bins()
 }
 
 /// Every app in the list, with the commands they start, logos in the accent: the paths written.

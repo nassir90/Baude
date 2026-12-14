@@ -2360,23 +2360,16 @@ impl Shell {
                 return div().into_any_element();
             };
             if let Some((uuid, text)) = own.get(&index).cloned() {
-                let item = transcript_item(
-                    &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
-                );
                 let group = SharedString::from(format!("own-turn-{index}"));
                 let (weak, tip) = (reverter.clone(), revert_tip.clone());
-                // (⟳ just outside the bubble, level with its foot, shown as the pointer's over the message)
-                let row = row()
-                    .group(group.clone())
-                    .w_full()
-                    .items_end()
-                    .child(div().flex_1().min_w_0().child(item))
-                    .child(
-                        div()
+                // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
+                // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
+                // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
+                let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
+                let button = div()
                             .id(("revert", index))
                             .size(px(24.))
-                            .mb(px(item_metrics.message / 2. + 8.))
-                            .mr(px(4.))
+                            .mb(px(foot))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
@@ -2384,14 +2377,18 @@ impl Shell {
                             .rounded_full()
                             .cursor_pointer()
                             .opacity(0.)
-                            .group_hover(group, |s| s.opacity(1.))
+                            .group_hover(group.clone(), |s| s.opacity(1.))
                             .hover(|s| s.bg(fg.opacity(0.08)))
                             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                             .child(tinted("adwaita/view-refresh-symbolic.svg", fg.opacity(0.6)).into_any_element())
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| this.start_revert(index, uuid.clone(), text.clone(), window, cx));
-                            }),
-                    );
+                            });
+                let item = transcript_item_beside(
+                    &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark,
+                    Some(button.into_any_element()), window, cx,
+                );
+                let row = div().group(group).w_full().child(item);
                 // (the last block: the queued messages under it still, as the others' are)
                 if index + 1 == shown.len()
                     && let Some(chat) = queued_chat.as_ref().filter(|_| !queued.is_empty())
@@ -3057,6 +3054,25 @@ pub(super) fn transcript_item(
     skin: &Skin,
     item: &ChatBlock,
     index: usize,
+    key: usize,
+    disclosed: &BTreeSet<(String, bool)>,
+    asks: &super::tool_cards::Asks,
+    shell: &gpui::WeakEntity<Shell>,
+    metrics: Metrics,
+    dark: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    transcript_item_beside(skin, item, index, key, disclosed, asks, shell, metrics, dark, None, window, cx)
+}
+
+/// transcript_item, beside: drawn just left of a message of yours, level with its foot (its ⟳: pre-Sayonara's
+/// UserTurn), the bubble against the chat's right edge as every other's.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transcript_item_beside(
+    skin: &Skin,
+    item: &ChatBlock,
+    index: usize,
     // (what its Markdown views are kept by: the block itself (block_key), so neither an older page coming in in front
     // nor a newer block at the end hands each block another's view to parse again)
     key: usize,
@@ -3065,6 +3081,7 @@ pub(super) fn transcript_item(
     shell: &gpui::WeakEntity<Shell>,
     metrics: Metrics,
     dark: bool,
+    mut beside: Option<AnyElement>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -3167,7 +3184,7 @@ pub(super) fn transcript_item(
             .child(div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_turns.started_with_prompt", &[])))
             .child(markdown("start-prompt", text, window, cx))
             .child(div().h(px(1.)).my(px(6.)).bg(theme.border)),
-        ChatBlock::User(text) => row().justify_end().child(
+        ChatBlock::User(text) => row().justify_end().items_end().gap(px(6.)).children(beside.take()).child(
             skin.dress(
                 div()
                     .max_w(relative(0.86))

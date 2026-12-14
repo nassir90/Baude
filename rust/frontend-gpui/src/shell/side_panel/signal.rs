@@ -65,6 +65,8 @@ struct Win {
     hovered: Option<String>,
     pop: Option<Pop>,
     menu: bool,
+    /// When a press outside closed the menu: the button's own press, closing it, doesn't open it again (#662).
+    menu_closed: Option<std::time::Instant>,
     /// The chat's replies as they're drawn, in order (the reader's), and the reply the link clicked last is in.
     replies: Vec<String>,
     message: Option<String>,
@@ -455,7 +457,10 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .tooltip(tip)
         .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
         .on_click(cx.listener(|_, _, _, cx| {
-            with(|w| w.menu = !w.menu);
+            with(|w| {
+                let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
+                w.menu = !w.menu && !just_closed;
+            });
             cx.notify();
         }));
     let menu = open.then(|| {
@@ -512,7 +517,12 @@ pub fn header_button(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                 cx,
             ))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| {
-                with(|w| w.menu = false);
+                with(|w| {
+                    if w.menu {
+                        w.menu = false;
+                        w.menu_closed = Some(std::time::Instant::now());
+                    }
+                });
                 cx.notify();
             }));
         div().absolute().top_full().right_0().mt(px(4.)).child(

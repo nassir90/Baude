@@ -395,6 +395,15 @@ impl Render for Shell {
             div().flex().flex_1().min_h_0().min_w_0().child(self.draw_well(super::wells::MAIN, window, cx))
         };
         self.probe_frame(window, cx);
+        // (Memory's and Shared's text at the chat's size and zoom (⌘ + − 0), not their own: owner, 2026-12-14)
+        {
+            use client_core::prefs::GeneralSettings;
+            let zoom = self.scene_zoom.unwrap_or_else(|| self.area.settings.zoom()) as f32;
+            let body = metrics.zoomed(zoom).body;
+            for pane in [self.shared.clone(), self.side.memory.pane.clone()].into_iter().flatten() {
+                pane.update(cx, |p, cx| p.set_body(body, cx));
+            }
+        }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
         let split = f32::from(window.viewport_size().width)
             - if self.sidebar { self.sidebar_width } else { 0. }

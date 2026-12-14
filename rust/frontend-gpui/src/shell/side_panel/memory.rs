@@ -22,7 +22,7 @@ use super::super::{
 /// What the page keeps while another is shown: its pane, whose docs it shows, and whether its agent was at work.
 #[derive(Default)]
 pub struct State {
-    pane: Option<Entity<DocsPane>>,
+    pub(in crate::shell) pane: Option<Entity<DocsPane>>,
     shown: Option<DocsTarget>,
     busy: bool,
 }

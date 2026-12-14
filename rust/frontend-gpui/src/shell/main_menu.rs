@@ -31,6 +31,7 @@ actions!(
         ZoomReset,
         OpenPalette,
         OpenTranscriptSearch,
+        OpenPanePicker,
         NewWindow,
         NewSession,
         SelectChat
@@ -55,6 +56,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!("k"), OpenPalette, None),
         // (every chat's words on every host: transcript_search.rs)
         KeyBinding::new(gpui_kit::secondary!("shift-f"), OpenTranscriptSearch, None),
+        // (a new pane beside the active one: frames.rs pane_picker)
+        KeyBinding::new(gpui_kit::secondary!("p"), OpenPanePicker, None),
         // (another window: ⌘N on a Mac, Ctrl+Shift+N elsewhere, as GTK's; Ctrl+N stays New session there, as Python's)
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-n", NewWindow, None),

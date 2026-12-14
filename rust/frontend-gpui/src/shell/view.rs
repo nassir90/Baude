@@ -2365,7 +2365,7 @@ impl Shell {
                 // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
                 // bubble against the chat's right edge as every other's, as pre-Sayonara's UserTurn had it)
                 // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
-                let foot = (8. + item_metrics.body * 1.3 / 2. - 12.).max(0.);
+                let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
                 let button = div()
                             .id(("revert", index))
                             .size(px(24.))

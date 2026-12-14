@@ -34,8 +34,22 @@ pub fn hosts(app: &AppState) -> Vec<(String, String)> {
         .collect()
 }
 
+/// How far back the quick first pass looks (RECENT_S: the chats written in these two days), and how long it waits.
+pub const RECENT_S: f64 = 2.0 * 24.0 * 3600.0;
+
 /// query searched on every connected host at once (fuzzy), at most limit hits in all, the best first.
 pub async fn search(network: &crate::network::Network, query: &str, limit: usize) -> Vec<Found> {
+    search_since(network, query, limit, None).await
+}
+
+/// The quick first pass (BaudeInternal#670): only what's been written in the last RECENT_S (the chats in use), shown
+/// while the whole search runs.
+pub async fn search_recent(network: &crate::network::Network, query: &str, limit: usize) -> Vec<Found> {
+    search_since(network, query, limit, Some(crate::rt::now() - RECENT_S)).await
+}
+
+/// query searched on every connected host at once, only messages from since on (None: all of them).
+pub async fn search_since(network: &crate::network::Network, query: &str, limit: usize, since: Option<f64>) -> Vec<Found> {
     let query = query.trim();
     if query.is_empty() {
         return Vec::new();
@@ -49,7 +63,7 @@ pub async fn search(network: &crate::network::Network, query: &str, limit: usize
             query: query.to_owned(),
             regex: None,
             bots: None,
-            since: None,
+            since: since.and_then(serde_json::Number::from_f64),
             limit: Some((limit as i64).into()),
             fuzzy: Some(Some(true)),
         };

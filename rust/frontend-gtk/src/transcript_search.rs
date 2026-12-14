@@ -70,23 +70,58 @@ pub(crate) fn open(shell: &Rc<Shell>) {
                 return;
             }
             count.set_label(&say("transcript_search.searching", &[]));
+            // (BaudeInternal#670: first the chats in use (written these two days), shown at once; then every chat,
+            // in their place once it's in. The whole search's answer always wins: the quick one's dropped if it's
+            // later)
+            let whole_in = Rc::new(Cell::new(false));
+            let quick = {
+                let network = shell.network.clone();
+                let query = query.clone();
+                tokio::spawn(async move { Ok(client_core::transcript_search::search_recent(&network, &query, LIMIT).await) })
+            };
             let network = shell.network.clone();
             let task = tokio::spawn(async move { Ok(client_core::transcript_search::search(&network, &query, LIMIT).await) });
+            {
+                let (list, count, shown, asked, whole_in) = (list.downgrade(), count.downgrade(), Rc::clone(&shown), Rc::clone(&asked), Rc::clone(&whole_in));
+                let weak = Rc::downgrade(&shell);
+                shell.finish(quick, move |_, found| {
+                    let (Some(list), Some(count), Some(shell)) = (list.upgrade(), count.upgrade(), weak.upgrade()) else { return };
+                    if asked.get() != n || whole_in.get() || found.is_empty() {
+                        return;
+                    }
+                    while let Some(child) = list.first_child() {
+                        list.remove(&child);
+                    }
+                    for hit in &found {
+                        list.append(&row(&shell, hit));
+                    }
+                    if let Some(first) = list.row_at_index(0) {
+                        list.select_row(Some(&first));
+                    }
+                    count.set_label(&say("transcript_search.searching", &[]));
+                    *shown.borrow_mut() = found;
+                });
+            }
             let (list, count, shown, asked) = (list.downgrade(), count.downgrade(), Rc::clone(&shown), Rc::clone(&asked));
             let (answered, pick_first, pick_slot) = (Rc::clone(&answered), Rc::clone(&pick_first), Rc::clone(&pick_slot));
+            let weak = Rc::downgrade(&shell);
             shell.finish(task, move |_, found| {
-                let (Some(list), Some(count)) = (list.upgrade(), count.upgrade()) else { return };
+                let (Some(list), Some(count), Some(shell)) = (list.upgrade(), count.upgrade(), weak.upgrade()) else { return };
                 if asked.get() != n {
                     return;
                 }
+                whole_in.set(true);
                 answered.set(n);
+                // (the row picked in the quick pass kept picked, where it's still found)
+                let was = list.selected_row().map(|r| r.index().max(0) as usize).and_then(|i| shown.borrow().get(i).map(|h| (h.chat.clone(), h.offset)));
                 while let Some(child) = list.first_child() {
                     list.remove(&child);
                 }
                 for hit in &found {
-                    list.append(&row(hit));
+                    list.append(&row(&shell, hit));
                 }
-                if let Some(first) = list.row_at_index(0) {
+                let at = was.and_then(|(chat, offset)| found.iter().position(|h| h.chat == chat && h.offset == offset)).unwrap_or(0);
+                if let Some(first) = list.row_at_index(at as i32) {
                     list.select_row(Some(&first));
                 }
                 count.set_label(&if found.is_empty() {
@@ -190,17 +225,22 @@ pub(crate) fn open(shell: &Rc<Shell>) {
 }
 
 /// A hit's row: its chat and host and when on top, the text around the match under, the match shaded.
-fn row(hit: &Found) -> gtk::ListBoxRow {
+fn row(shell: &Rc<Shell>, hit: &Found) -> gtk::ListBoxRow {
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).margin_bottom(4).margin_start(4).margin_end(4).build();
     let when = if hit.at > 0.0 { client_core::when::time_ago(hit.at) } else { String::new() };
     // (yours marked You; a reply in the chat is the chat's: its name already says whose)
     let who = if hit.user { say("transcript_search.you", &[]) } else { String::new() };
-    let head = [hit.title.as_str(), hit.host.as_str(), who.as_str(), when.as_str()]
+    let head = [hit.title.as_str(), who.as_str(), when.as_str()]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    column.append(&gtk::Label::builder().label(head).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["caption", "dim-label"]).build());
+    // (its host as the chat's own foot names it: the same small pill (BaudeInternal#673), "local" for this machine's)
+    let line = gtk::Box::builder().spacing(6).build();
+    let host = if shell.is_here(&hit.chat.host) { say("senders.local", &[]) } else { hit.host.clone() };
+    line.append(&gtk::Label::builder().label(host).valign(gtk::Align::Center).css_classes(["host-tag", "chat-host", "mono", "caption"]).build());
+    line.append(&gtk::Label::builder().label(head).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["caption", "dim-label"]).build());
+    column.append(&line);
     let text = hit.text.replace('\n', " ");
     let body = gtk::Label::builder().label(&text).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).lines(3).ellipsize(gtk::pango::EllipsizeMode::End).build();
     // (shaded as every find in the app is: the found.match tint)

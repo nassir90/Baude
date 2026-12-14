@@ -2805,31 +2805,33 @@ fn menu_button(
         .when(selected, |button| button.selected(true))
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face, GTK's sender_face), only when that
 /// chat's a Bot (owner, 2026-12-14: "ONLY BOTS GET ICONS"): 18 px round, its picture as the left bar has it, its initials
 /// till that's loaded, set into the page with the left bar's inset shade. Any other chat: none.
 pub(super) fn sender_face(
-    shell: &gpui::WeakEntity<Shell>,
+    _shell: &gpui::WeakEntity<Shell>,
     name: Option<&str>,
     chat: Option<&client_core::state::HostItem>,
     bot: bool,
-    cx: &App,
+    _cx: &App,
 ) -> Option<AnyElement> {
     const FACE: f32 = 18.;
     let name = name.map(str::trim).filter(|n| !n.is_empty())?;
-    let shell = shell.upgrade()?;
-    let shell = shell.read(cx);
-    let (is_bot, stamp) = chat.map_or((false, None), |chat| {
-        shell.network.read(|app| {
-            let b = app.session(chat).and_then(|s| s.bot.clone().flatten());
-            (b.is_some(), b.and_then(|b| b.picture.flatten()).map(|p| p.to_string()))
+    // (read from what the window's left with the thread, not the window itself: this is drawn inside its own update
+    // too (the side panel's transcript), where reading it would panic)
+    let (is_bot, picture) = FACES.with_borrow(|faces| {
+        let Some((network, pictures)) = faces.as_ref() else { return (false, None) };
+        chat.map_or((false, None), |chat| {
+            let (is_bot, stamp) = network.read(|app| {
+                let b = app.session(chat).and_then(|s| s.bot.clone().flatten());
+                (b.is_some(), b.and_then(|b| b.picture.flatten()).map(|p| p.to_string()))
+            });
+            (is_bot, stamp.and_then(|stamp| pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned()))
         })
     });
     if !(is_bot || bot) {
         return None;
     }
-    let picture = chat.zip(stamp).and_then(|(chat, stamp)| shell.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
     Some(match picture {
         Some(picture) => super::side_panel::git::shaded(
             img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
@@ -2839,6 +2841,18 @@ pub(super) fn sender_face(
     })
 }
 
+type Faces = Option<(client_core::network::Network, std::collections::BTreeMap<(String, String, String), std::sync::Arc<gpui::RenderImage>>)>;
+thread_local! {
+    /// The network and the Bots' pictures as the window last had them, for sender_face.
+    static FACES: std::cell::RefCell<Faces> = const { std::cell::RefCell::new(None) };
+}
+
+/// The window's network and Bots' pictures left with the thread for sender_face (as its pictures come).
+pub(super) fn keep_faces(network: &client_core::network::Network, pictures: &std::collections::BTreeMap<(String, String, String), std::sync::Arc<gpui::RenderImage>>) {
+    FACES.with_borrow_mut(|f| *f = Some((network.clone(), pictures.clone())));
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn transcript_item(
     skin: &Skin,
     item: &ChatBlock,

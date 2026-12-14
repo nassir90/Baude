@@ -237,6 +237,11 @@ pub enum AlertAction {
     Trash {
         items: Vec<client_core::state::HostItem>,
     },
+    /// The Inbox's Dismiss All or Dismiss Selected, asked first (BaudeInternal#665); quiet: their askers not told.
+    DismissMany {
+        asks: Vec<client_core::state::HostItem>,
+        quiet: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

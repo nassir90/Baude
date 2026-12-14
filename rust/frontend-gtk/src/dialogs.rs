@@ -2446,6 +2446,22 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                     }
                 }
             }
+            // (a Memory/docs page as it's written in: headings, bullets that wrap, a quote, inline marks, the caret in a
+            // bullet's line (its marks shown dimmed there only): pre-Sayonara Record's look)
+            "page-editor" => {
+                let text = "# Baude 2\n\n- Role: owns Baude issues; merges reviewed PRs and ships them to the owner's app without asking\n- **Releases**: push main to rust-next, then deploy from the site folder, and check the live feed afterwards\n  - a nested point under it\n\n> Keep it short and current.\n\n## Working practices\n\n1. Fix the bug, then harden similar spots\n2. `cargo check` before every merge";
+                let editor = crate::page_editor::PageEditor::new();
+                editor.load(&client_core::markdown_page::Tracked::new(text, text), None);
+                editor.root.set_size_request(-1, 420);
+                shell.chat().end_lines.append(&editor.root);
+                let buffer = editor.view.buffer();
+                let mut at = buffer.start_iter();
+                at.forward_lines(3);
+                at.forward_chars(6);
+                buffer.place_cursor(&at);
+                editor.view.grab_focus();
+                std::mem::forget(editor);
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

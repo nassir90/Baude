@@ -84,9 +84,18 @@ class MainActivity : ComponentActivity() {
                 // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up)
                 SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null } }
                 SceneBackdrop()
+                SideEffect { // (gone back from the chat the other pane showed: closed with it)
+                    val o = Panes.second.value
+                    val here = when { now[0] == "chat" -> now.subList(1, 3); now[0] in OVER && now.size >= 3 -> now.takeLast(2); else -> null }
+                    if (o != null && o[0] == "chat" && here != o.subList(1, 3))
+                        Panes.close()
+                }
+                Panes.main = { screen.value }
+                Panes.setMain = { screen.value = it }
+                PaneFrame(main = {
                 when (now[0]) {
-                    "chat" -> androidx.compose.runtime.key(now[1], now[2]) { // (another chat: its own pages, from Chat)
-                        ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) },
+                    "chat" -> androidx.compose.runtime.key(now[1], now[2], now.getOrNull(3)) { // (another chat: its own pages, from Chat)
+                        ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) }, first = now.getOrNull(3) ?: "chat",
                             feedback = { go(listOf("feedback", now[1], now[2])) },
                             screen = { go(listOf(it, now[1], now[2])) },
                             tool = { s, h -> go(listOf(s, h, now[1], now[2])) }) // (another host's, over the chat)
@@ -116,6 +125,16 @@ class MainActivity : ComponentActivity() {
                         inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) }, shared = { go(listOf("shared")) },
                         note = { if (Shares.pending.value != null) ShareBanner(::back) })
                 }
+                }, other = { r -> // (the other pane: back closes it; what it opens goes up top)
+                    when (r[0]) {
+                        "terminal" -> androidx.compose.runtime.key(r[1]) { TerminalScreen(r[1], Panes::close) }
+                        "chat" -> androidx.compose.runtime.key(r[1], r[2], r.getOrNull(3)) {
+                            ChatShell(r[1], r[2], Panes::close, open = { h, s -> go(listOf("chat", h, s)) },
+                                feedback = { go(listOf("feedback", r[1], r[2])) }, first = r.getOrNull(3) ?: "chat",
+                                screen = { go(listOf(it, r[1], r[2])) }, tool = { s, h -> go(listOf(s, h, r[1], r[2])) })
+                        }
+                    }
+                })
                 if (now[0] != "meta") MetaShellSheet(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }
                 if (feedbackCapturePending.value) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(LocalBaude.current.frame).navigationBarsPadding().padding(12.dp),
@@ -176,6 +195,7 @@ class MainActivity : ComponentActivity() {
             feedbackRoute = to
             feedbackCapturePending.value = false
         }
+        Panes.left(now, to) // (the other pane, if it showed the chat left: closed with it)
         if ((now[0] == "chat" || now[0] in OVER && now.size >= 3) && to[0] != "chat" && to[0] !in OVER) Mesh.close()
         screen.value = if (to[0] == "contacts") listOf("contacts") else to
         if (to[0] !in OVER) Shares.returns = false // (a screen over it, and back: still the shared one)

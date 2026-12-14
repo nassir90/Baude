@@ -105,6 +105,14 @@ object MetaTools {
             "them back. Not a host's session, nor the chat open.", listOf("chats"), JSONObject().put("chats", strs())),
         tool("read_ask", Wording.Inbox.readAskTool, emptyList(), JSONObject()),
         tool("fill_ask", Wording.Inbox.fillAskTool, listOf("values"), JSONObject().put("values", obj())),
+        tool("panes", "The phone's screen in two panes (as GPUI's window tool, two at most): list them first. split: the " +
+            "screen that's up on top (beside it, turned) and under it view: terminal (a host's: host, a host's name or " +
+            "id; the open chat's by default), chat (the open chat, or chat), or one of a chat's pages (browser, files, " +
+            "git, processes, agents, artifacts, signal, memory, tasks). The phone keeps one chat open: the other pane " +
+            "can't be another chat. close: the other pane closed. swap: the panes swapped. resize: share, the first " +
+            "pane's part, 0.2 to 0.8. Only on explicit requests.", listOf("action"),
+            JSONObject().put("action", str()).put("view", str()).put("host", str()).put("chat", str())
+                .put("share", JSONObject().put("type", "number"))),
     ))
 
     /** A JSON-RPC line from Meta's claude: its answer, to then (null for a notification). */
@@ -567,6 +575,41 @@ object MetaTools {
                 ok("$n is ${saidValue(now)} now (action ${a.id})" + (st.note?.let { "; $it" } ?: "") + ". Its row is under your reply.")
             }
             "show" -> show(args, at, ok, no)
+            "panes" -> {
+                val now = Panes.main()
+                val openChat = if (now[0] == "chat") now[1] to now[2] else null
+                when (args.optString("action")) {
+                    "list" -> ok(Panes.describe())
+                    "close" -> { Panes.close(); ok("Closed: " + Panes.describe()) }
+                    "swap" -> Panes.swap()?.let { no(it) } ?: ok("Swapped: " + Panes.describe())
+                    "resize" -> {
+                        val v = args.optDouble("share", Double.NaN)
+                        if (v.isNaN() || Panes.second.value == null) return no(Wording.Panes.none)
+                        Panes.share.floatValue = v.toFloat().coerceIn(0.2f, 0.8f)
+                        ok(Panes.describe())
+                    }
+                    "split" -> {
+                        val view = args.optString("view").ifBlank { "terminal" }
+                        val route = when (view) {
+                            "terminal" -> {
+                                val want = args.optString("host").trim().lowercase()
+                                val h = if (want.isEmpty()) openChat?.first ?: Mesh.hosts.firstOrNull()?.id
+                                    else Mesh.hosts.firstOrNull { it.id.lowercase() == want || Mesh.label(it.id).lowercase() == want }?.id
+                                h?.let { listOf("terminal", it) } ?: return no("No host '$want': they're " +
+                                    Mesh.hosts.joinToString(", ") { Mesh.label(it.id) } + ".")
+                            }
+                            else -> {
+                                val (h, sid) = args.optString("chat").takeIf { it.isNotBlank() }
+                                    ?.let { find(it)?.let { (h, s) -> h to s.id.orEmpty() } ?: return no(notFound(listOf(it))) }
+                                    ?: openChat ?: return no("No chat is open: say which (chat).")
+                                if (view == "chat") listOf("chat", h, sid) else listOf("chat", h, sid, view)
+                            }
+                        }
+                        Panes.split(route)?.let { no(it) } ?: ok("Split: " + Panes.describe())
+                    }
+                    else -> no("action is list, split, close, swap or resize.")
+                }
+            }
             "read_chat" -> {
                 val (h, s) = find(args.optString("chat")) ?: return no(notFound(listOf(args.optString("chat"))))
                 readChat(h, s) { text, error -> if (error != null) no(error) else ok(text.orEmpty()) }

@@ -4,6 +4,7 @@
     "ask": "Ask Meta",
     "tip": "Meta shell: ask Meta from here",
     "drag_full": "Drag up for Meta in full",
-    "let_go_full": "Let go for Meta in full"
+    "let_go_full": "Let go for Meta in full",
+    "no_host": "No host that can run Meta is reachable now"
   }
 }

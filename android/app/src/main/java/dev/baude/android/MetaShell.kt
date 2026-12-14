@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,6 +64,7 @@ import kotlin.math.roundToInt
 object MetaShell {
     val open = mutableStateOf(false)
     val sent = mutableStateOf<String?>(null) // (what you asked from the shell, shown dim while Meta works on it)
+    val draft = mutableStateOf("") // (what's written in its box: kept while it's put away)
 
     fun toggle() { open.value = !open.value }
 }
@@ -91,19 +94,34 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
         if (Meta.chat.sid.isEmpty()) Meta.host.value?.let { Meta.chat.hostId = it }
     }
     val working = Meta.chat.thinking.value
-    if (!working && MetaShell.sent.value != null && Meta.chat.lines.lastOrNull()?.kind != "you") MetaShell.sent.value = null
+    LaunchedEffect(working) { if (!working) MetaShell.sent.value = null } // (its turn ended, however: no longer shown)
     val reply = Meta.chat.lines.lastOrNull { it.kind == "bot" }?.text
     var more by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf("") }
+    var text by MetaShell.draft
     var pulled by remember { mutableFloatStateOf(0f) } // (px: dragged, up negative)
     val far = with(LocalDensity.current) { 96.dp.toPx() }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val close = { MetaShell.open.value = false; pulled = 0f }
+    CloseDictationWith(MetaShell) // (put away mid-dictation: stopped, its words kept in the draft)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var afterMic by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val mic = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) afterMic?.invoke() else toast(Wording.Voice.microphoneDenied)
+        afterMic = null
+    }
+    fun dictate() {
+        val go: () -> Unit = { Dictation(ctx, MetaShell, text = { text }, write = { text = it }) { why -> why?.let { toast(it) } }.start(); focus.requestFocus() }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED) go()
+        else { afterMic = go; mic.launch(android.Manifest.permission.RECORD_AUDIO) }
+    }
     androidx.activity.compose.BackHandler { close() } // (Back puts it away, before it goes back a screen)
     val send = {
         val t = text.trim()
-        if (t.isNotEmpty() && Meta.host.value != null) {
+        if (t.isNotEmpty() && Meta.host.value == null) toast(Wording.MetaShell.noHost)
+        else if (t.isNotEmpty()) {
             Meta.chat.sender?.invoke(t, emptyList())
             MetaShell.sent.value = t
             text = ""
@@ -113,18 +131,19 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
     // (off the sheet: a faint shade, a tap there puts it away)
     Box(Modifier.fillMaxSize().background(c.fg.copy(alpha = 0.08f))
         .clickable(remember { MutableInteractionSource() }, indication = null) { close() })
-    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding()
+    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
         .offset { IntOffset(0, pulled.coerceAtLeast(0f).roundToInt()) }
         .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(c.frame)
         .border(1.dp, c.border, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
         .clickable(remember { MutableInteractionSource() }, indication = null) {} // (a tap on it stays on it)
-        .navigationBarsPadding()) {
+        // (the keyboard's or the navigation bar's room, whichever's more: never both)
+        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.Companion.ime.union(androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars))) {
         // (the handle and the echo: what's dragged; up past far, Meta in full; down past it, away)
         Column(Modifier.fillMaxWidth().draggable(rememberDraggableState { pulled += it }, Orientation.Vertical,
             onDragStopped = {
                 when {
-                    pulled < -far -> { close(); full() }
-                    pulled > far -> close()
+                    pulled < -far || it < -2400f -> { close(); full() } // (or flicked up)
+                    pulled > far || it > 2400f -> close()
                     else -> pulled = 0f
                 }
             })) {
@@ -146,6 +165,8 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
                     modifier = Modifier.padding(start = 14.dp, top = 2.dp).clickable { more = !more })
             }
         }
+        // (Meta couldn't start or send: said over the box, as a chat's)
+        Meta.chat.said.value?.let { Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = 14.dp)) }
         // (the box: Meta's mark at its left; what you sent dim with the dots till it answers)
         Row(Modifier.fillMaxWidth().padding(10.dp).clip(RoundedCornerShape(Gap.composerRadius)).background(c.card)
             .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
@@ -170,11 +191,7 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
             }
             HoldSend(enabled = text.isNotBlank() && Meta.host.value != null, tint = c.fg, fill = c.fg.copy(alpha = 0.10f),
                 dictating = Dictating.now.value != null, send = { send() }, stopDictating = { Dictating.now.value?.stop() },
-                canCall = false, released = { tier ->
-                    if (tier == Hold.Dictate) Dictation(Mesh.app, MetaShell, text = { text }, write = { text = it }) { why ->
-                        why?.let { toast(it) }
-                    }.start()
-                })
+                canCall = false, released = { tier -> if (tier == Hold.Dictate) dictate() })
         }
     }
 }

@@ -55,6 +55,8 @@ thread_local! {
     /// Where each chat picture is drawn this frame (window coordinates), by its key, and where those in sight were
     /// last frame: what a flight starts from (one scrolled out of sight isn't there: out of the middle then).
     static PLACES: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::default();
+    /// The well whose pictures are being drawn (scope): their keys its own.
+    static SCOPE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static LAST: RefCell<HashMap<String, Bounds<Pixels>>> = RefCell::default();
     /// The picture a flight is flying out of or into: hidden in its card meanwhile (the one image that moves).
     static FLYING: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -220,6 +222,15 @@ pub fn launch(shown: &Shown, folder: bool, cx: &mut App) {
     }
 }
 
+/// f run with the pictures it draws kept as well's: each pane's pictures its own (the same chat in two panes: a flight
+/// out of one's picture hides that one, flies from where that one is).
+pub fn scope<R>(well: u32, f: impl FnOnce() -> R) -> R {
+    let was = SCOPE.with(|s| s.replace(well));
+    let done = f();
+    SCOPE.with(|s| s.set(was));
+    done
+}
+
 /// A chat picture's element made one to click (to view large) and right-click (its menu), as make_image_interactive
 /// did: its place kept for a flight out of it; hidden while one flies out of or into it.
 pub fn interactive(
@@ -239,6 +250,8 @@ pub fn interactive_among(
     among: Option<Vec<Shown>>,
     shell: gpui::WeakEntity<Shell>,
 ) -> AnyElement {
+    // (the well's own: scope)
+    let key = format!("{}:{key}", SCOPE.with(std::cell::Cell::get));
     use gpui_kit::menu::{ContextMenuExt, PopupMenuItem};
     let tip = say("images.click_tip", &[("name", me.path.clone().unwrap_or_else(|| me.name.clone()).as_str().into())]);
     let flying = FLYING.with_borrow(|f| f.as_deref() == Some(key.as_str()));

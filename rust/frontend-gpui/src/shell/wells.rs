@@ -123,13 +123,18 @@ impl Shell {
     /// f run with well id's state in the window's place (the active one's: as it is), then traded back.
     pub(super) fn with_well<R>(&mut self, id: WellId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         if id == self.active_well() {
-            return Some(f(self));
+            let was = std::mem::replace(&mut self.drawing_well, id);
+            let done = f(self);
+            self.drawing_well = was;
+            return Some(done);
         }
         let at = self.wells.iter().position(|w| w.id == id)?;
         let mut well = self.wells.remove(at);
         self.trade(&mut well);
         let inactive = std::mem::replace(&mut self.drawing_inactive, true);
+        let was = std::mem::replace(&mut self.drawing_well, id);
         let done = f(self);
+        self.drawing_well = was;
         self.drawing_inactive = inactive;
         self.trade(&mut well);
         self.wells.insert(at, well);

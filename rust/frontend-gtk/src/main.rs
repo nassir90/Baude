@@ -2,6 +2,8 @@
 
 #[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
+    // (a panic anywhere, a task's too, kept in <state>/baude/baude-panics.log and sent to Telemetry → Errors)
+    client_core::crash::install("baude");
     baude_voice::init_tls();
     if let Some(code) = baude_voice::dependencies::install_command() {
         std::process::exit(code);

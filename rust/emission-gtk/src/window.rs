@@ -1443,7 +1443,8 @@ impl Window {
         dlg.present(Some(&self.window));
     }
 
-    /// name's profile gone, its data deleted: this window moved to Default first (its pages let go of it).
+    /// name's profile gone, its data deleted: this window moved to Default first (its pages let go of it). Till its store's
+    /// gone (WebKit asked again while its pages let go: seconds), it's not opened again (REMOVING).
     fn remove_profile(self: &Rc<Self>, name: &str) {
         let Some(pid) = profile_id(name) else { return };
         if *self.profile.borrow() == name && !self.switch_profile(DEFAULT) {
@@ -1459,7 +1460,9 @@ impl Window {
         let weak = Rc::downgrade(self);
         let name = name.to_string();
         let gone = pid.clone();
+        REMOVING.with_borrow_mut(|r| r.insert(pid.clone()));
         web::forget_profile_data(&pid, move |why| {
+            REMOVING.with_borrow_mut(|r| r.remove(&gone));
             let Some(me) = weak.upgrade() else { return };
             if let Some(why) = why {
                 me.give_back(&gone);
@@ -1485,6 +1488,10 @@ impl Window {
             self.say("Profile not found", &format!("“{name}” no longer exists."));
             return false;
         };
+        if REMOVING.with_borrow(|r| r.contains(&pid)) {
+            self.say("Profile not found", &format!("“{name}” is being removed."));
+            return false;
+        }
         if !self.have(&pid) {
             let urls: Vec<String> = self
                 .ordered()
@@ -2280,4 +2287,9 @@ impl PageEvents for Events {
             me.saved(path, why);
         }
     }
+}
+
+thread_local! {
+    /// The profiles being removed, till their store's deleted (or that's refused): never opened meanwhile.
+    static REMOVING: RefCell<std::collections::HashSet<String>> = RefCell::default();
 }

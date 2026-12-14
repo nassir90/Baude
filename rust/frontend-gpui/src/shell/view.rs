@@ -151,16 +151,29 @@ impl Shell {
     /// typing all went nowhere and only scrolling worked (owner, 2026-12-14, "GPUI dying under the hood"). Given back
     /// to Meta's box while its shell's open here, else to the chat's box, and said in the log.
     fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drawing_inactive || gpui_kit::WindowExt::has_active_dialog(window, cx) || !window.is_window_active() {
+        if self.drawing_inactive
+            || gpui_kit::WindowExt::has_active_dialog(window, cx)
+            || gpui_kit::WindowExt::has_active_sheet(window, cx)
+            || !window.is_window_active()
+        {
             return;
         }
-        let lost = match window.focused(cx) {
+        let focused = window.focused(cx);
+        let lost = match &focused {
             None => true,
             Some(_) => !self.root_focus.contains_focused(window, cx),
         };
+        // (read against the frame last drawn: something focused just now (⌘K's field, a menu) isn't in it yet. Lost only
+        // if it's still not drawn a draw later)
+        let was = std::mem::replace(&mut self.focus_unseen, lost.then(|| focused.clone()));
         if !lost {
             return;
         }
+        if was.as_ref() != Some(&focused) {
+            window.refresh();
+            return;
+        }
+        self.focus_unseen = None;
         let meta_here = self.voice.drawer && self.voice.drawer_frame.is_none();
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
@@ -565,14 +578,16 @@ impl Render for Shell {
                 if this.voice_key_down(ev, window, cx) { return; }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
                 if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
-                // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it)
-                if key.key=="escape" && this.voice.drawer && this.voice.drawer_frame.is_some() {
+                // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it;
+                // not while something over the window takes Esc first (an overlay, a menu))
+                let free = this.area.overlays.is_empty() && this.row_menu_open.is_none() && this.lightbox.is_none();
+                if key.key=="escape" && free && this.voice.drawer && this.voice.drawer_frame.is_some() {
                     this.voice.drawer = false;
                     this.voice.drawer_frame = None;
                     this.composer.update(cx,|i,cx|i.focus(window,cx));
                     cx.stop_propagation();cx.notify();return
                 }
-                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && this.voice.drawer && this.voice.drawer_frame.is_none()) {
+                if (key.key=="/" && (key.modifiers.control || key.modifiers.platform)) || (key.key=="escape" && free && this.voice.drawer && this.voice.drawer_frame.is_none()) {
                     this.voice.drawer = !this.voice.drawer || this.voice.drawer_frame.take().is_some();
                     if this.voice.drawer{
                         this.meta_refresh(cx);

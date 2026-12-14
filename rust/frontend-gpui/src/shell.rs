@@ -695,6 +695,8 @@ struct Shell {
     overlay_focus: gpui::FocusHandle,
     /// The window's root, tracked: what has the focus must be drawn under it, or keys reach nothing (focus_drawn).
     root_focus: gpui::FocusHandle,
+    /// What had the focus, not drawn, at the last draw (focus_drawn waits a draw before calling it lost).
+    focus_unseen: Option<Option<gpui::FocusHandle>>,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
@@ -1037,6 +1039,7 @@ impl Shell {
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
+            focus_unseen: None,
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),

@@ -156,6 +156,9 @@ impl Recorder {
 
     /// A message the host didn't keep: its events back in the queue, for when it's there.
     pub fn give_back(&mut self, msg: &Telemetry) {
+        if let Some(errors) = &msg.errors {
+            crate::crash::give_back(errors.clone());
+        }
         if let Some(events) = &msg.events {
             let mut back = events.clone();
             back.append(&mut self.queue);

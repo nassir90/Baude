@@ -74,6 +74,15 @@ pub fn install(app: &'static str) {
     });
 }
 
+/// Panics taken that weren't told after all (the host wasn't there): queued again, first.
+pub fn give_back(mut errors: Vec<TelemetryError>) {
+    if let Ok(mut queued) = PANICS.lock() {
+        errors.append(&mut queued);
+        errors.truncate(50);
+        *queued = errors;
+    }
+}
+
 /// The panics queued since last asked, taken.
 pub fn take() -> Vec<TelemetryError> {
     PANICS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()

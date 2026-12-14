@@ -13,10 +13,14 @@ use super::Shell;
 /// A revert not sent yet: from which of the shown blocks it hides, the message's uuid, its chat, and the box's text
 /// before it (Esc's).
 pub(super) struct Reverting {
-    pub from: usize,
-    uuid: String,
-    chat: HostItem,
+    /// The message's uuid: what's hidden is it and all after it, wherever it is now (an older page in front moves it).
+    pub uuid: String,
+    pub chat: HostItem,
     draft: String,
+    /// The well it's in (the rewind's answer looked for there, whichever's active by then).
+    well: client_core::wells::WellId,
+    /// The rewind asked, its answer not in yet: ⟳ and Enter let be meanwhile.
+    pub asked: bool,
 }
 
 impl Shell {
@@ -41,13 +45,17 @@ impl Shell {
     }
 
     /// ⟳ on the message at from: it and what's after it hidden, what it said in the box (the box's text kept for Esc).
-    pub(super) fn start_revert(&mut self, from: usize, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_revert(&mut self, _from: usize, uuid: String, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
+        if self.reverting.as_ref().is_some_and(|r| r.asked) {
+            return;
+        }
         let draft = match self.reverting.take() {
             Some(was) => was.draft,
             None => self.composer.read(cx).value().to_string(),
         };
-        self.reverting = Some(Reverting { from, uuid, chat, draft });
+        let well = self.active_well();
+        self.reverting = Some(Reverting { uuid, chat, draft, well, asked: false });
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
             input.set_value(text, window, cx);
@@ -59,6 +67,10 @@ impl Shell {
 
     /// Esc on a revert not sent: what it hid shown again, the box as it was. false: none.
     pub(super) fn cancel_revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // (its own chat's only, and not while the rewind's asked)
+        if self.reverting.as_ref().is_none_or(|r| r.asked || self.view.selected_chat.as_ref() != Some(&r.chat)) {
+            return false;
+        }
         let Some(was) = self.reverting.take() else { return false };
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| input.set_value(was.draft, window, cx));
@@ -70,12 +82,16 @@ impl Shell {
     /// Sending with a revert waiting: claude asked to take the message and all after it back; once the chat's cut back
     /// (its uuid gone), what's in the box sent; said if it isn't within a while. false: none waiting.
     pub(super) fn commit_revert(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(rev) = self.reverting.as_ref() else { return false };
+        let Some(rev) = self.reverting.as_mut() else { return false };
+        if rev.asked {
+            return true;
+        }
         if self.view.selected_chat.as_ref() != Some(&rev.chat) {
             self.reverting = None;
             return false;
         }
-        let (chat, uuid) = (rev.chat.clone(), rev.uuid.clone());
+        rev.asked = true;
+        let (chat, uuid, well) = (rev.chat.clone(), rev.uuid.clone(), rev.well);
         let Some(client) = self.network.client(&chat.host) else {
             self.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("chat_tile.host_away", &[("host", chat.host.as_str().into())]).into())]));
             cx.notify();
@@ -90,39 +106,53 @@ impl Shell {
         });
         cx.spawn_in(window, async move |weak, cx| {
             let asked = task.await.unwrap_or_else(|e| Err(e.to_string()));
-            if let Err(why) = asked {
+            // (said, and the revert left waiting: Esc puts it back, sending asks again)
+            let refused = |weak: &gpui::WeakEntity<Shell>, cx: &mut gpui::AsyncWindowContext, why: String| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+                    this.with_well(well, |this| {
+                        if let Some(r) = this.reverting.as_mut().filter(|r| r.uuid == uuid) {
+                            r.asked = false;
+                        }
+                        this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+                    });
                     cx.notify();
                 });
-                return;
+            };
+            if let Err(why) = asked {
+                return refused(&weak, cx, why);
             }
-            // (cut back once the history's dropped it: then what's in the box goes, as a send does)
-            for _ in 0..40 {
+            // (cut back once its history's dropped it (the well that asked, whichever's active now); a turn it stopped
+            // given a moment to end, then what's in its box sent)
+            for tick in 0..100 {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
-                let gone = weak
+                let state = weak
                     .update(cx, |this, _| {
-                        this.view.selected_chat.as_ref() != Some(&chat)
-                            || !this.history.user_uuids().iter().flatten().any(|u| *u == uuid)
-                    })
-                    .unwrap_or(true);
-                if gone {
-                    let _ = weak.update_in(cx, |this, window, cx| {
-                        if this.reverting.as_ref().is_some_and(|r| r.uuid == uuid) {
-                            this.reverting = None;
-                            this.list.remeasure();
-                            if this.view.selected_chat.as_ref() == Some(&chat) {
-                                this.send(window, cx);
+                        this.with_well(well, |this| {
+                            if this.view.selected_chat.as_ref() != Some(&chat) || this.reverting.as_ref().is_none_or(|r| r.uuid != uuid) {
+                                return None;
                             }
+                            let gone = !this.history.user_uuids().iter().flatten().any(|u| *u == uuid);
+                            Some((gone, this.chat_busy()))
+                        })
+                        .flatten()
+                    })
+                    .ok()
+                    .flatten();
+                let Some((gone, busy)) = state else { return };
+                if gone && (!busy || tick > 15) {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        let active = this.active_well();
+                        if active != well {
+                            this.activate_well(well, false, window, cx);
                         }
+                        this.reverting = None;
+                        this.list.remeasure();
+                        this.send(window, cx);
                     });
                     return;
                 }
             }
-            let _ = weak.update(cx, |this, cx| {
-                this.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("host_status.no_answer", &[]).into())]));
-                cx.notify();
-            });
+            refused(&weak, cx, say("host_status.no_answer", &[]));
         })
         .detach();
         true

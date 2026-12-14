@@ -585,7 +585,10 @@ impl Render for Shell {
                 if this.voice_key_down(ev, window, cx) { return; }
                 if this.pane_picker.is_some() && this.pane_picker_key(&key.key, key.modifiers, window, cx) { cx.stop_propagation(); return; }
                 // (Esc on a revert not sent: put back as it was)
-                if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.cancel_revert(window, cx) { cx.stop_propagation(); return; }
+                if key.key=="escape" && this.reverting.is_some() && this.area.overlays.is_empty() && this.row_menu_open.is_none()
+                    && this.lightbox.is_none() && this.at_list.is_none() && this.slash_list.is_none() && this.cancel_revert(window, cx) {
+                    cx.stop_propagation(); return;
+                }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
                 if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
                 // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it;
@@ -2329,7 +2332,12 @@ impl Shell {
         let well = self.drawing_well;
         // (your own messages, each with its ⟳ (revert.rs); a revert waiting: it and what's after it hidden)
         let own = Rc::new(self.own_turns());
-        let hidden_from = self.reverting.as_ref().map(|r| r.from);
+        // (only in its own chat, found by its uuid wherever it is now)
+        let hidden_from = self
+            .reverting
+            .as_ref()
+            .filter(|r| self.view.selected_chat.as_ref() == Some(&r.chat))
+            .and_then(|r| own.iter().find(|(_, (u, _))| *u == r.uuid).map(|(i, _)| *i));
         let reverter = cx.entity().downgrade();
         let revert_tip = say("chat_turns.revert", &[]);
         let fg = theme.foreground;

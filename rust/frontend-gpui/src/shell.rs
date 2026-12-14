@@ -2255,6 +2255,10 @@ impl Shell {
         }
         self.view.inbox_open = false;
         if self.view.selected_chat.as_ref() != Some(&chat) {
+            // (a revert waiting in the chat left: let go, the chat as it was)
+            if self.reverting.as_ref().is_some_and(|r| !r.asked) {
+                self.reverting = None;
+            }
             // (the chat left: its box saved to its host while it still holds its text)
             self.leave_draft(cx);
             let text = self.composer.read(cx).value();

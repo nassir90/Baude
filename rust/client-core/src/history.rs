@@ -813,6 +813,8 @@ pub struct ChatHistory {
     tools: BTreeMap<String, usize>,
     /// Where each record's blocks end (its uuid's): a revert keeping it cuts the chat back to there.
     ends: std::collections::HashMap<String, usize>,
+    /// Your messages' records: each User block's index, the uuid of the user record that put it there (a revert names it).
+    user_marks: std::collections::HashMap<usize, String>,
     /// The calls of the turn going on (their blocks), till it ends: what a turn's end, or a stop, ends.
     open: Vec<usize>,
     /// The message streaming in (its content blocks as they come), shown as the last blocks until it's whole.
@@ -865,15 +867,11 @@ impl ChatHistory {
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {
-        let mut by_end: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
-        for (uuid, end) in &self.ends {
-            by_end.insert(*end, uuid.as_str());
-        }
         self.blocks
             .iter()
             .enumerate()
             .filter(|(_, b)| matches!(b, ChatBlock::User(_)))
-            .map(|(i, _)| by_end.get(&(i + 1)).map(|u| (*u).to_owned()))
+            .map(|(i, _)| self.user_marks.get(&i).cloned())
             .collect()
     }
 }
@@ -1215,7 +1213,16 @@ impl ChatHistory {
             return self.rewind(row.leaf_uuid.as_deref());
         }
         let id = row.uuid.clone();
+        let (before, user) = (self.blocks.len(), row.kind == "user");
         self.take_row(row, live);
+        // (the user record's own blocks: theirs, by index, what a revert of one names)
+        if user && let Some(id) = &id {
+            for at in before..self.blocks.len() {
+                if matches!(self.blocks[at], ChatBlock::User(_)) {
+                    self.user_marks.entry(at).or_insert_with(|| id.clone());
+                }
+            }
+        }
         // (where it was first taken: a copy of it later (a message shown as sent, then its transcript's) doesn't move it
         // past what came between)
         if let Some(id) = id {
@@ -1243,6 +1250,7 @@ impl ChatHistory {
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
+        self.user_marks.retain(|at, _| *at < to);
         self.retry_at = self.retry_at.filter(|&at| at < to);
         self.touched.retain(|&at| at < to);
         // (a stop it dropped isn't the turn's going on)

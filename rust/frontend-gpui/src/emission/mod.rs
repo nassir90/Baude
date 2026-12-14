@@ -8,6 +8,7 @@ mod credentials;
 #[cfg(target_os = "macos")]
 pub mod host;
 mod profile_menu;
+mod asks;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -99,6 +100,11 @@ pub struct Model {
     /// A Bot's browser hosted in Baude (host.rs): what's done as it's let go of (its profile's lock let go of a moment
     /// on, unless it's taken again), in place of Drop's.
     released: RefCell<Option<Box<dyn Fn()>>>,
+    /// A page's asks waiting (asks.rs): its alert, confirm, prompt, sign-in or files, the oldest first; how many made.
+    waiting: RefCell<Vec<asks::Waiting>>,
+    asked: Cell<u32>,
+    /// A picture of the page while a dialog's over it (the page itself out of sight).
+    frozen: RefCell<Option<Arc<gpui::RenderImage>>>,
     #[cfg(not(target_os = "macos"))]
     contexts: RefCell<std::collections::HashMap<String, wry::WebContext>>,
 }
@@ -464,6 +470,9 @@ impl Model {
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
             released: RefCell::default(),
+            waiting: RefCell::default(),
+            asked: Cell::new(0),
+            frozen: RefCell::default(),
             #[cfg(not(target_os = "macos"))]
             contexts: RefCell::new(std::collections::HashMap::new()),
         })
@@ -621,6 +630,9 @@ impl Model {
                 // (the profile's tracking prevention, as it was left: Prevent Cross-Site Tracking)
                 #[cfg(target_os = "macos")]
                 web::block_tracking(&view, profiles::blocks_tracking(&self.profile_id.borrow()));
+                // (what WebKit asks of the page (its dialogs, a sign-in, files) to this window: asks.rs)
+                #[cfg(target_os = "macos")]
+                asks::hooks::register(&view, self, &id);
                 *web.view.borrow_mut() = Some(Rc::new(view))
             }
             Some(Err(why)) => eprintln!("emission: a page couldn't be made: {why}"),
@@ -642,8 +654,14 @@ impl Model {
             tabs.iter().position(|t| t.id == id).map(|i| tabs.remove(i))
         };
         if let Some(t) = tab {
+            #[cfg(target_os = "macos")]
+            if let Some(view) = t.web.view() {
+                asks::hooks::unregister(&view);
+            }
             t.web.close();
         }
+        // (its page's asks let go of: cancelled, as closing their dialogs would)
+        self.cancel_waiting(Some(id));
         if self.selected.borrow().as_deref() == Some(id) {
             let next = self.tabs.borrow().last().map(|t| t.id.clone());
             *self.selected.borrow_mut() = None;
@@ -800,6 +818,14 @@ impl Browser for Model {
 
     fn downloads(&self) -> Vec<DownloadInfo> {
         self.downloads.borrow().clone()
+    }
+
+    fn prompts(&self, tab: Option<&str>) -> Vec<client_core::emission::protocol::PromptInfo> {
+        self.waiting_prompts(tab)
+    }
+
+    fn answer_prompt(&self, ans: &client_core::emission::protocol::PromptAnswer) -> Result<(), String> {
+        self.weak.upgrade().ok_or("the browser's closing")?.answer_waiting(ans)
     }
 
     fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
@@ -1481,8 +1507,9 @@ impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
     pub fn page(&self) -> Option<impl IntoElement + use<>> {
         let drawn = Rc::clone(&self.model);
+        let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().child(
+            div().flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
                         // (drawn: shown, if it was hidden (host.rs hides a Bot's each frame till it's drawn))

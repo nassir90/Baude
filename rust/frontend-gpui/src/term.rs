@@ -889,6 +889,12 @@ impl Render for Terminal {
             .bg(palette.bg)
             .cursor(gpui::CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key_down))
+            // (⌘C (Ctrl+Shift+C) bound to a window's Copy where the terminal's in Baude: its selection copied, as
+            // key_down does where nothing's bound; none, the window's own Copy)
+            .on_action(cx.listener(|this, _: &gpui_kit::input::Copy, _, cx| match this.term.selection_to_string() {
+                Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                None => cx.propagate(),
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

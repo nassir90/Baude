@@ -101,7 +101,9 @@ fn main() -> ExitCode {
     if client_core::record_launch::hand_over(open).is_some() {
         return ExitCode::SUCCESS;
     }
-    let frontend = launch.frontend.clone().unwrap_or_else(|| {
+    // (its own logo on the Dock, pre-Sayonara's, not the generic one)
+    client_core::app_list::show_logo("record");
+    let frontend = launch.frontend.clone().or_else(named_frontend).unwrap_or_else(|| {
         if cfg!(all(feature = "gtk", target_os = "linux")) || !cfg!(feature = "gpui") {
             "gtk".into()
         } else {
@@ -120,4 +122,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The frontend this program's named for (record-gtk, record-gpui): the one it opens unless told otherwise.
+fn named_frontend() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let stem = exe.file_stem()?.to_str()?.to_owned();
+    let (_, frontend) = stem.rsplit_once('-')?;
+    matches!(frontend, "gtk" | "gpui").then(|| frontend.to_owned())
 }

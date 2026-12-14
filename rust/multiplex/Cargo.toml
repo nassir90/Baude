@@ -6,9 +6,16 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Multiplex, Baude's terminal: tabs of terminals a Bot can find, read and type into"
 
+# (one for each frontend, named for it: multiplex-gtk and multiplex-gpui, side by side in target/; each opens its own)
 [[bin]]
-name = "multiplex"
+name = "multiplex-gtk"
 path = "src/main.rs"
+required-features = ["gtk"]
+
+[[bin]]
+name = "multiplex-gpui"
+path = "src/main.rs"
+required-features = ["gpui"]
 
 [features]
 # The gtk-rs frontend (terminals drawn by VTE), the GPUI one (alacritty_terminal's grid, drawn by GPUI), or both:

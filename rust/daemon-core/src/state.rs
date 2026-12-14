@@ -1375,8 +1375,36 @@ pub(crate) fn own_exe() -> PathBuf {
     }
 }
 
+/// A companion named one of names in the desktop apps installed from the site (client-core app_update's folders).
+fn installed_companion(names: &[String]) -> Option<PathBuf> {
+    let apps = env::var_os("BAUDE_APPS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
+        env::var_os("XDG_DATA_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(".local/share"))
+            .join("baude/apps")
+    });
+    for app in ["gpui", "gtk"] {
+        let folder = apps.join(app);
+        let Ok(text) = fs::read_to_string(folder.join("installed.json")) else { continue };
+        let Some(code) = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["version_code"].as_u64()) else { continue };
+        let version = folder.join(code.to_string());
+        let mut dirs = vec![version.clone()];
+        for entry in fs::read_dir(&version).into_iter().flatten().flatten() {
+            let p = entry.path();
+            dirs.push(p.join("Contents/MacOS"));
+            dirs.push(p.join("bin"));
+            dirs.push(p.clone());
+        }
+        if let Some(found) = dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file()) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
-/// (a release's, or a build's target folder), else the one on PATH that isn't a Python launcher. None: none here.
+/// (a release's, or a build's target folder), else one in the apps installed from the site, else the one on PATH that isn't a Python launcher. None: none here.
 pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     let var = format!("BAUDE_{}_BIN", name.to_uppercase());
     if let Some(p) = std::env::var_os(&var)
@@ -1386,11 +1414,19 @@ pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     {
         return Some(p);
     }
-    let beside = own_exe().parent().map(|d| d.join(name));
-    if let Some(p) = beside.filter(|p| p.is_file()) {
+    // (its builds' names: emission-gtk, emission-gpui; a plain name an older build's)
+    let names = [format!("{name}-gtk"), format!("{name}-gpui"), name.to_owned()];
+    if let Some(dir) = own_exe().parent()
+        && let Some(p) = names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    {
         return Some(p);
     }
-    let on_path = which::which(name).ok()?;
+    // (the desktop apps installed from the site carry them: <data>/baude/apps/<app>/<version>/…, their .app's
+    // Contents/MacOS on a Mac, the package's folder elsewhere; the newest of each)
+    if let Some(p) = installed_companion(&names) {
+        return Some(p);
+    }
+    let on_path = names.iter().find_map(|n| which::which(n).ok())?;
     // (a launcher of Python's ~/.local/bin commands runs a .py: not the Rust app)
     let text = std::fs::read(&on_path).ok()?;
     let script = String::from_utf8_lossy(&text[..text.len().min(4096)]).into_owned();

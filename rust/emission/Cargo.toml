@@ -6,9 +6,16 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Emission, Baude's browser: tabs of pages on a profile of their own, which a Bot's browser tools drive"
 
+# (one for each frontend, named for it: emission-gtk and emission-gpui, side by side in target/; each opens its own)
 [[bin]]
-name = "emission"
+name = "emission-gtk"
 path = "src/main.rs"
+required-features = ["gtk"]
+
+[[bin]]
+name = "emission-gpui"
+path = "src/main.rs"
+required-features = ["gpui"]
 
 [features]
 # The gtk-rs frontend (pages drawn by WebKitGTK 6 on Linux, WKWebView in the GTK window on macOS), the GPUI one (wry: WKWebView, WebView2, WebKitGTK), or

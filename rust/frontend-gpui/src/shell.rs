@@ -248,6 +248,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 open_shell(launch, package, more_runtime.clone(), more_network.clone(), bounds, cx).detach();
             }
+            // (the magnifying glass over pictures that open large, as GTK's shows: gpui_kit::text::PICTURE_CURSOR)
+            client_core::macos_cursor::glass_for_vertical_ibeam();
             // (the Dock's tile Baude's logo from the start, in the accent if one's picked: it was set only when the
             // accent changed, so with none the app had no icon of its own)
             {

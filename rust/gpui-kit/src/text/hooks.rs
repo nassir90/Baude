@@ -227,3 +227,11 @@ pub(super) fn shared_selection(window: WindowId) -> Option<(Point<Pixels>, Point
 pub(super) fn add_piece(window: WindowId, top: Pixels, text: String) {
     PIECES.with_borrow_mut(|p| p.entry(window).or_default().push((top, text)));
 }
+
+/// The pointer over a picture that opens large: the magnifying glass on macOS (GPUI's vertical-text I-beam, which the
+/// app makes the glass: client_core::macos_cursor::glass_for_vertical_ibeam); elsewhere the hand.
+pub const PICTURE_CURSOR: gpui::CursorStyle = if cfg!(target_os = "macos") {
+    gpui::CursorStyle::IBeamCursorForVerticalLayout
+} else {
+    gpui::CursorStyle::PointingHand
+};

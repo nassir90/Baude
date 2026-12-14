@@ -88,6 +88,32 @@ pub fn mend_zoom_cursor() {
 #[cfg(not(target_os = "macos"))]
 pub fn mend_zoom_cursor() {}
 
+/// GPUI's heads: the cursor GPUI asks for its vertical-text I-beam (a style no head uses) made the magnifying glass,
+/// so a picture that opens large shows it with that style (gpui_kit::text::PICTURE_CURSOR), GPUI setting and clearing
+/// it as it does any of its own. Once, on the main thread.
+#[cfg(target_os = "macos")]
+pub fn glass_for_vertical_ibeam() {
+    use objc2::{ClassType, ffi, runtime::{AnyClass, Imp, Sel}, sel};
+    if zoom_in().is_none() {
+        return;
+    }
+    extern "C-unwind" fn glass(_class: *mut AnyClass, _sel: Sel) -> *mut objc2_app_kit::NSCursor {
+        // (kept alive by zoom_in's thread_local for as long as the app runs)
+        zoom_in().map_or(std::ptr::null_mut(), |c| objc2::rc::Retained::as_ptr(&c) as *mut _)
+    }
+    // SAFETY: a class method taking no arguments and returning an object (types "@@:"), replaced with a function of
+    // that shape; the metaclass is where class methods are.
+    unsafe {
+        let class = objc2_app_kit::NSCursor::class();
+        let meta = ffi::object_getClass((class as *const AnyClass).cast());
+        let imp: Imp = std::mem::transmute(glass as extern "C-unwind" fn(*mut AnyClass, Sel) -> *mut objc2_app_kit::NSCursor);
+        ffi::class_replaceMethod(meta as *mut AnyClass, sel!(IBeamCursorForVerticalLayout), imp, c"@@:".as_ptr());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn glass_for_vertical_ibeam() {}
+
 /// Which of the app's windows macOS has key and main, and whether each takes the pointer's moves (a scene's look at
 /// what a menu closing leaves behind).
 #[cfg(target_os = "macos")]
@@ -290,4 +316,15 @@ pub fn pointer_in_focus() -> Option<(f64, f64)> {
 #[cfg(not(target_os = "macos"))]
 pub fn pointer_in_focus() -> Option<(f64, f64)> {
     None
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn vertical_ibeam_is_the_glass() {
+        let Some(glass) = super::zoom_in() else { return };
+        super::glass_for_vertical_ibeam();
+        let asked = objc2_app_kit::NSCursor::IBeamCursorForVerticalLayout();
+        assert_eq!(objc2::rc::Retained::as_ptr(&asked), objc2::rc::Retained::as_ptr(&glass));
+    }
 }

@@ -13,6 +13,7 @@ use gpui::{
     ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds,
     WindowOptions, div, px, size,
 };
+use gpui::prelude::FluentBuilder as _;
 use gpui_kit::{ActiveTheme, Root};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -563,6 +564,86 @@ impl Shell {
         .detach();
         Ok(())
     }
+    /// ⌘P's kinds: what a new pane shows.
+    const PANE_KINDS: [(&'static str, &'static str); 5] =
+        [("chat", "Chat"), ("terminal", "Terminal"), ("browser", "Browser"), ("kubernetes", "Kubernetes"), ("docker", "Docker")];
+
+    /// A key in ⌘P's picker: ↑ ↓ through the kinds, Enter the one picked, its first letter that one, Esc away.
+    pub(super) fn pane_picker_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.pane_picker else { return false };
+        let n = Self::PANE_KINDS.len();
+        match key {
+            "up" => self.pane_picker = Some((at + n - 1) % n),
+            "down" => self.pane_picker = Some((at + 1) % n),
+            "enter" => self.pane_pick(at, window, cx),
+            "escape" => self.pane_picker = None,
+            letter if letter.chars().count() == 1 => {
+                let Some(i) = Self::PANE_KINDS.iter().position(|(_, t)| t.to_lowercase().starts_with(letter)) else { return true };
+                self.pane_pick(i, window, cx);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The kind at i opened as a pane beside the active one, to its right (Kubernetes and Docker, not panes of the
+    /// window, in a frame of their own).
+    fn pane_pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane_picker = None;
+        let (kind, _) = Self::PANE_KINDS[i];
+        let done = match kind {
+            "kubernetes" | "docker" => self.open_frame(kind, None, window, cx),
+            _ => {
+                let active = self.quad.as_ref().map_or_else(|| "chat".to_owned(), |q| match q.active {
+                    0 => "chat".to_owned(),
+                    1 => "browser".to_owned(),
+                    2 => "terminal-1".to_owned(),
+                    3 => "terminal-2".to_owned(),
+                    n => q.tiles.get(n - 4).map_or_else(|| "chat".to_owned(), |t| format!("chat-{}", t.0)),
+                });
+                let chat = (kind == "chat").then(|| self.chat_named(None).ok()).flatten();
+                self.split_pane(&active, kind, "right", chat, window, cx)
+            }
+        };
+        if let Err(why) = done {
+            self.toast(why, cx);
+        }
+        cx.notify();
+    }
+
+    /// ⌘P's picker: the kinds, the one picked lit, each its first letter's.
+    pub(super) fn pane_picker_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let at = self.pane_picker.unwrap_or(0);
+        let theme = cx.theme().clone();
+        let mut menu = column().p(px(6.)).gap(px(2.)).w(px(220.)).rounded_lg().bg(theme.popover).shadow_lg();
+        for (i, (_, title)) in Self::PANE_KINDS.iter().enumerate() {
+            menu = menu.child(
+                div()
+                    .id(("pane-kind", i))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(i == at, |el| el.bg(theme.foreground.opacity(0.1)))
+                    .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                    .child(*title)
+                    .on_click(cx.listener(move |this, _, window, cx| this.pane_pick(i, window, cx))),
+            );
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(menu.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.pane_picker = None;
+                cx.notify()
+            })))
+            .into_any_element()
+    }
+
     pub(super) fn frame_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut menu = column()
             .p(px(12.))
@@ -744,6 +825,13 @@ pub(super) struct Quad {
     cuts: Cuts,
     hovered: Option<usize>,
     height: std::rc::Rc<std::cell::Cell<i32>>,
+    /// The grid's top left in the window, as last drawn (an Alt drag's place in it).
+    origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// The pane held with Alt and dragged (its index), and where it'd go: onto another's middle (swap) or its side.
+    alt_drag: Option<usize>,
+    drop_hint: Option<(usize, Option<client_core::frame::grid::Side>)>,
+    /// Each pane's place as last laid out (x, y, w, h in the grid), by index.
+    rects: Vec<Option<[i32; 4]>>,
     _selection: gpui::Subscription,
     preview: bool,
     started: std::time::Instant,
@@ -874,6 +962,10 @@ impl Shell {
             tiles: Vec::new(),
             hovered: None,
             height: Default::default(),
+            origin: Default::default(),
+            alt_drag: None,
+            drop_hint: None,
+            rects: Vec::new(),
             _selection: selection,
             preview: scene == Some("quad-activity"),
             started: std::time::Instant::now(),
@@ -948,41 +1040,10 @@ impl Shell {
         };
         let Some(at) = q.cells().get(base).copied().flatten() else { return Err(format!("{pane} isn't open: list gives the open ones")) };
         let taken = |cell: &[Option<usize>], c: usize| cell.iter().any(|x| *x == Some(c));
-        let (row, col) = (at / 2, at % 2);
-        // (at the window's edge: the other column or row moved over, if it's free)
-        let shift = |cell: &mut [Option<usize>], moves: [(usize, usize); 2]| {
-            for x in cell.iter_mut() {
-                if let Some(c) = *x
-                    && let Some((_, to)) = moves.iter().find(|(from, _)| *from == c)
-                {
-                    *x = Some(*to);
-                }
-            }
-        };
-        let mut cell = q.cells();
-        let target = match side {
-            "left" if col == 1 => at - 1,
-            "left" if !taken(&cell, 1) && !taken(&cell, 3) => {
-                shift(&mut cell, [(0, 1), (2, 3)]);
-                at
-            }
-            "right" if col == 0 => at + 1,
-            "right" if !taken(&cell, 0) && !taken(&cell, 2) => {
-                shift(&mut cell, [(1, 0), (3, 2)]);
-                at
-            }
-            "above" if row == 1 => at - 2,
-            "above" if !taken(&cell, 2) && !taken(&cell, 3) => {
-                shift(&mut cell, [(0, 2), (1, 3)]);
-                at
-            }
-            "below" if row == 0 => at + 2,
-            "below" if !taken(&cell, 0) && !taken(&cell, 1) => {
-                shift(&mut cell, [(2, 0), (3, 1)]);
-                at
-            }
-            "left" | "right" | "above" | "below" => return Err(format!("No room {side} of {pane}: close a pane first")),
-            _ => return Err("side: left, right, above or below".into()),
+        // (the cell beside it, the other column or row moved over at the window's edge: client_core::frame::grid)
+        let Some(place) = client_core::frame::grid::Side::parse(side) else { return Err("side: left, right, above or below".into()) };
+        let Some((mut cell, target)) = client_core::frame::grid::beside(&q.cells(), at, place) else {
+            return Err(format!("No room {side} of {pane}: close a pane first"));
         };
         if taken(&cell, target) {
             return Err(format!("{side} of {pane} is taken: close that pane first"));
@@ -1040,6 +1101,59 @@ impl Shell {
         Ok(())
     }
 
+    /// An Alt drag over the grid: the pane under the pointer and where on it (its middle: swap; else its nearest edge).
+    fn alt_drag_moved(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        use client_core::frame::grid::Side;
+        let Some(q) = self.quad.as_mut() else { return };
+        let Some(dragged) = q.alt_drag else { return };
+        let (ox, oy) = q.origin.get();
+        let (x, y) = (f32::from(at.x) - ox, f32::from(at.y) - oy);
+        let hint = q.rects.iter().enumerate().find_map(|(t, r)| {
+            let [rx, ry, rw, rh] = (*r)?;
+            let (rx, ry, rw, rh) = (rx as f32, ry as f32, rw as f32, rh as f32);
+            if t == dragged || x < rx || y < ry || x > rx + rw || y > ry + rh {
+                return None;
+            }
+            let (fx, fy) = ((x - rx) / rw, (y - ry) / rh);
+            if (0.25..0.75).contains(&fx) && (0.25..0.75).contains(&fy) {
+                return Some((t, None));
+            }
+            let edges = [(fx, Side::Left), (1. - fx, Side::Right), (fy, Side::Above), (1. - fy, Side::Below)];
+            let nearest = edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s);
+            Some((t, nearest))
+        });
+        if q.drop_hint != hint {
+            q.drop_hint = hint;
+            cx.notify();
+        }
+    }
+
+    /// An Alt drag let go: swapped with the pane it's on, or moved to its side (client_core::frame::grid).
+    fn alt_drag_dropped(&mut self, cx: &mut Context<Self>) {
+        let Some(q) = self.quad.as_mut() else { return };
+        let (Some(dragged), hint) = (q.alt_drag.take(), q.drop_hint.take()) else { return };
+        cx.notify();
+        let Some((target, side)) = hint else { return };
+        let mut cells = q.cells();
+        let done = match side {
+            None => {
+                // (their cells traded: whatever each is, it's where the other was)
+                let (a, b) = (cells[dragged], cells[target]);
+                cells[dragged] = b;
+                cells[target] = a;
+                Ok(())
+            }
+            Some(side) => client_core::frame::grid::move_beside(&mut cells, dragged, target, side),
+        };
+        match done {
+            Ok(()) => {
+                q.set_cells(&cells);
+                q.active = dragged;
+            }
+            Err(why) => self.toast(why, cx),
+        }
+    }
+
     pub(super) fn quad_header(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let q = self.quad.as_ref()?;
         match q.active {
@@ -1085,6 +1199,7 @@ impl Shell {
         let q = self.quad.as_ref().unwrap();
         let (w, fallback) = Quad::dimensions(window);
         let height = q.height.clone();
+        let origin = q.origin.clone();
         let h = if height.get() > 0 {
             height.get()
         } else {
@@ -1117,6 +1232,7 @@ impl Shell {
             .child(
                 gpui::canvas(
                     move |bounds, window, _| {
+                        origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
                         let h = f32::from(bounds.size.height) as i32;
                         if height.replace(h) != h {
                             window.refresh();
@@ -1134,6 +1250,8 @@ impl Shell {
             .children(q.browser.read(cx).page())
             .into_any_element();
         let (panes, grips) = q.layout(w, h, GUTTER as i32);
+        let (dragging, hint) = (q.alt_drag, q.drop_hint);
+        let accent = cx.theme().primary;
         for (i, child) in [
             chat,
             page,
@@ -1163,15 +1281,40 @@ impl Shell {
                     .border_1()
                     .border_color(cx.theme().border)
                     .bg(cx.theme().list)
-                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        if let Some(q) = &mut this.quad
-                            && q.active != i
-                        {
+                    .capture_any_mouse_down(cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        let Some(q) = &mut this.quad else { return };
+                        // (held with Alt: dragged onto another pane, to swap with it or snap to its side)
+                        if ev.modifiers.alt {
+                            q.alt_drag = Some(i);
+                            q.drop_hint = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                        if q.active != i {
                             q.active = i;
                             cx.notify()
                         }
                     }))
+                    .when(dragging == Some(i), |el| el.opacity(0.6))
                     .child(child),
+            );
+        }
+        // (where an Alt drag would put it: the middle shaded for a swap, an edge for a snap)
+        if let Some((t, side)) = hint
+            && let Some([x, y, pw, ph]) = panes.get(t).copied().flatten()
+        {
+            use client_core::frame::grid::Side;
+            let (x, y, pw, ph) = (x as f32, y as f32, pw as f32, ph as f32);
+            let [sx, sy, sw, sh] = match side {
+                None => [x + pw / 4., y + ph / 4., pw / 2., ph / 2.],
+                Some(Side::Left) => [x, y, pw / 2., ph],
+                Some(Side::Right) => [x + pw / 2., y, pw / 2., ph],
+                Some(Side::Above) => [x, y, pw, ph / 2.],
+                Some(Side::Below) => [x, y + ph / 2., pw, ph / 2.],
+            };
+            tiles = tiles.child(
+                div().absolute().left(px(sx)).top(px(sy)).w(px(sw)).h(px(sh)).rounded(px(6.)).bg(accent.opacity(0.22)),
             );
         }
         for i in 0..4 {
@@ -1211,8 +1354,20 @@ impl Shell {
                 grip.cursor_row_resize()
             });
         }
+        if let Some(q) = self.quad.as_mut() {
+            q.rects = panes.clone();
+        }
         tiles
             .id("quad-grid")
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| this.alt_drag_moved(ev.position, cx)))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.alt_drag_dropped(cx)))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if let Some(q) = this.quad.as_mut() {
+                    q.alt_drag = None;
+                    q.drop_hint = None;
+                    cx.notify();
+                }
+            }))
             .on_modifiers_changed(cx.listener(|this, _, _, cx| {
                 if this.quad.as_ref().is_some_and(|q| q.hovered.is_some()) {
                     cx.notify();

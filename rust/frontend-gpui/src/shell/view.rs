@@ -555,6 +555,7 @@ impl Render for Shell {
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
             .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
+            .children(self.pane_picker.map(|_| self.pane_picker_view(cx)))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_find))
             .on_action(cx.listener(Self::on_zoom_in))
@@ -562,6 +563,12 @@ impl Render for Shell {
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_open_transcript_search))
+            .on_action(cx.listener(|this, _: &super::main_menu::OpenPanePicker, window, cx| {
+                this.pane_picker = Some(0);
+                // (its keys the window's: ↑ ↓ Enter, a kind's first letter)
+                this.root_focus.focus(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::on_new_window))
             .on_action(cx.listener(Self::on_new_session))
             .on_action(cx.listener(Self::on_send_feedback))
@@ -576,6 +583,7 @@ impl Render for Shell {
                 super::side_panel::signal::enter(cx.entity_id());
                 let key=&ev.keystroke;
                 if this.voice_key_down(ev, window, cx) { return; }
+                if this.pane_picker.is_some() && this.pane_picker_key(&key.key, window, cx) { cx.stop_propagation(); return; }
                 if key.key=="n" && key.modifiers.platform && key.modifiers.shift {this.pick_frame=true;cx.stop_propagation();cx.notify();return}
                 if key.key=="escape" && this.pick_frame{this.pick_frame=false;cx.stop_propagation();cx.notify();return}
                 // (Esc closes Meta's shell wherever it's drawn, here or in a frame: it was let be while a frame had it;

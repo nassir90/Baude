@@ -242,3 +242,129 @@ pub fn snapshot_window(win: &objc2_app_kit::NSWindow, path: &std::path::Path) ->
         (ok != 0).then_some(())
     }
 }
+
+/// A window's panes in a 2×2 grid (GPUI's quad: each pane's cell, 0 top left, 1 top right, 2 bottom left, 3 bottom
+/// right, None closed): the moves a split, a swap and a snap make, shared so each head lays panes out the same.
+pub mod grid {
+    /// left, right, above or below.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Side {
+        Left,
+        Right,
+        Above,
+        Below,
+    }
+
+    impl Side {
+        pub fn parse(side: &str) -> Option<Self> {
+            match side {
+                "left" => Some(Side::Left),
+                "right" => Some(Side::Right),
+                "above" | "top" => Some(Side::Above),
+                "below" | "bottom" => Some(Side::Below),
+                _ => None,
+            }
+        }
+    }
+
+    fn taken(cells: &[Option<usize>], c: usize) -> bool {
+        cells.iter().any(|x| *x == Some(c))
+    }
+
+    fn shift(cells: &mut [Option<usize>], moves: [(usize, usize); 2]) {
+        for x in cells.iter_mut() {
+            if let Some(c) = *x
+                && let Some((_, to)) = moves.iter().find(|(from, _)| *from == c)
+            {
+                *x = Some(*to);
+            }
+        }
+    }
+
+    /// The cell beside the one at at, on side (the other column or row moved over to make room at the window's edge,
+    /// if it's free): cells as they'd be, and the cell. None: no room there.
+    pub fn beside(cells: &[Option<usize>], at: usize, side: Side) -> Option<(Vec<Option<usize>>, usize)> {
+        let mut cells = cells.to_vec();
+        let (row, col) = (at / 2, at % 2);
+        let target = match side {
+            Side::Left if col == 1 => at - 1,
+            Side::Left if !taken(&cells, 1) && !taken(&cells, 3) => {
+                shift(&mut cells, [(0, 1), (2, 3)]);
+                at
+            }
+            Side::Right if col == 0 => at + 1,
+            Side::Right if !taken(&cells, 0) && !taken(&cells, 2) => {
+                shift(&mut cells, [(1, 0), (3, 2)]);
+                at
+            }
+            Side::Above if row == 1 => at - 2,
+            Side::Above if !taken(&cells, 2) && !taken(&cells, 3) => {
+                shift(&mut cells, [(0, 2), (1, 3)]);
+                at
+            }
+            Side::Below if row == 0 => at + 2,
+            Side::Below if !taken(&cells, 0) && !taken(&cells, 1) => {
+                shift(&mut cells, [(2, 0), (3, 1)]);
+                at
+            }
+            _ => return None,
+        };
+        Some((cells, target))
+    }
+
+    /// Panes a and b (indexes into cells) trade places.
+    pub fn swap(cells: &mut [Option<usize>], a: usize, b: usize) {
+        if a < cells.len() && b < cells.len() {
+            cells.swap(a, b);
+        }
+    }
+
+    /// Pane p moved to side of pane t (a snap): its cell let go, then it's put beside t; a pane already there trades
+    /// places with it (to where p was). Err: no room there.
+    pub fn move_beside(cells: &mut [Option<usize>], p: usize, t: usize, side: Side) -> Result<(), String> {
+        if p == t {
+            return Ok(());
+        }
+        let (Some(from), Some(_)) = (cells.get(p).copied().flatten(), cells.get(t).copied().flatten()) else {
+            return Err("Both panes must be open".into());
+        };
+        let mut without = cells.to_vec();
+        without[p] = None;
+        let at = without[t].ok_or("The target pane isn't open")?;
+        let (mut moved, target) = beside(&without, at, side).ok_or("No room there")?;
+        // (one already there: to where the moved one was, if that's free now)
+        if let Some(other) = moved.iter().position(|c| *c == Some(target)) {
+            if taken(&moved, from) {
+                return Err("No room there".into());
+            }
+            moved[other] = Some(from);
+        }
+        moved[p] = Some(target);
+        cells.copy_from_slice(&moved);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_pane_moves_beside_another_and_swaps() {
+            // (the chat left, a terminal right)
+            let mut cells = vec![Some(0), None, Some(1), None];
+            swap(&mut cells, 0, 2);
+            assert_eq!(cells, vec![Some(1), None, Some(0), None]);
+            // (the terminal (pane 2, at 0) under the chat (pane 0, at 1))
+            move_beside(&mut cells, 2, 0, Side::Below).unwrap();
+            assert_eq!(cells[0], Some(1));
+            assert_eq!(cells[2], Some(3));
+        }
+
+        #[test]
+        fn no_room_is_said() {
+            let mut cells = vec![Some(0), Some(1), Some(2), Some(3)];
+            assert!(move_beside(&mut cells, 3, 0, Side::Left).is_err());
+            assert!(beside(&[Some(0), Some(1), None, None], 0, Side::Left).is_none());
+        }
+    }
+}

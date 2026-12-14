@@ -2365,11 +2365,15 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                     glib::timeout_add_local(Duration::from_millis(250), move || {
                         let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
                         tries.set(tries.get() + 1);
+                        // (still settling while it waits for the panes: the snapshot not taken before)
+                        SCENE.with(|s| s.set(Some(std::time::Instant::now())));
                         if shell.main_frame.has_pane(&a) && shell.main_frame.has_pane(&b) {
                             shell.main_frame.move_pane(&a, &b, side);
+                            // (the snapshot waits for it to settle, from now)
+                            SCENE.with(|s| s.set(Some(std::time::Instant::now())));
                             return glib::ControlFlow::Break;
                         }
-                        if tries.get() < 40 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                        if tries.get() < 120 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
                     });
                 }
             }

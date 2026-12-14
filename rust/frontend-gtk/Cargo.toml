@@ -10,6 +10,8 @@ publish.workspace = true
 product-name = "Baude GTK"
 identifier = "ie.mpts.baude.gtk"
 formats = ["app"]
+# (Baude's logo, pre-Sayonara's, on the app: made from schema/icons/apps/baude.svg)
+icons = ["../packaging/icons/baude-1024.png"]
 
 [features]
 gtk = ["dep:baude-voice", "dep:emission-gtk", "emission-gtk/gtk", "baude-theme/pictures", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio", "dep:baude-scene", "dep:pango", "dep:pangocairo", "dep:image", "dep:etcetera", "dep:vte4"]

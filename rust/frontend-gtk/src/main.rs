@@ -4,6 +4,13 @@
 fn main() -> std::process::ExitCode {
     // (a panic anywhere, a task's too, kept in <state>/baude/baude-panics.log and sent to Telemetry → Errors)
     client_core::crash::install("baude");
+    // (the commands in ~/.local/bin written again from this app's programs as it starts: Emission and the others
+    // always found, never said not to be installed; pre-Sayonara's bins.refresh)
+    std::thread::spawn(|| {
+        if let Err(e) = client_core::app_list::refresh_bins() {
+            eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
+        }
+    });
     baude_voice::init_tls();
     if let Some(code) = baude_voice::dependencies::install_command() {
         std::process::exit(code);

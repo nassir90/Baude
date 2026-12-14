@@ -19,7 +19,10 @@ stem="baude-$app-$version-$target"
 companions=()
 for c in emission multiplex record; do
   [ "$app" = daemon ] && [ "$c" = record ] && continue
-  [ -f "target/release/$c" ] && companions+=("target/release/$c")
+  # (each built for this app's frontend, named for it: emission-gtk beside Baude GTK, emission-gpui beside Baude GPUI)
+  for name in "$c-$app" "$c"; do
+    [ -f "target/release/$name" ] && { companions+=("target/release/$name"); break; }
+  done
 done
 dist=$PWD/dist stage=$PWD/target/stage/$stem
 rm -rf "$stage" && mkdir -p "$dist" "$stage"

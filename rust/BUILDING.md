@@ -134,10 +134,10 @@ gain code.
 Each app is its own binary, drawn by gtk-rs, GPUI or both (`--frontend gtk|gpui` picks one when both are built):
 
 ```sh
-cargo build -p record --features gtk,gpui
-cargo build -p multiplex --features gtk,gpui
-cargo build -p emission --features gtk     # Linux: one frontend per build
-cargo build -p emission --features gpui
+cargo build -p record --features gtk,gpui     # record-gtk and record-gpui
+cargo build -p multiplex --features gtk,gpui  # multiplex-gtk and multiplex-gpui
+cargo build -p emission --features gtk     # emission-gtk (Linux: one frontend per build)
+cargo build -p emission --features gpui    # emission-gpui
 ```
 
 On macOS Emission's gtk-rs frontend shows pages in WKWebView, laid over their place in the GTK window, so it builds

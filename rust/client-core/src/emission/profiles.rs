@@ -10,13 +10,18 @@ use std::{
     sync::Mutex,
 };
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(unix)]
+use serde::Deserialize;
+use serde::{Serialize, de::DeserializeOwned};
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 
 pub use super::protocol::Profile;
+// (a profile's socket's replies: Unix's only)
+#[cfg(unix)]
+use super::protocol::{ErrorReply, OkReply, OpenRequest};
 use super::protocol::{
-    ErrorReply, OkReply, OpenPagesData, OpenPagesFile, OpenRequest, ProfileEntry, ProfilesFileRead,
+    OpenPagesData, OpenPagesFile, ProfileEntry, ProfilesFileRead,
     ProfilesFileWrite, TrackingFile,
 };
 

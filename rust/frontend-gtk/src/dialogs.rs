@@ -2351,6 +2351,12 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                 crate::settings::open(&shell, arg.as_deref());
             }
             "inbox" => shell.show_main("inbox"),
+            // (the chat's last message of yours reverted, not sent yet: it and what's after it hidden, its text in the box)
+            "revert" => {
+                if let Some(block) = shell.chat().transcript.last_own() {
+                    shell.start_revert(&block);
+                }
+            }
             // (transcript-search:QUERY: ⌘⇧F's search with QUERY typed)
             "transcript-search" => {
                 crate::transcript_search::open(&shell);

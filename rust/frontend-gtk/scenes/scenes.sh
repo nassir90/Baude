@@ -118,6 +118,7 @@ if [ -n "${SHOT:-}" ]; then
     case "$SHOT" in
         chat) shot chat default light --session "$(id login)" --panel ;;
         empty) shot empty default light ;;
+        revert) shot revert default light --session "$(id login)" --open revert ;;
         long) shot long default light --session "$(id long)" ;;
         *) target=${SHOT//\{login\}/$(id login)}
            shot "$(echo "$SHOT" | tr -c 'A-Za-z0-9_.\n-' '-' | cut -c1-40)" default light --session "$(id login)" --open "$target" ;;

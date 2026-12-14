@@ -258,6 +258,16 @@ impl Well {
     }
 }
 
+/// A revert not sent yet (pre-Sayonara's windowdrafts.reverting): the message (its block, hidden with all after it, and
+/// its record's uuid), its chat, the box's text before it (Esc's), and whether the rewind's been asked.
+struct Reverting {
+    block: Arc<ChatBlock>,
+    uuid: String,
+    chat: HostItem,
+    draft: String,
+    asked: bool,
+}
+
 pub struct ChatPane {
     voice: Rc<voice::Voice>,
     voice_ui: voice::VoiceUi,
@@ -280,6 +290,8 @@ pub struct ChatPane {
     pub exhausted: gtk::Label,
     pub queued: gtk::Box,
     pub queued_for: RefCell<Vec<(String, String)>>,
+    /// A message of yours being taken back, not sent yet (⟳: Shell::start_revert).
+    reverting: RefCell<Option<Reverting>>,
     /// The box you write in (a scene's glass over it while the chat's empty).
     pub composer: gtk::Overlay,
     /// A skin's greeting over the empty chat (skin.json's welcome).
@@ -533,7 +545,9 @@ impl Shell {
             shell.panel.show_panel(shell, true, None);
         });
         clicked(&shell.chat().send, shell, |shell| {
-            if shell.voice_here() && (shell.chat().voice.stopping() || shell.is_busy()) {
+            if shell.chat().reverting.borrow().is_some() {
+                shell.send();
+            } else if shell.voice_here() && (shell.chat().voice.stopping() || shell.is_busy()) {
                 shell.cancel_voice_reply();
             } else if !shell.voice_here() && shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
@@ -545,6 +559,26 @@ impl Shell {
                 shell.send();
             }
         });
+        // (⟳ beside your messages: the well it's in is the active one by then, its press made it so)
+        let (weak, can) = (Rc::downgrade(shell), Rc::downgrade(shell));
+        shell.chat().transcript.set_revert(
+            Rc::new(move |block| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.start_revert(block);
+                }
+            }),
+            Rc::new(move || can.upgrade().is_some_and(|s| s.can_revert())),
+        );
+        // (Esc in the pane, nothing in it taking it first: a revert not sent put back)
+        let esc = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(shell);
+        esc.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape && weak.upgrade().is_some_and(|s| s.cancel_revert()) {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        shell.chat().root.add_controller(esc);
         crate::attachments::wire(shell);
         crate::palette::attach_at_list(shell, &shell.chat().input);
         // (the / list: Baude's own commands and the agent's)
@@ -2403,6 +2437,8 @@ impl Shell {
         *self.in_flight_parse.borrow_mut() = Some((Some(item_key.clone()), Some(stamp_val)));
         // When switching to a new uncached chat, clear the old chat's rows immediately so the UI feels instant.
         if reset && self.history.borrow().0.as_ref() != Some(&item_key) {
+            // (a revert waiting in this pane is its old chat's)
+            self.drop_revert();
             let empty_hist = Arc::new(ChatHistory::default());
             let empty_blocks = Arc::new(Vec::new());
             *self.history.borrow_mut() = (Some(item_key.clone()), empty_hist);
@@ -3190,6 +3226,149 @@ impl Shell {
         self.current_chat().is_some_and(|chat| chat.id == item.id && client_core::account_picker::asleep(&chat, self.accounts_of(&item.host).as_ref()))
     }
 
+    /// Whether a message of yours can be taken back now: the open chat's, on a host that's there, no rewind asked.
+    fn can_revert(&self) -> bool {
+        let chat = self.view.borrow().selected_chat.clone();
+        chat.is_some_and(|c| self.network.client(&c.host).is_some())
+            && !self.chat().reverting.borrow().as_ref().is_some_and(|r| r.asked)
+    }
+
+    /// ⟳ on a message of yours (chatparts.UserTurn, windowdrafts.revert_to): it and everything after it hidden, what it
+    /// said put in the box; Esc puts them back and the box as it was (cancel_revert), sending makes the revert
+    /// (commit_revert). One already waiting is put back first, its box's text the one kept.
+    pub(crate) fn start_revert(self: &Rc<Self>, block: &Arc<ChatBlock>) {
+        let ChatBlock::User(text) = block.as_ref() else { return };
+        let Some(chat) = self.view.borrow().selected_chat.clone() else { return };
+        if !self.can_revert() {
+            return;
+        }
+        let uuid = {
+            let history = self.history.borrow();
+            let nth = self.chat().transcript.user_ordinal(block);
+            nth.and_then(|n| history.1.user_uuids().get(n).cloned().flatten())
+        };
+        let Some(uuid) = uuid else { return };
+        let draft = match self.chat().reverting.borrow_mut().take() {
+            Some(was) => was.draft,
+            None => self.draft(),
+        };
+        *self.chat().reverting.borrow_mut() = Some(Reverting { block: Arc::clone(block), uuid, chat, draft, asked: false });
+        self.chat().transcript.hide_from(Some(Arc::clone(block)));
+        let buffer = self.chat().input.buffer();
+        buffer.set_text(text);
+        buffer.place_cursor(&buffer.end_iter());
+        self.chat().input.grab_focus();
+        self.chat().stick.set(true);
+    }
+
+    /// Esc on a revert not sent: what it hid shown again, the box as it was. false: none (or its rewind's asked).
+    fn cancel_revert(self: &Rc<Self>) -> bool {
+        if self.chat().reverting.borrow().as_ref().is_none_or(|r| r.asked) {
+            return false;
+        }
+        let Some(was) = self.chat().reverting.borrow_mut().take() else { return false };
+        self.chat().transcript.hide_from(None);
+        let buffer = self.chat().input.buffer();
+        buffer.set_text(&was.draft);
+        buffer.place_cursor(&buffer.end_iter());
+        true
+    }
+
+    /// A revert waiting let go of without putting the box back (another chat opened in its pane).
+    fn drop_revert(&self) {
+        if self.chat().reverting.borrow_mut().take().is_some() {
+            self.chat().transcript.hide_from(None);
+        }
+    }
+
+    /// Sending with a revert waiting (windowdrafts.commit_revert): claude asked to take the message and everything
+    /// after it back (rewind_conversation, a turn at it stopped); once the chat's history has dropped it (and a turn it
+    /// stopped has ended, or had a moment to), what's in the box sent. Not within a while, or refused: said, the revert
+    /// left waiting (Esc puts it back, sending asks again). false: none waiting.
+    fn commit_revert(self: &Rc<Self>) -> bool {
+        let pane = self.chat();
+        let (chat, uuid) = {
+            let mut reverting = pane.reverting.borrow_mut();
+            let Some(rev) = reverting.as_mut() else { return false };
+            if rev.asked {
+                return true;
+            }
+            if self.view.borrow().selected_chat.as_ref() != Some(&rev.chat) {
+                *reverting = None;
+                drop(reverting);
+                self.chat().transcript.hide_from(None);
+                return false;
+            }
+            rev.asked = true;
+            (rev.chat.clone(), rev.uuid.clone())
+        };
+        let well = self.wells.borrow().active();
+        let refused = move |shell: &Rc<Self>, why: String| {
+            shell.in_well(well, |shell| {
+                if let Some(r) = shell.chat().reverting.borrow_mut().as_mut() {
+                    r.asked = false;
+                }
+                shell.noted(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+            });
+        };
+        let Some(client) = self.network.client(&chat.host) else {
+            refused(self, say("chat_tile.host_away", &[("host", self.host_name(&chat.host).into())]));
+            return true;
+        };
+        let (id, target) = (chat.id.clone(), uuid.clone());
+        let task = tokio::spawn(async move {
+            client
+                .control(&id, &client_core::chat::ControlRequest::RewindConversation { target_message_uuid: target, interrupt_if_running: true })
+                .await
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let asked = task.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            let Some(shell) = weak.upgrade() else { return };
+            if let Err(why) = asked {
+                return refused(&shell, why);
+            }
+            drop(shell);
+            for tick in 0..100 {
+                glib::timeout_future(std::time::Duration::from_millis(200)).await;
+                let Some(shell) = weak.upgrade() else { return };
+                // (looked for in the well that asked, whichever's active now)
+                let state = shell
+                    .in_well(well, |shell| {
+                        let waiting = shell.chat().reverting.borrow().as_ref().is_some_and(|r| r.uuid == uuid);
+                        if !waiting || shell.view.borrow().selected_chat.as_ref() != Some(&chat) {
+                            return None;
+                        }
+                        let gone = !shell.history.borrow().1.user_uuids().iter().flatten().any(|u| *u == uuid);
+                        Some((gone, shell.is_busy()))
+                    })
+                    .flatten();
+                let Some((gone, busy)) = state else { return };
+                if gone && (!busy || tick > 15) {
+                    if shell.wells.borrow().active() != well {
+                        shell.activate_well(well);
+                    }
+                    shell.chat().reverting.borrow_mut().take();
+                    shell.chat().transcript.hide_from(None);
+                    shell.send();
+                    return;
+                }
+            }
+            if let Some(shell) = weak.upgrade() {
+                refused(&shell, say("host_status.no_answer", &[]));
+            }
+        });
+        true
+    }
+
+    /// f run with well id as the window's chat: as it is if it's the active one, else swapped in (with_well).
+    fn in_well<T>(self: &Rc<Self>, id: client_core::wells::WellId, f: impl FnOnce(&Rc<Self>) -> T) -> Option<T> {
+        if self.wells.borrow().active() == id {
+            return Some(f(self));
+        }
+        self.with_well(id, f)
+    }
+
     fn is_busy(&self) -> bool {
         let item = self.view.borrow().selected_chat.clone();
         item.is_some_and(|item| {
@@ -3199,6 +3378,10 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>) {
+        // (a revert waiting: made first, then what's in the box sent once the chat's cut back)
+        if self.commit_revert() {
+            return;
+        }
         // (its bullets "-" again: markdown_input; what's in the box kept as it is too, to know the box still holds it)
         let typed = self.draft();
         let text = client_core::markdown_box::to_markdown(&typed);
@@ -5022,6 +5205,7 @@ fn chat_pane(voice: Rc<voice::Voice>) -> ChatPane {
         exhausted,
         queued,
         queued_for: RefCell::default(),
+        reverting: RefCell::default(),
         composer,
         greeting,
         transcript,

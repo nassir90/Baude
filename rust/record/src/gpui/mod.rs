@@ -2051,7 +2051,12 @@ impl Render for Record {
                 let m = ev.keystroke.modifiers;
                 // (F2 alone: the notebook shown renamed, as its list's F2 did (recordwindow), as Baude's list renames a
                 // chat)
-                if ev.keystroke.key == "f2" && m == gpui::Modifiers::default() && this.notebook().is_some() {
+                // (not while a dialog's open: the rename itself, Settings; a second one not stacked on it)
+                if ev.keystroke.key == "f2"
+                    && m == gpui::Modifiers::default()
+                    && this.notebook().is_some()
+                    && !gpui_kit::WindowExt::has_active_dialog(window, cx)
+                {
                     this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx);
                     cx.stop_propagation();
                     return;

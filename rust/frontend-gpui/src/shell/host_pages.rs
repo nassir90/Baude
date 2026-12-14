@@ -56,6 +56,8 @@ impl Shell {
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.hosts", &[])).build(window, cx))
             .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                 this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
+                    // (closed: what's typed goes back where it was, not to the search no longer shown)
+                    this.host_list_closed(window, cx);
                     None
                 } else {
                     // (its search emptied and typed into, as the sidebar's Hosts filter's)
@@ -805,6 +807,29 @@ impl Shell {
         }
     }
 
+    /// A Telemetry switch turned: its row greyed till this change (not any other read) is answered, or fails.
+    fn telemetry_set(&mut self, key: &'static str, on: bool, cx: &mut Context<Self>) {
+        let Some(host) = self.area.telemetry_host.clone() else { return };
+        self.area.telemetry_pending = Some(key);
+        let client = self.client_for(&host.remote);
+        let msg = tp::set_msg(key, on);
+        let m = msg.clone();
+        let task = self.runtime.spawn(async move { msg.send(client).await });
+        cx.spawn(async move |weak, cx| {
+            let reply = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok(reply) = &reply {
+                    this.area.telemetry.took(&m, reply);
+                }
+                if this.area.telemetry_pending == Some(key) {
+                    this.area.telemetry_pending = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn telemetry_read(&mut self, msg: TelemetryRequest, cx: &mut Context<Self>) {
         let Some(host) = self.area.telemetry_host.clone() else {
             return;
@@ -817,7 +842,6 @@ impl Shell {
             let Ok(reply) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
                 this.area.telemetry.took(&m, &reply);
-                this.area.telemetry_pending = None;
                 cx.notify();
             });
         })
@@ -897,6 +921,7 @@ impl Shell {
                                 kit::dim(client_core::meta_settings::middle(v, 60), look),
                                 format!("tp-fit-{title}-{i}"),
                                 Some(v.clone()),
+                                false,
                             )
                         } else {
                             kit::dim(v.clone(), look).into_any_element()
@@ -911,7 +936,7 @@ impl Shell {
                     look,
                 )
                 .when(*mono, |r| r.font_family("monospace"));
-                tipped(kit::greyed(r, !sensitive), format!("tp-row-{title}"), tip.clone())
+                tipped(kit::greyed(r, !sensitive), format!("tp-row-{title}"), tip.clone(), true)
             }
             Row::Expander {
                 title,
@@ -993,8 +1018,7 @@ impl Shell {
                     *sensitive,
                     |s| {
                         s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            this.area.telemetry_pending = Some(k);
-                            this.telemetry_read(tp::set_msg(k, !now), cx)
+                            this.telemetry_set(k, !now, cx)
                         }))
                     },
                 );
@@ -1011,6 +1035,7 @@ impl Shell {
                     ),
                     format!("tp-sw-{key}"),
                     tip.clone(),
+                    true,
                 )
             }
             Row::Boxed(rows) => {
@@ -1417,14 +1442,18 @@ impl Shell {
             let (o1, o2, o3) = (offered.clone(), offered.clone(), offered.clone());
             let (h1, r1, k1) = (h.clone(), r.clone(), keys.to_vec());
             let (h2, r2, k2) = (h.clone(), r.clone(), keys.to_vec());
+            let (h3, r3, k3) = (h.clone(), r.clone(), keys.to_vec());
             field = field.child(
                 div()
                     .min_w(px(80.))
                     .flex_1()
                     .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveDown, _, cx| {
-                        let n = o1(this, cx).0.len();
+                        let (found, typed) = o1(this, cx);
+                        let n = found.len();
                         if n > 0 {
-                            this.area.access_pick = Some(this.area.access_pick.map_or(0, |i| (i + 1).min(n - 1)));
+                            // (from the one lit: the first once something's typed, none before)
+                            let lit = this.area.access_pick.filter(|i| *i < n).or((!typed.is_empty()).then_some(0));
+                            this.area.access_pick = Some(lit.map_or(0, |i| (i + 1).min(n - 1)));
                             cx.notify();
                         }
                         cx.stop_propagation();
@@ -1438,24 +1467,28 @@ impl Shell {
                         this.access_take_pick(o2(this, cx), &h1, &r1, &k1, chat, window, cx);
                         cx.stop_propagation();
                     }))
+                    // (Backspace in an empty box: the last pill off. The box's own Backspace runs before any key's
+                    // listener, so it's caught as its action)
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Backspace, _, cx| {
+                        let empty = this.area.access_text.as_ref().is_none_or(|i| i.read(cx).value().is_empty());
+                        if empty && let Some(last) = k3.last() {
+                            this.access_change(&h3, &r3, ar::remove(&k3, last), chat, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                         match ev.keystroke.key.as_str() {
+                            // (Tab takes the one picked; none picked, it moves on as Tab does)
                             "tab" if !ev.keystroke.modifiers.shift => {
-                                this.access_take_pick(o3(this, cx), &h2, &r2, &k2, chat, window, cx);
-                                cx.stop_propagation();
+                                if this.access_take_pick(o3(this, cx), &h2, &r2, &k2, chat, window, cx) {
+                                    cx.stop_propagation();
+                                }
                             }
                             "escape" => {
                                 this.area.access_typing = None;
                                 this.area.access_pick = None;
                                 cx.notify();
                                 cx.stop_propagation();
-                            }
-                            "backspace" => {
-                                let empty = this.area.access_text.as_ref().is_none_or(|i| i.read(cx).value().is_empty());
-                                if empty && let Some(last) = k2.last() {
-                                    this.access_change(&h2, &r2, ar::remove(&k2, last), chat, cx);
-                                    cx.stop_propagation();
-                                }
                             }
                             _ => {}
                         }
@@ -1468,6 +1501,7 @@ impl Shell {
         field = field.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             if editable {
                 this.area.access_typing = Some((h.clone(), r.clone()));
+                this.area.access_pick = None;
                 cx.notify();
             }
         }));
@@ -1479,7 +1513,12 @@ impl Shell {
                 .map(|i| i.read(cx).value().to_string())
                 .unwrap_or_default();
             let found = ar::offered(keys, &state.members, chat, &typed);
-            let lit = self.area.access_pick.or((!typed.is_empty()).then_some(0));
+            // (what's typed changed: the pick forgotten, the first lit again, as GTK's list redrawn)
+            if self.area.access_typed != typed {
+                self.area.access_typed = typed.clone();
+                self.area.access_pick = None;
+            }
+            let lit = self.area.access_pick.filter(|i| *i < found.len()).or((!typed.is_empty()).then_some(0));
             let mut rows: Vec<AnyElement> = vec![];
             for (n, (key, name)) in found.into_iter().enumerate() {
                 let (h, r, keys2) = (host.clone(), rule.to_owned(), keys.to_vec());
@@ -1511,6 +1550,7 @@ impl Shell {
                             input.update(cx, |s, cx| s.set_value("", window, cx));
                         }
                         this.area.access_typing = None;
+                        this.area.access_pick = None;
                         this.access_change(&h, &r, ar::add(&keys2, &k), chat, cx);
                     }))
                     .into_any_element(),
@@ -1550,15 +1590,16 @@ impl Shell {
         chat: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let at = self.area.access_pick.or((!typed.is_empty()).then_some(0));
-        let Some((key, _)) = at.and_then(|i| found.get(i)) else { return };
+    ) -> bool {
+        let at = self.area.access_pick.filter(|i| *i < found.len()).or((!typed.is_empty()).then_some(0));
+        let Some((key, _)) = at.and_then(|i| found.get(i)) else { return false };
         let key = key.clone();
         if let Some(input) = self.area.access_text.clone() {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.area.access_pick = None;
         self.access_change(host, rule, ar::add(keys, &key), chat, cx);
+        true
     }
 
     /// A field's pills changed: drawn at once, sent (access_set; a chat's own for a chat's dialog).
@@ -1829,11 +1870,12 @@ fn spark(points: &[Option<(f64, f64)>], look: Look) -> impl IntoElement {
 }
 
 /// el with its tip, if it has one (shown as the pointer stays over it).
-fn tipped(el: impl IntoElement, id: String, tip: Option<String>) -> AnyElement {
+/// whole: a whole row's (its width the row's); else a part of one, as wide as it is.
+fn tipped(el: impl IntoElement, id: String, tip: Option<String>, whole: bool) -> AnyElement {
     match tip.filter(|t| !t.is_empty()) {
         Some(tip) => div()
             .id(SharedString::from(id))
-            .w_full()
+            .when(whole, |d| d.w_full())
             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(el)
             .into_any_element(),

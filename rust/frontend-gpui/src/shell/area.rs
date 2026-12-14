@@ -301,6 +301,8 @@ pub struct Area {
     pub access_text: Option<Entity<InputState>>,
     /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
     pub access_pick: Option<usize>,
+    /// What was typed in the Access field when its pick was made (a change forgets the pick, as GTK's list redrawn).
+    pub access_typed: String,
     pub feedback_note: Option<Entity<InputState>>,
     pub themes: Option<client_core::wire::types::ThemesReply>,
     pub scene: Option<(String, Instant)>,
@@ -340,6 +342,7 @@ impl Default for Area {
             access_typing: None,
             access_text: None,
             access_pick: None,
+            access_typed: String::new(),
             feedback_note: None,
             themes: None,
             scene: None,

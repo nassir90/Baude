@@ -248,22 +248,43 @@ pub fn group_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
 }
 
-/// The groups as they were before a rename or a deletion (each chat's group, the groups made): put back by Undo
-/// (sessionsidebar.delete_group_with_undo).
+/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it, as
+/// sessionsidebar.restore_group_state (a chat moved meanwhile, another group made, left as they are).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupsBefore {
-    chat_groups: Option<std::collections::BTreeMap<String, String>>,
-    group_names: Option<Vec<String>>,
+    name: String,
+    members: Vec<String>,
+    made: bool,
 }
 
 impl GroupsBefore {
-    pub fn of(s: &crate::state::Settings) -> Self {
-        Self { chat_groups: s.chat_groups.clone(), group_names: s.group_names.clone() }
+    pub fn of(s: &crate::state::Settings, name: &str) -> Self {
+        let members = s
+            .chat_groups
+            .iter()
+            .flatten()
+            .filter(|(_, g)| *g == name)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let made = s.group_names.as_ref().is_some_and(|g| g.iter().any(|g| g == name));
+        Self { name: name.to_owned(), members, made }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn restore(self, s: &mut crate::state::Settings) {
-        s.chat_groups = self.chat_groups;
-        s.group_names = self.group_names;
+        let groups = s.chat_groups.get_or_insert_with(Default::default);
+        for id in self.members {
+            groups.insert(id, self.name.clone());
+        }
+        if self.made {
+            let made = s.group_names.get_or_insert_with(Vec::new);
+            if !made.contains(&self.name) {
+                made.push(self.name);
+            }
+        }
     }
 }
 

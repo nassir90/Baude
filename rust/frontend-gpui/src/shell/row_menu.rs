@@ -297,14 +297,14 @@ impl Shell {
         let Some(file) = &self.area.file else { return };
         let mut before = None;
         let _ = file.update(|s| {
-            before = Some(row_menu::GroupsBefore::of(s));
+            before = Some(row_menu::GroupsBefore::of(s, name));
             row_menu::delete_group(s, name);
         });
-        self.view.sidebar_groups.remove(name);
+        let picked = self.view.sidebar_groups.remove(name);
         if let Some(before) = before {
             self.toast_with(
                 say("sidebar.group_deleted", &[("name", name.into())]),
-                Some((say("common.undo", &[]), ToastAction::RestoreGroups(before))),
+                Some((say("common.undo", &[]), ToastAction::RestoreGroups(before, picked))),
                 5,
                 cx,
             );

@@ -270,7 +270,8 @@ pub enum ToastAction {
     OpenFolder(std::path::PathBuf),
     WaitingFor(String),
     /// Delete Group's Undo: the groups as they were.
-    RestoreGroups(client_core::row_menu::GroupsBefore),
+    /// (and whether the Groups filter picked it)
+    RestoreGroups(client_core::row_menu::GroupsBefore, bool),
 }
 
 /// One host's access rows (Settings → Access).

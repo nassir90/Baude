@@ -148,11 +148,14 @@ impl Shell {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
-            ToastAction::RestoreGroups(before) => {
+            ToastAction::RestoreGroups(before, picked) => {
+                if picked {
+                    self.view.sidebar_groups.insert(before.name().to_owned());
+                }
                 if let Some(file) = &self.area.file {
                     let _ = file.update(|s| before.clone().restore(s));
                 }
-                cx.notify();
+                self.refresh(cx);
             }
             ToastAction::WaitingFor(host) => {
                 self.area.overlays.push(Overlay::WaitingFor {

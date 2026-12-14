@@ -569,14 +569,21 @@ impl Shell {
         [("chat", "Chat"), ("terminal", "Terminal"), ("browser", "Browser"), ("kubernetes", "Kubernetes"), ("docker", "Docker")];
 
     /// A key in ⌘P's picker: ↑ ↓ through the kinds, Enter the one picked, its first letter that one, Esc away.
-    pub(super) fn pane_picker_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn pane_picker_key(&mut self, key: &str, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // (⌘W, ⌘Q and the like left to their own: only plain keys are the picker's)
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return false;
+        }
         let Some(at) = self.pane_picker else { return false };
         let n = Self::PANE_KINDS.len();
         match key {
             "up" => self.pane_picker = Some((at + n - 1) % n),
             "down" => self.pane_picker = Some((at + 1) % n),
             "enter" => self.pane_pick(at, window, cx),
-            "escape" => self.pane_picker = None,
+            "escape" => {
+                self.pane_picker = None;
+                self.focus_box = true;
+            }
             letter if letter.chars().count() == 1 => {
                 let Some(i) = Self::PANE_KINDS.iter().position(|(_, t)| t.to_lowercase().starts_with(letter)) else { return true };
                 self.pane_pick(i, window, cx);
@@ -591,6 +598,8 @@ impl Shell {
     /// window, in a frame of their own).
     fn pane_pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.pane_picker = None;
+        // (the box given the cursor again, as the picker goes)
+        self.focus_box = true;
         let (kind, _) = Self::PANE_KINDS[i];
         let done = match kind {
             "kubernetes" | "docker" => self.open_frame(kind, None, window, cx),
@@ -602,7 +611,8 @@ impl Shell {
                     3 => "terminal-2".to_owned(),
                     n => q.tiles.get(n - 4).map_or_else(|| "chat".to_owned(), |t| format!("chat-{}", t.0)),
                 });
-                let chat = (kind == "chat").then(|| self.chat_named(None).ok()).flatten();
+                // (the active pane's chat, else the window's)
+                let chat = (kind == "chat").then(|| self.well_chat(self.active_well()).or_else(|| self.chat_named(None).ok())).flatten();
                 self.split_pane(&active, kind, "right", chat, window, cx)
             }
         };
@@ -639,6 +649,7 @@ impl Shell {
             .justify_center()
             .child(menu.on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.pane_picker = None;
+                this.focus_box = true;
                 cx.notify()
             })))
             .into_any_element()
@@ -1059,6 +1070,13 @@ impl Shell {
                 4.. => self.quad.as_ref().and_then(|q| q.tiles.get(base - 4)).map_or(super::wells::MAIN, |t| t.0),
                 _ => super::wells::MAIN,
             };
+            // (kept as the side's own word: what a restart reads back)
+            let side = match place {
+                client_core::frame::grid::Side::Left => "left",
+                client_core::frame::grid::Side::Right => "right",
+                client_core::frame::grid::Side::Above => "above",
+                client_core::frame::grid::Side::Below => "below",
+            };
             let n = self.new_well(Some(chat), None, of, side, window, cx);
             let Some(q) = self.quad.as_mut() else { return Err("No panes here".into()) };
             q.tiles.push((n, target));
@@ -1287,9 +1305,7 @@ impl Shell {
                         if ev.modifiers.alt {
                             q.alt_drag = Some(i);
                             q.drop_hint = None;
-                            cx.stop_propagation();
                             cx.notify();
-                            return;
                         }
                         if q.active != i {
                             q.active = i;
@@ -1359,7 +1375,18 @@ impl Shell {
         }
         tiles
             .id("quad-grid")
-            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| this.alt_drag_moved(ev.position, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                // (the button let go where it wasn't heard: the drag's over, nothing moved)
+                if ev.pressed_button != Some(gpui::MouseButton::Left) {
+                    if let Some(q) = this.quad.as_mut().filter(|q| q.alt_drag.is_some()) {
+                        q.alt_drag = None;
+                        q.drop_hint = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                this.alt_drag_moved(ev.position, cx)
+            }))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.alt_drag_dropped(cx)))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if let Some(q) = this.quad.as_mut() {

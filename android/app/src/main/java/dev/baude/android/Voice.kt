@@ -285,9 +285,10 @@ fun VoiceButton(chat: Chat) {
     // (GPUI's: a tint of the muted ink, the accent's while a call's on, beating while it hears you)
     val ink = if (call != null) c.accentBg else c.dim
     val hearing = call != null && (call.state == "Listening" || call.heard.isNotBlank())
-    val beat by androidx.compose.animation.core.rememberInfiniteTransition(label = "mic").animateFloat(1f,
-        if (hearing) 0.45f else 1f, androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(Tokens.Motion.pulseMs), androidx.compose.animation.core.RepeatMode.Reverse), label = "beat")
+    // (an infinite animation only while it beats: one left running keeps the app from ever being idle)
+    val beat = if (hearing) androidx.compose.animation.core.rememberInfiniteTransition(label = "mic").animateFloat(1f, 0.45f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(Tokens.Motion.pulseMs),
+            androidx.compose.animation.core.RepeatMode.Reverse), label = "beat").value else 1f
     val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
     val mic = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->

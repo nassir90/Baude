@@ -2265,8 +2265,11 @@ impl Shell {
         // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
         let home = glass.is_some() && self.history.blocks.is_empty();
+        // (as narrow as the room it's given, whatever's in it (a status line, a bubble's buttons, a wide code line):
+        // they clip at its edge, never hold it wider than its column, under the right panel (owner, 2026-12-14))
         let mut inside = column()
             .flex_1()
+            .min_w_0()
             .when(self.quad.is_none(),|el|el.rounded(px(4.)).border_1())
             .overflow_hidden();
         inside = match glass {
@@ -2678,7 +2681,7 @@ impl Shell {
                     })
                     .child(status),
             );
-        div().flex().flex_1().min_h_0().child(inside)
+        div().flex().flex_1().min_h_0().min_w_0().child(inside)
     }
 }
 

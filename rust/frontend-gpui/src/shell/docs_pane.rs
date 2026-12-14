@@ -105,6 +105,8 @@ pub struct DocsPane {
     want_edit: Option<(usize, usize)>,
     pages_open: bool,
     pages_width: f32,
+    /// Its text's size: the chat's, at the chat's zoom (⌘ + − 0), as its window says (set_body).
+    body: f32,
     slide: Option<Slide>,
     drag: Option<(f32, f32)>,
     hold: Option<(bool, Hold)>,
@@ -123,6 +125,14 @@ pub struct DocsPane {
 }
 
 impl DocsPane {
+    /// Its text drawn at body (the chat's size at its zoom): drawn again when that's changed.
+    pub fn set_body(&mut self, body: f32, cx: &mut Context<Self>) {
+        if (self.body - body).abs() > 0.01 {
+            self.body = body;
+            cx.notify();
+        }
+    }
+
     /// A toast over the pane, gone 4 s on.
     fn say(&mut self, toast: String, cx: &mut Context<Self>) {
         self.toast = Some((toast, Instant::now()));
@@ -157,6 +167,7 @@ impl DocsPane {
             want_edit: None,
             pages_open: false,
             pages_width: PAGES_OPEN,
+            body: 15. * 1.05,
             slide: None,
             drag: None,
             hold: None,
@@ -620,7 +631,7 @@ impl DocsPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let body = 15. * 1.05;
+        let body = self.body;
         let fg = theme.foreground;
         let grey = gpui::hsla(0., 0., 0.54, 1.);
         // (links in the accent's words, light or dark, the picked one's: diaryeditor's accent_text_rgba)
@@ -868,8 +879,8 @@ impl DocsPane {
                         && *at == line
                     {
                         let size = match look.kind {
-                            LineKind::Heading(n) => 15. * 1.05 * HEADINGS[n as usize - 1].0,
-                            _ => 15. * 1.05,
+                            LineKind::Heading(n) => self.body * HEADINGS[n as usize - 1].0,
+                            _ => self.body,
                         };
                         let el = div()
                             .id(("editing", line))
@@ -925,7 +936,7 @@ impl DocsPane {
                 _ => 0.,
             };
             if let LineKind::Heading(n) = kind {
-                after_heading = Some(HEADINGS[n as usize - 1].3 * 15. * 1.05 / 11.);
+                after_heading = Some(HEADINGS[n as usize - 1].3 * self.body / 11.);
             }
             lines.push(div().pt(px(pad)).child(el));
         }
@@ -1016,12 +1027,14 @@ impl DocsPane {
                     ))
                     .build(window, cx)
                 })
+                // (rounded itself: a box's clip is square, so the round box over it didn't round its fill)
                 .child(
                     div()
                         .h(px(26.))
                         .px(px(12.))
                         .flex()
                         .items_center()
+                        .rounded(px(6.))
                         .bg(theme.primary)
                         .text_color(theme.primary_foreground)
                         .child(say(
@@ -1510,5 +1523,5 @@ pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
 
 pub(super) fn hold_fill(fill: f32) -> gpui::Div {
     div().absolute().top_0().left_0().bottom_0()
-        .w(relative(fill)).bg(gpui::hsla(0., 0., 1., 0.32))
+        .w(relative(fill)).rounded(px(6.)).bg(gpui::hsla(0., 0., 1., 0.32))
 }

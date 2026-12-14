@@ -48,49 +48,60 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 
 /** The phone's screen in two panes (GPUI's panes, on a phone: two at most): the screen that's up, and another under it
- * (beside it, turned) — a host's terminal, or the open chat or one of its pages (its browser, files, git…). Split by
- * Meta's panes tool or a chat's ☰ → Split; the divider between them (a 1px border, as the desktop's) dragged to share
- * the room, or to an edge to close the pane it pushes out; held, its Swap and Close; ☰ has them too. The phone keeps one chat open at a time (Mesh.open), so the other pane can't be another chat. */
+ * (beside it, turned), any screen in either: two chats, two terminals, two Bots' browsers, a chat and Meta… Split by
+ * Meta's panes tool or ☰ → Open in Other Pane; the divider between them (a 1px border, as the desktop's) dragged to share
+ * the room, or to an edge to close the pane it pushes out; held, its Swap and Close; ☰ has them too.  */
 object Panes {
-    /** The other pane's screen: ["terminal", host], ["chat", host, sid] or ["chat", host, sid, page]; null: one pane. */
+    /** The other pane's screen (any screen the app has, as the first's: a chat or one of its pages, a terminal, Meta,
+     * the Inbox, Home…); null: one pane. */
     val second = mutableStateOf<List<String>?>(null)
-    /** The pane touched last (0: the first, 1: the other): whose bottom bar is the screen's, as the desktop's header
-     * and switcher are the focused pane's. */
+    /** The pane touched last (0: the first, 1: the other): whose header and bottom bar are the screen's, as the
+     * desktop's are the focused pane's, and whose chat the app's hooks (Meta's pages, links) are. */
     val active = mutableIntStateOf(1)
     /** The first pane's share of the room (0.2–0.8). */
     val share = mutableFloatStateOf(0.5f)
-    /** The screen that's up, as MainActivity has it, and its way to another (for swap): set by MainActivity. */
+    /** The first pane's screen, and its going (MainActivity's). */
     var main: () -> List<String> = { listOf("contacts") }
     var setMain: (List<String>) -> Unit = {}
+    var goMain: (List<String>) -> Unit = {}
 
-    /** Why route can't go in the other pane, or null if it can. */
-    fun refused(route: List<String>): String? {
-        val now = main()
-        return when {
-            route.isEmpty() || route[0] !in setOf("terminal", "chat") -> Wording.Panes.only
-            route[0] == "terminal" && route.size < 2 -> Wording.Panes.only
-            route[0] == "chat" && route.size < 3 -> Wording.Panes.only
-            route[0] == "chat" && route[2].isEmpty() -> Wording.Panes.only
-            // (the open chat only: the phone keeps one; with none open, the other pane can't be one)
-            route[0] == "chat" && (now[0] != "chat" || now[1] != route[1] || now[2] != route[2]) -> Wording.Panes.oneChat
-            // (a host's terminal once: two would share its one shell)
-            route[0] == "terminal" && now[0] == "terminal" && now.getOrNull(1) == route[1] -> Wording.Panes.only
-            else -> null
-        }
+    /** Why route can't be a pane's screen, or null if it can. */
+    fun refused(route: List<String>): String? = when {
+        route.isEmpty() -> Wording.Panes.only
+        route[0] == "chat" && (route.size < 3 || route[2].isEmpty()) -> Wording.Panes.only
+        route[0] == "terminal" && route.size < 2 -> Wording.Panes.only
+        else -> null
     }
 
     fun split(route: List<String>): String? = refused(route) ?: run { second.value = route; active.intValue = 1; null }
 
-    fun close() { second.value = null }
+    /** A terminal on host for the other pane: its own shell, not the one the first pane shows. */
+    fun terminal(host: String): List<String> {
+        val now = main()
+        val taken = now.getOrNull(1) == host && now[0] in setOf("terminal", "terminal#1")
+        return listOf(if (taken && now[0] == "terminal") "terminal#1" else "terminal", host)
+    }
 
-    /** The panes swapped: the other one's screen up top (first), the first's in the other. Home or another screen that
-     * can't be in the other pane: refused. */
+    fun close() { second.value = null; active.intValue = 0 }
+
+    /** The other pane going to a screen, as the first goes to one (Send Feedback: the app's, with its capture). */
+    fun go(to: List<String>) {
+        if (to[0] == "feedback") return goMain(to)
+        second.value = to
+    }
+
+    /** Back in the other pane: as in the first (backRoute) while there's somewhere to go back to in it (a screen
+     * over a chat, to the chat; an ask, to the Inbox…); from where the first would go Home, the pane closed. */
+    fun back() {
+        val now = second.value ?: return
+        val to = backRoute(now)
+        if (to[0] == "contacts") close() else second.value = to
+    }
+
+    /** The panes swapped: each screen in the other pane, as it was. */
     fun swap(): String? {
         val other = second.value ?: return Wording.Panes.none
         val now = main()
-        // (a plain terminal or chat only: not one opened over a chat, nor Meta's)
-        val plain = now[0] == "terminal" && now.size == 2 || now[0] == "chat" && now.size == 3
-        if (!plain) return Wording.Panes.only
         setMain(other)
         second.value = now
         active.intValue = 1 - active.intValue // (the pane touched last moved with its screen)
@@ -213,18 +224,31 @@ fun PaneBottom(content: @Composable () -> Unit) = PaneSlot(PaneFoot.bar, content
 @Composable
 fun PaneTop(content: @Composable () -> Unit) = PaneSlot(PaneFoot.top, content)
 
+/** Inside what's drawn in a slot: a slot in it (a chat's bar in its header) drawn where it is. */
+private val LocalInSlot = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 @Composable
 private fun PaneSlot(slot: androidx.compose.runtime.MutableState<(@Composable () -> Unit)?>, content: @Composable () -> Unit) {
     val foot = LocalPaneFoot.current
     when {
-        foot == null -> content()
+        foot == null || LocalInSlot.current -> content()
         else -> {
             val now by androidx.compose.runtime.rememberUpdatedState(content)
-            val mine = remember { @Composable { now() } }
+            val mine = remember { @Composable { androidx.compose.runtime.CompositionLocalProvider(LocalInSlot provides true) { now() } } }
             androidx.compose.runtime.DisposableEffect(foot.active) {
                 if (foot.active) slot.value = mine
                 onDispose { if (slot.value === mine) slot.value = null }
             }
         }
+    }
+}
+
+/** The chat at, sid held open while this is on screen (a screen over it: its Settings, a host's tools…), as a chat's
+ * own screen holds it: let go of as it goes. */
+@Composable
+fun ChatHeld(at: String, sid: String) {
+    androidx.compose.runtime.DisposableEffect(at, sid) {
+        val chat = Mesh.openChat(at, sid)
+        onDispose { Mesh.release(chat) }
     }
 }

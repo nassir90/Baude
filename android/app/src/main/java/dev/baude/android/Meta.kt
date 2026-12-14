@@ -132,7 +132,7 @@ object Meta {
                     s.account?.name?.let { "account $it" }).joinToString(" · "))
             }
         }
-        Mesh.open?.let { lines.add("open: ${it.sid.take(8)} on ${Mesh.label(it.hostId)}") }
+        Mesh.opened.forEach { lines.add("open: ${it.sid.take(8)} on ${Mesh.label(it.hostId)}" + if (it === Mesh.open) " (in front)" else "") }
         lines.add("parts (app_index): ${MetaTools.PARTS}")
         return lines.joinToString("\n")
     }
@@ -572,8 +572,10 @@ object Meta {
 fun MetaScreen(back: () -> Unit, open: (String, String) -> Unit) {
     Meta.opener = open
     Column(Modifier.fillMaxSize().background(LocalBaude.current.frame).imePadding().navigationBarsPadding()) {
-        Bar(Wording.MetaSettings.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-        MetaControls()
+        PaneTop { Column { // (its bar and pickers: with two panes, at the screen's top, as a chat's are)
+            Bar(Wording.MetaSettings.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+            MetaControls()
+        } }
         androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { MetaPage(Meta.host.value ?: Mesh.hosts.firstOrNull()?.id.orEmpty(), true) }
     }
 }

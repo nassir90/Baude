@@ -123,15 +123,17 @@ private fun KeyButton(label: String, icon: ImageVector? = null, on: Boolean = fa
 /** ☰ → Terminal (the phone's ⋮ in a chat): a terminal on the chat's host, its login shell, filling the page under its
  * title (the program's, " (ended)" once it has). Back leaves it running there, to come back to; × ends it. */
 @Composable
-fun TerminalScreen(hostId: String, back: () -> Unit) {
+/** slot: which of the host's plain terminals (Terms.plain): 1 for a second one, its own shell (the route's "terminal#1"). */
+fun TerminalScreen(hostId: String, back: () -> Unit, slot: Int = 0) {
     val c = LocalBaude.current
-    val t = remember(hostId) { Terms.wanted.remove(hostId)?.ifBlank { null }?.let { Terms.attached(hostId, it) } ?: Terms.plain(hostId) }
+    val t = remember(hostId, slot) { Terms.wanted.remove(hostId)?.ifBlank { null }?.let { Terms.attached(hostId, it) } ?: Terms.plain(hostId, slot) }
     BackHandler(onBack = back)
     Column(Modifier.fillMaxSize().background(c.frame)) {
         val title = t.title.ifBlank { Wording.Multiplex.terminalMenu } + if (t.ended != null) " (${Wording.Multiplex.ended})" else ""
         PaneTop { // (with two panes: at the screen's top, the active one's)
             Bar(title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) }, end = {
                 IconButton(Adwaita.WindowClose, Wording.Multiplex.close) { t.close(); back() }
+                MainMenu(listOf(paneItems())) // (☰: Open in Other Pane…, and the panes' Swap and Close)
             })
         }
         Box(Modifier.weight(1f).navigationBarsPadding().imePadding().inside(c)) {

@@ -186,7 +186,7 @@ object Queue {
 
     /** What a chat wasn't sent (its host said no) kept: in the box if it's open, else after what its draft has. */
     fun addDraft(hostId: String, sid: String, text: String, files: List<Picked>) {
-        val chat = Mesh.open?.takeIf { it.hostId == hostId && it.sid == sid }
+        val chat = Mesh.opened.firstOrNull { it.hostId == hostId && it.sid == sid }
         if (chat != null) {
             chat.draft.value = listOfNotNull(chat.draft.value, text.ifBlank { null }).joinToString("\n").ifBlank { null }
             chat.files.addAll(0, files)
@@ -225,7 +225,7 @@ object Queue {
     /** The queued message by uuid in a chat's queue (the open chat's, or its draft's) changed to what to says, or
      * taken out (null). */
     private fun change(hostId: String, sid: String, uuid: String, to: (Queued) -> Queued?) {
-        val chat = Mesh.open?.takeIf { it.hostId == hostId && it.sid == sid && it.sender == null }
+        val chat = Mesh.opened.firstOrNull { it.hostId == hostId && it.sid == sid && it.sender == null }
         if (chat != null) {
             val i = chat.queued.indexOfFirst { it.uuid == uuid }
             val now = if (i >= 0) to(chat.queued[i]) else null
@@ -250,7 +250,7 @@ object Queue {
         fun working(sid: String, l: List<Msg.Session>?) = l?.firstOrNull { it.id == sid }?.state.let { it == "working" || it == "waiting" }
         for ((key, d) in Mesh.drafts.toList()) {
             val sid = key.substringAfterLast('/')
-            if (d.queue.isEmpty() || key != "$hostId/$sid" || Mesh.open?.let { it.hostId == hostId && it.sid == sid } == true) continue
+            if (d.queue.isEmpty() || key != "$hostId/$sid" || Mesh.opened.any { it.hostId == hostId && it.sid == sid }) continue
             if (working(sid, now) || d.queue.any { it.uuid in Mesh.flying }) continue // (or being sent: its answer waited for)
             val ended = before != null && working(sid, before)
             if (!ended && (d.hold || d.queue.none { it.offline && it.failed == null })) continue // (its turn's ended; or

@@ -435,7 +435,6 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     Column(Modifier.fillMaxSize()) {
         Bar("Baude", left = true, start = { HealthLight() }, end = {
             IconButton(Adwaita.Phone, Wording.ThisPhone.title, onClick = phone) // (its own agents: PhoneScreen)
-            MetaShellButton() // (Meta's shell over Home, before ☰)
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })
         note()
@@ -1022,6 +1021,7 @@ fun Heading(text: String) {
 @Composable
 fun Menu(items: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
+    MetaShellButton() // (Meta's shell beside every bar's ☰)
     Box {
         IconButton(Adwaita.OpenMenu, Wording.ChatHeader.menu) { open = true }
         Popover(open, { open = false }) {

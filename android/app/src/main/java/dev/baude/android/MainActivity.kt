@@ -34,7 +34,9 @@ class MainActivity : ComponentActivity() {
     private var feedbackRoute = listOf("feedback")
 
     /** The screens laid over a chat, opened with its host and session: back goes to the chat. */
-    private val OVER = setOf("feedback", "settings", "subscriptions", "changelog", "mesh", "fixes", "databases", "kubernetes", "docker", "terminal")
+    companion object {
+        val OVER = setOf("feedback", "settings", "subscriptions", "changelog", "mesh", "fixes", "databases", "kubernetes", "docker", "terminal")
+    }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         if (AddressShortcut.handle(event)) true else super.dispatchKeyEvent(event)
@@ -84,58 +86,14 @@ class MainActivity : ComponentActivity() {
                 // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up)
                 SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null } }
                 SceneBackdrop()
-                SideEffect { // (gone back from the chat the other pane showed: closed with it)
-                    val o = Panes.second.value
-                    val here = when { now[0] == "chat" -> now.subList(1, 3); now[0] in OVER && now.size >= 3 -> now.takeLast(2); else -> null }
-                    if (o != null && o[0] == "chat" && here != o.subList(1, 3))
-                        Panes.close()
-                }
                 Panes.main = { screen.value }
                 Panes.setMain = { screen.value = it }
-                PaneFrame(main = {
-                when (now[0]) {
-                    "chat" -> androidx.compose.runtime.key(now[1], now[2], now.getOrNull(3)) { // (another chat: its own pages, from Chat)
-                        ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) }, first = now.getOrNull(3) ?: "chat", // ("meta": its chat)
-                            feedback = { go(listOf("feedback", now[1], now[2])) },
-                            screen = { go(listOf(it, now[1], now[2])) },
-                            tool = { s, h -> go(listOf(s, h, now[1], now[2])) }) // (another host's, over the chat)
-                    }
-                    "phone" -> PhoneScreen(::back, open = { go(listOf("chat", "phone", it)) })
-                    "feedback" -> FeedbackScreen(feedbackContext(now), ::back, ::startFeedbackCapture)
-                    "settings", "subscriptions" -> SettingsScreen(::back, feedback = {
-                        go(if (now.size == 3) listOf("feedback", now[1], now[2]) else listOf("feedback"))
-                    }, chat = now.drop(1), page = if (now[0] == "subscriptions") 1 else 0)
-                    "changelog" -> ChangelogScreen(null, ::back)
-                    "mesh" -> MeshScreen(::back, open = { h, s -> go(listOf("chat", h, s)) },
-                        tool = { page, h -> go(listOf(page, h)) })
-                    "databases" -> DatabaseScreen(now[1], ::back)
-                    "kubernetes" -> KubeScreen(now[1], ::back)
-                    "docker" -> DockerScreen(now[1], ::back)
-                    "terminal" -> TerminalScreen(now[1], ::back)
-                    "meta" -> MetaScreen(::back, open = { h, s -> go(listOf("chat", h, s, "meta")) }) // (back: to Meta)
-                    "shared" -> SharedScreen(::back)
-                    "inbox" -> InboxScreen(::back, open = { h, s -> go(listOf("chat", h, s)) }, ask = { h, id -> go(listOf("ask", h, id)) })
-                    "ask" -> androidx.compose.runtime.key(now[1], now[2]) { AskScreen(now[1], now[2], ::back) }
-                    "fixes" -> FixesScreen(::back, feedback = { go(listOf("feedback") + now.drop(1) + "fixes") })
-                    else -> Home(open = { h, s -> go(listOf("chat", h, s)) },
-                        feedback = { go(listOf("feedback")) }, phone = { go(listOf("phone")) },
-                        settings = { go(listOf("settings")) }, mesh = { go(listOf("mesh")) },
-                        changelog = { go(listOf("changelog")) }, fixes = { go(listOf("fixes")) },
-                        tool = { screen, host -> go(listOf(screen, host)) }, subscriptions = { go(listOf("subscriptions")) },
-                        inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) }, shared = { go(listOf("shared")) },
-                        note = { if (Shares.pending.value != null) ShareBanner(::back) })
-                }
-                }, other = { r -> // (the other pane: its ← (a terminal's Back too) closes it; what it opens goes up top)
-                    when (r[0]) {
-                        "terminal" -> androidx.compose.runtime.key(r[1]) { TerminalScreen(r[1], Panes::close) }
-                        "chat" -> androidx.compose.runtime.key(r[1], r[2], r.getOrNull(3)) {
-                            ChatShell(r[1], r[2], Panes::close, open = { h, s -> go(listOf("chat", h, s)) },
-                                feedback = { go(listOf("feedback", r[1], r[2])) }, first = r.getOrNull(3) ?: "chat",
-                                screen = { go(listOf(it, r[1], r[2])) }, tool = { s, h -> go(listOf(s, h, r[1], r[2])) })
-                        }
-                    }
-                })
+                Panes.goMain = { go(it) }
+                // (both panes alike: each its screen, going and back on its own; the main pane's going is the app's,
+                // as a share or feedback's capture are)
+                PaneFrame(main = { Route(now, ::go, ::back) }, other = { r -> Route(r, Panes::go, Panes::back) })
                 if (now[0] != "meta") MetaShellSheet(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }
+                PanePickerSheet()
                 if (feedbackCapturePending.value) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(LocalBaude.current.frame).navigationBarsPadding().padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -188,6 +146,46 @@ class MainActivity : ComponentActivity() {
         return name.endsWith(".baudetheme", ignoreCase = true)
     }
 
+    /** A pane's screen (either pane's: the same screens, the same ways round them): go and back its pane's own. A screen
+     * over a chat (its Settings, a host's tools…) holds the chat open under it, as the chat does. */
+    @androidx.compose.runtime.Composable
+    private fun Route(now: List<String>, go: (List<String>) -> Unit, back: () -> Unit) {
+        val over = when { now[0] in OVER && now.size == 3 -> now.subList(1, 3); now[0] in OVER && now.size == 4 -> now.subList(2, 4); else -> null }
+        if (over != null) ChatHeld(over[0], over[1])
+        when (now[0]) {
+            "chat" -> androidx.compose.runtime.key(now[1], now[2], now.getOrNull(3)) { // (another chat: its own pages, from Chat)
+                ChatShell(now[1], now[2], back, open = { h, s -> go(listOf("chat", h, s)) }, first = now.getOrNull(3) ?: "chat", // ("meta": its chat)
+                    feedback = { go(listOf("feedback", now[1], now[2])) },
+                    screen = { go(listOf(it, now[1], now[2])) },
+                    tool = { s, h -> go(listOf(s, h, now[1], now[2])) }) // (another host's, over the chat)
+            }
+            "phone" -> PhoneScreen(back, open = { go(listOf("chat", "phone", it)) })
+            "feedback" -> FeedbackScreen(feedbackContext(now), back, ::startFeedbackCapture)
+            "settings", "subscriptions" -> SettingsScreen(back, feedback = {
+                go(if (now.size == 3) listOf("feedback", now[1], now[2]) else listOf("feedback"))
+            }, chat = now.drop(1), page = if (now[0] == "subscriptions") 1 else 0)
+            "changelog" -> ChangelogScreen(null, back)
+            "mesh" -> MeshScreen(back, open = { h, s -> go(listOf("chat", h, s)) },
+                tool = { page, h -> go(listOf(page, h)) })
+            "databases" -> DatabaseScreen(now[1], back)
+            "kubernetes" -> KubeScreen(now[1], back)
+            "docker" -> DockerScreen(now[1], back)
+            "terminal", "terminal#1" -> androidx.compose.runtime.key(now[0], now[1]) { TerminalScreen(now[1], back, slot = if (now[0] == "terminal#1") 1 else 0) }
+            "meta" -> MetaScreen(back, open = { h, s -> go(listOf("chat", h, s, "meta")) }) // (back: to Meta)
+            "shared" -> SharedScreen(back)
+            "inbox" -> InboxScreen(back, open = { h, s -> go(listOf("chat", h, s)) }, ask = { h, id -> go(listOf("ask", h, id)) })
+            "ask" -> androidx.compose.runtime.key(now[1], now[2]) { AskScreen(now[1], now[2], back) }
+            "fixes" -> FixesScreen(back, feedback = { go(listOf("feedback") + now.drop(1) + "fixes") })
+            else -> Home(open = { h, s -> go(listOf("chat", h, s)) },
+                feedback = { go(listOf("feedback")) }, phone = { go(listOf("phone")) },
+                settings = { go(listOf("settings")) }, mesh = { go(listOf("mesh")) },
+                changelog = { go(listOf("changelog")) }, fixes = { go(listOf("fixes")) },
+                tool = { screen, host -> go(listOf(screen, host)) }, subscriptions = { go(listOf("subscriptions")) },
+                inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) }, shared = { go(listOf("shared")) },
+                note = { if (Shares.pending.value != null) ShareBanner(back) })
+        }
+    }
+
     private fun go(to: List<String>) {
         val now = screen.value
         if (to[0] == "feedback" && now[0] != "feedback") {
@@ -195,13 +193,12 @@ class MainActivity : ComponentActivity() {
             feedbackRoute = to
             feedbackCapturePending.value = false
         }
-        if ((now[0] == "chat" || now[0] in OVER && now.size >= 3) && to[0] != "chat" && to[0] !in OVER) Mesh.close()
         screen.value = if (to[0] == "contacts") listOf("contacts") else to
         if (to[0] !in OVER) Shares.returns = false // (a screen over it, and back: still the shared one)
         val shared = Shares.pending.value
         if (to[0] == "chat" && shared != null) { // (the chat chosen for what's shared)
             Shares.pending.value = null
-            Shares.put(this, Mesh.openChat(to[1], to[2]), shared)
+            Shares.put(this, Mesh.openChat(to[1], to[2], hold = false), shared)
             Shares.returns = true
         }
     }
@@ -229,37 +226,14 @@ class MainActivity : ComponentActivity() {
     private fun back() {
         val now = screen.value
         if (now[0] == "feedback") FeedbackDraft.clear()
-        if (now[0] == "feedback" && now.last() == "fixes") { // (Send Feedback from Ongoing Feedback: back to it)
-            screen.value = listOf("fixes") + now.drop(1).dropLast(1)
-            return
-        }
         if (now[0] == "contacts" && Shares.pending.value != null || now[0] == "chat" && Shares.returns) {
-            if (now[0] == "chat") Mesh.close()
             Shares.pending.value = null
             Shares.returns = false
             screen.value = listOf("contacts")
             moveTaskToBack(true) // (back to the app it was shared from, as a messaging app goes)
             return
         }
-        if (now[0] in OVER && now.size == 3) { // (back to the chat it was opened from)
-            screen.value = listOf("chat", now[1], now[2])
-            return
-        }
-        if (now[0] in OVER && now.size == 4) { // (another host's, opened over a chat: back to that chat)
-            screen.value = listOf("chat", now[2], now[3])
-            return
-        }
-        if (now[0] == "chat" && now.getOrNull(3) == "meta") { // (a chat Meta opened: back to Meta)
-            Mesh.close()
-            screen.value = listOf("meta")
-            return
-        }
-        if (now[0] == "ask") { // (an ask opened from the Inbox: back to it)
-            screen.value = listOf("inbox")
-            return
-        }
-        if (now[0] == "chat") Mesh.close()
-        screen.value = listOf("contacts")
+        screen.value = backRoute(now)
     }
 
     /** What Send Feedback says it's about: the screen, and a chat's session, folder and host. */
@@ -304,4 +278,15 @@ class MainActivity : ComponentActivity() {
         Mesh.shown = false
         Telemetry.paused()
     }
+}
+
+/** Where Back goes from a pane's screen (either pane's): a screen over a chat, to it; a chat Meta opened, to Meta; an
+ * ask, to the Inbox; Send Feedback from Ongoing Feedback, to it; else Home. */
+fun backRoute(now: List<String>): List<String> = when {
+    now[0] == "feedback" && now.last() == "fixes" -> listOf("fixes") + now.drop(1).dropLast(1)
+    now[0] in MainActivity.OVER && now.size == 3 -> listOf("chat", now[1], now[2])
+    now[0] in MainActivity.OVER && now.size == 4 -> listOf("chat", now[2], now[3])
+    now[0] == "chat" && now.getOrNull(3) == "meta" -> listOf("meta")
+    now[0] == "ask" -> listOf("inbox")
+    else -> listOf("contacts")
 }

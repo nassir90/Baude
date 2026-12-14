@@ -105,14 +105,15 @@ object MetaTools {
             "them back. Not a host's session, nor the chat open.", listOf("chats"), JSONObject().put("chats", strs())),
         tool("read_ask", Wording.Inbox.readAskTool, emptyList(), JSONObject()),
         tool("fill_ask", Wording.Inbox.fillAskTool, listOf("values"), JSONObject().put("values", obj())),
-        tool("panes", "The phone's screen in two panes (as GPUI's window tool, two at most): list them first. split: the " +
-            "screen that's up on top (beside it, turned) and under it view: terminal (a host's: host, a host's name or " +
-            "id; the open chat's by default), chat (the open chat, or chat), or one of a chat's pages (browser, files, " +
-            "git, processes, agents, artifacts, signal, memory, tasks). The phone keeps one chat open: the other pane " +
-            "can't be another chat. close: the other pane closed. swap: the panes swapped. resize: share, the first " +
+        tool("panes", "The phone's screen in two panes, any screen in either (as GPUI's window tool, two at most): list " +
+            "them first. show: a screen in a pane (pane: first or second, second by default; a second pane opened if " +
+            "there's one) — view: chat (chat), a chat's page (chat, page: browser, files, git, processes, agents, " +
+            "artifacts, signal, memory, tasks), terminal (host; a second shell on a host the other pane has a terminal " +
+            "on), meta, inbox, home. Two chats, two terminals, two Bots' browsers (each driving its own: computer use on " +
+            "both) are all fine. close: the second pane closed. swap: the panes swapped. resize: share, the first " +
             "pane's part, 0.2 to 0.8. Only on explicit requests.", listOf("action"),
-            JSONObject().put("action", str()).put("view", str()).put("host", str()).put("chat", str())
-                .put("share", JSONObject().put("type", "number"))),
+            JSONObject().put("action", str()).put("pane", str()).put("view", str()).put("host", str()).put("chat", str())
+                .put("page", str()).put("share", JSONObject().put("type", "number"))),
     ))
 
     /** A JSON-RPC line from Meta's claude: its answer, to then (null for a notification). */
@@ -588,26 +589,34 @@ object MetaTools {
                         Panes.share.floatValue = v.toFloat().coerceIn(0.2f, 0.8f)
                         ok(Panes.describe())
                     }
-                    "split" -> {
+                    "show", "split" -> {
                         val view = args.optString("view").ifBlank { "terminal" }
+                        fun chatOf(): Pair<String, String>? = args.optString("chat").takeIf { it.isNotBlank() }
+                            ?.let { find(it)?.let { (h, s) -> h to s.id.orEmpty() } } ?: openChat
                         val route = when (view) {
                             "terminal" -> {
                                 val want = args.optString("host").trim().lowercase()
                                 val h = if (want.isEmpty()) openChat?.first ?: Mesh.hosts.firstOrNull()?.id
                                     else Mesh.hosts.firstOrNull { it.id.lowercase() == want || Mesh.label(it.id).lowercase() == want }?.id
-                                h?.let { listOf("terminal", it) } ?: return no("No host '$want': they're " +
+                                h?.let { Panes.terminal(it) } ?: return no("No host '$want': they're " +
                                     Mesh.hosts.joinToString(", ") { Mesh.label(it.id) } + ".")
                             }
-                            else -> {
-                                val (h, sid) = args.optString("chat").takeIf { it.isNotBlank() }
-                                    ?.let { find(it)?.let { (h, s) -> h to s.id.orEmpty() } ?: return no(notFound(listOf(it))) }
-                                    ?: openChat ?: return no("No chat is open: say which (chat).")
-                                if (view == "chat") listOf("chat", h, sid) else listOf("chat", h, sid, view)
+                            "meta" -> listOf("meta")
+                            "inbox" -> listOf("inbox")
+                            "home" -> listOf("contacts")
+                            "chat" -> chatOf()?.let { (h, sid) -> listOf("chat", h, sid) } ?: return no(notFound(listOf(args.optString("chat"))))
+                            else -> { // (a chat's page: view or page names it)
+                                val page = args.optString("page").ifBlank { view }
+                                chatOf()?.let { (h, sid) -> listOf("chat", h, sid, page) } ?: return no(notFound(listOf(args.optString("chat"))))
                             }
                         }
-                        Panes.split(route)?.let { no(it) } ?: ok("Split: " + Panes.describe())
+                        if (args.optString("pane") == "first") {
+                            Panes.refused(route)?.let { return no(it) }
+                            Panes.goMain(route)
+                            ok("Shown: " + Panes.describe())
+                        } else Panes.split(route)?.let { no(it) } ?: ok("Shown: " + Panes.describe())
                     }
-                    else -> no("action is list, split, close, swap or resize.")
+                    else -> no("action is list, show, close, swap or resize.")
                 }
             }
             "read_chat" -> {

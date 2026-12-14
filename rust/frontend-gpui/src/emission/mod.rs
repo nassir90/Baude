@@ -332,6 +332,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                 let (hub, owner, control) = (hub.clone(), Rc::downgrade(&model), control.clone());
                                 cx.spawn(async move |cx| {
                                     use client_core::emission::protocol::{WatchState,PageNow};
+                                    // (a Bot's browser hosted in Baude, out of sight while it's watched: since when)
+                                    let mut unseen: Option<Instant> = None;
                                     loop {
                                         hub.borrow_mut().prune();
                                         let Some(m) = owner.upgrade() else { break };
@@ -357,6 +359,21 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                                 Ok(pic) => frames.borrow_mut().push_frame(pic,view),
                                                 Err(_) => frames.borrow_mut().capture_failed(),
                                             }).detach();
+                                        }
+                                        // (hosted in Baude and not shown there, watched from elsewhere (a Browser page
+                                        // in another app, the phone): its page isn't drawn here, so its frames would
+                                        // never come. Let go of after a moment (Baude may be about to show it), as
+                                        // GTK's: the Bot's again in an Emission of its own, which draws them where
+                                        // no one sees, and its watchers (their sockets closed now) find it there)
+                                        if m.released.borrow().is_some() && m.hidden.get() {
+                                            let since = *unseen.get_or_insert_with(Instant::now);
+                                            if since.elapsed() > Duration::from_secs(2) {
+                                                hub.borrow_mut().clear();
+                                                m.let_go();
+                                                break;
+                                            }
+                                        } else {
+                                            unseen = None;
                                         }
                                         let delay=hub.borrow_mut().pace_ms();
                                         cx.background_executor().timer(Duration::from_millis(delay)).await;

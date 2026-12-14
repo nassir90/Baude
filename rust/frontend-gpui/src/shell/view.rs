@@ -2089,7 +2089,15 @@ impl Shell {
                     }
                     this.refresh(cx);
                 });
-                entries = entries.child(self.host_list(match menu { Menu::Host => "new-host", Menu::Hosts => "hosts", _ => "groups" }, items, &picked, menu != Menu::Host, on_pick, cx));
+                entries = if menu == Menu::Groups {
+                    // (a group right-clicked: Rename Group…, Delete Group (sessionsidebar.group_menu))
+                    let on_menu: frontend_gpui::host_list::Menu<Shell> = std::rc::Rc::new(|this: &mut Shell, key: String, at, _: &mut Window, cx: &mut Context<Shell>| {
+                        this.group_menu_at(key, at, cx);
+                    });
+                    entries.child(self.host_list_menu("groups", items, &picked, true, on_pick, on_menu, cx)).children(self.group_menu_view(cx))
+                } else {
+                    entries.child(self.host_list(match menu { Menu::Host => "new-host", Menu::Hosts => "hosts", _ => "groups" }, items, &picked, menu != Menu::Host, on_pick, cx))
+                };
                 if menu == Menu::Groups {
                     entries = entries
                         .child(div().my(px(4.)).h(px(1.)).bg(theme.border))
@@ -2226,6 +2234,8 @@ impl Shell {
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
+                // (a group's own menu shut with the Groups list it came from)
+                this.group_menu = None;
                 // (☰'s host list closed with it, not found open, its old search kept, as ☰ opens again)
                 if this.area.drop.as_deref().is_some_and(|d| d.starts_with("family-")) {
                     this.area.drop = None;

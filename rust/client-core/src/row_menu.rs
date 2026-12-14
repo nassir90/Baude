@@ -248,6 +248,50 @@ pub fn group_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
 }
 
+/// The groups as they were before a rename or a deletion (each chat's group, the groups made): put back by Undo
+/// (sessionsidebar.delete_group_with_undo).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupsBefore {
+    chat_groups: Option<std::collections::BTreeMap<String, String>>,
+    group_names: Option<Vec<String>>,
+}
+
+impl GroupsBefore {
+    pub fn of(s: &crate::state::Settings) -> Self {
+        Self { chat_groups: s.chat_groups.clone(), group_names: s.group_names.clone() }
+    }
+
+    pub fn restore(self, s: &mut crate::state::Settings) {
+        s.chat_groups = self.chat_groups;
+        s.group_names = self.group_names;
+    }
+}
+
+/// A group renamed (Rename Group…, Meta's rename_group): its chats in the new one, the new one made in the old one's
+/// place.
+pub fn rename_group(s: &mut crate::state::Settings, old: &str, new: &str) {
+    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
+        if g == old {
+            *g = new.to_owned();
+        }
+    }
+    let made = s.group_names.get_or_insert_with(Vec::new);
+    made.retain(|g| g != old);
+    if !made.iter().any(|g| g == new) {
+        made.push(new.to_owned());
+    }
+}
+
+/// A group deleted (Delete Group, Meta's delete_group): its chats in none, it no longer made.
+pub fn delete_group(s: &mut crate::state::Settings, name: &str) {
+    for g in s.chat_groups.get_or_insert_with(Default::default).values_mut() {
+        if g == name {
+            g.clear();
+        }
+    }
+    s.group_names.get_or_insert_with(Vec::new).retain(|g| g != name);
+}
+
 /// A chat's new title or a Bot's new name as it's kept: its words one space apart, 80 characters at most; None if
 /// it's blank.
 pub fn new_name(typed: &str) -> Option<String> {

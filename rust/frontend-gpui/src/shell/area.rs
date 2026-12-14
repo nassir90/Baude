@@ -171,6 +171,11 @@ pub enum Overlay {
         rows: Vec<String>,
         asked: u64,
     },
+    /// Rename Group… (a group right-clicked in the Groups filter): its name, the entry.
+    RenameGroup {
+        old: String,
+        name: Entity<InputState>,
+    },
     /// Move to Group's New Group…: the chat put in it, if one's given; the entry.
     NewGroup {
         chat: Option<String>,
@@ -264,6 +269,8 @@ pub enum ToastAction {
     OpenUrl(String),
     OpenFolder(std::path::PathBuf),
     WaitingFor(String),
+    /// Delete Group's Undo: the groups as they were.
+    RestoreGroups(client_core::row_menu::GroupsBefore),
 }
 
 /// One host's access rows (Settings → Access).

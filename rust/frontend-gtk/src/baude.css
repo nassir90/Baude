@@ -88,6 +88,8 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .tool-group .group-toggle, .tool-group .group-toggle:checked, .tool-group .group-toggle:hover,
 .tool-group .group-toggle:active { background: none; box-shadow: none; }
 .tool-card.ask-call { border: none; padding: 0; }
+/* (an Inbox ask in its chat: a plain card as a message to or from another is (.sender-bubble), no hairline round it) */
+.ask-in-chat > .card { box-shadow: none; border: none; background: alpha(@view_fg_color, 0.07); border-radius: {radius.bubble}; }
 .inbox-reply-button { padding: 3px 10px; border-radius: 8px; background: alpha(currentColor, 0.1); font-weight: bold; }  /* (an ask of the person in its place: its card's the call's) */  /* (waiting for you to allow it: the approval's colour) */
 /* a subagent started on the mesh, or a chat there messaged (baude's MeshCard): its line a row, as a subagent's in the
    side panel is, lit under the pointer as one is (it opens the chat); what the chat said back under it, a reply of

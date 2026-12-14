@@ -349,14 +349,16 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     } else {
         theme.border
     };
+    // (holding an Inbox ask: a plain card, as a message to or from another is: the sender bubble's fill and radius, no
+    // hairline round it (GTK's .ask-in-chat > .card, C-571))
+    let plain = ask_view.is_some();
     column()
         .w_full()
         .min_w_0()
         .px(px(CARD_H))
         .py(px(CARD_V))
-        .border_1()
-        .border_color(border)
-        .rounded(px(m.card))
+        .when(!plain, |el| el.border_1().border_color(border).rounded(px(m.card)))
+        .when(plain, |el| el.rounded(px(m.bubble)).bg(theme.foreground.opacity(0.08)))
         .map(|el| c.skin.dress(el, &c.skin.css(&[FRAME, INSIDE, Node::new("box", &["tool-card"])])))
         .when(tool.failed, |el| el.text_color(error))
         .map(|el| match ask_view {

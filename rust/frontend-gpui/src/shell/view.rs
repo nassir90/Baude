@@ -2646,15 +2646,7 @@ impl Shell {
             ));
         let attached = self.attach_strip(metrics.card, cx);
         let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
-        let chip = |text: String| {
-            div()
-                .px(px(5.))
-                .rounded(px(4.))
-                .bg(theme.foreground.opacity(0.08))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(metrics.caption * 0.85))
-                .child(text)
-        };
+        let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
         let host = self
             .view
             .selected_chat
@@ -3605,4 +3597,16 @@ fn dress(skin: &super::skin::Skin, kind: &str, key: &str, rows: Vec<AnyElement>,
         Some(look) => skin.bot_card(look, key, column().children(rows)),
         None => skin.card(kind, key, false, column().children(rows)),
     }
+}
+
+/// A host's name as the chat's pill bottom left has it (GTK's .host-tag.chat-host.mono): monospace, in a faint
+/// rounded box; ⌘⇧F's hits draw their host so too.
+pub(super) fn host_chip(text: String, size: f32, theme: &gpui_kit::Theme) -> gpui::Div {
+    div()
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(theme.foreground.opacity(0.08))
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(size))
+        .child(text)
 }

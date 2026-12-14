@@ -110,9 +110,28 @@ impl Shell {
             cx.notify();
             return;
         }
+        // (the open and lately written chats searched too, quickly: their hits shown at once, still Searching…, till
+        // the whole search's come in their place, BaudeInternal#670)
+        let (network, words) = (self.network.clone(), query.clone());
+        let quick = self.runtime.spawn(async move { client_core::transcript_search::search_recent(&network, &words, LIMIT).await });
         let network = self.network.clone();
         let task = self.runtime.spawn(async move { client_core::transcript_search::search(&network, &query, LIMIT).await });
         cx.notify();
+        cx.spawn(async move |weak, cx| {
+            let Ok(found) = quick.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                let Some(ts) = this.transcript_search.as_mut() else { return };
+                // (the whole search in first, or a newer one asked: the quick one let go)
+                if ts.asked != n || ts.answered == n || found.is_empty() {
+                    return;
+                }
+                ts.shown = Rc::new(found);
+                ts.pick = 0;
+                ts.scroll.scroll_to_item(0);
+                cx.notify();
+            });
+        })
+        .detach();
         let handle = self.window;
         cx.spawn(async move |weak, cx| {
             let Ok(found) = task.await else { return };
@@ -123,9 +142,14 @@ impl Shell {
                         return;
                     }
                     ts.answered = n;
+                    // (the row picked among the quick pass's hits kept picked, if the whole search found it too)
+                    let picked = ts.shown.get(ts.pick).map(|h| (h.chat.clone(), h.offset));
+                    let kept = picked.and_then(|p| found.iter().position(|h| (h.chat.clone(), h.offset) == p));
                     ts.shown = Rc::new(found);
-                    ts.pick = 0;
-                    ts.scroll.scroll_to_item(0);
+                    ts.pick = kept.unwrap_or(0);
+                    if kept.is_none() {
+                        ts.scroll.scroll_to_item(0);
+                    }
                     let first = std::mem::take(&mut ts.pick_first);
                     if first {
                         this.ts_choose(0, window, cx);
@@ -229,7 +253,9 @@ impl Shell {
             let when = if hit.at > 0. { client_core::when::time_ago(hit.at) } else { String::new() };
             // (yours marked You; a reply in the chat is the chat's: its name already says whose)
             let who = if hit.user { say("transcript_search.you", &[]) } else { String::new() };
-            let head = [hit.title.as_str(), hit.host.as_str(), who.as_str(), when.as_str()]
+            // (its host as the chat's own pill bottom left draws it, before the rest: BaudeInternal#673)
+            let host = if hit.chat.host == "local" { say("senders.local", &[]) } else { hit.host.clone() };
+            let head = [hit.title.as_str(), who.as_str(), when.as_str()]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
@@ -262,7 +288,14 @@ impl Shell {
                 .cursor_pointer()
                 .when(i == pick, |r| r.bg(theme.foreground.opacity(0.1)))
                 .hover(|r| r.bg(theme.foreground.opacity(0.06)))
-                .child(div().truncate().text_size(px(12.)).text_color(look.dim).child(head))
+                .child(
+                    kit::row()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .child(super::view::host_chip(host, 0.85 * 12., &theme).flex_shrink_0())
+                        .child(div().truncate().text_color(look.dim).child(head)),
+                )
                 .child(div().line_clamp(3).child(StyledText::new(SharedString::from(text)).with_highlights(highlights)))
                 .on_click(cx.listener(move |this, _, window, cx| this.ts_choose(i, window, cx)))
         });

@@ -7,6 +7,7 @@ mod web;
 mod credentials;
 #[cfg(target_os = "macos")]
 pub mod host;
+mod profile_menu;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -616,7 +617,12 @@ impl Model {
             view
         });
         match built {
-            Some(Ok(view)) => *web.view.borrow_mut() = Some(Rc::new(view)),
+            Some(Ok(view)) => {
+                // (the profile's tracking prevention, as it was left: Prevent Cross-Site Tracking)
+                #[cfg(target_os = "macos")]
+                web::block_tracking(&view, profiles::blocks_tracking(&self.profile_id.borrow()));
+                *web.view.borrow_mut() = Some(Rc::new(view))
+            }
             Some(Err(why)) => eprintln!("emission: a page couldn't be made: {why}"),
             None => {}
         }
@@ -1209,6 +1215,7 @@ impl Render for EmissionView {
             move |open, _| show_nodes(open),
             cx,
         );
+        let me_who = cx.entity().downgrade();
         let who = Button::new("who")
             .ghost()
             .child(
@@ -1223,28 +1230,8 @@ impl Render for EmissionView {
                             .size(px(14.)),
                     ),
             )
-            .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu;
-                for p in profiles::profiles() {
-                    if p.name == profile {
-                        menu = menu.item(PopupMenuItem::new(format!("{}  ✓", p.name)));
-                    } else if standalone && p.bot.is_none() {
-                        // Each profile owns its socket, process lock and WebKit store.
-                        menu = menu.item(PopupMenuItem::new(p.name.clone()).on_click(move |_, _, _| {
-                            let launched = std::env::current_exe().and_then(|exe| {
-                                std::process::Command::new(exe)
-                                    .args(["--frontend", "gpui", "--profile", &p.name])
-                                    .spawn()
-                            });
-                            match launched {
-                                Ok(mut child) => { std::thread::spawn(move || { let _ = child.wait(); }); }
-                                Err(error) => eprintln!("emission: opening profile: {error}"),
-                            }
-                        }));
-                    }
-                }
-                menu
-            }).on_visibility_change(show_menu.clone());
+            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx))
+            .on_visibility_change(show_menu.clone());
         let me = cx.entity().downgrade();
         let menu = Button::new("menu")
             .ghost()

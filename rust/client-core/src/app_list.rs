@@ -307,6 +307,11 @@ fn field_code(arg: &str) -> bool {
     arg.len() == 2 && arg.starts_with('%') && arg.as_bytes()[1].is_ascii_alphabetic()
 }
 
+/// An app's command as installed (~/.local/bin's, or BAUDE_BINS'): name, say "emission".
+pub fn command(name: &str) -> PathBuf {
+    bins_folder().join(name)
+}
+
 /// ~/.local/bin, or BAUDE_BINS (bins.folder).
 fn bins_folder() -> PathBuf {
     std::env::var_os("BAUDE_BINS")

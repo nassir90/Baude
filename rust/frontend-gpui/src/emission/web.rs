@@ -411,3 +411,52 @@ fn pdf_mac(view: &wry::WebView, path: PathBuf) -> Fut<Result<(), String>> {
     };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })
 }
+
+/// The page's store keeping cookies and storage under another site's page as a browser without tracking prevention
+/// keeps them (off), or blocking them as Safari does (on): the profile's whole store, its other pages too.
+#[cfg(target_os = "macos")]
+pub fn block_tracking(view: &wry::WebView, on: bool) {
+    use objc2::{msg_send, rc::Retained, runtime::{AnyObject, Bool}, sel};
+    use wry::WebViewExtMacOS;
+    let page = view.webview();
+    unsafe {
+        let config: Option<Retained<AnyObject>> = msg_send![&*page, configuration];
+        let Some(config) = config else { return };
+        let store: Option<Retained<AnyObject>> = msg_send![&*config, websiteDataStore];
+        let Some(store) = store else { return };
+        let set = sel!(_setResourceLoadStatisticsEnabled:);
+        let responds: bool = msg_send![&*store, respondsToSelector: set];
+        if responds {
+            let _: () = msg_send![&*store, _setResourceLoadStatisticsEnabled: Bool::new(on)];
+        }
+    }
+}
+
+/// A profile's store deleted (its cookies, logins' sessions, sites' data: macOS 14's dataStoreForIdentifier store,
+/// none of its pages open); done told why not, if it wasn't.
+#[cfg(target_os = "macos")]
+pub fn forget_store(profile: &str, done: impl FnOnce(Option<String>) + 'static) {
+    use block2::RcBlock;
+    use objc2::{msg_send, rc::Retained, runtime::{AnyClass, AnyObject}, sel};
+    use objc2_foundation::{NSError, NSString};
+    let (Some(store), Some(uuid)) = (AnyClass::get(c"WKWebsiteDataStore"), AnyClass::get(c"NSUUID")) else {
+        return done(None);
+    };
+    if !store.metaclass().responds_to(sel!(removeDataStoreForIdentifier:completionHandler:)) {
+        return done(None);
+    }
+    let text = NSString::from_str(profile);
+    let id: Option<Retained<AnyObject>> = unsafe {
+        let made: objc2::rc::Allocated<AnyObject> = msg_send![uuid, alloc];
+        msg_send![made, initWithUUIDString: &*text]
+    };
+    let Some(id) = id else { return done(None) };
+    let done = RefCell::new(Some(done));
+    let finished = RcBlock::new(move |error: *mut NSError| {
+        let why = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
+        if let Some(d) = done.borrow_mut().take() {
+            d(why);
+        }
+    });
+    let _: () = unsafe { msg_send![store, removeDataStoreForIdentifier: &*id, completionHandler: &*finished] };
+}

@@ -96,12 +96,12 @@ impl Shell {
         let mut col = div().flex().flex_col().gap(px(12.)).w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(24.)).py(px(16.));
         col = col.child(self.inbox_filters(window, cx));
         for ask in &inbox.asks {
-            col = col.child(self.ask_card(ask, false, window, cx));
+            col = col.child(self.ask_card(ask, false, false, window, cx));
         }
         if !inbox.replied.is_empty() {
             col = col.child(heading(say("inbox.comment_pending", &[]), &theme));
             for ask in &inbox.replied {
-                col = col.child(self.ask_card(ask, false, window, cx));
+                col = col.child(self.ask_card(ask, false, false, window, cx));
             }
         }
         if !inbox.warnings.is_empty() {
@@ -201,7 +201,7 @@ impl Shell {
             div().flex().justify_center().w_full().border_t_1().border_color(theme.border.opacity(0.5))
                 .child(div().w_full().when(!full, |c| c.max_w(px(INBOX_MAX))).px(px(28.)).py(px(12.)).child(self.reply_box(&write, ask.item(), cx)))
         });
-        col = col.child(self.ask_card(&ask, true, window, cx));
+        col = col.child(self.ask_card(&ask, true, false, window, cx));
         // (its earlier versions, oldest first, folded at its foot: what it was before it was put anew)
         let earlier = &ask.ask.versions[..ask.ask.versions.len().saturating_sub(1)];
         if !earlier.is_empty() {
@@ -281,12 +281,13 @@ impl Shell {
 
     /// An ask as the chat shows it under the call that made it: its Inbox card (AskInChat's).
     pub(super) fn ask_in_chat(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.ask_card(ask, false, window, cx)
+        self.ask_card(ask, false, true, window, cx)
     }
 
     /// An ask: its title and when, who asked, its body, its thread, its form and buttons, Dismiss, a box to write
     /// under it. full: on its own page; in the list, its title row opens it there.
-    fn ask_card(&mut self, ask: &AskRef, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// in_chat: in its chat, in the call's card that's its fill and edge (C-571): none of its own.
+    fn ask_card(&mut self, ask: &AskRef, full: bool, in_chat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = ask.ask.id.clone();
         let when = ask.stopped_reason().unwrap_or_else(|| inbox::clock_when(ask.ask.at.as_f64().unwrap_or(0.0), client_core::rt::now()));
@@ -295,7 +296,7 @@ impl Shell {
         let opens = item.clone();
         // (in the list a card; on its page laid out on the page, no card frame, its title in the bar: inboxview.AskPage)
         let mut card = div().flex().flex_col().gap(px(8.))
-            .when(!full, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
+            .when(!full && !in_chat, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             .child(div().id(gpui::SharedString::from(format!("ask-head-{id}"))).flex().gap(px(8.))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.inbox_inputs.open = Some(opens.clone());

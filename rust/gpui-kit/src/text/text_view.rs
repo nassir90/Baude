@@ -235,7 +235,15 @@ pub(crate) struct TextViewState {
 }
 
 impl TextViewState {
-    fn new(cx: &mut Context<TextViewState>) -> Self {
+    /// (Baude) Under the shared selection, laid out in bounds, in view entity's (SharedText's).
+    pub(super) fn set_shared(&mut self, entity: gpui::EntityId, bounds: Bounds<Pixels>) {
+        self.parent_entity = Some(entity);
+        self.update_bounds(bounds);
+        self.is_selectable = false;
+        self.is_shared = true;
+    }
+
+    pub(super) fn new(cx: &mut Context<TextViewState>) -> Self {
         let focus_handle = cx.focus_handle();
         Self {
             parent_entity: None,

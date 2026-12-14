@@ -122,11 +122,21 @@ impl Inline {
             // (kept to its pane's columns: a conversation beside it not shaded)
             let lane = super::hooks::shared_lane(window.window_handle().window_id());
             let line_height = window.line_height();
+            // (what's in sight only: a box scrolled past its cap has lines laid out but clipped. All of it out of
+            // sight, or none of its lines among the drag's: nothing of it, not a letter looked at)
+            let shown = window.content_mask().bounds;
+            let laid = text_layout.bounds();
+            if laid.bottom() <= shown.top() || laid.top() >= shown.bottom() || laid.bottom() <= a.y || laid.top() > b.y {
+                return (true, false, None);
+            }
             let mut selection: Option<Selection> = None;
             let mut offset = 0;
             for c in self.text.chars() {
                 let next = offset + c.len_utf8();
-                if let Some(pos) = text_layout.position_for_index(offset) {
+                if let Some(pos) = text_layout.position_for_index(offset)
+                    && pos.y + line_height > shown.top()
+                    && pos.y < shown.bottom()
+                {
                     let width = text_layout
                         .position_for_index(next)
                         .filter(|n| n.y == pos.y)
@@ -397,7 +407,9 @@ impl Element for Inline {
             && GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
             && let Some(text) = self.text.get(sel.start..sel.end)
         {
-            super::hooks::add_piece(window.window_handle().window_id(), bounds.top(), text.to_owned());
+            // (its top as it's seen: a box scrolled shows its lines from its own top, not its text's)
+            let top = bounds.top().max(window.content_mask().bounds.top());
+            super::hooks::add_piece(window.window_handle().window_id(), top, text.to_owned());
         }
 
         if is_selection || is_selectable {
@@ -422,8 +434,8 @@ impl Element for Inline {
             Self::paint_selection(selection, &text_layout, &bounds, window, cx);
         }
 
-        // mouse move, update hovered link
-        window.on_mouse_event({
+        // mouse move, update hovered link (only where there are links: a code box's every move would draw the chat again)
+        if !self.links.is_empty() { window.on_mouse_event({
             let hitbox = hitbox.clone();
             let text_layout = text_layout.clone();
             let mut hovered_index = state.hovered_index;
@@ -441,6 +453,7 @@ impl Element for Inline {
                 }
             }
         });
+        }
 
         if !is_selection {
             // click to open link

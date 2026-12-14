@@ -83,7 +83,11 @@ thread_local! {
     /// coordinates, for those drawn with shared_selection; and what each of them selected as it was painted, (its
     /// top, its text) in the order painted.
     static SHARED: RefCell<std::collections::HashMap<WindowId, (Point<Pixels>, Point<Pixels>)>> = RefCell::default();
-    static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String)>>> = RefCell::default();
+    /// (each piece: its top, its text, and whether it's a line of the lines around it (a code box's, a diff's rows):
+    /// joined to the one before it by a newline, not a blank line)
+    static PIECES: RefCell<std::collections::HashMap<WindowId, Vec<(Pixels, String, bool)>>> = RefCell::default();
+    /// Pieces now painted are lines (SharedText's).
+    static LINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The columns a window's shared selection keeps to (from x, to x): text beside them (another pane's
     /// conversation, side by side) not shaded by it.
     static LANE: RefCell<std::collections::HashMap<WindowId, (Pixels, Pixels)>> = RefCell::default();
@@ -192,9 +196,9 @@ pub fn set_shared_selection(window: WindowId, selection: Option<(Point<Pixels>, 
 
 /// What the views under a window's shared selection selected as they were last drawn: (each one's top, its text), in
 /// order, each once (drawn twice, not twice over).
-pub fn shared_pieces(window: WindowId) -> Vec<(Pixels, String)> {
+pub fn shared_pieces(window: WindowId) -> Vec<(Pixels, String, bool)> {
     PIECES.with_borrow(|p| {
-        let mut out: Vec<(Pixels, String)> = Vec::new();
+        let mut out: Vec<(Pixels, String, bool)> = Vec::new();
         for piece in p.get(&window).into_iter().flatten() {
             if !out.contains(piece) {
                 out.push(piece.clone());
@@ -225,7 +229,13 @@ pub(super) fn shared_selection(window: WindowId) -> Option<(Point<Pixels>, Point
 }
 
 pub(super) fn add_piece(window: WindowId, top: Pixels, text: String) {
-    PIECES.with_borrow_mut(|p| p.entry(window).or_default().push((top, text)));
+    let lines = LINES.get();
+    PIECES.with_borrow_mut(|p| p.entry(window).or_default().push((top, text, lines)));
+}
+
+/// What's painted now (lines: SharedText's) is lines of the lines around it, joined by newlines when copied.
+pub(super) fn painting_lines(lines: bool) {
+    LINES.set(lines);
 }
 
 /// The pointer over a picture that opens large: the magnifying glass on macOS (GPUI's vertical-text I-beam, which the

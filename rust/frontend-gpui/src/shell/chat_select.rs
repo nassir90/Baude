@@ -292,11 +292,11 @@ impl Shell {
         // (each piece drawn put with the block it's in)
         let drawn: Vec<(usize, gpui::Bounds<Pixels>)> =
             (from..=to).filter_map(|ix| Some((ix, self.pane_list().bounds_for_item(ix)?))).collect();
-        let mut parts: Vec<(usize, String)> = gpui_kit::text::shared_pieces(self.window.window_id())
+        let mut parts: Vec<(usize, String, bool)> = gpui_kit::text::shared_pieces(self.window.window_id())
             .into_iter()
-            .filter_map(|(top, text)| {
+            .filter_map(|(top, text, line)| {
                 let ix = drawn.iter().find(|(_, b)| top >= b.top() && top < b.bottom())?.0;
-                Some((ix, text))
+                Some((ix, text, line))
             })
             .collect();
         for ix in from..=to {
@@ -308,12 +308,21 @@ impl Shell {
                 _ => continue,
             };
             if !text.is_empty() {
-                parts.push((ix, text));
+                parts.push((ix, text, false));
             }
         }
         // (stable: pieces of one block kept in the order they were drawn)
-        parts.sort_by_key(|(ix, _)| *ix);
-        let text = parts.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n\n");
+        parts.sort_by_key(|(ix, _, _)| *ix);
+        // (paragraphs a blank line apart; a code box's lines (a diff's rows) one line apart, as they're drawn)
+        let mut text = String::new();
+        let mut last: Option<(usize, bool)> = None;
+        for (ix, t, line) in parts {
+            if let Some((was, was_line)) = last {
+                text.push_str(if was == ix && was_line && line { "\n" } else { "\n\n" });
+            }
+            text.push_str(&t);
+            last = Some((ix, line));
+        }
         (!text.trim().is_empty()).then_some(text)
     }
 

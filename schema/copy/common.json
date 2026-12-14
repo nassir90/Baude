@@ -6,6 +6,7 @@
     "command": "Command",
     "prompt": "Prompt",
     "copy": "Copy",
+    "select_all": "Select All",
     "expand": "Expand",
     "collapse": "Collapse",
     "working": "Working",

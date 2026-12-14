@@ -34,7 +34,7 @@ fun MainMenu(sections: List<List<MenuItem>>) {
     var open by remember { mutableStateOf(false) }
     val shown = sections.filter { it.isNotEmpty() }
     Box {
-        IconButton(Adwaita.ViewMore, Wording.ChatHeader.menu) { open = true }
+        IconButton(Adwaita.OpenMenu, Wording.ChatHeader.menu) { open = true }
         Popover(open, { open = false }, ticks = if (shown.flatten().any { it.checked != null }) Ticks.START else Ticks.NONE) {
             shown.forEachIndexed { i, items ->
                 if (i > 0 && items.first().content == null) MenuDivider()

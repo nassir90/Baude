@@ -538,6 +538,20 @@ impl Model {
             };
             #[cfg(not(target_os = "linux"))]
             let view = builder.build_as_child(window);
+            // (a place under the bar, the window's size, before it's drawn: a Bot's window is never shown, nor is a
+            // Bot's browser hosted in Baude till its Browser page shows it, so neither's drawn, and a page with no size
+            // has nothing on screen to click or read. Drawn, its place is page()'s)
+            let view = view.inspect(|v| {
+                let size = window.viewport_size();
+                let bar = crate::header::HEIGHT;
+                let _ = v.set_bounds(wry::Rect {
+                    position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(0., f64::from(bar))),
+                    size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
+                        f64::from(f32::from(size.width)),
+                        f64::from((f32::from(size.height) - bar).max(1.)),
+                    )),
+                });
+            });
             #[cfg(not(target_os = "macos"))]
             if let Some(m) = me.upgrade() {
                 m.contexts.borrow_mut().insert(pid.clone(), context);

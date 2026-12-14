@@ -126,13 +126,24 @@ impl WryWeb {
             if page {
                 WKContentWorld::pageWorld(mtm)
             } else {
-                WKContentWorld::worldWithName(&NSString::from_str("emission"), mtm)
+                // (kept: WebKit lets a named world go once nothing holds it, and with it what PAGE_JS keeps there
+                // between calls (read_page's refs, which click then finds))
+                thread_local!(static WORLD: RefCell<Option<Retained<WKContentWorld>>> = const { RefCell::new(None) });
+                WORLD.with_borrow_mut(|w| {
+                    w.get_or_insert_with(|| WKContentWorld::worldWithName(&NSString::from_str("emission"), mtm)).clone()
+                })
             }
         };
         let done = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
             let answer = if !error.is_null() {
                 let e = unsafe { &*error };
-                Err(e.localizedDescription().to_string())
+                // (the script's own exception, as WebKit tells it, over its "A JavaScript exception occurred")
+                let said = e
+                    .userInfo()
+                    .objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+                    .and_then(|m| m.downcast::<NSString>().ok())
+                    .map(|m| m.to_string());
+                Err(said.unwrap_or_else(|| e.localizedDescription().to_string()))
             } else if result.is_null() {
                 Ok("null".to_string())
             } else {

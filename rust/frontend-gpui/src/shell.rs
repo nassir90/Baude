@@ -1169,6 +1169,22 @@ impl Shell {
             shell.start_scene(path, window, cx);
         }
         shell.refresh(cx);
+        // (a Bot of this Mac's browser hosted here as its host asks: emission/host.rs; only a Bot of this Mac's own
+        // host's, or its chats' own browser, "chats": another host's is its machine's)
+        #[cfg(target_os = "macos")]
+        {
+            let network = shell.network.clone();
+            frontend_gpui::emission::host::start(
+                window.window_handle(),
+                move |bot| {
+                    bot == "chats"
+                        || network.read(|state| {
+                            state.hosts.remotes.values().any(|r| r.mine() && r.chats.iter().any(|c| c.id == bot))
+                        })
+                },
+                cx,
+            );
+        }
         shell
     }
 

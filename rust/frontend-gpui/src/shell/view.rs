@@ -196,6 +196,9 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        // (a Bot's browser hosted here: out of sight unless the Browser page draws it this frame)
+        #[cfg(target_os = "macos")]
+        frontend_gpui::emission::host::hide_in(window.window_handle().window_id(), cx);
         self.focus_drawn(window, cx);
         // (the open chat told seen once you're looking at its end: its unread dot cleared everywhere)
         self.tell_seen(cx);

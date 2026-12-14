@@ -5,6 +5,8 @@
 
 mod web;
 mod credentials;
+#[cfg(target_os = "macos")]
+pub mod host;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -93,6 +95,9 @@ pub struct Model {
     open_said: RefCell<Option<(Vec<String>, usize, Option<String>)>>,
     used: Cell<Instant>,
     done: Cell<bool>,
+    /// A Bot's browser hosted in Baude (host.rs): what's done as it's let go of (its profile's lock let go of a moment
+    /// on, unless it's taken again), in place of Drop's.
+    released: RefCell<Option<Box<dyn Fn()>>>,
     #[cfg(not(target_os = "macos"))]
     contexts: RefCell<std::collections::HashMap<String, wry::WebContext>>,
 }
@@ -268,6 +273,17 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     // (GPUI's Emission streams no frames to watchers yet: none watch it)
                     watchers: 0,
                 }),
+                // (a Bot's browser hosted in Baude, asked to go (its Emission wanted elsewhere): let go of, as
+                // emission_gtk's Window::leave)
+                "quit" if model.released.borrow().is_some() => {
+                    asked.answer_typed(&OkReply { ok: true });
+                    let m = Rc::clone(&model);
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                        m.let_go();
+                    })
+                    .detach();
+                }
                 "open" => {
                     let req: OpenRequest = asked.parse().unwrap_or_default();
                     for u in &req.urls {
@@ -316,6 +332,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                 let (hub, owner, control) = (hub.clone(), Rc::downgrade(&model), control.clone());
                                 cx.spawn(async move |cx| {
                                     use client_core::emission::protocol::{WatchState,PageNow};
+                                    // (a Bot's browser hosted in Baude, out of sight while it's watched: since when)
+                                    let mut unseen: Option<Instant> = None;
                                     loop {
                                         hub.borrow_mut().prune();
                                         let Some(m) = owner.upgrade() else { break };
@@ -341,6 +359,21 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                                 Ok(pic) => frames.borrow_mut().push_frame(pic,view),
                                                 Err(_) => frames.borrow_mut().capture_failed(),
                                             }).detach();
+                                        }
+                                        // (hosted in Baude and not shown there, watched from elsewhere (a Browser page
+                                        // in another app, the phone): its page isn't drawn here, so its frames would
+                                        // never come. Let go of after a moment (Baude may be about to show it), as
+                                        // GTK's: the Bot's again in an Emission of its own, which draws them where
+                                        // no one sees, and its watchers (their sockets closed now) find it there)
+                                        if m.released.borrow().is_some() && m.hidden.get() {
+                                            let since = *unseen.get_or_insert_with(Instant::now);
+                                            if since.elapsed() > Duration::from_secs(2) {
+                                                hub.borrow_mut().clear();
+                                                m.let_go();
+                                                break;
+                                            }
+                                        } else {
+                                            unseen = None;
                                         }
                                         let delay=hub.borrow_mut().pace_ms();
                                         cx.background_executor().timer(Duration::from_millis(delay)).await;
@@ -428,9 +461,26 @@ impl Model {
             open_said: RefCell::new(None),
             used: Cell::new(Instant::now()),
             done: Cell::new(false),
+            released: RefCell::default(),
             #[cfg(not(target_os = "macos"))]
             contexts: RefCell::new(std::collections::HashMap::new()),
         })
+    }
+
+    /// Let go of (a Bot's browser hosted in Baude: asked to go, or idle out of sight): its tabs written down, its
+    /// socket and pages closed, then released (host.rs: its lock let go of a moment on). Once.
+    fn let_go(&self) {
+        if self.done.replace(true) {
+            return;
+        }
+        self.keep(true);
+        self.listener.take();
+        for tab in self.tabs.take() {
+            tab.web.close();
+        }
+        if let Some(release) = self.released.borrow().as_ref() {
+            release();
+        }
     }
 
     fn with_window<T>(&self, f: impl FnOnce(&mut Window, &mut App) -> T) -> Option<T> {
@@ -577,7 +627,7 @@ impl Model {
         if self.tabs.borrow().is_empty() {
             self.keep(true);
             if self.hosted {
-                self.asked_open.lock().unwrap().push(HOME_PAGE.into());
+                self.asked_open.lock().unwrap().push(if self.agent { "about:blank" } else { HOME_PAGE }.into());
             } else {
                 self.done.set(true);
                 self.with_window(|_, cx| cx.quit());
@@ -1422,10 +1472,15 @@ pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
     pub fn page(&self) -> Option<impl IntoElement + use<>> {
+        let drawn = Rc::clone(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
             div().flex_1().min_h_0().child(
                 gpui::canvas(
                     move |bounds, _, _| {
+                        // (drawn: shown, if it was hidden (host.rs hides a Bot's each frame till it's drawn))
+                        if drawn.hidden.replace(false) {
+                            let _ = v.set_visible(true);
+                        }
                         let _ = v.set_bounds(wry::Rect {
                             position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
                                 f64::from(f32::from(bounds.origin.x)),
@@ -1469,7 +1524,35 @@ impl EmissionView {
         if !lock_profile(&pid) {
             return Err("Emission profile in use".into());
         }
-        let model = Model::new(profile, pid.clone(), false, true, cx);
+        Ok(Self::host_in(profile, pid, false, url, window, cx))
+    }
+
+    /// A Bot's browser hosted in Baude (host.rs), its profile locked already: its pages shown in window by whatever
+    /// draws page(); release is what's done as it's let go of.
+    pub fn bot(profile: String, pid: String, release: impl Fn() + 'static, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let view = Self::host_in(profile, pid, true, None, window, cx);
+        *view.read(cx).model.released.borrow_mut() = Some(Box::new(release));
+        view
+    }
+
+    /// How long since the Bot's tools last used it.
+    pub fn idle_for(&self) -> Duration {
+        self.model.used.get().elapsed()
+    }
+
+    /// Whether its page is in sight: drawn in the window's last frame (host.rs hides it each frame till it's drawn,
+    /// and a frame stays on screen however long till the next).
+    pub fn in_sight(&self) -> bool {
+        !self.model.hidden.get()
+    }
+
+    /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.
+    pub fn let_go(&self) {
+        self.model.let_go();
+    }
+
+    fn host_in(profile: String, pid: String, agent: bool, url: Option<String>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let model = Model::new(profile, pid.clone(), agent, true, cx);
         *model.handle.borrow_mut() = window.window_handle().downcast::<Root>();
         let control = Control::new(model.clone());
         listen(&model, &control, &pid, cx);
@@ -1486,7 +1569,7 @@ impl EmissionView {
             if let Some(url) = url.filter(|u| urls.get(index) != Some(u)) {
                 model.open_tab(Some(&url));
             } else if urls.is_empty() {
-                model.open_tab(Some(HOME_PAGE));
+                model.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
             } else {
                 let restored = model.tabs.borrow().get(index).map(|t| t.id.clone());
                 if let Some(id) = restored {
@@ -1511,7 +1594,7 @@ impl EmissionView {
             }
         })
         .detach();
-        Ok(view)
+        view
     }
 }
 impl Drop for EmissionView {
@@ -1521,14 +1604,19 @@ impl Drop for EmissionView {
             let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
         }
         self.model.routing.take();
-        if self.model.hosted {
-            self.model.done.set(true);
+        // (let go of already (host.rs), its tabs written down then: not written again, as none)
+        if self.model.hosted && !self.model.done.replace(true) {
             self.model.keep(true);
             self.model.listener.take();
             for tab in self.model.tabs.take() {
                 tab.web.close();
             }
-            profiles::unlock_profile(&self.model.profile_id.borrow());
+        }
+        if self.model.hosted {
+            // (a Bot's hosted in Baude: let go of its own way, its lock a moment on (host.rs))
+            if self.model.released.borrow().is_none() {
+                profiles::unlock_profile(&self.model.profile_id.borrow());
+            }
         }
     }
 }

@@ -714,7 +714,14 @@ fn render_linked_with(
                 .wrap(true)
                 .css_classes(["sender-from"])
                 .build();
-            bubble.append(&from);
+            // (who it's from, its picture beside: a Bot's, else its initials (AgentBubble's face))
+            let head = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
+            let chat = sender.host.clone().zip(sender.session.clone()).map(|(host, id)| client_core::state::HostItem { host, id });
+            if let Some(face) = sender_face(sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref()) {
+                head.append(&face);
+            }
+            head.append(&from);
+            bubble.append(&head);
             bubble.append(&markdown(said.trim()));
             bubble.set_halign(gtk::Align::End);
             bubble.add_css_class("user-bubble");
@@ -2807,6 +2814,30 @@ pub fn refresh_mesh_cards() {
     }
 }
 
+/// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face): an 18 px round one, its Bot's
+/// picture if chat is a Bot with one, else name's initials, in the left bar's frame with its inset shade; none
+/// without a name.
+fn sender_face(name: Option<&str>, chat: Option<&client_core::state::HostItem>) -> Option<gtk::Overlay> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty())?;
+    let face = adw::Avatar::builder().size(18).show_initials(true).text(name).build();
+    let frame = gtk::Overlay::builder()
+        .child(&face)
+        .valign(gtk::Align::Center)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["picture-frame"])
+        .build();
+    frame.add_overlay(&gtk::Box::builder().can_target(false).css_classes(["picture-shade"]).build());
+    if let (Some(shell), Some(chat)) = (crate::app::active_shell(), chat) {
+        let stamp = shell.network.read(|app| {
+            app.session(chat).and_then(|s| s.bot.clone().flatten()).and_then(|b| b.picture.flatten()).map(|p| p.to_string())
+        });
+        if let Some(stamp) = stamp {
+            shell.sidebar.load_bot_picture(&shell, &chat.host, &chat.id, &stamp, &face);
+        }
+    }
+    Some(frame)
+}
+
 /// What a mesh call's card shows of line, put in card (emptied).
 fn fill_mesh_card(card: &gtk::Box, tool: &ToolCall, disclosed: &Disclosed, line: &client_core::mesh_card::Line) {
     use client_core::mesh_card::{Kind, Mark};
@@ -2862,7 +2893,13 @@ fn fill_mesh_card(card: &gtk::Box, tool: &ToolCall, disclosed: &Disclosed, line:
             o(label.upcast_ref());
             gtk::glib::Propagation::Stop
         });
-        bubble.append(&head);
+        // (who it went to, its picture before: a Bot's, else its initials)
+        let top = gtk::Box::builder().spacing(6).halign(gtk::Align::Start).build();
+        if let Some(face) = sender_face(Some(line.title.as_str()), line.open.as_ref()) {
+            top.append(&face);
+        }
+        top.append(&head);
+        bubble.append(&top);
         let body = markdown(&line.said);
         let clip = gtk::ScrolledWindow::builder()
             .child(&body)

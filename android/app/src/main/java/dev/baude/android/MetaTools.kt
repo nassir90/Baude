@@ -577,8 +577,8 @@ object MetaTools {
             }
             "show" -> show(args, at, ok, no)
             "panes" -> {
-                val now = Panes.main()
-                val openChat = if (now[0] == "chat") now[1] to now[2] else null
+                val now = Panes.activeRoute() // (the chat in the pane touched last, else in the other)
+                val openChat = (if (now[0] == "chat") now[1] to now[2] else null) ?: Mesh.open?.let { it.hostId to it.sid }
                 when (args.optString("action")) {
                     "list" -> ok(Panes.describe())
                     "close" -> { Panes.close(); ok("Closed: " + Panes.describe()) }

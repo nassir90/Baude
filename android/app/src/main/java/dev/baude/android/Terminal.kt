@@ -127,7 +127,7 @@ private fun KeyButton(label: String, icon: ImageVector? = null, on: Boolean = fa
 fun TerminalScreen(hostId: String, back: () -> Unit, slot: Int = 0) {
     val c = LocalBaude.current
     val t = remember(hostId, slot) { Terms.wanted.remove(hostId)?.ifBlank { null }?.let { Terms.attached(hostId, it) } ?: Terms.plain(hostId, slot) }
-    BackHandler(onBack = back)
+    BackHandler(enabled = LocalPaneFoot.current?.active ?: true, onBack = back) // (with two panes: while it's the pane touched last)
     Column(Modifier.fillMaxSize().background(c.frame)) {
         val title = t.title.ifBlank { Wording.Multiplex.terminalMenu } + if (t.ended != null) " (${Wording.Multiplex.ended})" else ""
         PaneTop { // (with two panes: at the screen's top, the active one's)

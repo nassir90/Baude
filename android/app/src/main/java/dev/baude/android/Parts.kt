@@ -143,8 +143,10 @@ fun Bar(title: String, start: (@Composable RowScope.() -> Unit)? = null, end: (@
         subtitle: String? = null, lead: (@Composable () -> Unit)? = null, left: Boolean = false) {
     // (with two panes: any screen's bar at the screen's top, the pane touched last's (PaneTop); over a theme's
     // scene: its buttons in the header's ink, as its title)
+    val over = LocalOverScene.current // (its screen's: read here, not where the header's drawn)
+    val skin = LocalSkin.current
     PaneTop {
-        if (LocalOverScene.current) OnScene(LocalSkin.current) { BarIn(title, start, end, subtitle, lead, left) }
+        if (over) OnScene(skin) { BarIn(title, start, end, subtitle, lead, left) }
         else BarIn(title, start, end, subtitle, lead, left)
     }
 }

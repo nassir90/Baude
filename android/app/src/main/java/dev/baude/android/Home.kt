@@ -1021,7 +1021,6 @@ fun Heading(text: String) {
 @Composable
 fun Menu(items: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
-    MetaShellButton() // (Meta's shell beside every bar's ☰)
     Box {
         IconButton(Adwaita.OpenMenu, Wording.ChatHeader.menu) { open = true }
         Popover(open, { open = false }) {

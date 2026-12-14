@@ -75,6 +75,12 @@ object Panes {
 
     fun split(route: List<String>): String? = refused(route) ?: run { second.value = route; active.intValue = 1; null }
 
+    /** The screen of the pane touched last. */
+    fun activeRoute(): List<String> = second.value?.takeIf { active.intValue == 1 } ?: main()
+
+    /** The screen of the pane that isn't pane (0: the first, 1: the other); null with one pane. */
+    fun otherThan(pane: Int): List<String>? = if (second.value == null) null else if (pane == 0) second.value else main()
+
     /** A terminal on host for the other pane: its own shell, not the one the first pane shows. */
     fun terminal(host: String): List<String> {
         val now = main()
@@ -247,8 +253,7 @@ private fun PaneSlot(slot: androidx.compose.runtime.MutableState<(@Composable ()
  * own screen holds it: let go of as it goes. */
 @Composable
 fun ChatHeld(at: String, sid: String) {
-    androidx.compose.runtime.DisposableEffect(at, sid) {
-        val chat = Mesh.openChat(at, sid)
-        onDispose { Mesh.release(chat) }
-    }
+    // (held as it's composed, before what went is let go of: a chat going to a screen over it stays open, never made anew)
+    val chat = remember(at, sid) { Mesh.openChat(at, sid) }
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.release(chat) } }
 }

@@ -52,7 +52,7 @@ class FixtureConnection(ctx: Context, host: Host, home: String = "/home/dev", pr
             @Suppress("UNCHECKED_CAST")
             (Mesh::class.java.getDeclaredField("conns").apply { isAccessible = true }.get(Mesh) as HashMap<String, Connection>).clear()
             Mesh.states.clear()
-            Mesh.open = null
+            Mesh.closeAll()
         }
     }
 }

@@ -916,6 +916,12 @@ object Mesh {
         return chat
     }
 
+    /** Every chat let go of, however many screens held it (the tests' scenes, between one and the next). */
+    fun closeAll() {
+        for (chat in opened.toList()) { chat.holds = 1; release(chat) }
+        front = null
+    }
+
     /** A screen showing chat gone: let go of once the last that showed it is. */
     fun release(chat: Chat) {
         if (!isOpen(chat)) return

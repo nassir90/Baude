@@ -51,7 +51,7 @@ fun BoxScope.PanePickerSheet() {
     }
     var query by remember { mutableStateOf("") }
     Mesh.tick.value
-    val now = Panes.main()
+    val now = Panes.activeRoute() // (the pages of the chat in the pane touched last)
     Box(Modifier.fillMaxSize().background(c.fg.copy(alpha = 0.08f))
         .clickable(remember { MutableInteractionSource() }, indication = null) { close() })
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 560.dp).imePadding()

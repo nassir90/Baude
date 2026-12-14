@@ -76,9 +76,13 @@ class MainActivity : ComponentActivity() {
             BaudeTheme {
                 val now = screen.value
                 SideEffect { Telemetry.screen = now } // (the screen shown, for Telemetry: a chat's, its host and session)
+                SideEffect { Telemetry.other = Panes.second.value } // (and the other pane's: its chat in front too)
                 // (Hosts too: back to the home screen; something shared, not sent: back to the app it's from)
-                BackHandler(now[0] != "contacts" || Shares.pending.value != null || feedbackCapturePending.value) {
+                // (Back: the pane touched last's, with two)
+                BackHandler(now[0] != "contacts" || Shares.pending.value != null || feedbackCapturePending.value || Panes.second.value != null) {
                     if (feedbackCapturePending.value) { feedbackCapturePending.value = false; screen.value = feedbackRoute }
+                    else if (Panes.second.value != null && Panes.active.intValue == 1) Panes.back()
+                    else if (now[0] == "contacts" && Panes.second.value != null) Panes.close() // (Home up: the other pane closed)
                     else back()
                 }
                 Box(Modifier.fillMaxSize()) {
@@ -150,7 +154,13 @@ class MainActivity : ComponentActivity() {
      * over a chat (its Settings, a host's tools…) holds the chat open under it, as the chat does. */
     @androidx.compose.runtime.Composable
     private fun Route(now: List<String>, go: (List<String>) -> Unit, back: () -> Unit) {
-        val over = when { now[0] in OVER && now.size == 3 -> now.subList(1, 3); now[0] in OVER && now.size == 4 -> now.subList(2, 4); else -> null }
+        val over = when { // (the chat it's over: [screen, host, session], or [tool, its host, host, session]; never
+            // Send Feedback from Ongoing Feedback's [feedback, host, session, "fixes"]'s last two)
+            now[0] in OVER && now.last() == "fixes" -> now.subList(1, 3).takeIf { now.size == 4 }
+            now[0] in OVER && now.size == 3 -> now.subList(1, 3)
+            now[0] in OVER && now.size == 4 -> now.subList(2, 4)
+            else -> null
+        }
         if (over != null) ChatHeld(over[0], over[1])
         when (now[0]) {
             "chat" -> androidx.compose.runtime.key(now[1], now[2], now.getOrNull(3)) { // (another chat: its own pages, from Chat)
@@ -170,7 +180,14 @@ class MainActivity : ComponentActivity() {
             "databases" -> DatabaseScreen(now[1], back)
             "kubernetes" -> KubeScreen(now[1], back)
             "docker" -> DockerScreen(now[1], back)
-            "terminal", "terminal#1" -> androidx.compose.runtime.key(now[0], now[1]) { TerminalScreen(now[1], back, slot = if (now[0] == "terminal#1") 1 else 0) }
+            "terminal", "terminal#1" -> {
+                // (its shell: the route's; in the other pane, never the one the first pane shows on that host)
+                val asked = if (now[0] == "terminal#1") 1 else 0
+                val pane = LocalPaneIndex.current
+                val them = Panes.otherThan(pane)?.takeIf { pane == 1 && it.getOrNull(1) == now[1] && it[0] in setOf("terminal", "terminal#1") }
+                val slot = if (them != null && (if (them[0] == "terminal#1") 1 else 0) == asked) 1 - asked else asked
+                androidx.compose.runtime.key(now[1], slot) { TerminalScreen(now[1], back, slot = slot) }
+            }
             "meta" -> MetaScreen(back, open = { h, s -> go(listOf("chat", h, s, "meta")) }) // (back: to Meta)
             "shared" -> SharedScreen(back)
             "inbox" -> InboxScreen(back, open = { h, s -> go(listOf("chat", h, s)) }, ask = { h, id -> go(listOf("ask", h, id)) })
@@ -269,7 +286,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Mesh.shown = true
-        Mesh.tellSeen() // (the chat open, in front again: seen, if what's read of it reaches its turn's end)
+        Mesh.opened.forEach { Mesh.tellSeen(it) } // (the chats open, in front again: seen, if what's read of each reaches its turn's end)
         Telemetry.resumed()
     }
 

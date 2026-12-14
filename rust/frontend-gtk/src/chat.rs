@@ -166,7 +166,33 @@ fn row_of(block: &Arc<ChatBlock>, index: usize, full: bool, disclosed: &Disclose
         .tightening_threshold(tighten)
         .build();
     let linked_text = linked(block);
-    slot.append(&render_linked_with(block, linked_text.as_deref(), disclosed));
+    let drawn = render_linked_with(block, linked_text.as_deref(), disclosed);
+    let revert = scope.borrow().revert.clone();
+    match (block.as_ref(), revert) {
+        // (a message of yours (not another's said to this chat): ⟳ beside it, faded in with the pointer on its row)
+        (ChatBlock::User(text), Some((revert, can))) if client_core::sender::said_by(text).is_none() => {
+            drawn.set_hexpand(false);
+            let button = gtk::Button::builder()
+                .child(&gtk::Image::builder().icon_name("view-refresh-symbolic").pixel_size(12).build())
+                .tooltip_text(say("chat_turns.revert", &[]))
+                .css_classes(["flat", "circular", "revert-turn"])
+                .build();
+            let weak = Arc::downgrade(block);
+            button.connect_clicked(move |_| {
+                if let Some(block) = weak.upgrade() {
+                    revert(&block);
+                }
+            });
+            let buttons = gtk::Box::builder().hexpand(true).halign(gtk::Align::End).valign(gtk::Align::End).build();
+            buttons.append(&button);
+            let line = gtk::Box::builder().spacing(6).hexpand(true).build();
+            line.append(&buttons);
+            line.append(&drawn);
+            fade_beside(&line, &buttons, &drawn, move || can());
+            slot.append(&line);
+        }
+        _ => slot.append(&drawn),
+    }
     if let Some((query, current)) = find.borrow().as_ref() {
         shade(slot.upcast_ref(), query, current.filter(|(b, _)| *b == index).map(|(_, n)| n));
     }
@@ -230,6 +256,52 @@ impl TranscriptView {
     /// Its chat's permission asks (as last set).
     pub fn asks(&self) -> Vec<client_core::wire::types::Ask> {
         self.scope.borrow().asks.clone()
+    }
+
+    /// ⟳ beside each message of yours: revert (given its block) and whether one can be now (drawn again to show it).
+    pub fn set_revert(&self, revert: RevertTurn, can: Rc<dyn Fn() -> bool>) {
+        self.scope.borrow_mut().revert = Some((revert, can));
+    }
+
+    /// The last message of yours drawn (a scene's revert).
+    pub fn last_own(&self) -> Option<Arc<ChatBlock>> {
+        self.all_blocks.borrow().iter().rev().find(|b| matches!(b.as_ref(), ChatBlock::User(t) if client_core::sender::said_by(t).is_none())).cloned()
+    }
+
+    /// Which of the chat's messages (its User blocks, in order: ChatHistory::user_uuids's) block is.
+    pub fn user_ordinal(&self, block: &Arc<ChatBlock>) -> Option<usize> {
+        let all = self.all_blocks.borrow();
+        // (its row's block may be an older Arc of the same block, kept as the chat was taken in again: its row's place)
+        let at = all.iter().position(|b| Arc::ptr_eq(b, block)).or_else(|| {
+            let rows = self.rows.borrow();
+            rows.iter().position(|r| Arc::ptr_eq(&r.block, block)).map(|i| self.window_start.get() + i)
+        })?;
+        if !matches!(all.get(at).map(|b| b.as_ref()), Some(ChatBlock::User(_))) {
+            return None;
+        }
+        Some(all[..at].iter().filter(|b| matches!(b.as_ref(), ChatBlock::User(_))).count())
+    }
+
+    /// The message from (and every row after it) hidden, for a revert not sent yet; None: all shown again.
+    pub fn hide_from(&self, from: Option<Arc<ChatBlock>>) {
+        self.scope.borrow_mut().hidden_from = from;
+        self.apply_hidden();
+    }
+
+    /// hide_from's rows hidden (the rest shown), as they're drawn again.
+    fn apply_hidden(&self) {
+        let from = self.scope.borrow().hidden_from.clone();
+        let rows = self.rows.borrow();
+        let cut = from.as_ref().map(|from| {
+            // (the very block first: the same words said twice aren't the one reverted)
+            rows.iter()
+                .position(|r| Arc::ptr_eq(&r.block, from))
+                .or_else(|| rows.iter().rposition(|r| *r.block == **from))
+                .unwrap_or(rows.len())
+        });
+        for (i, row) in rows.iter().enumerate() {
+            row.clamp.set_visible(cut.is_none_or(|cut| i < cut));
+        }
     }
 
     /// Its chat's permission asks, and what answers one.
@@ -513,6 +585,9 @@ impl TranscriptView {
             self.anchor.hold(&rows, &self.list, &adjustment, false);
         }
         drop(rows);
+        if self.scope.borrow().hidden_from.is_some() {
+            self.apply_hidden();
+        }
         if prepended && adjustment.value() <= 400.0 {
             // (scrolled up to the top already: the older blocks drawn above at once)
             adjustment.emit_by_name::<()>("value-changed", &[]);
@@ -908,7 +983,14 @@ pub struct RenderScope {
     link_base: Option<std::path::PathBuf>,
     asks: Vec<client_core::wire::types::Ask>,
     answer: Option<AnswerAsk>,
+    /// ⟳ beside a message of yours (chatparts.UserTurn): what takes it back (its block), and whether one can be now.
+    revert: Option<(RevertTurn, Rc<dyn Fn() -> bool>)>,
+    /// The message a revert not sent yet takes back: it and every row after it hidden.
+    hidden_from: Option<Arc<ChatBlock>>,
 }
+
+/// What ⟳ on a message of yours does, given its block.
+pub type RevertTurn = Rc<dyn Fn(&Arc<ChatBlock>)>;
 
 pub type Scope = Rc<RefCell<RenderScope>>;
 
@@ -2688,6 +2770,52 @@ fn shade(widget: &gtk::Widget, query: &str, current: Option<usize>) {
     }
 }
 
+/// buttons beside bubble in line, faded in (150 ms: UserTurn.FADE_MS) as the pointer comes onto line and out as it
+/// leaves, when on() says they may be; level with the bubble's last line, its middle on the line's (the bubble's
+/// padding at its foot, half a line up, less half a button), as chatparts.UserTurn and QueuedTurn do, again each time
+/// they're shown (the text size may have changed). A sent message's ⟳ and a queued one's ✕ ↑ ⟳ alike.
+fn fade_beside(line: &gtk::Box, buttons: &gtk::Box, bubble: &gtk::Widget, on: impl Fn() -> bool + 'static) {
+    use adw::prelude::AnimationExt;
+    buttons.set_opacity(0.0);
+    buttons.set_can_target(false);
+    let fade = adw::TimedAnimation::new(buttons, 0.0, 1.0, 150, adw::PropertyAnimationTarget::new(buttons, "opacity"));
+    fade.set_easing(adw::Easing::EaseOutQuad);
+    let level = {
+        let (buttons, bubble) = (buttons.clone(), bubble.clone());
+        move || {
+            let metrics = bubble.pango_context().metrics(None, None);
+            let height = match metrics.height() {
+                0 => metrics.ascent() + metrics.descent(),
+                h => h,
+            };
+            let line = f64::from(height) / f64::from(gtk::pango::SCALE);
+            const BUTTON: f64 = 24.0; // (.revert-turn's min-height)
+            let pad = f64::from(px("gap.bubble-v"));
+            buttons.set_margin_bottom((pad + line / 2.0 - BUTTON / 2.0).round().max(0.0) as i32);
+        }
+    };
+    level();
+    let show = {
+        let buttons = buttons.clone();
+        move |shown: bool| {
+            let shown = shown && on();
+            if shown {
+                level();
+            }
+            buttons.set_can_target(shown);
+            fade.set_value_from(buttons.opacity());
+            fade.set_value_to(if shown { 1.0 } else { 0.0 });
+            fade.play();
+        }
+    };
+    let show = Rc::new(show);
+    let hover = gtk::EventControllerMotion::new();
+    let enter = Rc::clone(&show);
+    hover.connect_enter(move |_, _, _| enter(true));
+    hover.connect_leave(move |_| show(false));
+    line.add_controller(hover);
+}
+
 /// A message queued while the agent's at a turn (chatparts.QueuedTurn): grey, at the right as yours are, in the
 /// chat's column under the conversation; with the pointer on it ✕ (dropped), ↑ (sent now: the turn interrupted, it and
 /// those before it sent together) and ⟳ (put back in the box to edit) fade in beside it, as a sent message's revert
@@ -2710,8 +2838,6 @@ pub fn queued_turn(
         .hexpand(true)
         .halign(gtk::Align::End)
         .valign(gtk::Align::End)
-        .opacity(0.0)
-        .can_target(false)
         .build();
     let button = |child: &gtk::Widget, tip: &str, act: Box<dyn Fn()>| {
         let b = gtk::Button::builder()
@@ -2737,50 +2863,7 @@ pub fn queued_turn(
         line.append(&zzz);
     }
     line.append(&bubble);
-    // (the buttons faded in and out with the pointer, 150 ms, as the revert's: UserTurn.FADE_MS)
-    let fade = adw::TimedAnimation::new(
-        &buttons,
-        0.0,
-        1.0,
-        150,
-        adw::PropertyAnimationTarget::new(&buttons, "opacity"),
-    );
-    fade.set_easing(adw::Easing::EaseOutQuad);
-    let hover = gtk::EventControllerMotion::new();
-    // (level with the bubble's last line, its middle on the line's: the bubble's padding at its foot, half a line up,
-    // less half a button, as chatparts.QueuedTurn and UserTurn do; again each time they're shown, the text size may
-    // have changed)
-    let level = {
-        let (buttons, bubble) = (buttons.clone(), bubble.clone());
-        move || {
-            let metrics = bubble.pango_context().metrics(None, None);
-            let height = match metrics.height() {
-                0 => metrics.ascent() + metrics.descent(),
-                h => h,
-            };
-            let line = f64::from(height) / f64::from(gtk::pango::SCALE);
-            const BUTTON: f64 = 24.0; // (.revert-turn's min-height)
-            let pad = f64::from(px("gap.bubble-v"));
-            buttons.set_margin_bottom((pad + line / 2.0 - BUTTON / 2.0).round().max(0.0) as i32);
-        }
-    };
-    level();
-    let show = {
-        let (buttons, fade) = (buttons.clone(), fade.clone());
-        move |on: bool| {
-            if on {
-                level();
-            }
-            buttons.set_can_target(on);
-            fade.set_value_from(buttons.opacity());
-            fade.set_value_to(if on { 1.0 } else { 0.0 });
-            fade.play();
-        }
-    };
-    let enter = show.clone();
-    hover.connect_enter(move |_, _, _| enter(true));
-    hover.connect_leave(move |_| show(false));
-    line.add_controller(hover);
+    fade_beside(&line, &buttons, bubble.upcast_ref(), || true);
     let slot = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .margin_start(px("gap.chat-h"))

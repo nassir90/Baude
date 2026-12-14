@@ -118,6 +118,7 @@ if [ -n "${SHOT:-}" ]; then
     case "$SHOT" in
         chat) shot chat default light --session "$(id login)" --panel ;;
         empty) shot empty default light ;;
+        revert) shot revert default light --session "$(id login)" --open revert ;;
         # (⌘P's picker over a split window; the same window with its terminal Alt-dragged onto the chat's middle, swapped)
         pane-picker) shot pane-picker default light --session "$(id login)" --scene split-main:terminal:right --open pane-picker ;;
         pane-split) shot pane-split default light --session "$(id login)" --scene split-main:terminal:right ;;

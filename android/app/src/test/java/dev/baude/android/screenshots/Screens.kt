@@ -1332,7 +1332,7 @@ abstract class Screens(private val theme: String) {
         tap("Send")
         laidOut()
         activity.window.decorView.captureRoboImage("$shots/99-slash-new.png")
-        Mesh.close()
+        Mesh.closeAll()
         render("98-new-chat-listed") { HomeScreen() }
     }
 
@@ -3219,7 +3219,7 @@ Which one leads the listing?
         drag(from = 0.3f, to = 0.75f)
         activity.window.decorView.captureRoboImage("$shots/43-chat-left.png")
         show { HomeScreen() }
-        Mesh.close()
+        Mesh.closeAll()
         val again = Mesh.openChat("h1", "b")
         again.lines.addAll(longChat())
         again.loaded.value = true
@@ -3231,7 +3231,7 @@ Which one leads the listing?
     /** At the end, lines come in and the drag that interrupts their glide ends at the end again: a reply streaming
      * after that is still followed. */
     @Test fun chatFollowAfterInterrupt() {
-        Mesh.close()
+        Mesh.closeAll()
         dev.baude.android.ChatPlaces.keep("h1/b", androidx.compose.foundation.lazy.LazyListState(), true) // (none kept: opened at its end)
         val chat = Mesh.openChat("h1", "b")
         chat.lines.addAll(longChat())
@@ -3253,7 +3253,7 @@ Which one leads the listing?
      * it: what's before them asked for and not come yet, the host failing it (asked again a little later, the spinner
      * still up), then come and put above, what was in view left there. */
     @Test fun chatEarlier() {
-        Mesh.close()
+        Mesh.closeAll()
         dev.baude.android.ChatPlaces.keep("h1/b", androidx.compose.foundation.lazy.LazyListState(), true) // (none kept: opened at its end)
         val asked = ArrayList<Pair<org.json.JSONObject, (org.json.JSONObject) -> Unit>>()
         val earlier = (1..12).joinToString("") { i ->
@@ -3300,7 +3300,7 @@ Which one leads the listing?
 
     /** A code block scrolled by a finger, then what you send: the end comes into view. */
     @Test fun chatCodeScrolledThenSend() {
-        Mesh.close()
+        Mesh.closeAll()
         dev.baude.android.ChatPlaces.keep("h1/b", androidx.compose.foundation.lazy.LazyListState(), true) // (none kept: opened at its end)
         val chat = Mesh.openChat("h1", "b")
         chat.lines.addAll(longChat().takeLast(4))
@@ -3317,7 +3317,7 @@ Which one leads the listing?
     /** The long chat left scrolled up, opened again while its host is down (no lines): its end, then the lines
      * arrive and it's put back where it was left. */
     @Test fun chatReopenedHostDown() {
-        Mesh.close()
+        Mesh.closeAll()
         dev.baude.android.ChatPlaces.keep("h1/b", androidx.compose.foundation.lazy.LazyListState(), true) // (none kept: opened at its end)
         val chat = Mesh.openChat("h1", "b")
         chat.lines.addAll(longChat())
@@ -3328,7 +3328,7 @@ Which one leads the listing?
         drag(from = 0.3f, to = 0.75f)
         activity.window.decorView.captureRoboImage("$shots/48-chat-left-again.png")
         show { HomeScreen() }
-        Mesh.close()
+        Mesh.closeAll()
         val again = Mesh.openChat("h1", "b")
         again.loaded.value = true
         show { ChatShell("h1", "b", back = {}, open = { _, _ -> }, feedback = {}) }

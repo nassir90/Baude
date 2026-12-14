@@ -452,7 +452,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 HostPick()
             }
             InboxRow(inbox) // (right over the search: what's waiting on you, Inbox.kt)
-            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { meta() } // (Meta, under the
+            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { MetaShell.toggle() } // (its shell, as the wrench: dragged up, Meta in full) // (Meta, under the
             // Inbox, opened full screen: BaudeInternal#428)
             SidebarAction(Adwaita.TextXGeneric, Wording.SharedDocs.title, Modifier.fillMaxWidth()) { shared() } // (the
             // Shared docs, a notebook of their own, under Meta: BaudeInternal#448)

@@ -174,7 +174,7 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
         stop()
         stage.value = "signed"
         said.value = who
-        val chat = Mesh.open?.takeIf { it.hostId == hostId && it.sid == sid }
+        val chat = Mesh.opened.firstOrNull { it.hostId == hostId && it.sid == sid }
         if (chat != null && isWorking(chat)) chat.chrome.restartAfterTurn = true
         else Mesh.ask(hostId, Msg.Stop(session = sid, restart = true).json()) {}
     }
@@ -296,7 +296,7 @@ fun LoginCard(login: Login) {
     val c = LocalBaude.current
     val stage = login.stage.value
     val dim = c.fg.copy(alpha = c.fg.alpha * 0.6f)
-    val chat = Mesh.open?.takeIf { it.sid == login.sid }
+    val chat = Mesh.opened.firstOrNull { it.sid == login.sid }
     Column(Modifier.fillMaxWidth().border(1.dp, c.warning, RoundedCornerShape(Gap.cardRadius))
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val account = login.token

@@ -325,6 +325,15 @@ impl Page {
             true
         });
         let (ev, weak) = (Rc::clone(&events), Rc::downgrade(self));
+        view.connect_load_changed(move |_, event| {
+            // (committed: another document in its place, a sign-in for it already answered)
+            if event == webkit6::LoadEvent::Committed
+                && let Some(me) = weak.upgrade()
+            {
+                ev.moved_on(&me);
+            }
+        });
+        let (ev, weak) = (Rc::clone(&events), Rc::downgrade(self));
         view.connect_authenticate(move |_, request| {
             use webkit6::AuthenticationScheme as S;
             let Some(me) = weak.upgrade() else { return false };

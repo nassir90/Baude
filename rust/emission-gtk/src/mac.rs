@@ -1434,6 +1434,16 @@ define_class!(
             load_failed(view, error);
         }
 
+        // (another document in its place (committed: not a fragment's or pushState's move, not a download or a 204, and
+        // a sign-in for it answered before it got here): what the page left waiting let go of)
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, view: &WKWebView, _nav: Option<&WKNavigation>) {
+            if let Some(page) = page_of(view) {
+                let events = Rc::clone(&page.events);
+                events.moved_on(&page);
+            }
+        }
+
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn failed_late(&self, view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
             load_failed(view, error);

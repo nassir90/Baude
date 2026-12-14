@@ -1971,11 +1971,18 @@ impl Window {
             at.map(|i| tabs.remove(i))
         };
         let Some(tab) = tab else { return };
+        self.let_go_waiting(&tab.web);
+        tab.web.close();
+    }
+
+    /// What page left waiting (its dialogs, sign-ins, file choosers, and any whose page is gone) answered as cancelled,
+    /// their dialogs closed: its tab closed, or the page gone on to another.
+    fn let_go_waiting(&self, page: &Rc<Page>) {
         let gone: Vec<String> = self
             .waiting
             .borrow()
             .iter()
-            .filter(|(_, w)| w.web.upgrade().is_none_or(|web| Rc::ptr_eq(&web, &tab.web)))
+            .filter(|(_, w)| w.web.upgrade().is_none_or(|web| Rc::ptr_eq(&web, page)))
             .map(|(k, _)| k.clone())
             .collect();
         for id in gone {
@@ -1993,7 +2000,6 @@ impl Window {
                 });
             }
         }
-        tab.web.close();
     }
 
     fn closing_window(&self) {
@@ -2240,6 +2246,12 @@ impl PageEvents for Events {
     fn opened(&self, opener: web::Opener) -> Option<Rc<Page>> {
         let me = self.0.upgrade()?;
         Some(Rc::clone(&me.open(None, Some(opener)).web))
+    }
+
+    fn moved_on(&self, page: &Rc<Page>) {
+        if let Some(me) = self.0.upgrade() {
+            me.let_go_waiting(page);
+        }
     }
 
     fn closed(&self, page: &Rc<Page>) {

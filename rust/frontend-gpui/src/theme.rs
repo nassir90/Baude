@@ -32,6 +32,11 @@ pub fn apply(
         {
             config.mono_font_family = Some(family.into());
         }
+        // (the text cursor the text's colour, white on dark, as GTK's: not the accent (gpui-kit's own fallback); a
+        // package that names a caret keeps its own)
+        if config.colors.caret.is_none() {
+            config.colors.caret = config.colors.foreground.clone();
+        }
     }
     // (the code font and the Nerd Font symbols the app ships, as GTK's fontconfig is given them: client_core::fonts)
     static BUNDLED: std::sync::Once = std::sync::Once::new();

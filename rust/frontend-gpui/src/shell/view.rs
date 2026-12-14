@@ -2442,7 +2442,9 @@ impl Shell {
                 let saying = (!self.drawing_inactive && self.composer.read(cx).value().is_empty())
                     .then(|| self.caption(false).to_owned())
                     .filter(|c| !c.trim().is_empty());
-                let input = Input::new(&self.composer).appearance(false).py(px(inset));
+                // (the text 10 px in from the box's edge (the row's own inset) as GTK's (composer.pad): none of the input's own
+                // besides, or it began twice as far in)
+                let input = Input::new(&self.composer).appearance(false).px(px(0.)).py(px(inset));
                 match saying {
                     Some(text) => div()
                         .flex_1()

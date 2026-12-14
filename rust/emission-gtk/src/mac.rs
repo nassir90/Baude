@@ -1434,6 +1434,16 @@ define_class!(
             load_failed(view, error);
         }
 
+        // (another document in its place (committed: not a fragment's or pushState's move, not a download or a 204, and
+        // a sign-in for it answered before it got here): what the page left waiting let go of)
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, view: &WKWebView, _nav: Option<&WKNavigation>) {
+            if let Some(page) = page_of(view) {
+                let events = Rc::clone(&page.events);
+                events.moved_on(&page);
+            }
+        }
+
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn failed_late(&self, view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
             load_failed(view, error);
@@ -1454,12 +1464,6 @@ define_class!(
                 return;
             }
             let download = unsafe { action.shouldPerformDownload() };
-            // (its top frame going on to another page: what it left waiting let go of)
-            let main = unsafe { action.targetFrame() }.is_some_and(|f| unsafe { f.isMainFrame() });
-            if main && !download && let Some(page) = page_of(_view) {
-                let events = Rc::clone(&page.events);
-                events.moved_on(&page);
-            }
             decide.call((if download {
                 WKNavigationActionPolicy::Download
             } else {

@@ -2828,7 +2828,6 @@ pub fn queued_turn(
     on_send: impl Fn() + 'static,
     on_edit: impl Fn() + 'static,
 ) -> gtk::Widget {
-    use adw::prelude::AnimationExt;
     let bubble = markdown(text);
     bubble.set_hexpand(false);
     bubble.add_css_class("user-bubble");

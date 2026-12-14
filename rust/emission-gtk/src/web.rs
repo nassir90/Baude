@@ -326,7 +326,8 @@ impl Page {
         });
         let (ev, weak) = (Rc::clone(&events), Rc::downgrade(self));
         view.connect_load_changed(move |_, event| {
-            if event == webkit6::LoadEvent::Started
+            // (committed: another document in its place, a sign-in for it already answered)
+            if event == webkit6::LoadEvent::Committed
                 && let Some(me) = weak.upgrade()
             {
                 ev.moved_on(&me);

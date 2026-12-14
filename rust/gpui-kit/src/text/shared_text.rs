@@ -22,6 +22,7 @@ use crate::global_state::GlobalState;
 pub struct SharedText {
     id: ElementId,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    mono: Vec<Range<usize>>,
     inline: Arc<Mutex<InlineState>>,
     state: Entity<TextViewState>,
 }
@@ -40,7 +41,13 @@ impl SharedText {
         });
         let inline = Arc::new(Mutex::new(InlineState::default()));
         inline.lock().expect("fresh").set_text(text.into());
-        Self { id, highlights, inline, state }
+        Self { id, highlights, mono: Vec::new(), inline, state }
+    }
+
+    /// These ranges in the code font (a highlight can't change the font): laid out as the same text drawn with them.
+    pub fn mono(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.mono = ranges;
+        self
     }
 }
 
@@ -63,7 +70,9 @@ impl Element for SharedText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut inner = Inline::new(self.id.clone(), self.inline.clone(), vec![], self.highlights.clone()).into_any_element();
+        let mut inner = Inline::new(self.id.clone(), self.inline.clone(), vec![], self.highlights.clone())
+            .mono(self.mono.clone())
+            .into_any_element();
         let layout = inner.request_layout(window, cx);
         (layout, inner)
     }

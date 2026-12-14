@@ -164,6 +164,8 @@ impl Launch {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // (every panic logged and told to the host's telemetry, a task's the app goes on without too: crash.rs)
+    client_core::crash::install("baude");
     let launch = Launch::parse()?;
     // (text drawn as GTK's is: not thickened)
     frontend_gpui::fonts::plain_glyphs();
@@ -691,6 +693,8 @@ struct Shell {
     expanded: BTreeSet<String>,
     /// The dialog on top's: Tab and Shift+Tab stay among what's inside it.
     overlay_focus: gpui::FocusHandle,
+    /// The window's root, tracked: what has the focus must be drawn under it, or keys reach nothing (focus_drawn).
+    root_focus: gpui::FocusHandle,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
@@ -1032,6 +1036,7 @@ impl Shell {
             scene_path: None,
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
+            root_focus: cx.focus_handle(),
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),

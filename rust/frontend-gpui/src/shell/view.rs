@@ -385,10 +385,11 @@ impl Render for Shell {
         let sidebar = (self.quad.is_none() && self.sidebar).then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
         // (the Inbox in the chat's place while it's open)
+        // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
         let body = if let Some(aside) = self.aside {
-            self.aside_page(aside, &skin, metrics, window, cx)
+            self.aside_page(aside, &skin, metrics, window, cx).min_w_0()
         } else if self.view.inbox_open {
-            div().flex().flex_1().min_h_0().child(self.inbox_page(window, cx))
+            div().flex().flex_1().min_h_0().min_w_0().child(self.inbox_page(window, cx))
         } else {
             // (the window's own chat well; the active one if it's that, else drawn as the others are: wells.rs)
             div().flex().flex_1().min_h_0().min_w_0().child(self.draw_well(super::wells::MAIN, window, cx))
@@ -2678,7 +2679,9 @@ impl Shell {
                     })
                     .child(status),
             );
-        div().flex().flex_1().min_h_0().child(inside)
+        // (as narrow as the room it's given, whatever's in it (a status line, a bubble's buttons, a wide code line):
+        // they clip at its edge, never hold it wider than its column, under the right panel (owner, 2026-12-14))
+        div().flex().flex_1().min_h_0().min_w_0().child(inside)
     }
 }
 

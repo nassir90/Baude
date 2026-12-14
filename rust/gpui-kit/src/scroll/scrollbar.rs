@@ -435,9 +435,16 @@ impl Scrollbar {
             _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
         };
 
+        // (Baude) shown only as it's scrolled: its thumb alone over what it scrolls, no track, as GTK's overlay
+        // scrollbar. A track drawn on the frames whose offset moved and not between them flickered an opaque band
+        // down the chat's side all through a scroll.
+        let track = match scrollbar_show {
+            ScrollbarShow::Scrolling => gpui::transparent_black(),
+            _ => cx.theme().scrollbar,
+        };
         (
             cx.theme().scrollbar_thumb,
-            cx.theme().scrollbar,
+            track,
             gpui::transparent_black(),
             width,
             inset,

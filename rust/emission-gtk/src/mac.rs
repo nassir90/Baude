@@ -1358,16 +1358,30 @@ pub fn add_cookies(profile: &str, cookies: Vec<Cookie>) -> Fut<Result<usize, Str
     })
 }
 
-/// profile's store deleted (its cookies, logins and sites' data): done(None), or why not.
+/// profile's store deleted (its cookies, logins and sites' data): done(None), or why not. WebKit refuses while a page
+/// it's just let go of still holds the store: asked again, half a second apart, for a few seconds before it's said.
 pub fn forget_profile_data(profile: &str, done: impl FnOnce(Option<String>) + 'static) {
     let Some(uuid) = NSUUID::from_string(&ns(profile)) else {
         return done(None);
     };
+    remove_store(uuid, 0, Box::new(done));
+}
+
+/// How many times WebKit's asked to delete a store before its refusal's said.
+const REMOVE_TRIES: u32 = 10;
+
+fn remove_store(uuid: Retained<NSUUID>, tried: u32, done: Box<dyn FnOnce(Option<String>)>) {
     let done = RefCell::new(Some(done));
+    let again = uuid.clone();
     let finished = RcBlock::new(move |error: *mut NSError| {
         let why = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
-        if let Some(d) = done.borrow_mut().take() {
-            d(why);
+        let Some(d) = done.borrow_mut().take() else { return };
+        match why {
+            Some(_) if tried + 1 < REMOVE_TRIES => {
+                let uuid = again.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || remove_store(uuid, tried + 1, d));
+            }
+            why => d(why),
         }
     });
     unsafe { WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&uuid, &finished, mtm()) };

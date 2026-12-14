@@ -129,6 +129,8 @@ pub struct BrowserPane {
     out_window: Option<gpui::AnyWindowHandle>,
     /// Where the window it's moved out into opens (a scene's: over the main window), else centred.
     window_at: Option<Bounds<Pixels>>,
+    /// Its Bot's browser hosted in Baude, drawn last time itself (emission/host.rs): no frames decoded nor asked for.
+    native: bool,
 }
 
 impl BrowserPane {
@@ -247,6 +249,7 @@ impl BrowserPane {
             panel: None,
             out_window: None,
             window_at: None,
+            native: false,
         }
     }
 
@@ -254,6 +257,10 @@ impl BrowserPane {
     fn after(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = self.pane.clipboard.take() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        // (hosted here: its streamed frames not drawn nor asked for again, its pages shown themselves)
+        if self.native {
+            return;
         }
         match &self.pane.frame {
             None => {
@@ -286,6 +293,30 @@ impl BrowserPane {
             }
             _ => {}
         }
+    }
+
+    /// The pane's Bot's browser, if it's hosted in Baude (macOS, a Bot of this Mac's host, in this window): its pages
+    /// drawn here themselves; the takeover asked for if it isn't yet (emission/host.rs want), streamed meanwhile.
+    #[cfg(target_os = "macos")]
+    fn hosted(&self, window: &Window, cx: &mut App) -> Option<Entity<frontend_gpui::emission::EmissionView>> {
+        let whose = self.pane.whose.as_ref().filter(|w| !w.default)?;
+        // (only this Mac's own host's Bots: another host's browser is its own machine's)
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        if here.is_none() || self.pane.remote != here {
+            return None;
+        }
+        let name = Some(whose.name.as_str()).filter(|n| !n.is_empty());
+        let Some(hosted) = frontend_gpui::emission::host::here(&whose.id, name) else {
+            frontend_gpui::emission::host::want(&whose.id, name, cx);
+            return None;
+        };
+        // (made in another Baude window: its pages can only be drawn there, so this one streams)
+        (hosted.window == window.window_handle().window_id()).then_some(hosted.view)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn hosted(&self, _window: &Window, _cx: &mut App) -> Option<Entity<frontend_gpui::emission::EmissionView>> {
+        None
     }
 
     fn act(&mut self, f: impl FnOnce(&mut Pane), cx: &mut Context<Self>) {
@@ -857,7 +888,15 @@ impl Render for BrowserPane {
         )
         .absolute()
         .size_full();
-        let body: AnyElement = match &self.pane.body {
+        // (a Bot of this Mac's: its browser hosted here and shown itself, whatever the stream says: emission/host.rs)
+        let native = if matches!(self.pane.body, Body::Out) { None } else { self.hosted(window, cx) };
+        let was_native = std::mem::replace(&mut self.native, native.is_some());
+        if was_native && !self.native {
+            self.after(cx); // (streamed again: the frame in hand decoded)
+        }
+        let body: AnyElement = if let Some(view) = native {
+            column().size_full().children(view.read(cx).page()).into_any_element()
+        } else { match &self.pane.body {
             Body::Status { title, text } => column()
                 .size_full()
                 .items_center()
@@ -957,7 +996,7 @@ impl Render for BrowserPane {
                 }
                 page.child(presence).into_any_element()
             }
-        };
+        } };
         // (set into the panel as its other pages are: the inside's colour, frosted over a theme's scene)
         let inside = match &self.skin {
             Some(skin) => super::lists::inside(skin, &theme),

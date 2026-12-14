@@ -1200,7 +1200,7 @@ impl Render for EmissionView {
             .start(reload)
             // (as libadwaita centres its title widget: the bar's width less the wider end's on both sides, the ends
             // measured: Header::fill_title)
-            .fill_title(Input::new(&self.address))
+            .fill_title(crate::fields::search_field(Input::new(&self.address), cx))
             .end(new_tab)
             .end(who)
             .end(exit)
@@ -1285,7 +1285,7 @@ impl Render for EmissionView {
                         .flex_row()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.address)))
+                        .child(div().flex_1().min_w_0().child(crate::fields::search_field(Input::new(&self.address), cx)))
                         .child(div().flex_1().min_w_0().child(tabs)),
                 ),
                 None => bar,

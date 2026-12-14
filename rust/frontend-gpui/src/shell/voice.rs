@@ -1037,7 +1037,7 @@ impl Shell {
                     cx.notify()
                 }
             }))
-            .child(Input::new(&self.model_search))
+            .child(frontend_gpui::fields::search_field(Input::new(&self.model_search), cx))
             .child(
                 div()
                     .id("voice-model-list")

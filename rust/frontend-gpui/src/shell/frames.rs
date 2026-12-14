@@ -329,11 +329,20 @@ impl Render for Frame {
                 );
             }
             let view = match p {
+                // (out of sight while a divider's dragged: a native page takes the pointer's moves over it from the
+                // window, so a drag across it would stop there)
+                Pane::Browser(b) if cx.has_active_drag() && window.is_window_active() => {
+                    b.read(cx).visible(false);
+                    div().size_full().into_any_element()
+                }
                 Pane::Browser(b) => div()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .children(b.read(cx).page())
+                    .children({
+                        b.read(cx).visible(true);
+                        b.read(cx).page()
+                    })
                     .into_any_element(),
                 Pane::Terminal(t) => t.clone().into_any_element(),
                 Pane::Resources(r) => r.clone().into_any_element(),
@@ -1227,6 +1236,11 @@ impl Shell {
         // (its native page shown only while its pane is: a closed one's would float over the others)
         browser.visible(
             q.cell[1].is_some()
+                // (a divider or a pane dragged: a native page takes the pointer's moves over it from the window, so
+                // a drag across it would stop there)
+                // (this window's drag: the app's one drag is the active window's)
+                && !(cx.has_active_drag() && window.is_window_active())
+                && q.alt_drag.is_none()
                 && !self.pick_frame
                 && self.menu.is_none()
                 && !self

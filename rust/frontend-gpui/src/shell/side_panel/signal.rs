@@ -638,7 +638,10 @@ pub fn reply(
                 }
                 Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) => {
                     raw_from = None;
-                    out = out.child(markdown("reply-raw", &text[start..range.end], window, cx));
+                    // (spaced from what's before it as any block)
+                    let gap = prev_depth.is_some();
+                    prev_depth = Some(0);
+                    out = out.child(div().when(gap, |d| d.mt(gpui::rems(0.35))).child(markdown("reply-raw", &text[start..range.end], window, cx)));
                 }
                 _ => {}
             }
@@ -651,6 +654,7 @@ pub fn reply(
             }
             Event::Rule => {
                 flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
+                prev_depth = Some(0);
                 out = out.child(div().h(px(1.)).my(px(6.)).bg(theme.border));
             }
             Event::Start(Tag::Paragraph) => {
@@ -945,7 +949,9 @@ fn paragraph(
         window,
         cx,
     )
-    .mono(mono_ranges);
+    .mono(mono_ranges)
+    // (a list's items copied a line apart; a paragraph or heading a paragraph of its own, a blank line between)
+    .lines(depth > 0);
     let clear = gpui::transparent_black();
     let text_runs: Vec<gpui::TextRun> = text_runs
         .into_iter()

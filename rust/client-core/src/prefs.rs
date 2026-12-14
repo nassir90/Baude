@@ -154,6 +154,8 @@ pub enum Flag {
     CodeWrap,
     Notify,
     AutoUpdate,
+    /// Restart on binary change (the app opens again, as it was, when its program file's replaced).
+    RestartOnRebuild,
     MetaCodeMode,
     MetaCommands,
 }
@@ -165,6 +167,7 @@ impl Flag {
             Self::CodeWrap => &mut settings.code_wrap,
             Self::Notify => &mut settings.notify,
             Self::AutoUpdate => &mut settings.auto_update,
+            Self::RestartOnRebuild => &mut settings.restart_on_rebuild,
             Self::MetaCodeMode => &mut settings.meta_code_mode,
             Self::MetaCommands => &mut settings.meta_commands,
         }
@@ -177,6 +180,7 @@ impl Flag {
             Self::CodeWrap => settings.code_wrap,
             Self::Notify => settings.notify,
             Self::AutoUpdate => settings.auto_update,
+            Self::RestartOnRebuild => settings.restart_on_rebuild,
             Self::MetaCodeMode => settings.meta_code_mode,
             Self::MetaCommands => settings.meta_commands,
         }

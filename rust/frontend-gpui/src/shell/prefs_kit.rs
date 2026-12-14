@@ -302,6 +302,11 @@ pub fn round_button(id: impl Into<ElementId>, glyph: &'static str) -> Button {
     Button::new(id).label(glyph).small().ghost()
 }
 
+/// A small flat button showing an icon, its tip what it does.
+pub fn icon_button(id: impl Into<ElementId>, icon: &str, tip: String) -> Button {
+    Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost().tooltip(tip)
+}
+
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id).label(label.into()).small()
 }

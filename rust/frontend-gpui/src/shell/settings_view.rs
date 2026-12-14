@@ -509,6 +509,17 @@ impl Shell {
             look,
             cx,
         ));
+        // (as GTK's: the app opens again, as it was, when its program's rebuilt (a checkout's own build))
+        rows.push(self.switch_row(
+            "rebuild",
+            say("updates.restart_on_rebuild", &[]),
+            s.restart_on_rebuild == Some(true),
+            true,
+            None,
+            Flag::RestartOnRebuild,
+            look,
+            cx,
+        ));
         rows.push(self.switch_row(
             "notify",
             say("shared_settings.notifications", &[]),
@@ -682,7 +693,7 @@ impl Shell {
                     (label, None, id == pid, to)
                 })
                 .collect();
-            rows.push(self.drop_row(
+            let picker = self.drop_row(
                 "meta-provider",
                 say("meta_settings.provider", &[]),
                 None,
@@ -692,7 +703,16 @@ impl Shell {
                 count > 1,
                 look,
                 cx,
-            ));
+            );
+            // (its tip, as GTK's: which subscription Meta's model runs on)
+            rows.push(
+                div()
+                    .id("meta-provider-tip")
+                    .w_full()
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta_settings.provider_picker", &[])).build(window, cx))
+                    .child(picker)
+                    .into_any_element(),
+            );
         }
         let efforts = meta_settings::efforts(&s, &offered);
         let effort = meta_settings::effort(&s, &offered);

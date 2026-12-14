@@ -272,8 +272,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     tabs: model.tabs.borrow().len(),
                     idle_s: model.used.get().elapsed().as_secs_f64(),
                     commit: None,
-                    // (GPUI's Emission streams no frames to watchers yet: none watch it)
-                    watchers: 0,
+                    watchers: hub.borrow().len(),
                 }),
                 // (a Bot's browser hosted in Baude, asked to go (its Emission wanted elsewhere): let go of, as
                 // emission_gtk's Window::leave)

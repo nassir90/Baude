@@ -889,6 +889,15 @@ impl Render for Terminal {
             .bg(palette.bg)
             .cursor(gpui::CursorStyle::IBeam)
             .on_key_down(cx.listener(Self::key_down))
+            // (⌘C bound to the window's Copy where the terminal's in Baude: its selection copied, as key_down does
+            // where nothing's bound; none, the window's own Copy. Elsewhere that binding's Ctrl+C, the program's
+            // interrupt: let through to key_down, which copies on Ctrl+Shift+C)
+            .on_action(cx.listener(|this, _: &gpui_kit::input::Copy, _, cx| {
+                match this.term.selection_to_string().filter(|_| cfg!(target_os = "macos")) {
+                    Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                    None => cx.propagate(),
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

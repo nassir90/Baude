@@ -77,6 +77,9 @@ pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
     hidden: Cell<bool>,
+    /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
+    /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
+    unseen: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     agent: bool,
@@ -375,7 +378,7 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                                         // never come. Let go of after a moment (Baude may be about to show it), as
                                         // GTK's: the Bot's again in an Emission of its own, which draws them where
                                         // no one sees, and its watchers (their sockets closed now) find it there)
-                                        if m.released.borrow().is_some() && m.hidden.get() {
+                                        if m.released.borrow().is_some() && (m.hidden.get() || m.unseen.get()) {
                                             let since = *unseen.get_or_insert_with(Instant::now);
                                             if since.elapsed() > Duration::from_secs(2) {
                                                 hub.borrow_mut().clear();
@@ -452,6 +455,7 @@ impl Model {
             weak: weak.clone(),
             hosted,
             hidden: Cell::new(false),
+            unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
             agent: agent,
@@ -621,7 +625,7 @@ impl Model {
             // has nothing on screen to click or read. Drawn, its place is page()'s)
             // (one hosted in another window and shown there (a frame's, the quad's) not: it's placed as it's drawn, and
             // till then it'd lie over the window's other panes)
-            let unseen = me.upgrade().is_none_or(|m| !m.hosted || m.hidden.get());
+            let unseen = me.upgrade().is_none_or(|m| !m.hosted || m.hidden.get() || m.unseen.get());
             let view = view.inspect(|v| {
                 if !unseen {
                     return;
@@ -812,7 +816,7 @@ impl Browser for Model {
         *self.selected.borrow_mut() = Some(id.to_string());
         for t in self.tabs.borrow().iter() {
             if let Some(v) = t.web.view() {
-                let _ = v.set_visible(!self.hidden.get() && t.id == id);
+                let _ = v.set_visible(!self.hidden.get() && !self.unseen.get() && t.id == id);
             }
         }
         self.refresh();
@@ -1236,7 +1240,7 @@ impl Render for EmissionView {
         let visible = owner.clone();
         let show_menu = move |open: bool| {
             if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
-                let _ = view.set_visible(!open && !m.hidden.get());
+                let _ = view.set_visible(!open && !m.hidden.get() && !m.unseen.get());
             }
         };
         let show_nodes = show_menu.clone();
@@ -1529,8 +1533,9 @@ impl EmissionView {
             div().flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
-                        // (drawn: shown, if it was hidden (host.rs hides a Bot's each frame till it's drawn))
-                        if drawn.hidden.replace(false) {
+                        // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's
+                        // so each frame till it's drawn), not hidden (a dialog over it))
+                        if drawn.unseen.replace(false) && !drawn.hidden.get() {
                             let _ = v.set_visible(true);
                         }
                         let _ = v.set_bounds(wry::Rect {
@@ -1550,10 +1555,19 @@ impl EmissionView {
             )
         })
     }
+    /// Out of sight till it's drawn again (page()): its place isn't drawn this frame (host.rs's).
+    pub fn out_of_sight(&self) {
+        if !self.model.unseen.replace(true)
+            && let Some(v) = self.model.current().and_then(|t| t.web.view())
+        {
+            let _ = v.set_visible(false);
+        }
+    }
+
     pub fn visible(&self, visible: bool) {
         if self.model.hidden.replace(!visible) == visible {
             if let Some(v) = self.model.current().and_then(|t| t.web.view()) {
-                let _ = v.set_visible(visible);
+                let _ = v.set_visible(visible && !self.model.unseen.get());
             }
         }
     }
@@ -1595,7 +1609,7 @@ impl EmissionView {
     /// Whether its page is in sight: drawn in the window's last frame (host.rs hides it each frame till it's drawn,
     /// and a frame stays on screen however long till the next).
     pub fn in_sight(&self) -> bool {
-        !self.model.hidden.get()
+        !self.model.hidden.get() && !self.model.unseen.get()
     }
 
     /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.

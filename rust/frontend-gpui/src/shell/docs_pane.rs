@@ -451,10 +451,21 @@ impl DocsPane {
             &input,
             window,
             |this, input, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.typed(cx),
+                InputEvent::Change => {
+                    this.typed(cx);
+                    // (a mark typed or taken away at its start ("- ", "# ", "> "): the line drawn as it now reads,
+                    // its mark out of the box, the caret where it was)
+                    if let Some(e) = &this.editing {
+                        let (line, had) = (e.line, e.prefix.len());
+                        let now = this.marker_of(line);
+                        if now != had {
+                            let at = had + input.read(cx).cursor();
+                            this.edit(line, at, window, cx);
+                        }
+                    }
+                }
                 InputEvent::PressEnter { .. } => {
                     // (Enter's caught before the box's own (the editing row's capture): this is never reached)
-                    let _ = (input, window);
                 }
                 _ => {}
             },

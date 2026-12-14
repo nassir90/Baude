@@ -545,7 +545,8 @@ impl Shell {
             shell.panel.show_panel(shell, true, None);
         });
         clicked(&shell.chat().send, shell, |shell| {
-            if shell.chat().reverting.borrow().is_some() {
+            // (a revert waiting, not asked yet: sending makes it; once asked, the button's Stop again)
+            if shell.chat().reverting.borrow().as_ref().is_some_and(|r| !r.asked) {
                 shell.send();
             } else if shell.voice_here() && (shell.chat().voice.stopping() || shell.is_busy()) {
                 shell.cancel_voice_reply();
@@ -3378,8 +3379,10 @@ impl Shell {
     }
 
     fn send(self: &Rc<Self>) {
-        // (a revert waiting: made first, then what's in the box sent once the chat's cut back)
-        if self.commit_revert() {
+        // (a revert waiting: made first, then what's in the box sent once the chat's cut back (nothing, if it's empty:
+        // the revert alone); not for Baude's own commands, which aren't sent)
+        let own_command = client_core::slash::local(&client_core::markdown_box::to_markdown(&self.draft())).is_some();
+        if !own_command && self.commit_revert() {
             return;
         }
         // (its bullets "-" again: markdown_input; what's in the box kept as it is too, to know the box still holds it)

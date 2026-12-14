@@ -271,7 +271,14 @@ impl TranscriptView {
     /// Which of the chat's messages (its User blocks, in order: ChatHistory::user_uuids's) block is.
     pub fn user_ordinal(&self, block: &Arc<ChatBlock>) -> Option<usize> {
         let all = self.all_blocks.borrow();
-        let at = all.iter().position(|b| Arc::ptr_eq(b, block))?;
+        // (its row's block may be an older Arc of the same block, kept as the chat was taken in again: its row's place)
+        let at = all.iter().position(|b| Arc::ptr_eq(b, block)).or_else(|| {
+            let rows = self.rows.borrow();
+            rows.iter().position(|r| Arc::ptr_eq(&r.block, block)).map(|i| self.window_start.get() + i)
+        })?;
+        if !matches!(all.get(at).map(|b| b.as_ref()), Some(ChatBlock::User(_))) {
+            return None;
+        }
         Some(all[..at].iter().filter(|b| matches!(b.as_ref(), ChatBlock::User(_))).count())
     }
 
@@ -286,7 +293,11 @@ impl TranscriptView {
         let from = self.scope.borrow().hidden_from.clone();
         let rows = self.rows.borrow();
         let cut = from.as_ref().map(|from| {
-            rows.iter().position(|r| Arc::ptr_eq(&r.block, from) || *r.block == **from).unwrap_or(rows.len())
+            // (the very block first: the same words said twice aren't the one reverted)
+            rows.iter()
+                .position(|r| Arc::ptr_eq(&r.block, from))
+                .or_else(|| rows.iter().rposition(|r| *r.block == **from))
+                .unwrap_or(rows.len())
         });
         for (i, row) in rows.iter().enumerate() {
             row.clamp.set_visible(cut.is_none_or(|cut| i < cut));

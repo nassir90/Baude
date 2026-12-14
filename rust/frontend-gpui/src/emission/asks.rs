@@ -18,7 +18,7 @@ use super::*;
 pub(super) struct Waiting {
     about: PromptInfo,
     answer: Option<Box<dyn FnOnce(&PromptAnswer)>>,
-    /// Shown to a person now (its dialog, or the file chooser).
+    /// Shown to a person (its dialog, or the system's file chooser).
     shown: bool,
 }
 
@@ -64,9 +64,24 @@ impl Model {
         about.tab = Some(tab.to_owned());
         self.waiting.borrow_mut().push(Waiting { about, answer: Some(answer), shown: false });
         // (shown once WebKit's call is done: it may come while the app's being updated)
-        if let Some(cx) = self.cx.borrow().clone() {
-            let me = Rc::clone(self);
-            cx.spawn(async move |_| me.show_next()).detach();
+        self.later(|me, _, _| me.show_next());
+    }
+
+    /// f done in the window once what's running now is done (never inside the app's update that's running).
+    fn later(self: &Rc<Self>, f: impl FnOnce(&Rc<Model>, &mut Window, &mut App) + 'static) {
+        let Some(cx) = self.cx.borrow().clone() else { return };
+        let me = Rc::clone(self);
+        cx.spawn(async move |_| {
+            let m = Rc::clone(&me);
+            me.with_window(move |window, cx| f(&m, window, cx));
+        })
+        .detach();
+    }
+
+    /// The dialog showing prompt id closed, if one is (once what's running now is done).
+    fn close_dialog_of(self: &Rc<Self>, id: &str) {
+        if self.dialog.borrow().as_deref() == Some(id) {
+            self.later(|_, window, cx| window.close_dialog(cx));
         }
     }
 
@@ -91,10 +106,8 @@ impl Model {
             };
             at.map(|i| waiting.remove(i)).ok_or("no such prompt waiting: prompts lists them")?
         };
-        if w.shown {
-            // (its dialog closed: on_close goes on to the next)
-            self.with_window(|window, cx| window.close_dialog(cx));
-        }
+        // (its dialog closed, if it has one: on_close goes on to the next)
+        self.close_dialog_of(&w.about.id);
         if let Some(answer) = w.answer {
             answer(ans);
         }
@@ -110,16 +123,36 @@ impl Model {
             gone
         };
         let no = PromptAnswer { accept: false, ..Default::default() };
+        let me = self.weak.upgrade();
         for w in gone {
+            if let Some(me) = &me {
+                me.close_dialog_of(&w.about.id);
+            }
             if let Some(answer) = w.answer {
                 answer(&no);
             }
         }
     }
 
+    /// tab's page gone to url: a site's sign-in it was asked for elsewhere let go of (answered no: the page that asked
+    /// is gone, and an answer for it would sign the new one in nowhere).
+    pub(super) fn left_page(self: &Rc<Self>, tab: &str, url: &str) {
+        let host = url_host(url);
+        let stale: Vec<String> = self
+            .waiting
+            .borrow()
+            .iter()
+            .filter(|w| w.about.tab.as_deref() == Some(tab) && w.about.kind == "sign_in" && w.about.host.as_deref() != Some(host.as_str()))
+            .map(|w| w.about.id.clone())
+            .collect();
+        for id in stale {
+            let _ = self.answer_waiting(&PromptAnswer { id: Some(id), accept: false, ..Default::default() });
+        }
+    }
+
     /// The oldest prompt not shown yet, shown to a person (a Bot's never are), unless one's showing.
     fn show_next(self: &Rc<Self>) {
-        if self.agent || self.waiting.borrow().iter().any(|w| w.shown) {
+        if self.agent || self.dialog.borrow().is_some() || self.waiting.borrow().iter().any(|w| w.shown) {
             return;
         }
         let Some(about) = self.waiting.borrow_mut().iter_mut().find(|w| !w.shown).map(|w| {
@@ -153,6 +186,7 @@ impl Model {
         }
         // (a picture of the page behind the dialog: the page itself is put out of sight)
         let shot = self.current().map(|t| t.web.snapshot());
+        *self.dialog.borrow_mut() = Some(about.id.clone());
         let model = Rc::downgrade(self);
         self.with_window(move |window, cx| {
             window
@@ -163,6 +197,7 @@ impl Model {
                     };
                     let Some(me) = model.upgrade() else { return };
                     if !me.waiting.borrow().iter().any(|w| w.about.id == about.id) {
+                        me.dialog.borrow_mut().take();
                         return me.show_next(); // (answered meanwhile)
                     }
                     *me.frozen.borrow_mut() = picture.and_then(|p| {
@@ -207,7 +242,9 @@ impl Model {
                 ("Sign In".to_owned(), body)
             }
             _ => {
-                let page = self.current().map(|t| t.web.state().url).unwrap_or_default();
+                // (the page that asks: its tab's, which needn't be the one in front)
+                let asking = about.tab.as_deref().and_then(|t| self.tabs.borrow().iter().find(|x| x.id == t).cloned());
+                let page = asking.or_else(|| self.current()).map(|t| t.web.state().url).unwrap_or_default();
                 let site = url_host(&page);
                 (format!("{} says", if site.is_empty() { "This page" } else { site.as_str() }), about.message.clone().unwrap_or_default())
             }
@@ -247,13 +284,15 @@ impl Model {
                     let Some(me) = me.upgrade() else { return };
                     // (closed without OK, or answered: whichever, its page told no if it's still waiting)
                     me.answer_by_person(&PromptAnswer { id: Some(id.clone()), accept: false, ..Default::default() });
+                    me.dialog.borrow_mut().take();
                     me.frozen.borrow_mut().take();
                     me.hidden.set(was_hidden);
                     if let Some(view) = me.current().and_then(|t| t.web.view()) {
                         let _ = view.set_visible(!was_hidden);
                     }
                     let _ = cx;
-                    me.show_next();
+                    // (the next one shown once this dialog's update is done)
+                    me.later(|me, _, _| me.show_next());
                 })
                 .child(body_column)
         });
@@ -310,6 +349,8 @@ pub(super) mod hooks {
         /// Each page's window and tab, by its WKWebView.
         static PAGES: RefCell<HashMap<usize, (Weak<Model>, String)>> = RefCell::default();
         static INSTALLED: Cell<bool> = const { Cell::new(false) };
+        /// wry's own file panel, for a page that isn't Emission's (gpui-kit's other web views).
+        static WRY_FILES: Cell<Option<Imp>> = const { Cell::new(None) };
     }
 
     fn key(view: &wry::WebView) -> usize {
@@ -347,10 +388,10 @@ pub(super) mod hooks {
         unsafe { s.as_ref() }.map(|s| s.to_string()).unwrap_or_default()
     }
 
-    unsafe fn put(class: &CStr, name: Sel, imp: Imp, types: &CStr) {
-        if let Some(class) = AnyClass::get(class) {
-            unsafe { ffi::class_replaceMethod(class as *const AnyClass as *mut AnyClass, name, imp, types.as_ptr()) };
-        }
+    /// The method name of class made imp: what it was, if it had one.
+    unsafe fn put(class: &CStr, name: Sel, imp: Imp, types: &CStr) -> Option<Imp> {
+        let class = AnyClass::get(class)?;
+        unsafe { ffi::class_replaceMethod(class as *const AnyClass as *mut AnyClass, name, imp, types.as_ptr()) }
     }
 
     /// Once wry's delegate classes are there (registered as its first page is made).
@@ -378,12 +419,13 @@ pub(super) mod hooks {
                 std::mem::transmute::<_, Imp>(prompt as unsafe extern "C-unwind" fn(_, _, _, _, _, _, _)),
                 c"v@:@@@@@?",
             );
-            put(
+            let wry_files = put(
                 ui,
                 sel!(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:),
                 std::mem::transmute::<_, Imp>(files as unsafe extern "C-unwind" fn(_, _, _, _, _, _)),
                 c"v@:@@@@?",
             );
+            WRY_FILES.set(wry_files);
             put(
                 c"WryNavigationDelegate",
                 sel!(webView:didReceiveAuthenticationChallenge:completionHandler:),
@@ -444,15 +486,32 @@ pub(super) mod hooks {
     }
 
     unsafe extern "C-unwind" fn files(
-        _: *mut AnyObject,
-        _: Sel,
+        this: *mut AnyObject,
+        cmd: Sel,
         view: *mut AnyObject,
         params: *mut AnyObject,
-        _: *mut AnyObject,
+        frame: *mut AnyObject,
         done: *mut Block<dyn Fn(*mut NSArray<NSURL>)>,
     ) {
+        let Some((model, tab)) = page(view) else {
+            // (not an Emission page: wry's own panel, as before)
+            match WRY_FILES.get() {
+                Some(wry) => unsafe {
+                    let wry: unsafe extern "C-unwind" fn(
+                        *mut AnyObject,
+                        Sel,
+                        *mut AnyObject,
+                        *mut AnyObject,
+                        *mut AnyObject,
+                        *mut Block<dyn Fn(*mut NSArray<NSURL>)>,
+                    ) = std::mem::transmute(wry);
+                    wry(this, cmd, view, params, frame, done)
+                },
+                None => unsafe { (*done).call((std::ptr::null_mut(),)) },
+            }
+            return;
+        };
         let held: RcBlock<dyn Fn(*mut NSArray<NSURL>)> = unsafe { (*done).copy() };
-        let Some((model, tab)) = page(view) else { return held.call((std::ptr::null_mut(),)) };
         let (multiple, folders) = unsafe {
             let multiple: Bool = msg_send![params, allowsMultipleSelection];
             let folders: Bool = msg_send![params, allowsDirectories];

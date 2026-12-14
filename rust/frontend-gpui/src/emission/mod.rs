@@ -103,6 +103,8 @@ pub struct Model {
     /// A page's asks waiting (asks.rs): its alert, confirm, prompt, sign-in or files, the oldest first; how many made.
     waiting: RefCell<Vec<asks::Waiting>>,
     asked: Cell<u32>,
+    /// The prompt whose dialog is up (a person's window).
+    dialog: RefCell<Option<String>>,
     /// A picture of the page while a dialog's over it (the page itself out of sight).
     frozen: RefCell<Option<Arc<gpui::RenderImage>>>,
     #[cfg(not(target_os = "macos"))]
@@ -472,6 +474,7 @@ impl Model {
             released: RefCell::default(),
             waiting: RefCell::default(),
             asked: Cell::new(0),
+            dialog: RefCell::default(),
             frozen: RefCell::default(),
             #[cfg(not(target_os = "macos"))]
             contexts: RefCell::new(std::collections::HashMap::new()),
@@ -653,6 +656,8 @@ impl Model {
             let mut tabs = self.tabs.borrow_mut();
             tabs.iter().position(|t| t.id == id).map(|i| tabs.remove(i))
         };
+        // (its page's asks let go of first: cancelled, as closing their dialogs would)
+        self.cancel_waiting(Some(id));
         if let Some(t) = tab {
             #[cfg(target_os = "macos")]
             if let Some(view) = t.web.view() {
@@ -660,8 +665,6 @@ impl Model {
             }
             t.web.close();
         }
-        // (its page's asks let go of: cancelled, as closing their dialogs would)
-        self.cancel_waiting(Some(id));
         if self.selected.borrow().as_deref() == Some(id) {
             let next = self.tabs.borrow().last().map(|t| t.id.clone());
             *self.selected.borrow_mut() = None;
@@ -733,6 +736,9 @@ impl Model {
                 || now.can_back != was.can_back
             {
                 changed = true;
+                if now.url != was.url && !now.url.is_empty() {
+                    self.left_page(&t.id, &now.url);
+                }
                 if !now.loading
                     && !now.url.is_empty()
                     && t.web.failure.borrow().as_deref() != Some(now.url.as_str())
@@ -1639,6 +1645,8 @@ impl Drop for EmissionView {
             let _ = route::set_proxy(&self.model.profile_id.borrow(), None);
         }
         self.model.routing.take();
+        // (its pages' asks answered no: WebKit wants each told before it lets them go)
+        self.model.cancel_waiting(None);
         // (let go of already (host.rs), its tabs written down then: not written again, as none)
         if self.model.hosted && !self.model.done.replace(true) {
             self.model.keep(true);

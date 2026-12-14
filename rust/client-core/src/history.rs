@@ -374,14 +374,14 @@ fn strip_reminders(text: &str) -> &str {
     if std::ptr::eq(rest, text) { text } else { rest.trim_start() }
 }
 
-/// What a message of yours is as it's drawn (transcripts' _prompt_texts, task_notification, ci_event, _command_text,
-/// clean_prompt): what you typed, a note, a fold, or nothing (what Claude Code or a client put in: a reminder, a
-/// local command's output, a caveat, the mark of a stopped turn).
-/// A message of the person's as the chat draws it (a scene's, a head's that has only its text).
+/// A message of the person's as the chat draws it (a scene's, a head's that has only its text): said's.
 pub fn said_block(text: &str) -> Option<ChatBlock> {
     said(text)
 }
 
+/// What a message of yours is as it's drawn (transcripts' _prompt_texts, task_notification, ci_event, _command_text,
+/// clean_prompt): what you typed, a note, a fold, or nothing (what Claude Code or a client put in: a reminder, a
+/// local command's output, a caveat, the mark of a stopped turn).
 fn said(text: &str) -> Option<ChatBlock> {
     let text = strip_reminders(text);
     // (Meta's index, sent with its first message (meta::first_message): the app's, never shown as what you said)

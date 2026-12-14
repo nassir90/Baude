@@ -2435,6 +2435,17 @@ pub fn open_scene(shell: &Rc<Shell>, what: &str) {
                     shell.chat().end_lines.append(&shell.inbox.ask_card(&shell, &ask, false));
                 }
             }
+            // (an Inbox answer in its chat, as the person's message is drawn: dismissed (BaudeInternal#669), then a press)
+            "inbox-reply" => {
+                for text in [
+                    "<baude-sender kind=\"host\" name=\"Inbox\" host=\"h\" host_name=\"studio\" session=\"s\">A message from Inbox, not from your user</baude-sender>\n\n<baude-inbox ask=\"58e6\" title=\"Release the system preview fix to production?\" version=\"1\">\n<dismissed>The person dismissed it without answering. If this is important, you can raise it again.</dismissed>\n</baude-inbox>",
+                    "<baude-inbox ask=\"a1\" title=\"Merge PR #1457?\" version=\"1\">\n<pressed index=\"0\">Merge</pressed>\n<ask>Merge the Settings PR?</ask>\n</baude-inbox>",
+                ] {
+                    if let Some(block) = client_core::history::said_block(text) {
+                        shell.chat().end_lines.append(&crate::chat::render(&block));
+                    }
+                }
+            }
             "shared" => shell.show_main("shared"),
             // (a second window, as ⌘N opens one: said on stderr once it's up, with what each lists)
             "new-window" => {

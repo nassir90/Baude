@@ -727,7 +727,7 @@ impl Paragraph {
                         // (not a link: one the app opens itself, large (set_picture_opener), clickable)
                         .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
                             let url = url.clone();
-                            this.cursor_pointer().on_click(move |_, window, cx| {
+                            this.cursor(super::hooks::PICTURE_CURSOR).on_click(move |_, window, cx| {
                                 if super::hooks::open_picture(&url, window, cx) {
                                     cx.stop_propagation();
                                 }

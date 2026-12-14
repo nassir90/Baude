@@ -615,7 +615,7 @@ impl Shell {
                     .id(SharedString::from(format!("fix-shot:{id}")))
                     .border_1()
                     .border_color(theme.border)
-                    .cursor_pointer()
+                    .cursor(gpui_kit::text::PICTURE_CURSOR)
                     .child(gpui::img(gpui::ImageSource::Image(Arc::clone(image))).w_full().max_h(px(360.)).object_fit(gpui::ObjectFit::Contain))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_picture_among(&shown, Some(vec![shown.clone()]), None, window, cx);

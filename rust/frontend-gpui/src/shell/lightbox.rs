@@ -258,7 +258,7 @@ pub fn interactive_among(
     let (k, m, s, a) = (key.clone(), me.clone(), shell.clone(), among.clone());
     let place = key.clone();
     el.relative()
-        .cursor_pointer()
+        .cursor(gpui_kit::text::PICTURE_CURSOR)
         .when(flying, |el| el.opacity(0.))
         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         .child(

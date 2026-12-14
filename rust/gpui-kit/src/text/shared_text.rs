@@ -93,7 +93,9 @@ impl Element for SharedText {
         let entity = window.current_view();
         self.state.update(cx, |state, _| state.set_shared(entity, bounds));
         GlobalState::global_mut(cx).text_view_state_stack.push(self.state.clone());
+        super::hooks::painting_lines(true);
         inner.paint(window, cx);
+        super::hooks::painting_lines(false);
         GlobalState::global_mut(cx).text_view_state_stack.pop();
     }
 }

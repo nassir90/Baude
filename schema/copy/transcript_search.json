@@ -1,0 +1,9 @@
+{
+  "description": "⌘⇧F / Ctrl+Shift+F: every chat's words on every host searched as it's typed, the best matches first.",
+  "messages": {
+    "title": "Search every chat",
+    "placeholder": "Search every chat on every host",
+    "searching": "Searching…",
+    "you": "You"
+  }
+}

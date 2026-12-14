@@ -41,6 +41,13 @@
       "minimum": 1,
       "maximum": 200,
       "description": "How many hits at most (20 if none)."
+    },
+    "fuzzy": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Fuzzy: the query's letters in order, not side by side (fzf's way), the best matches first; else the text as typed (or a regex), the newest first."
     }
   },
   "required": [

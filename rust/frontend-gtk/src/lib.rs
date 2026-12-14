@@ -27,6 +27,8 @@ mod host_draft;
 #[cfg(feature = "gtk")]
 mod palette;
 #[cfg(feature = "gtk")]
+mod transcript_search;
+#[cfg(feature = "gtk")]
 mod slash_list;
 #[cfg(feature = "gtk")]
 mod model_palette;

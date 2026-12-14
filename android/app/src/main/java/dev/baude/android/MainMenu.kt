@@ -111,6 +111,14 @@ fun ChatMenu(hostId: String, sid: String, feedback: () -> Unit, screen: (String)
             family(Wording.Window.databaseSchemas, "databases", hostId, { tool("databases", it) }) { screen("databases") },
             family(Wording.Multiplex.terminalMenu, "terminal", hostId, { tool("terminal", it) }) { screen("terminal") },
         ),
+        // (the screen in two panes: this chat over a terminal on its host, or over its browser)
+        if (sid.isEmpty()) emptyList() else listOf(
+            MenuItem(Wording.Panes.splitTerminal) { Panes.split(listOf("terminal", hostId))?.let { toast(it) } },
+            MenuItem(Wording.Panes.splitBrowser) { Panes.split(listOf("chat", hostId, sid, "browser"))?.let { toast(it) } },
+        ) + if (Panes.second.value == null) emptyList() else listOf(
+            MenuItem(Wording.Panes.swap) { Panes.swap()?.let { toast(it) } },
+            MenuItem(Wording.Panes.close) { Panes.close() },
+        ),
         listOf(usage(hostId to sid) { screen("subscriptions") }),
         listOf(
             MenuItem(Wording.Window.settingsTitle) { screen("settings") },

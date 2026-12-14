@@ -22,7 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -135,48 +137,53 @@ fun PaneFrame(main: @Composable () -> Unit, other: @Composable (List<String>) ->
     val bars = WindowInsets.navigationBars.union(WindowInsets.statusBars)
     Column(Modifier.fillMaxSize().background(c.frame).imePadding()) {
         Box(Modifier.fillMaxWidth()) { PaneFoot.top.value?.invoke() }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val room = with(density) { (if (wide) maxWidth else maxHeight).toPx() }.coerceAtLeast(1f)
-            if (wide) Row(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(share).fillMaxHeight().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
-                // (each card's inset at its sides: side by side, the second's start laid over the first's end, so the
-                // gutter's one inset wide, as it is upright, not two)
-                Box(Modifier.weight(1f - share).fillMaxHeight().touched(1).consumeWindowInsets(bars).layout { m, k ->
-                    val over = Gap.inside.roundToPx()
-                    val p = m.measure(k.copy(minWidth = k.minWidth + over, maxWidth = k.maxWidth + over))
-                    layout(k.maxWidth, p.height) { p.place(-over, 0) }
-                }) { pane(1) { other(o) } }
-            } else Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(share).fillMaxWidth().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
-                Box(Modifier.weight(1f - share).fillMaxWidth().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }
-            }
-            // (the divider: over the gutter between the cards, drawing nothing till it's grabbed)
+        // (the cards laid out here, as GPUI's: one inset round them and a divider one inset wide between; the screens in
+        // them draw no margins of their own)
+        val g = Gap.inside
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(start = g, end = g, bottom = g)) {
+            val room = with(density) { ((if (wide) maxWidth else maxHeight) - g).toPx() }.coerceAtLeast(1f)
             val drag = rememberDraggableState { d -> Panes.share.floatValue = (Panes.share.floatValue + d / room).coerceIn(0.05f, 0.95f) }
-            val at = (if (wide) maxWidth else maxHeight) * share - 12.dp
-            Box((if (wide) Modifier.offset(x = at).fillMaxHeight().width(24.dp) else Modifier.offset(y = at).fillMaxWidth().height(24.dp))
-                .draggable(drag, if (wide) Orientation.Horizontal else Orientation.Vertical,
-                    onDragStarted = { held = false; grabbed = true },
-                    onDragStopped = {
-                        grabbed = false
-                        val v = Panes.share.floatValue
-                        when {
-                            v > 0.88f -> { Panes.close(); Panes.share.floatValue = 0.5f }                   // (the other pushed out)
-                            v < 0.12f -> { Panes.swap(); Panes.close(); Panes.share.floatValue = 0.5f }     // (the first pushed out)
-                            else -> Panes.share.floatValue = v.coerceIn(0.2f, 0.8f)
+            val divider = @Composable {
+                // (one inset wide, drawing nothing till it's pressed (an accent rule); its touch a little wider than it)
+                Box((if (wide) Modifier.fillMaxHeight().width(g) else Modifier.fillMaxWidth().height(g)).zIndex(1f),
+                    contentAlignment = Alignment.Center) {
+                    Box((if (wide) Modifier.fillMaxHeight().requiredWidth(28.dp) else Modifier.fillMaxWidth().requiredHeight(28.dp))
+                        .draggable(drag, if (wide) Orientation.Horizontal else Orientation.Vertical,
+                            onDragStarted = { held = false; grabbed = true },
+                            onDragStopped = {
+                                grabbed = false
+                                val v = Panes.share.floatValue
+                                when {
+                                    v > 0.88f -> { Panes.close(); Panes.share.floatValue = 0.5f }               // (the other pushed out)
+                                    v < 0.12f -> { Panes.swap(); Panes.close(); Panes.share.floatValue = 0.5f } // (the first pushed out)
+                                    else -> Panes.share.floatValue = v.coerceIn(0.2f, 0.8f)
+                                }
+                            })
+                        .pointerInput(Unit) {
+                            detectTapGestures(onPress = { grabbed = true; tryAwaitRelease(); grabbed = false },
+                                onLongPress = { held = true }, onTap = { held = false })
+                        }, contentAlignment = Alignment.Center) {
+                        if (grabbed || held) Box(if (wide) Modifier.fillMaxHeight().width(2.dp).background(c.accentBg.copy(alpha = 0.75f))
+                            else Modifier.fillMaxWidth().height(2.dp).background(c.accentBg.copy(alpha = 0.75f)))
+                        if (held) androidx.compose.ui.window.Popup(alignment = Alignment.Center, onDismissRequest = { held = false }) {
+                            Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.dialog).border(1.dp, c.border, RoundedCornerShape(8.dp))
+                                .padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Button(Wording.Panes.swap) { held = false; Panes.swap()?.let { toast(it) } }
+                                Button(Wording.Panes.close) { held = false; Panes.close() }
+                            }
                         }
-                    })
-                .pointerInput(Unit) {
-                    detectTapGestures(onPress = { grabbed = true; tryAwaitRelease(); grabbed = false },
-                        onLongPress = { held = true }, onTap = { held = false })
-                }, contentAlignment = Alignment.Center) {
-                if (grabbed || held) Box(if (wide) Modifier.fillMaxHeight().width(2.dp).background(c.accentBg.copy(alpha = 0.75f))
-                    else Modifier.fillMaxWidth().height(2.dp).background(c.accentBg.copy(alpha = 0.75f)))
-                if (held) androidx.compose.ui.window.Popup(alignment = Alignment.Center, onDismissRequest = { held = false }) {
-                    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.dialog).border(1.dp, c.border, RoundedCornerShape(8.dp))
-                        .padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Button(Wording.Panes.swap) { held = false; Panes.swap()?.let { toast(it) } }
-                        Button(Wording.Panes.close) { held = false; Panes.close() }
                     }
+                }
+            }
+            androidx.compose.runtime.CompositionLocalProvider(LocalInsideGap provides 0.dp) {
+                if (wide) Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(share).fillMaxHeight().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
+                    divider()
+                    Box(Modifier.weight(1f - share).fillMaxHeight().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }
+                } else Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(share).fillMaxWidth().touched(0).consumeWindowInsets(bars)) { pane(0) { main() } }
+                    divider()
+                    Box(Modifier.weight(1f - share).fillMaxWidth().touched(1).consumeWindowInsets(bars)) { pane(1) { other(o) } }
                 }
             }
         }

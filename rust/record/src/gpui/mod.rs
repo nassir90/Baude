@@ -22,7 +22,7 @@ use client_core::{
         store::{Notebook, OpenChat, Store},
         time_ago,
         transcripts::{
-            Reader as Records, Recent, Said, chat_text, recent_sessions, rename_chat, session_facts,
+            Reader as Records, Recent, Said, chat_text, citation_link, recent_sessions, rename_chat, session_facts,
         },
     },
     wire::constants,
@@ -1190,6 +1190,28 @@ impl Record {
         }
     }
 
+    /// The passage selected in the chat's message, as a citation link on the clipboard (GTK's reader.copy_citation):
+    /// the message it's in, the words before it, the passage.
+    fn copy_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
+        let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
+        let found = picked.and_then(|(view, passage)| {
+            let at = c.records.items.iter().enumerate().position(|(i, _)| view == format!("said-{i}"))?;
+            let it = &c.records.items[at];
+            let text = it.text();
+            let before = text.find(passage.trim()).map(|at| text[..at].to_string()).unwrap_or_default();
+            let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+            Some(citation_link(&session, it.id().unwrap_or(""), &before, passage.trim()))
+        });
+        match found {
+            Some(link) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+                self.toast("Citation link copied", window, cx);
+            }
+            None => self.toast("Select a passage to cite first", window, cx),
+        }
+    }
+
     fn copy_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else {
             self.toast("No chat open", window, cx);
@@ -1840,6 +1862,19 @@ impl Record {
                             .into_any_element(),
                     })
                     .collect();
+                // (nothing said in it yet: said so, as GTK's reader's status page)
+                if items.is_empty() {
+                    return div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xl()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.muted_foreground)
+                        .child("Nothing said yet")
+                        .into_any_element();
+                }
                 div()
                     .id("chat")
                     .size_full()
@@ -2063,6 +2098,8 @@ impl Render for Record {
                         let at = this.selected;
                         this.copy_link(at, window, cx);
                     }
+                    // (a passage selected in a chat: a link to it, found again by its words (GTK's reader))
+                    ("c", true) if matches!(this.tabs.get(this.selected), Some(Tab::Chat(_))) => this.copy_citation(window, cx),
                     (",", false) => this.settings(window, cx),
                     ("w", false) if !this.tabs.is_empty() => {
                         let at = this.selected;

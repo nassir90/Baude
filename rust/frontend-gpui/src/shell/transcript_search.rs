@@ -153,8 +153,9 @@ impl Shell {
         let typed = ts.query.read(cx).value().to_string();
         if ts.answered != ts.asked || ts.asked_for != typed {
             ts.pick_first = true;
-            // (typing hasn't paused yet: searched now)
+            // (typing hasn't paused yet: searched now, the wait for the pause let go)
             if ts.asked_for != typed {
+                ts.typed += 1;
                 self.ts_run(cx);
             }
             return;
@@ -234,9 +235,21 @@ impl Shell {
                 .collect::<Vec<_>>()
                 .join(" · ");
             let text = hit.text.replace(['\n', '\r'], " ");
-            let highlights: Vec<_> = client_core::transcript_search::byte_marks(&text, &hit.marks)
+            // (in order and not overlapping, as a styled text's highlights must be: merged where they touch)
+            let mut marks: Vec<(usize, usize)> = client_core::transcript_search::byte_marks(&text, &hit.marks)
                 .into_iter()
                 .filter(|(a, b)| a < b && *b <= text.len() && text.is_char_boundary(*a) && text.is_char_boundary(*b))
+                .collect();
+            marks.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::with_capacity(marks.len());
+            for (a, b) in marks {
+                match merged.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            let highlights: Vec<_> = merged
+                .into_iter()
                 .map(|(a, b)| (a..b, HighlightStyle { background_color: Some(shade), ..Default::default() }))
                 .collect();
             kit::column()

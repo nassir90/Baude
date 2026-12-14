@@ -717,7 +717,7 @@ fn render_linked_with(
             // (who it's from, its picture beside: a Bot's, else its initials (AgentBubble's face))
             let head = gtk::Box::builder().spacing(6).halign(gtk::Align::End).build();
             let chat = sender.host.clone().zip(sender.session.clone()).map(|(host, id)| client_core::state::HostItem { host, id });
-            if let Some(face) = sender_face(sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref()) {
+            if let Some(face) = sender_face(sender.name.as_deref().or(sender.bot.as_deref()), chat.as_ref(), sender.kind == "bot") {
                 head.append(&face);
             }
             head.append(&from);
@@ -2814,11 +2814,19 @@ pub fn refresh_mesh_cards() {
     }
 }
 
-/// The picture by a message from or to another chat (pre-Sayonara's AgentBubble face): an 18 px round one, its Bot's
-/// picture if chat is a Bot with one, else name's initials, in the left bar's frame with its inset shade; none
-/// without a name.
-fn sender_face(name: Option<&str>, chat: Option<&client_core::state::HostItem>) -> Option<gtk::Overlay> {
+/// The picture by a message from or to a Bot (pre-Sayonara's AgentBubble face): an 18 px round one, its picture (its
+/// initials till it has one), in the left bar's frame with its inset shade. Only a Bot has one (owner, 2026-12-14:
+/// "only Bots get icons"): none for another chat, or without a name. bot: the sender says it's a Bot.
+fn sender_face(name: Option<&str>, chat: Option<&client_core::state::HostItem>, bot: bool) -> Option<gtk::Overlay> {
     let name = name.map(str::trim).filter(|n| !n.is_empty())?;
+    let listed_bot = chat.is_some_and(|chat| {
+        crate::app::active_shell().is_some_and(|shell| {
+            shell.network.read(|app| app.session(chat).is_some_and(|s| s.bot.as_ref().is_some_and(Option::is_some)))
+        })
+    });
+    if !bot && !listed_bot {
+        return None;
+    }
     let face = adw::Avatar::builder().size(18).show_initials(true).text(name).build();
     let frame = gtk::Overlay::builder()
         .child(&face)
@@ -2895,7 +2903,7 @@ fn fill_mesh_card(card: &gtk::Box, tool: &ToolCall, disclosed: &Disclosed, line:
         });
         // (who it went to, its picture before: a Bot's, else its initials)
         let top = gtk::Box::builder().spacing(6).halign(gtk::Align::Start).build();
-        if let Some(face) = sender_face(Some(line.title.as_str()), line.open.as_ref()) {
+        if let Some(face) = sender_face(Some(line.title.as_str()), line.open.as_ref(), false) {
             top.append(&face);
         }
         top.append(&head);

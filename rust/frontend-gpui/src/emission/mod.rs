@@ -776,8 +776,8 @@ impl Model {
                 *t.last.borrow_mut() = now;
             }
         }
-        // (a page loading: drawn again each tick, its progress moving)
-        if changed || self.tabs.borrow().iter().any(|t| t.last.borrow().loading) {
+        // (the page in front loading, in sight: drawn again each tick, its progress moving)
+        if changed || (!self.hidden.get() && self.current().is_some_and(|t| t.last.borrow().loading)) {
             self.refresh();
         }
         self.keep(false);
@@ -1477,7 +1477,11 @@ impl Render for EmissionView {
             // the nth)
             .capture_key_down({
                 let m = Rc::clone(&self.model);
-                move |ev: &gpui::KeyDownEvent, _, cx| {
+                move |ev: &gpui::KeyDownEvent, window, cx| {
+                    // (hosted in another app's window: no keys of its own, its host's are (as GTK's))
+                    if m.hosted {
+                        return;
+                    }
                     let k = &ev.keystroke;
                     let md = k.modifiers;
                     let mine = if cfg!(target_os = "macos") { md.platform && !md.control } else { md.control && !md.platform };
@@ -1511,7 +1515,13 @@ impl Render for EmissionView {
                             if let Some(id) = step(if k.key == "pageup" { -1 } else { 1 }) { m.select(&id); }
                             true
                         }
-                        d if md.alt && !md.control && !md.platform && !md.shift && d.len() == 1 && ('1'..='9').contains(&d.chars().next().unwrap_or('0')) => {
+                        // (the nth: ⌘1…9 on a Mac, as Safari's (Option's digits are characters typed there), Alt+1…9
+                        // elsewhere, as libadwaita's)
+                        d if (if cfg!(target_os = "macos") { md.platform && !md.alt } else { md.alt && !md.platform })
+                            && !md.control
+                            && !md.shift
+                            && d.len() == 1
+                            && ('1'..='9').contains(&d.chars().next().unwrap_or('0')) => {
                             let n = d.parse::<usize>().unwrap_or(1);
                             // (9: the last, as libadwaita's)
                             let id = if n == 9 { ids.last().cloned() } else { ids.get(n - 1).cloned() };
@@ -1523,6 +1533,12 @@ impl Render for EmissionView {
                     };
                     if took {
                         cx.stop_propagation();
+                        // (inside a key's handling the model can't reach the window itself (with_window): the last tab
+                        // closed quits here, and the strip's drawn again here)
+                        if m.tabs.borrow().is_empty() {
+                            cx.quit();
+                        }
+                        window.refresh();
                     }
                 }
             })

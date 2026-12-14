@@ -617,7 +617,9 @@ impl Sidebar {
         let query = view.sidebar_query.clone();
         drop(view);
         // (the search's words too: the same rows shaded for other words)
-        if !shell_changed(shell, "sidebar", (&rows, &selected, &query)) {
+        // (the chats open in the window's other panes: each marked open too, the active one's selected)
+        let open: Vec<HostItem> = shell.well_panes.borrow().values().filter_map(|w| w.chat.clone()).collect();
+        if !shell_changed(shell, "sidebar", (&rows, &selected, &query, &open)) {
             return;
         }
         // (only the rows that changed drawn again, where they are: the list drawn from scratch took a third of a
@@ -656,8 +658,13 @@ impl Sidebar {
         });
         // (the search's words shaded where they are in each name, kept rows' too: chatfind.shade_found)
         for (built, row, _) in shown.iter() {
-            if matches!(built, Built::Chat { .. }) {
+            if let Built::Chat { item, .. } = built {
                 shade_found(row.upcast_ref(), &query);
+                if open.contains(item) && selected.as_ref() != Some(item) {
+                    row.add_css_class("open-in-pane");
+                } else {
+                    row.remove_css_class("open-in-pane");
+                }
             }
         }
         drop(shown);

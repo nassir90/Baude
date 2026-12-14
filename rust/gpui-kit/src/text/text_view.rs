@@ -711,6 +711,14 @@ impl Element for TextView {
             let id = self.id.to_string();
             let state = self.state.clone();
             SELECTED.with_borrow_mut(|s| s.insert(window.window_handle().window_id(), (id, state)));
+        } else {
+            // (its selection gone: no longer the window's selected view)
+            let window_id = window.window_handle().window_id();
+            SELECTED.with_borrow_mut(|s| {
+                if s.get(&window_id).is_some_and(|(_, st)| st.entity_id() == self.state.entity_id()) {
+                    s.remove(&window_id);
+                }
+            });
         }
 
         self.state.update(cx, |state, _| {

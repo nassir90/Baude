@@ -1193,15 +1193,19 @@ impl Record {
     /// The passage selected in the chat's message, as a citation link on the clipboard (GTK's reader.copy_citation):
     /// the message it's in, the words before it, the passage.
     fn copy_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::record::transcripts::plain_words;
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return };
         let picked = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx);
         let found = picked.and_then(|(view, passage)| {
-            let at = c.records.items.iter().enumerate().position(|(i, _)| view == format!("said-{i}"))?;
+            // (this chat's own message: a selection left in another chat's names none of these)
+            let at = (0..c.records.items.len()).position(|i| view == said_id(&c.chat.path, i).to_string())?;
             let it = &c.records.items[at];
-            let text = it.text();
-            let before = text.find(passage.trim()).map(|at| text[..at].to_string()).unwrap_or_default();
+            // (its words as Python's citation has them: any white space one space, the words before it found so too)
+            let passage = plain_words(&passage);
+            let text = plain_words(&it.text());
+            let before = text.find(&passage).map(|at| text[..at].to_string()).unwrap_or_default();
             let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
-            Some(citation_link(&session, it.id().unwrap_or(""), &before, passage.trim()))
+            Some(citation_link(&session, it.id().unwrap_or(""), &before, &passage))
         });
         match found {
             Some(link) => {
@@ -1832,7 +1836,7 @@ impl Record {
                                     .rounded(px(14.))
                                     .bg(theme.foreground.opacity(0.06))
                                     .child(
-                                        TextView::markdown(("said", i), text.clone(), window, cx)
+                                        TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
                                             .selectable(true),
                                     ),
                             )
@@ -1841,7 +1845,7 @@ impl Record {
                             .px(px(2.))
                             .py_1()
                             .child(
-                                TextView::markdown(("said", i), text.clone(), window, cx)
+                                TextView::markdown(said_id(&c.chat.path, i), text.clone(), window, cx)
                                     .selectable(true),
                             )
                             .into_any_element(),
@@ -2200,3 +2204,9 @@ impl Record {
 
 #[allow(dead_code)]
 fn unused(_: ClickEvent, _: PathBuf) {}
+
+/// A chat's message's text view, named by its chat and its place in it (what a citation finds the selection's
+/// message by: the same place in another chat isn't it).
+fn said_id(chat: &str, i: usize) -> gpui::ElementId {
+    gpui::ElementId::NamedInteger(format!("said:{chat}").into(), i as u64)
+}

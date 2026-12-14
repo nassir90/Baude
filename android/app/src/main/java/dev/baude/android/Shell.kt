@@ -127,8 +127,10 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         android.content.res.Configuration.ORIENTATION_LANDSCAPE // (on its side: the pickers in the bar)
     val split = wide && Settings.split.value // (upright, one page at a time: too narrow for two)
     val beside by androidx.compose.runtime.rememberUpdatedState(split)
-    var shown by rememberSaveable(hostId, sid) { mutableStateOf(first) }
-    var side by rememberSaveable(hostId, sid) { mutableStateOf(if (first == "chat") "agents" else first) } // (the page
+    // (a page it hasn't, or Meta's "meta" (back to Meta): its chat)
+    val opening = first.takeIf { f -> all.any { it.key == f } } ?: "chat"
+    var shown by rememberSaveable(hostId, sid) { mutableStateOf(opening) }
+    var side by rememberSaveable(hostId, sid) { mutableStateOf(if (opening == "chat") "agents" else opening) } // (the page
     val pager = rememberPagerState(initialPage = all.indexOfFirst { it.key == shown }.coerceAtLeast(0)) { all.size } // beside it)
     val scope = rememberCoroutineScope()
     val show = { key: String -> // (a page shown: beside the chat while they're side by side, else swiped to)
@@ -144,13 +146,22 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         if (!on) all.indexOfFirst { it.key == "chat" }.takeIf { it >= 0 }?.let { scope.launch { pager.scrollToPage(it) } }
         Unit
     }
-    Meta.pages = { all }
-    FileLinks.showFiles = { show("files") }
+    // (the app's hooks into its pages (Meta's, links'): the main pane's chat's only, set once what's gone is disposed,
+    // so a second pane of it, or a swap, never takes them or clears them)
+    val primary = LocalPaneIndex.current != 1
+    androidx.compose.runtime.SideEffect {
+        if (primary) {
+            Meta.pages = { all }
+            FileLinks.showFiles = { show("files") }
+            Meta.pageOpener = { t -> all.firstOrNull { it.title.equals(t, true) }?.let { show(it.key) } }
+            SignalLinks.openPage = show
+            GitPages.showPage = { show("git") }
+        }
+    }
     val place = ChatPlace(at, s?.cwd, Mesh.conn(at)?.info?.home, chat.artifacts.toList(), sid)
-    Meta.pageOpener = { t -> all.firstOrNull { it.title.equals(t, true) }?.let { show(it.key) } }
-    androidx.compose.runtime.DisposableEffect(chat) { // (its side questions' answers heard whichever page is shown)
+    androidx.compose.runtime.DisposableEffect(chat, primary) { // (its side questions' answers heard whichever page is shown)
+        if (!primary) return@DisposableEffect onDispose {} // (the main pane's chat listens for both)
         val l = sideQuestions(chat)
-        GitPages.showPage = { show("git") }
         SignalLinks.hostId = at
         SignalLinks.sid = sid
         val unsignal = SignalNames.listen(chat)
@@ -169,7 +180,6 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
             GitPages.showPage = {}
         }
     }
-    SignalLinks.openPage = show
     LaunchedEffect(chat.showAgent.value) { // (View on a call's card: the Subagents page)
         if (chat.showAgent.value == null) return@LaunchedEffect
         if (beside) side = "agents"
@@ -183,6 +193,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     }
     LaunchedEffect(pager.currentPage, all.size) { all.getOrNull(pager.currentPage)?.let { shown = it.key } }
     LaunchedEffect(shown, split) { // (its chat page on screen, or not: what's on it seen, Mesh.tellSeen)
+        if (!primary) return@LaunchedEffect // (the main pane's says whether its chat's in view)
         chat.inView = split || shown == "chat"
         Mesh.tellSeen(chat)
     }
@@ -261,13 +272,13 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         androidx.compose.runtime.CompositionLocalProvider(LocalChatPlace provides place, LocalBaude provides onGlass) {
         if (split) SideBySide(Modifier.weight(1f).fillMaxWidth().then(frosted), close = toggle, chat = { Page("chat", true, false) }) {
             Box(Modifier.weight(1f).windowInsetsPadding(overBar)) { Page(side, true, true) }
-            BottomBar(sideAll, sideAll.indexOfFirst { it.key == side }, bar) { side = sideAll[it].key }
+            PaneBottom { BottomBar(sideAll, sideAll.indexOfFirst { it.key == side }, bar) { side = sideAll[it].key } }
         } else {
             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().then(frosted).windowInsetsPadding(overBar), key = { all[it].key },
                 userScrollEnabled = all.getOrNull(pager.currentPage)?.key != "browser") { i ->
                 Page(all[i].key, pager.currentPage == i && !pager.isScrollInProgress, false)
             }
-            BottomBar(all, pager.currentPage, bar) { scope.launch { pager.animateScrollToPage(it) } }
+            PaneBottom { BottomBar(all, pager.currentPage, bar) { scope.launch { pager.animateScrollToPage(it) } } }
         }
         }
     }

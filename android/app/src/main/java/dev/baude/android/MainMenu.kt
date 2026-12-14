@@ -115,6 +115,9 @@ fun ChatMenu(hostId: String, sid: String, feedback: () -> Unit, screen: (String)
         if (sid.isEmpty()) emptyList() else listOf(
             MenuItem(Wording.Panes.splitTerminal) { Panes.split(listOf("terminal", hostId))?.let { toast(it) } },
             MenuItem(Wording.Panes.splitBrowser) { Panes.split(listOf("chat", hostId, sid, "browser"))?.let { toast(it) } },
+        ) + if (Panes.second.value == null) emptyList() else listOf(
+            MenuItem(Wording.Panes.swap) { Panes.swap()?.let { toast(it) } },
+            MenuItem(Wording.Panes.close) { Panes.close() },
         ),
         listOf(usage(hostId to sid) { screen("subscriptions") }),
         listOf(

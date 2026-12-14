@@ -1,8 +1,8 @@
 {
   "description": "The phone's two panes (GPUI's panes, on a phone): the screen split by Meta's panes tool or a chat's menu, the rule between them, and what's refused.",
   "messages": {
-    "swap": "Swap the panes",
-    "close": "Close the other pane",
+    "swap": "Swap Panes",
+    "close": "Close Other Pane",
     "split_terminal": "Split with Terminal",
     "split_browser": "Split with Browser",
     "only": "The other pane shows a host's terminal, or the open chat or one of its pages",

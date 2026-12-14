@@ -87,7 +87,8 @@ fun TerminalPane(t: HostTerm, modifier: Modifier = Modifier) {
             },
             modifier = Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = t.screen.text() },
         )
-        KeysRow(t) { view[0]?.keyboard() }
+        // (with two panes: at the screen's foot, the active one's, clear of the navigation bar there)
+        PaneBottom { Box(Modifier.navigationBarsPadding()) { KeysRow(t) { view[0]?.keyboard() } } }
     }
 }
 

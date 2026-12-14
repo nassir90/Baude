@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
                 PaneFrame(main = {
                 when (now[0]) {
                     "chat" -> androidx.compose.runtime.key(now[1], now[2], now.getOrNull(3)) { // (another chat: its own pages, from Chat)
-                        ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) }, first = now.getOrNull(3) ?: "chat",
+                        ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) }, first = now.getOrNull(3) ?: "chat", // ("meta": its chat)
                             feedback = { go(listOf("feedback", now[1], now[2])) },
                             screen = { go(listOf(it, now[1], now[2])) },
                             tool = { s, h -> go(listOf(s, h, now[1], now[2])) }) // (another host's, over the chat)
@@ -125,7 +125,7 @@ class MainActivity : ComponentActivity() {
                         inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) }, shared = { go(listOf("shared")) },
                         note = { if (Shares.pending.value != null) ShareBanner(::back) })
                 }
-                }, other = { r -> // (the other pane: back closes it; what it opens goes up top)
+                }, other = { r -> // (the other pane: its ← (a terminal's Back too) closes it; what it opens goes up top)
                     when (r[0]) {
                         "terminal" -> androidx.compose.runtime.key(r[1]) { TerminalScreen(r[1], Panes::close) }
                         "chat" -> androidx.compose.runtime.key(r[1], r[2], r.getOrNull(3)) {
@@ -195,7 +195,6 @@ class MainActivity : ComponentActivity() {
             feedbackRoute = to
             feedbackCapturePending.value = false
         }
-        Panes.left(now, to) // (the other pane, if it showed the chat left: closed with it)
         if ((now[0] == "chat" || now[0] in OVER && now.size >= 3) && to[0] != "chat" && to[0] !in OVER) Mesh.close()
         screen.value = if (to[0] == "contacts") listOf("contacts") else to
         if (to[0] !in OVER) Shares.returns = false // (a screen over it, and back: still the shared one)

@@ -345,6 +345,17 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
             )
         })
         .collect();
+    // (and the chats this machine's Claude Code has that the host hasn't taken up (a terminal's, Claude Desktop's): every
+    // chat searched, not only those taken up; not for Bots only)
+    let plain: Vec<(String, Option<String>, Option<String>, PathBuf)> = if bots || !server.allowed(conn, "manage_read", None) {
+        Vec::new()
+    } else {
+        crate::plain_chats::listed_all()
+            .into_iter()
+            .filter(|(l, _)| !server.sessions.contains_key(&l.id))
+            .map(|(l, path)| (l.id.clone(), l.title.clone().flatten(), None, path))
+            .collect()
+    };
     let since = asked
         .since
         .as_ref()
@@ -356,6 +367,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
         let chats: Vec<(String, Option<String>, Option<String>, PathBuf)> = found
             .into_iter()
             .filter_map(|(sid, title, bot, finder)| Some((sid, title, bot, finder.find()?)))
+            .chain(plain)
             .collect();
         // (every chat's index brought up to date and searched at once, a thread each as there are cores)
         // (chats no longer here let go of: the index holds those searched now)

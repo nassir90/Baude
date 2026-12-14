@@ -253,6 +253,11 @@ pub(crate) fn listings() -> Vec<wire::Session> {
     SEEN.lock().unwrap().as_ref().map(|s| s.listed.iter().map(|(l, _)| l.clone()).collect()).unwrap_or_default()
 }
 
+/// Every chat listed only, with its transcript (search reads them too).
+pub(crate) fn listed_all() -> Vec<(wire::Session, PathBuf)> {
+    SEEN.lock().unwrap().as_ref().map(|s| s.listed.clone()).unwrap_or_default()
+}
+
 /// The transcript and listing of a chat listed only, if sid is one.
 pub(crate) fn listed(sid: &str) -> Option<(wire::Session, PathBuf)> {
     SEEN.lock().unwrap().as_ref()?.listed.iter().find(|(l, _)| l.id == sid).cloned()

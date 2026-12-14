@@ -1488,6 +1488,13 @@ impl Shell {
         metrics: Metrics,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        // (the chats open in the wells besides the active one: each pane's own open chat, marked in the list)
+        let in_panes: Vec<client_core::state::HostItem> = {
+            let active = self.active_well();
+            let mut ids: Vec<_> = self.wells.iter().map(|w| w.id).collect();
+            ids.push(super::wells::MAIN);
+            ids.into_iter().filter(|id| *id != active).filter_map(|id| self.well_chat(id)).collect()
+        };
         let theme = cx.theme().clone();
         let look = &skin.look;
         let dressed = look.dressed();
@@ -1732,6 +1739,8 @@ impl Shell {
             for (row_idx, chat_row) in group.rows.iter().enumerate() {
                 let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
+                // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
+                let in_pane = !active && in_panes.contains(chat);
                 let title = desktop::chat_title(&chat_row.chat);
                 let depth = chat_row.depth;
                 let is_bot = (group.bots && depth == 0) || chat_row.bot_row();
@@ -1955,6 +1964,7 @@ impl Shell {
                     } else {
                         inner
                             .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                            .when(in_pane, |el| el.bg(theme.foreground.opacity(0.05)))
                             .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
                             .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     };
@@ -2304,7 +2314,10 @@ impl Shell {
             let chat = self.view.selected_chat.clone();
             chat.map(|chat| queued_turns(&chat, &queued, &cx.entity().downgrade(), item_metrics, chat_max, bubble, chat_v, scene_queued, asleep, window, cx))
         }).flatten();
-        let transcript = list(self.list.clone(), move |index, window, cx| {
+        // (its pictures kept as this well's (lightbox::scope): another pane on the same chat neither hidden by a flight out
+        // of one here nor the place it flies from)
+        let well = self.drawing_well;
+        let transcript = list(self.list.clone(), move |index, window, cx| super::lightbox::scope(well, || {
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
@@ -2322,7 +2335,7 @@ impl Shell {
             transcript_item(
                 &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
             )
-        })
+        }))
         .flex_1()
         .min_h_0()
         .w_full()
@@ -2708,7 +2721,17 @@ impl Shell {
                             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev, window, cx| this.chat_sel_down(ev, window, cx)))
                             .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
-                            .child(transcript),
+                            .relative()
+                            .child(transcript)
+                            // (its scrollbar at its side, shown as it's scrolled or pointed at, as GTK's overlay scrollbar:
+                            // every well's, a pane's too)
+                            .child(
+                                div().absolute().top_0().left_0().right_0().bottom_0().child(
+                                    gpui_kit::scroll::Scrollbar::vertical(&self.list)
+                                        .id("transcript-scrollbar")
+                                        .scrollbar_show(gpui_kit::scroll::ScrollbarShow::Scrolling),
+                                ),
+                            ),
                     )
                     .children(queued_alone)
                     .into_any_element()

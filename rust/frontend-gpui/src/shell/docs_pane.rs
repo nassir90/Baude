@@ -116,6 +116,9 @@ pub struct DocsPane {
     menu: Option<String>,
     scroll: ScrollHandle,
     link_clicked: bool,
+    /// Each line as it was drawn last (its text's layout, and where each of its words is in the line as written): a
+    /// click on it puts the caret where it was clicked, not at its end.
+    drawn: std::cell::RefCell<std::collections::HashMap<usize, (gpui::TextLayout, Vec<(usize, usize)>, String)>>,
     full_width: bool,
     /// The inside's glass over a theme's scene (its edge, how opaque), if the host page has one.
     pub glass: Option<(Hsla, f32)>,
@@ -168,6 +171,7 @@ impl DocsPane {
             pages_open: false,
             pages_width: PAGES_OPEN,
             body: 15. * 1.05,
+            drawn: Default::default(),
             slide: None,
             drag: None,
             hold: None,
@@ -384,7 +388,8 @@ impl DocsPane {
     /// What's written in the editing line taken into the page, and saved a moment after.
     fn typed(&mut self, cx: &mut Context<Self>) {
         if let Some(editing) = &self.editing {
-            let value = editing.input.read(cx).value().to_string();
+            // (one line of the page: a line break pasted in it is a space)
+            let value = editing.input.read(cx).value().replace(['\n', '\r'], " ");
             if let Some(line) = self.lines.get_mut(editing.line) {
                 *line = value;
             }
@@ -422,7 +427,9 @@ impl DocsPane {
         self.typed(cx);
         let line = line.min(self.lines.len().saturating_sub(1));
         let text = self.lines.get(line).cloned().unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx));
+        // (as many lines as the paragraph wraps to, wrapped as it was drawn: a long one written in place, not run out on
+        // one line that scrolls)
+        let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 400));
         input.update(cx, |state, cx| {
             state.set_value(text.clone(), window, cx);
             let col = col.min(text.len());
@@ -440,18 +447,8 @@ impl DocsPane {
             |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.typed(cx),
                 InputEvent::PressEnter { .. } => {
-                    let (value, at) = {
-                        let s = input.read(cx);
-                        (s.value().to_string(), s.cursor())
-                    };
-                    let Some(editing) = &this.editing else { return };
-                    let line = editing.line;
-                    let at = at.min(value.len());
-                    this.lines[line] = value[..at].to_owned();
-                    this.lines.insert(line + 1, value[at..].to_owned());
-                    this.editing = None;
-                    this.typed(cx);
-                    this.edit(line + 1, 0, window, cx);
+                    // (Enter's caught before the box's own (the editing row's capture): this is never reached)
+                    let _ = (input, window);
                 }
                 _ => {}
             },
@@ -462,6 +459,48 @@ impl DocsPane {
             _subs: subs,
         });
         cx.notify();
+    }
+
+    /// The line written in split at the caret: what's after it a new line under, the caret at its start.
+    fn split_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = &self.editing else { return };
+        let (value, at) = {
+            let s = editing.input.read(cx);
+            (s.value().to_string(), s.cursor())
+        };
+        let line = editing.line;
+        let at = at.min(value.len());
+        self.lines[line] = value[..at].replace('\n', " ");
+        self.lines.insert(line + 1, value[at..].replace('\n', " "));
+        self.editing = None;
+        self.typed(cx);
+        self.edit(line + 1, 0, window, cx);
+    }
+
+    /// Where in the line as written a click at pos on row's drawing lands (its words' place, markup counted back in).
+    fn line_at(&self, row: usize, pos: gpui::Point<gpui::Pixels>) -> Option<usize> {
+        let drawn = self.drawn.borrow();
+        let (layout, map, shown_text) = drawn.get(&row)?;
+        let shown = match layout.index_for_position(pos) {
+            // (on a letter: before it, or after it past its middle)
+            Ok(i) => {
+                let next = shown_text.get(i..).and_then(|t| t.chars().next()).map_or(i, |c| i + c.len_utf8());
+                match (layout.position_for_index(i), layout.position_for_index(next)) {
+                    (Some(a), Some(b)) if b.y == a.y && pos.x > a.x + (b.x - a.x) / 2. => next,
+                    _ => i,
+                }
+            }
+            // (past a wrapped row's end: that row's end, not the next row's start)
+            Err(i) => match layout.position_for_index(i) {
+                Some(at) if at.y > pos.y && i > 0 => {
+                    shown_text.get(..i).and_then(|t| t.char_indices().last()).map_or(i, |(b, _)| b)
+                }
+                _ => i,
+            },
+        };
+        // (the first of the line's places drawn at or after it: a click just past a bold word lands before its hidden
+        // closing ** rather than after it)
+        map.iter().find(|(_, s)| *s >= shown).map(|(i, _)| *i)
     }
 
     /// Keys the line written in hands on: ↑ and ↓ to the line before or after, Backspace at its start joining it to
@@ -480,14 +519,25 @@ impl DocsPane {
             let s = editing.input.read(cx);
             (s.value().to_string(), s.cursor())
         };
+        let plain = event.keystroke.modifiers == gpui::Modifiers::default() && !editing.input.read(cx).is_composing();
         match event.keystroke.key.as_str() {
-            "up" if line > 0 => {
-                self.edit(line - 1, at, window, cx);
-                true
-            }
-            "down" if line + 1 < self.lines.len() => {
-                self.edit(line + 1, at, window, cx);
-                true
+            // (↑ ↓ move inside a wrapped paragraph first, as a text box's do; only once they can't (the caret on its first
+            // or last row: it didn't move) on to the line before or after; with Shift (a selection) or an input method
+            // composing, the box's own)
+            "up" | "down" if plain => {
+                let up = event.keystroke.key == "up";
+                let input = editing.input.clone();
+                cx.defer_in(window, move |this, window, cx| {
+                    if this.editing.as_ref().is_none_or(|e| e.line != line) || input.read(cx).cursor() != at {
+                        return;
+                    }
+                    if up && line > 0 {
+                        this.edit(line - 1, at, window, cx);
+                    } else if !up && line + 1 < this.lines.len() {
+                        this.edit(line + 1, at, window, cx);
+                    }
+                });
+                false
             }
             "backspace" if at == 0 && line > 0 => {
                 let before = self.lines[line - 1].len();
@@ -779,6 +829,8 @@ impl DocsPane {
         highlights.sort_by_key(|(r, _)| r.start);
         let highlights = merge_highlights(highlights);
         let styled = StyledText::new(SharedString::from(shown.clone())).with_highlights(highlights);
+        // (where a click on it lands, in the line as written: line_at)
+        self.drawn.borrow_mut().insert(index, (styled.layout().clone(), map.clone(), shown.clone()));
         let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
         let link_to: Vec<LinkTo> = links.into_iter().map(|(_, t)| t).collect();
         let weak = cx.entity().downgrade();
@@ -891,6 +943,12 @@ impl DocsPane {
                                     cx.stop_propagation();
                                 }
                             }))
+                            // (Enter a new line of the page, its text after the caret taken with it, as before: the box's
+                            // own Enter makes a line inside it, caught first)
+                            .capture_action(cx.listener(|this, _: &gpui_kit::input::Enter, window, cx| {
+                                this.split_line(window, cx);
+                                cx.stop_propagation();
+                            }))
                             .child(Input::new(input).appearance(false).text_size(px(size)).h_auto())
                             .into_any_element();
                         (el, look.kind)
@@ -908,11 +966,13 @@ impl DocsPane {
                         let el = div()
                             .id(("kept", line))
                             .cursor_text()
-                            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                                 if std::mem::take(&mut this.link_clicked) {
                                     return;
                                 }
-                                this.want_edit = Some((line, len));
+                                // (the caret where it was clicked, in the line as written: never at its end regardless)
+                                let col = ev.mouse_position().and_then(|at| this.line_at(i, at)).unwrap_or(len);
+                                this.want_edit = Some((line, col));
                                 let _ = window;
                                 cx.notify();
                             }))

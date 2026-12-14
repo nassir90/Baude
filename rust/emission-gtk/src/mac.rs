@@ -1454,6 +1454,12 @@ define_class!(
                 return;
             }
             let download = unsafe { action.shouldPerformDownload() };
+            // (its top frame going on to another page: what it left waiting let go of)
+            let main = unsafe { action.targetFrame() }.is_some_and(|f| unsafe { f.isMainFrame() });
+            if main && !download && let Some(page) = page_of(_view) {
+                let events = Rc::clone(&page.events);
+                events.moved_on(&page);
+            }
             decide.call((if download {
                 WKNavigationActionPolicy::Download
             } else {

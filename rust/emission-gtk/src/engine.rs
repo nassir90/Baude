@@ -59,6 +59,9 @@ pub trait PageEvents {
     fn opened(&self, opener: Opener) -> Option<Rc<Page>>;
     /// The page closed itself (window.close).
     fn closed(&self, page: &Rc<Page>);
+    /// The page went on to another (its top frame's load started): what it asked that's still waiting (a sign-in, files)
+    /// let go of, answered as cancelled.
+    fn moved_on(&self, page: &Rc<Page>);
     fn dialog(
         &self,
         page: &Rc<Page>,

@@ -776,7 +776,8 @@ impl Model {
                 *t.last.borrow_mut() = now;
             }
         }
-        if changed {
+        // (a page loading: drawn again each tick, its progress moving)
+        if changed || self.tabs.borrow().iter().any(|t| t.last.borrow().loading) {
             self.refresh();
         }
         self.keep(false);
@@ -1350,6 +1351,8 @@ impl Render for EmissionView {
                         .text_color(ink)
                         .when(picked, |el| el.bg(ink.opacity(0.1)))
                         .hover(|el| el.bg(ink.opacity(0.07)))
+                        // (loading: a spinner before its title, as libadwaita's tab's)
+                        .when(last.loading, |el| el.child(div().flex_shrink_0().mr(px(6.)).child(gpui_kit::Sizable::small(gpui_kit::spinner::Spinner::new()))))
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
                         .when(picked, |el| {
@@ -1469,6 +1472,60 @@ impl Render for EmissionView {
             .flex()
             .flex_col()
             // (Ctrl+L, ⌘L on a Mac: the address focused, all of it picked, as every Emission bar has it)
+            // (the tabs' keys, as GTK's (its actions and libadwaita's tab view): ⌘/Ctrl+T a new one, W the one in front
+            // closed, R or F5 it loaded again; Ctrl+Tab and Ctrl+Page Up/Down to the next or the one before; Alt+1…9
+            // the nth)
+            .capture_key_down({
+                let m = Rc::clone(&self.model);
+                move |ev: &gpui::KeyDownEvent, _, cx| {
+                    let k = &ev.keystroke;
+                    let md = k.modifiers;
+                    let mine = if cfg!(target_os = "macos") { md.platform && !md.control } else { md.control && !md.platform };
+                    let ids: Vec<String> = m.tabs.borrow().iter().map(|t| t.id.clone()).collect();
+                    let at = m.selected.borrow().as_ref().and_then(|s| ids.iter().position(|i| i == s));
+                    let step = |by: isize| at.map(|a| ids[(a as isize + by).rem_euclid(ids.len() as isize) as usize].clone());
+                    let took = match k.key.as_str() {
+                        "t" if mine && !md.shift && !md.alt => {
+                            m.asked_open.lock().unwrap().push(HOME_PAGE.to_string());
+                            true
+                        }
+                        "w" if mine && !md.shift && !md.alt => {
+                            if let Some(id) = m.selected.borrow().clone() {
+                                m.close_tab(&id);
+                            }
+                            true
+                        }
+                        "r" if mine && !md.shift && !md.alt => {
+                            if let Some(t) = m.current() { t.web.reload(); }
+                            true
+                        }
+                        "f5" if !md.control && !md.platform && !md.alt => {
+                            if let Some(t) = m.current() { t.web.reload(); }
+                            true
+                        }
+                        "tab" if md.control && !md.alt && ids.len() > 1 => {
+                            if let Some(id) = step(if md.shift { -1 } else { 1 }) { m.select(&id); }
+                            true
+                        }
+                        "pageup" | "pagedown" if md.control && !md.alt && !md.shift && ids.len() > 1 => {
+                            if let Some(id) = step(if k.key == "pageup" { -1 } else { 1 }) { m.select(&id); }
+                            true
+                        }
+                        d if md.alt && !md.control && !md.platform && !md.shift && d.len() == 1 && ('1'..='9').contains(&d.chars().next().unwrap_or('0')) => {
+                            let n = d.parse::<usize>().unwrap_or(1);
+                            // (9: the last, as libadwaita's)
+                            let id = if n == 9 { ids.last().cloned() } else { ids.get(n - 1).cloned() };
+                            let found = id.is_some();
+                            if let Some(id) = id { m.select(&id); }
+                            found
+                        }
+                        _ => false,
+                    };
+                    if took {
+                        cx.stop_propagation();
+                    }
+                }
+            })
             .capture_key_down(move |ev: &gpui::KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
                 let mine = if cfg!(target_os = "macos") {
@@ -1492,6 +1549,11 @@ impl Render for EmissionView {
                     .object_fit(gpui::ObjectFit::Fill)
             }))
             .child(bar)
+            // (the page in front loading: how far, a thin bar under the bar, as GTK's ProgressBar)
+            .children(self.model.current().filter(|t| t.last.borrow().loading).map(|t| {
+                let done = t.web.progress().clamp(0.05, 1.0) as f32;
+                div().h(px(2.)).w_full().child(div().h_full().w(gpui::relative(done)).bg(cx.theme().primary))
+            }))
             .child(
                 div()
                     .flex_1()

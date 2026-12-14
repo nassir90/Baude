@@ -899,6 +899,8 @@ impl DocsPane {
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // (the page's lines' height, as its drawn paragraphs have it: the one being written in drawn so too)
+        let line_height = window.text_style().line_height;
         if let Some((line, col)) = self.want_edit.take() {
             self.edit(line, col, window, cx);
         }
@@ -949,7 +951,9 @@ impl DocsPane {
                                 this.split_line(window, cx);
                                 cx.stop_propagation();
                             }))
-                            .child(Input::new(input).appearance(false).text_size(px(size)).h_auto())
+                            // (its lines as far apart as the page's drawn ones: the box's own 1.25rem, whatever the words' size,
+                            // put a wrapped paragraph's lines over each other)
+                            .child(Input::new(input).appearance(false).text_size(px(size)).line_height(line_height).h_auto())
                             .into_any_element();
                         (el, look.kind)
                     } else {

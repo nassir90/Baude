@@ -333,6 +333,10 @@ fn install_bins() -> io::Result<Vec<PathBuf>> {
         return Ok(vec![]);
     }
     let me = std::env::current_exe()?;
+    // (a debug build's never what the commands run: a dev run leaves them as they are)
+    if me.components().any(|c| c.as_os_str() == "debug") && std::env::var_os("BAUDE_BINS").is_none() {
+        return Ok(vec![]);
+    }
     let here = me.parent().map(Path::to_path_buf).unwrap_or_default();
     // (a companion app beside this one: the one for this app's frontend (emission-gpui beside Baude GPUI), else the
     // other's, else one named plainly (an older build))
@@ -350,11 +354,13 @@ fn install_bins() -> io::Result<Vec<PathBuf>> {
     let mut written = vec![];
     for (name, runs) in BINS {
         let path = folder.join(name);
-        if let Ok(text) = fs::read_to_string(&path)
-            && !text.starts_with(MARK)
-            && !text.starts_with("#!/bin/sh\nroot=")
-        {
-            continue;
+        // (only Baude's own launchers written over: a binary, a link, or anyone else's script left as it is)
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            let ours = !meta.file_type().is_symlink()
+                && fs::read_to_string(&path).is_ok_and(|t| t.starts_with(MARK) || t.starts_with("#!/bin/sh\nroot="));
+            if !ours {
+                continue;
+            }
         }
         let run = match runs {
             Runs::This => format!("exec {} \"$@\"", shell_quote(&me.display().to_string())),

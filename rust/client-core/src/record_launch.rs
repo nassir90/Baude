@@ -134,10 +134,13 @@ pub fn start(what: Open) -> Result<Child, String> {
             || t.contains(&format!("root='{}'", root.display()))
     });
     // (Record beside this app (a release's, a build's), else BAUDE_RECORD_BIN, else ~/.local/bin's)
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("record")))
-        .filter(|p| p.is_file());
+    let beside = std::env::current_exe().ok().and_then(|e| {
+        let gpui = e.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.contains("gpui"));
+        let dir = e.parent()?.to_path_buf();
+        // (the one for this app's frontend first: record-gpui beside Baude GPUI)
+        let names = if gpui { ["record-gpui", "record-gtk", "record"] } else { ["record-gtk", "record-gpui", "record"] };
+        names.iter().map(|n| dir.join(n)).find(|p| p.is_file())
+    });
     let _ = ours;
     let exe = beside
         .or_else(|| std::env::var_os("BAUDE_RECORD_BIN").map(PathBuf::from))

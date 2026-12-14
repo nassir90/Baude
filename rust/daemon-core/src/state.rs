@@ -1375,16 +1375,17 @@ pub(crate) fn own_exe() -> PathBuf {
     }
 }
 
-/// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
-/// (a release's, or a build's target folder), else the one on PATH that isn't a Python launcher. None: none here.
 /// A companion named one of names in the desktop apps installed from the site (client-core app_update's folders).
 fn installed_companion(names: &[String]) -> Option<PathBuf> {
-    let data = env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(".local/share"));
+    let apps = env::var_os("BAUDE_APPS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
+        env::var_os("XDG_DATA_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env::home_dir().unwrap_or_default().join(".local/share"))
+            .join("baude/apps")
+    });
     for app in ["gpui", "gtk"] {
-        let folder = data.join("baude/apps").join(app);
+        let folder = apps.join(app);
         let Ok(text) = fs::read_to_string(folder.join("installed.json")) else { continue };
         let Some(code) = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["version_code"].as_u64()) else { continue };
         let version = folder.join(code.to_string());
@@ -1402,6 +1403,8 @@ fn installed_companion(names: &[String]) -> Option<PathBuf> {
     None
 }
 
+/// A companion app's Rust binary (emission, multiplex, record): BAUDE_<NAME>_BIN, else the one beside this program
+/// (a release's, or a build's target folder), else one in the apps installed from the site, else the one on PATH that isn't a Python launcher. None: none here.
 pub(crate) fn companion(name: &str) -> Option<PathBuf> {
     let var = format!("BAUDE_{}_BIN", name.to_uppercase());
     if let Some(p) = std::env::var_os(&var)

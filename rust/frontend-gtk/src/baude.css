@@ -522,5 +522,5 @@ paned.frame-split.main-tiles > separator { min-width: 0; min-height: 0; }
   background-size: 100% 1px;
 }
 
-/* (a chat open in another of the window's panes: marked open, quieter than the active pane's selected row) */
-row.open-in-pane { background-color: alpha(currentColor, 0.06); box-shadow: inset 2px 0 alpha(@accent_color, 0.7); }
+/* (a chat open in another of the window's panes: a faint shade, the active pane's selected row's, lighter; no edge) */
+row.open-in-pane { background-color: alpha(currentColor, 0.05); }

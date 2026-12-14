@@ -895,7 +895,9 @@ impl Render for BrowserPane {
             self.after(cx); // (streamed again: the frame in hand decoded)
         }
         let body: AnyElement = if let Some(view) = native {
-            column().size_full().children(view.read(cx).page()).into_any_element()
+            // (out of sight while something's dragged (the panel's edge, say): a native page takes the pointer's moves
+            // over it from the window, so a drag across it would stop there)
+            column().size_full().when(!cx.has_active_drag(), |el| el.children(view.read(cx).page())).into_any_element()
         } else { match &self.pane.body {
             Body::Status { title, text } => column()
                 .size_full()

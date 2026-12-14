@@ -2649,6 +2649,9 @@ impl Shell {
                             .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .child(transcript),
                     )
+                    // (an ask no call shown waits on, as Codex's computer-use approvals: a card of its own at the chat's
+                    // end, never a chat waiting with nothing to press (owner, 2026-12-14))
+                    .children(self.unplaced_ask_cards(metrics, cx))
                     .children(queued_alone)
                     .into_any_element()
             })

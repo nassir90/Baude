@@ -961,6 +961,12 @@ impl Shell {
                 } else {
                     Vec::new()
                 };
+                // (unplaced-ask: a computer-use approval no call shown fits, as Codex's are: its own card at the end)
+                if launch.scene.iter().any(|s| s == "unplaced-ask") {
+                    asks.extend(serde_json::from_value::<Vec<client_core::wire::types::Ask>>(serde_json::json!([{
+                        "request_id": "scene", "tool": "mcp__cua_repl__js", "input": {"title": "Locating the browser window"}
+                    }])).unwrap_or_default());
+                }
                 // (ask-question: claude's AskUserQuestion waiting, its input as its host sends it, cut short)
                 if launch.scene.iter().any(|s| s == "ask-question") {
                     asks.extend(serde_json::from_value::<Vec<client_core::wire::types::Ask>>(serde_json::json!([{

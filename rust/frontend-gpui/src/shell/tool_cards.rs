@@ -67,6 +67,7 @@ pub(super) fn trust_key(host: &str, folder: &str) -> String {
 }
 
 /// How a card's ask is answered (windowremote's decide).
+#[derive(Clone)]
 pub(super) enum AskHow {
     Allow,
     /// Allowed, and its tool allowed whenever this chat's agent asks for it from now on.
@@ -1468,4 +1469,85 @@ pub(super) fn question_block() -> history::ChatBlock {
         ended: false,
         interrupted: false,
     })
+}
+
+impl Shell {
+    /// The asks no call shown waits on (client_core::tool_view::unplaced_asks), each a card of its own at the chat's end
+    /// (GTK's unplaced_ask_card): its tool, what it would do (its input's description or title, else its input,
+    /// shortened), Allow, Always allow <tool> and Deny, answered as an ask in a call's card is.
+    pub(super) fn unplaced_ask_cards(&self, metrics: super::view::Metrics, cx: &mut gpui::Context<Self>) -> Vec<AnyElement> {
+        let asks = self.chat_asks();
+        let Some(chat) = asks.chat.clone() else { return Vec::new() };
+        let theme = cx.theme().clone();
+        let destructive = frontend_gpui::theme::token_or("libadwaita.destructive_bg_color", theme.danger, cx);
+        client_core::tool_view::unplaced_asks(&self.shown, &asks.list)
+            .into_iter()
+            .map(|ask| {
+                let tool = ask.tool.clone().flatten().unwrap_or_default();
+                let label = if tool.is_empty() { say("asks.a_tool", &[]) } else { history::tool_label(&tool) };
+                let input = ask.input.clone().flatten().unwrap_or_default();
+                let what = input
+                    .get("description")
+                    .or_else(|| input.get("title"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| serde_json::to_string(&input).unwrap_or_default());
+                let answered = asks.answered.contains(&ask.request_id);
+                let button = |id: &str, word: String, how: AskHow, look: Option<bool>| {
+                    let (chat, request) = (chat.clone(), ask.request_id.clone());
+                    div()
+                        .id(SharedString::from(format!("unplaced-{id}:{}", ask.request_id)))
+                        .h(px(28.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .max_w(px(320.))
+                        .rounded(px(6.))
+                        .map(|el| match look {
+                            Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
+                            Some(false) => el.bg(destructive).text_color(gpui::white()).font_weight(FontWeight::BOLD),
+                            None => el.bg(theme.foreground.opacity(0.08)).when(!answered, |el| el.hover(|s| s.bg(theme.foreground.opacity(0.14)))),
+                        })
+                        .when(answered, |el| el.opacity(0.5))
+                        .when(!answered, |el| {
+                            el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                                this.answer_ask(chat.clone(), request.clone(), how.clone(), cx);
+                            }))
+                        })
+                        .child(div().truncate().child(word))
+                };
+                let always = say("asks.always_allow", &[("tool", label.as_str().into())]);
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(px(metrics.chat_h))
+                    .pb(px(8.))
+                    .child(
+                        column()
+                            .w_full()
+                            .max_w(px(metrics.chat_max))
+                            .gap(px(6.))
+                            .p(px(10.))
+                            .rounded(px(metrics.card))
+                            .border_1()
+                            .border_color(theme.warning)
+                            .bg(theme.list)
+                            .child(div().font_weight(FontWeight::BOLD).child(label))
+                            .when(!what.is_empty() && what != "{}", |el| {
+                                el.child(div().text_color(theme.muted_foreground).line_clamp(6).child(what))
+                            })
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(button("allow", say("common.allow", &[]), AskHow::Allow, Some(true)))
+                                    .child(button("always", always, AskHow::Always(tool.clone()), None))
+                                    .child(button("deny", say("common.deny", &[]), AskHow::Deny, Some(false))),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
 }

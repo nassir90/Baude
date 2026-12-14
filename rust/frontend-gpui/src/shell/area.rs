@@ -289,12 +289,18 @@ pub struct Area {
     pub deciders: Option<Result<client_core::wire::types::DecidersReply, String>>,
     pub decider_name: Option<Entity<InputState>>,
     pub decider_url: Option<Entity<InputState>>,
+    /// A decider added: its name's box emptied as the page's next drawn (GTK's).
+    pub decider_added: bool,
     pub telemetry: Telemetry,
+    /// A Telemetry switch's change asked, its answer not in yet: its row greyed meanwhile (GTK's).
+    pub telemetry_pending: Option<&'static str>,
     pub telemetry_host: Option<HostChoice>,
     pub access: Vec<AccessHost>,
     /// The access field being typed in: (host key, rule), and its text.
     pub access_typing: Option<(String, String)>,
     pub access_text: Option<Entity<InputState>>,
+    /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
+    pub access_pick: Option<usize>,
     pub feedback_note: Option<Entity<InputState>>,
     pub themes: Option<client_core::wire::types::ThemesReply>,
     pub scene: Option<(String, Instant)>,
@@ -326,11 +332,14 @@ impl Default for Area {
             deciders: None,
             decider_name: None,
             decider_url: None,
+            decider_added: false,
             telemetry: Telemetry::new(),
+            telemetry_pending: None,
             telemetry_host: None,
             access: vec![],
             access_typing: None,
             access_text: None,
+            access_pick: None,
             feedback_note: None,
             themes: None,
             scene: None,

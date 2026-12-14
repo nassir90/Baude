@@ -16,7 +16,7 @@ use client_core::{
     },
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder,
     px,
 };
@@ -53,64 +53,41 @@ impl Shell {
         let open = self.area.drop.as_deref() == Some(id.as_str());
         let open_id: String = id.clone();
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
-            .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.hosts", &[])).build(window, cx))
+            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                 this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
                     None
                 } else {
+                    // (its search emptied and typed into, as the sidebar's Hosts filter's)
+                    this.host_list_opened(window, cx);
                     Some(open_id.clone())
                 };
                 cx.notify();
             }));
+        // (the one host list, the sidebar's: its search, the hosts its words match, the picked lit)
         let list = open.then(|| {
-            let (order, rule) = host_filter::menu_order(&hosts, &picked);
-            let mut rows: Vec<AnyElement> = vec![];
-            for (i, h) in order.iter().enumerate() {
-                if rule == Some(i) {
-                    rows.push(
-                        div()
-                            .h(px(1.))
-                            .my(px(4.))
-                            .bg(look.border)
-                            .into_any_element(),
-                    );
+            let (order, _) = host_filter::menu_order(&hosts, &picked);
+            let items: Vec<super::host_list::Item> = order
+                .iter()
+                .map(|h| super::host_list::Item { key: h.key.clone(), name: h.name.clone(), icon: Some(kit::icon_path(h.icon())) })
+                .collect();
+            let lit: Vec<String> = match &picked {
+                Picked::Keys(keys) => keys.clone(),
+                Picked::All => vec![],
+            };
+            let on_pick: super::host_list::OnPick = std::rc::Rc::new(move |this: &mut Shell, key: String, additive: bool, window: &mut Window, cx: &mut Context<Shell>| {
+                let keep = host_filter::click(&this.hosts_here(), &this.filter_picked(setting), &key, additive);
+                this.save_setting(|s| setting.set(s, keep));
+                if !additive {
+                    this.area.drop = None;
                 }
-                let on = matches!(picked, Picked::Keys(_)) && picked.has(&h.key);
-                let key = h.key.clone();
-                rows.push(
-                    kit::option_row(
-                        SharedString::from(format!("{id}-{}", h.key)),
-                        h.name.clone(),
-                        Some(
-                            kit::icon(kit::icon_path(h.icon()), 16.)
-                                .text_color(look.fg)
-                                .into_any_element(),
-                        ),
-                        on,
-                        look,
-                    )
-                    .cursor_pointer().on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        let m = ev.modifiers();
-                        let additive = m.shift || m.control || m.platform;
-                        let keep = host_filter::click(
-                            &this.hosts_here(),
-                            &this.filter_picked(setting),
-                            &key,
-                            additive,
-                        );
-                        this.save_setting(|s| setting.set(s, keep));
-                        if !additive {
-                            this.area.drop = None;
-                        }
-                        this.page_shown(window, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                );
-            }
+                this.page_shown(window, cx);
+                cx.notify();
+            });
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(8.))
-                    .child(kit::drop_list(rows, look, 240.)),
+                    .child(kit::drop_list(vec![self.host_list(&id, items, &lit, true, on_pick, cx).into_any_element()], look, 240.)),
             )
             .with_priority(2)
         });
@@ -394,6 +371,7 @@ impl Shell {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(look.fg.opacity(0.08)))
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.more_tip", &[])).build(window, cx))
             .child(kit::icon("adwaita/view-more-symbolic.svg", 16.).text_color(look.fg))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.area.drop = if this.area.drop.as_ref() == Some(&open_id) {
@@ -581,12 +559,15 @@ impl Shell {
         }
         if self.area.decider_name.is_none() {
             self.area.decider_name = Some(self.input(&say("common.name", &[]), "", window, cx));
-            self.area.decider_url = Some(self.input(
-                &say("deciders.url", &[]),
-                deps_page::DECIDER_URL,
-                window,
-                cx,
-            ));
+            let url = self.input(&say("deciders.url", &[]), deps_page::DECIDER_URL, window, cx);
+            // (Enter in its URL adds it, as GTK's)
+            cx.subscribe_in(&url, window, |this, _, ev: &gpui_kit::input::InputEvent, _, cx| {
+                if matches!(ev, gpui_kit::input::InputEvent::PressEnter { .. }) {
+                    this.decider_add(cx);
+                }
+            })
+            .detach();
+            self.area.decider_url = Some(url);
         }
         if self
             .area
@@ -624,6 +605,14 @@ impl Shell {
         }
     }
 
+    /// The decider in the Name and URL boxes added.
+    fn decider_add(&mut self, cx: &mut Context<Self>) {
+        let (Some(name), Some(url)) = (self.area.decider_name.clone(), self.area.decider_url.clone()) else { return };
+        let n = name.read(cx).value().trim().to_owned();
+        let u = url.read(cx).value().trim().to_owned();
+        self.decider_ask(deps_page::decider_add(&n, &u), cx);
+    }
+
     fn decider_ask(&mut self, msg: Deciders, cx: &mut Context<Self>) {
         let Some(first) = self.area.deps.first().map(|d| d.host.clone()) else {
             return;
@@ -640,6 +629,8 @@ impl Shell {
                 && let Some(e) = &r.error
             {
                 this.toast(e.clone(), cx);
+            } else if reply.as_ref().is_ok_and(|r| r.what == Some(client_core::wire::types::DecidersReplyWhat::Add)) {
+                this.area.decider_added = true;
             }
             this.area.deciders = Some(reply);
         });
@@ -711,11 +702,11 @@ impl Shell {
                     for dec in deps_page::deciders(reply) {
                         let id = dec.id.clone();
                         let (t, r) = (id.clone(), id.clone());
-                        let test = kit::round_button(SharedString::from(format!("test-{id}")), "⟳")
+                        let test = kit::icon_button(SharedString::from(format!("test-{id}")), "adwaita/view-refresh-symbolic.svg", say("deciders.test", &[]))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.decider_ask(deps_page::decider_test(&t), cx)
                             }));
-                        let remove = kit::round_button(SharedString::from(format!("rm-{id}")), "🗑")
+                        let remove = kit::icon_button(SharedString::from(format!("rm-{id}")), "adwaita/user-trash-symbolic.svg", say("common.remove", &[]))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.decider_ask(deps_page::decider_remove(&r), cx)
                             }));
@@ -742,9 +733,13 @@ impl Shell {
             self.area.decider_name.clone(),
             self.area.decider_url.clone(),
         ) {
+            if std::mem::take(&mut self.area.decider_added) {
+                name.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            // (each box's row titled, as GTK's: what's typed in it never left without a name)
             rows.push(
                 kit::action_row(
-                    "",
+                    say("common.name", &[]),
                     None,
                     vec![],
                     vec![div().flex_1().child(Input::new(&name)).into_any_element()],
@@ -754,7 +749,7 @@ impl Shell {
             );
             rows.push(
                 kit::action_row(
-                    "",
+                    say("deciders.url", &[]),
                     None,
                     vec![],
                     vec![div().flex_1().child(Input::new(&url)).into_any_element()],
@@ -771,11 +766,7 @@ impl Shell {
                 .cursor_pointer()
                 .child(kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg))
                 .child(say("deciders.add", &[]))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let n = name.read(cx).value().trim().to_owned();
-                    let u = url.read(cx).value().trim().to_owned();
-                    this.decider_ask(deps_page::decider_add(&n, &u), cx);
-                }));
+                .on_click(cx.listener(move |this, _, _, cx| this.decider_add(cx)));
             rows.push(add.into_any_element());
         }
         let _ = window;
@@ -826,6 +817,7 @@ impl Shell {
             let Ok(reply) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
                 this.area.telemetry.took(&m, &reply);
+                this.area.telemetry_pending = None;
                 cx.notify();
             });
         })
@@ -882,8 +874,8 @@ impl Shell {
                 sensitive,
                 mono,
                 logo,
-                tip: _,
-                fit: _,
+                tip,
+                fit,
                 subtitle,
             } => {
                 let prefix = logo
@@ -894,10 +886,22 @@ impl Shell {
                             .into_any_element()
                     })
                     .collect();
+                // (a long value cut in its middle, the whole of it its tip, as GTK's (60 characters))
                 let suffix = values
                     .iter()
                     .filter(|v| !v.is_empty())
-                    .map(|v| kit::dim(v.clone(), look).into_any_element())
+                    .enumerate()
+                    .map(|(i, v)| {
+                        if *fit {
+                            tipped(
+                                kit::dim(client_core::meta_settings::middle(v, 60), look),
+                                format!("tp-fit-{title}-{i}"),
+                                Some(v.clone()),
+                            )
+                        } else {
+                            kit::dim(v.clone(), look).into_any_element()
+                        }
+                    })
                     .collect();
                 let r = kit::action_row(
                     title.clone(),
@@ -907,7 +911,7 @@ impl Shell {
                     look,
                 )
                 .when(*mono, |r| r.font_family("monospace"));
-                kit::greyed(r, !sensitive).into_any_element()
+                tipped(kit::greyed(r, !sensitive), format!("tp-row-{title}"), tip.clone())
             }
             Row::Expander {
                 title,
@@ -917,6 +921,7 @@ impl Shell {
                 children,
                 expanded,
                 key,
+                tip,
                 ..
             } => {
                 let id = format!("exp-{key}");
@@ -949,6 +954,9 @@ impl Shell {
                 )
                 .id(SharedString::from(id.clone()))
                 .cursor_pointer()
+                .when_some(tip.clone(), |el, tip| {
+                    el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.expanded.remove(&id2) {
                         this.expanded.insert(id2.clone());
@@ -973,31 +981,37 @@ impl Shell {
                 on,
                 sensitive,
                 visible,
-                tip: _,
+                tip,
             } => {
                 if !visible {
                     return None;
                 }
                 let (k, now) = (*key, *on);
+                // (its change asked, the answer not in: greyed meanwhile, as GTK's)
+                let sensitive = &(*sensitive && self.area.telemetry_pending != Some(k));
                 let sw = kit::switch(SharedString::from(format!("tsw-{key}")), now, look).when(
                     *sensitive,
                     |s| {
                         s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            this.area.telemetry_pending = Some(k);
                             this.telemetry_read(tp::set_msg(k, !now), cx)
                         }))
                     },
                 );
-                kit::greyed(
-                    kit::action_row(
-                        title.clone(),
-                        None,
-                        vec![],
-                        vec![sw.into_any_element()],
-                        look,
+                tipped(
+                    kit::greyed(
+                        kit::action_row(
+                            title.clone(),
+                            None,
+                            vec![],
+                            vec![sw.into_any_element()],
+                            look,
+                        ),
+                        !sensitive,
                     ),
-                    !sensitive,
+                    format!("tp-sw-{key}"),
+                    tip.clone(),
                 )
-                .into_any_element()
             }
             Row::Boxed(rows) => {
                 let els = rows
@@ -1379,6 +1393,7 @@ impl Shell {
                         .rounded_full()
                         .text_color(look.fg)
                         .hover(|st| st.bg(look.fg.opacity(0.1)))
+                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.remove", &[])).build(window, cx))
                         .child("×")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1392,10 +1407,59 @@ impl Shell {
             field = field.child(kit::dim(say("access.nobody", &[]), look));
         }
         if typing && let Some(input) = self.area.access_text.clone() {
+            // (its keys, as GTK's: ↑ ↓ through what's offered, Return or Tab adds the one picked, Esc closes the list,
+            // Backspace in an empty box takes the last pill off)
+            let (members, keys_now, h, r) = (state.members.clone(), keys.to_vec(), host.clone(), rule.to_owned());
+            let offered = move |this: &Shell, cx: &gpui::App| {
+                let typed = this.area.access_text.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
+                (ar::offered(&keys_now, &members, chat, &typed), typed)
+            };
+            let (o1, o2, o3) = (offered.clone(), offered.clone(), offered.clone());
+            let (h1, r1, k1) = (h.clone(), r.clone(), keys.to_vec());
+            let (h2, r2, k2) = (h.clone(), r.clone(), keys.to_vec());
             field = field.child(
                 div()
                     .min_w(px(80.))
                     .flex_1()
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveDown, _, cx| {
+                        let n = o1(this, cx).0.len();
+                        if n > 0 {
+                            this.area.access_pick = Some(this.area.access_pick.map_or(0, |i| (i + 1).min(n - 1)));
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }))
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::MoveUp, _, cx| {
+                        this.area.access_pick = this.area.access_pick.and_then(|i| i.checked_sub(1));
+                        cx.notify();
+                        cx.stop_propagation();
+                    }))
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
+                        this.access_take_pick(o2(this, cx), &h1, &r1, &k1, chat, window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                        match ev.keystroke.key.as_str() {
+                            "tab" if !ev.keystroke.modifiers.shift => {
+                                this.access_take_pick(o3(this, cx), &h2, &r2, &k2, chat, window, cx);
+                                cx.stop_propagation();
+                            }
+                            "escape" => {
+                                this.area.access_typing = None;
+                                this.area.access_pick = None;
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                            "backspace" => {
+                                let empty = this.area.access_text.as_ref().is_none_or(|i| i.read(cx).value().is_empty());
+                                if empty && let Some(last) = k2.last() {
+                                    this.access_change(&h2, &r2, ar::remove(&k2, last), chat, cx);
+                                    cx.stop_propagation();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }))
                     .child(Input::new(&input).appearance(false).h_auto()),
             );
         }
@@ -1415,8 +1479,9 @@ impl Shell {
                 .map(|i| i.read(cx).value().to_string())
                 .unwrap_or_default();
             let found = ar::offered(keys, &state.members, chat, &typed);
+            let lit = self.area.access_pick.or((!typed.is_empty()).then_some(0));
             let mut rows: Vec<AnyElement> = vec![];
-            for (key, name) in found {
+            for (n, (key, name)) in found.into_iter().enumerate() {
                 let (h, r, keys2) = (host.clone(), rule.to_owned(), keys.to_vec());
                 let k = key.clone();
                 let prefix = if key == ar::EVERYBODY || key == ar::SAME {
@@ -1438,7 +1503,7 @@ impl Shell {
                         SharedString::from(format!("offer-{}-{rule}-{key}", host.key)),
                         name,
                         Some(prefix),
-                        false,
+                        lit == Some(n),
                         look,
                     )
                     .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
@@ -1472,6 +1537,28 @@ impl Shell {
             .child(field)
             .children(list)
             .into_any_element()
+    }
+
+    /// Return or Tab in an Access field: the offer picked (the first, once something's typed) added, the box emptied.
+    #[allow(clippy::too_many_arguments)]
+    fn access_take_pick(
+        &mut self,
+        (found, typed): (Vec<(String, String)>, String),
+        host: &HostChoice,
+        rule: &str,
+        keys: &[String],
+        chat: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.area.access_pick.or((!typed.is_empty()).then_some(0));
+        let Some((key, _)) = at.and_then(|i| found.get(i)) else { return };
+        let key = key.clone();
+        if let Some(input) = self.area.access_text.clone() {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.area.access_pick = None;
+        self.access_change(host, rule, ar::add(keys, &key), chat, cx);
     }
 
     /// A field's pills changed: drawn at once, sent (access_set; a chat's own for a chat's dialog).
@@ -1603,7 +1690,7 @@ pub(super) fn dep_row(
                     .font_family("monospace")
                     .child(fix)
                     .into_any_element(),
-                kit::round_button(SharedString::from(format!("copy-{}", dep.dep)), "⧉")
+                kit::icon_button(SharedString::from(format!("copy-{}", dep.dep)), "adwaita/edit-copy-symbolic.svg", say("common.copy", &[]))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(f2.clone()));
                     this.toast(copied.clone(), cx);
@@ -1707,7 +1794,15 @@ fn token_grid(days: &[tp::Day], look: Look) -> impl IntoElement {
             } else {
                 look.fg.opacity(0.08)
             };
-            col = col.child(div().size(px(11.)).bg(colour));
+            // (each day's tokens its tip, as GTK's)
+            let tip = d.tip.clone();
+            col = col.child(
+                div()
+                    .id(SharedString::from(format!("tp-day-{}", d.day)))
+                    .size(px(11.))
+                    .bg(colour)
+                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx)),
+            );
         }
         weeks = weeks.child(col);
     }
@@ -1731,4 +1826,17 @@ fn spark(points: &[Option<(f64, f64)>], look: Look) -> impl IntoElement {
         );
     }
     d
+}
+
+/// el with its tip, if it has one (shown as the pointer stays over it).
+fn tipped(el: impl IntoElement, id: String, tip: Option<String>) -> AnyElement {
+    match tip.filter(|t| !t.is_empty()) {
+        Some(tip) => div()
+            .id(SharedString::from(id))
+            .w_full()
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .child(el)
+            .into_any_element(),
+        None => el.into_any_element(),
+    }
 }

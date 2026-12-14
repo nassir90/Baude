@@ -2049,6 +2049,13 @@ impl Render for Record {
                     return;
                 }
                 let m = ev.keystroke.modifiers;
+                // (F2 alone: the notebook shown renamed, as its list's F2 did (recordwindow), as Baude's list renames a
+                // chat)
+                if ev.keystroke.key == "f2" && m == gpui::Modifiers::default() && this.notebook().is_some() {
+                    this.ask_rename(&say("common.rename", &[]), &say("common.rename", &[]), window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let mine = if cfg!(target_os = "macos") {
                     m.platform && !m.control
                 } else {

@@ -115,6 +115,7 @@ private fun gaussTail(x: Float): Float {
 }
 
 private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .status-dot.done)
+private val WAITING = androidx.compose.ui.graphics.Color(0xFFE5A50A) // (.status-dot.waiting: GPUI's, light and dark)
 
 /** A chat's state, as Baude's StatusDot: working (grey, pulsing), waiting (asking: yellow), done (blue: where it's
  * said, a run's Started); nothing between turns. */
@@ -122,8 +123,8 @@ private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .s
 fun StatusDot(state: String, asking: Boolean) {
     val c = LocalBaude.current
     val colour = when {
-        asking -> c.warning
-        state == "working" -> c.fg.copy(alpha = 0.45f)
+        asking -> WAITING
+        state == "working" -> c.fg.copy(alpha = 0.55f)
         state == "done" -> DONE
         else -> return
     }
@@ -269,11 +270,11 @@ fun Button(label: String, suggested: Boolean = false, destructive: Boolean = fal
 /** Set into the frame as Baude's inside is (widgets.inside, .baude-inside): Gap.inside in from the frame's sides and
  * bottom, square, its 1px edge the rule, the inside's fill. */
 fun Modifier.inside(c: BaudeColors): Modifier = this.padding(start = Gap.inside, end = Gap.inside, bottom = Gap.inside)
-    .border(1.dp, c.rule).background(c.inside).padding(1.dp)
+    .border(1.dp, c.border, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp)).background(c.inside).padding(1.dp)
 
 /** A box with Baude's one edge (.tool-card's: a 1px rule, rounded 8). */
 fun Modifier.card(c: BaudeColors): Modifier =
-    this.border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)
+    this.border(1.dp, c.border, RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)
 
 /** libadwaita's card (.card, list.boxed-list): card_bg_color rounded 12, and its shadows instead of an edge (a 1px ring
  * of RGB 0 0 6 at 3%, 0 1px 3px 1px at 7%, 0 2px 6px 2px at 3%; light and dark alike), drawn round it only, so a

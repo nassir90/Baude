@@ -162,7 +162,8 @@ abstract class AppFonts : DefaultTask() {
         val from = source.get().asFile
         val to = outputDir.get().asFile.resolve("fonts")
         to.deleteRecursively()
-        from.walkTopDown().filter { it.isFile && it.extension != "md" }.forEach { f ->
+        // (Inter not: it's a resource, UiFontRes)
+        from.walkTopDown().filter { it.isFile && it.extension != "md" && it.parentFile.name != "Inter" }.forEach { f ->
             val dest = to.resolve(f.parentFile.relativeTo(from).path).resolve(f.name.replace(Regex("\\[.*\\]"), "-VF"))
             dest.parentFile.mkdirs()
             f.copyTo(dest, true)
@@ -177,6 +178,32 @@ val appFontsTask = tasks.register<AppFonts>("appFonts") {
 
 androidComponents {
     onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(appFontsTask, AppFonts::outputDir) }
+}
+
+/** fonts/Inter (the app's interface font: UiFont) as font resources, res/font/inter and inter_italic: Compose loads a
+ * variable font's weights from a resource, where one from assets falls back to the system's face unsaid. */
+abstract class UiFontRes : DefaultTask() {
+    @get:InputDirectory abstract val source: DirectoryProperty
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val to = outputDir.get().asFile.resolve("font")
+        to.deleteRecursively()
+        to.mkdirs()
+        val from = source.get().asFile
+        from.resolve("Inter[opsz,wght].ttf").copyTo(to.resolve("inter.ttf"), true)
+        from.resolve("Inter-Italic[opsz,wght].ttf").copyTo(to.resolve("inter_italic.ttf"), true)
+    }
+}
+
+val uiFontResTask = tasks.register<UiFontRes>("uiFontRes") {
+    source.set(rootProject.layout.projectDirectory.dir("../fonts/Inter"))
+    outputDir.set(layout.buildDirectory.dir("generated/uiFontRes"))
+}
+
+androidComponents {
+    onVariants { variant -> variant.sources.res?.addGeneratedSourceDirectory(uiFontResTask, UiFontRes::outputDir) }
 }
 
 /** update.changelog's list for the commit the app's built from (asset changelog.txt): the phone's ☰ → Changelog. */

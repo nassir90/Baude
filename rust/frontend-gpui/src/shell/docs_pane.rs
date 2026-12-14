@@ -489,8 +489,19 @@ impl DocsPane {
         let (line, prefix) = (editing.line, editing.prefix.clone());
         let at = at.min(value.len());
         let heading = prefix.starts_with('#');
+        // (a numbered item's number is in its text (its indent alone kept): the next item's the number after it)
+        let number = (!heading).then(|| numbered(&value)).flatten();
+        // (the item's head in its text: its number, then a task box; its words after)
+        let after_number = number.map_or(0, |(_, _, rest)| rest);
+        let boxed = !heading
+            && ["[ ] ", "[x] ", "[X] "].iter().any(|b| value[after_number..].starts_with(b));
+        let head = after_number + if boxed { 4 } else { 0 };
+        let is_item = number.is_some() || !prefix.is_empty() && !heading;
+        let empty_item = is_item && value[head..].trim().is_empty();
+        // (Enter in the head (before the number or the box): split after it, the item kept whole)
+        let at = at.max(head);
         // (Enter on an empty item: the list ended there, the line plain, as a list's ended in a text box)
-        if !prefix.is_empty() && !heading && value.trim().is_empty() {
+        if empty_item {
             self.lines[line] = String::new();
             self.editing = None;
             self.typed(cx);
@@ -498,8 +509,15 @@ impl DocsPane {
             return;
         }
         self.lines[line] = format!("{prefix}{}", value[..at].replace('\n', " "));
-        // (the next line an item of the same list, or the quote going on; under a heading, plain)
-        let next = if heading { String::new() } else { prefix };
+        // (the next line an item of the same list (a box an empty box, a number the next), or the quote going on;
+        // under a heading, plain)
+        let mut next = if heading { String::new() } else { prefix };
+        if let Some((n, delim, _)) = number {
+            next.push_str(&format!("{}{delim} ", n + 1));
+        }
+        if boxed {
+            next.push_str("[ ] ");
+        }
         let start = next.len();
         self.lines.insert(line + 1, format!("{next}{}", value[at..].replace('\n', " ")));
         self.editing = None;
@@ -1643,4 +1661,16 @@ pub fn diff_token(kind: &str, alpha: Option<&str>) -> ([u8; 3], f32) {
 pub(super) fn hold_fill(fill: f32) -> gpui::Div {
     div().absolute().top_0().left_0().bottom_0()
         .w(relative(fill)).rounded(px(6.)).bg(gpui::hsla(0., 0., 1., 0.32))
+}
+
+/// A numbered item's number at its text's start ("3. ", "12) "): the number, its . or ), and where its words start.
+fn numbered(text: &str) -> Option<(u64, char, usize)> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    // (nine digits at most, as CommonMark's ordered lists: a longer one isn't one)
+    if digits > 9 {
+        return None;
+    }
+    let delim = text[digits..].chars().next().filter(|c| *c == '.' || *c == ')')?;
+    let spaces = text[digits + 1..].bytes().take_while(|b| *b == b' ').count();
+    (digits > 0 && spaces > 0).then(|| (text[..digits].parse().ok(), delim, digits + 1 + spaces)).and_then(|(n, d, r)| Some((n?, d, r)))
 }

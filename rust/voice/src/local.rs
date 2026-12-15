@@ -71,7 +71,7 @@ pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
             window_size: 512,
             threshold: 0.6,
             min_speech_duration: 0.085,
-            min_silence_duration: if fast { 0.42 } else { 0.72 },
+            min_silence_duration: if fast { 0.42 } else { dictation::pause().as_secs_f32() },
             max_speech_duration: 26.0,
         },
         sample_rate: 16000,

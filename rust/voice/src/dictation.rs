@@ -19,17 +19,104 @@ enum Tier {
     Configure,
 }
 
-const DICTATE: u128 = 190;
-const CALL: u128 = 850;
-const CONFIGURE: u128 = 1650;
+/// Dictation's timings, from schema/tokens (dictation.*): the phone reads the same ones.
+struct Timings {
+    dictate: u128,
+    call: u128,
+    configure: u128,
+    pause: Duration,
+    finished: Duration,
+    unsure: Duration,
+    unfinished: Duration,
+}
+
+fn timings() -> &'static Timings {
+    static TIMINGS: std::sync::OnceLock<Timings> = std::sync::OnceLock::new();
+    TIMINGS.get_or_init(|| {
+        let token = |path: &str, default: u64| {
+            client_core::prefs::token_duration(&format!("dictation.{path}"))
+                .unwrap_or(Duration::from_millis(default))
+        };
+        Timings {
+            dictate: token("hold.dictate", 190).as_millis(),
+            call: token("hold.call", 850).as_millis(),
+            configure: token("hold.configure", 1650).as_millis(),
+            pause: token("pause", 720),
+            finished: token("send.finished", 1500),
+            unsure: token("send.unsure", 6000),
+            unfinished: token("send.unfinished", 15000),
+        }
+    })
+}
+
+/// Silence that ends a phrase (the detector's least silence).
+pub(crate) fn pause() -> Duration {
+    timings().pause
+}
 
 fn tier(elapsed: Duration) -> Tier {
+    let t = timings();
     match elapsed.as_millis() {
-        CONFIGURE.. => Tier::Configure,
-        CALL.. => Tier::Call,
-        DICTATE.. => Tier::Dictate,
+        ms if ms >= t.configure => Tier::Configure,
+        ms if ms >= t.call => Tier::Call,
+        ms if ms >= t.dictate => Tier::Dictate,
         _ => Tier::Tap,
     }
+}
+
+/// How a phrase's words end, which sets how long hands-free dictation waits before sending.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ending {
+    /// . ? or !
+    Finished,
+    /// No punctuation, on a word a sentence can end with (the streaming model never punctuates).
+    Unsure,
+    /// A comma, dash or ellipsis, or a word that needs another after it.
+    Unfinished,
+}
+
+/// Words a spoken sentence almost never ends on.
+const DANGLING: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "nor", "so", "because", "cause", "since", "than", "if",
+    "when", "while", "whereas", "although", "though", "unless", "until", "whether", "to", "of", "in", "into",
+    "onto", "on", "at", "for", "with", "without", "from", "by", "about", "like", "as", "via", "which", "who",
+    "whose", "where", "is", "are", "was", "were", "be", "been", "being", "am", "i", "i'm", "my", "your", "our",
+    "their", "its", "we", "they", "you", "he", "she", "can", "could", "would", "should", "will", "shall",
+    "might", "must", "do", "does", "did", "don't", "not", "very", "just", "also", "really", "um", "uh", "er",
+    "erm", "hmm", "maybe", "let's", "there's", "it's", "what's", "that's",
+];
+
+fn ending(text: &str) -> Ending {
+    let text = text.trim_end();
+    if text.ends_with("...") || text.ends_with(['…', ',', ';', ':', '-', '–', '—']) {
+        return Ending::Unfinished;
+    }
+    if text.ends_with(['.', '?', '!']) {
+        return Ending::Finished;
+    }
+    let last = text
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+        .to_lowercase();
+    if DANGLING.contains(&last.as_str()) {
+        Ending::Unfinished
+    } else {
+        Ending::Unsure
+    }
+}
+
+/// Hands-free: silence after a phrase before sending, counted from the phrase's end (the detector already
+/// waited out the pause before the phrase arrived).
+fn send_after(text: &str) -> Duration {
+    let t = timings();
+    let wait = match ending(text) {
+        Ending::Finished => t.finished,
+        Ending::Unsure => t.unsure,
+        Ending::Unfinished => t.unfinished,
+    };
+    wait.saturating_sub(t.pause)
 }
 
 /// Keep capture closed until release so choosing a call or opening settings
@@ -38,6 +125,14 @@ fn tier(elapsed: Duration) -> Tier {
 pub struct Dictation {
     input: picker::Input,
     input_only: bool,
+    /// Shift+Space: sends by itself after a pause (send_after). Otherwise only Space sends.
+    hands_free: bool,
+    /// Space pressed while dictating: send once the last words are in.
+    sending: bool,
+    /// Hands-free: when what's in the box goes, unless speech starts again first.
+    due: Option<Instant>,
+    /// Hands-free: a phrase went into the box since the last send (a noise blip then re-arms `due`).
+    spoke: bool,
     edited_chars: usize,
     received: Arc<std::sync::atomic::AtomicBool>,
     release: Option<channel::Sender<()>>,
@@ -58,6 +153,10 @@ impl Dictation {
         Self {
             input,
             input_only: false,
+            hands_free: false,
+            sending: false,
+            due: None,
+            spoke: false,
             edited_chars: 0,
             received: Default::default(),
             release: None,
@@ -123,7 +222,14 @@ impl Dictation {
         true
     }
 
-    /// A second Space interrupts dictation. Only a natural endpoint may send.
+    /// Space while dictating: stop listening and send what's in the box once the last words are in
+    /// (Inbox and Feedback boxes have nothing to send to: there it only stops).
+    pub fn send(&mut self) {
+        self.sending = self.recording() && !self.input_only;
+        self.release();
+    }
+
+    /// Stop listening, keeping the words in the box (the mic button, a key-up, focus moving).
     pub fn release(&mut self) {
         if let Some(stop) = self.release.take() {
             let _ = stop.send(());
@@ -154,6 +260,31 @@ impl Dictation {
         gesture.prefix = text.to_owned();
         gesture.rendered = text.to_owned();
         gesture
+    }
+
+    /// Shift+Space: dictation that sends by itself after a pause, longer when the words stop mid-sentence.
+    pub fn hands_free(text: &str) -> Self {
+        let mut gesture = Self::gesture(text);
+        gesture.hands_free = true;
+        gesture
+    }
+
+    pub fn is_hands_free(&self) -> bool {
+        self.hands_free
+    }
+
+    /// Hands up to Space's send: what's in the box (the draft before dictating, and every phrase since).
+    fn sent(&mut self, text: String) -> Option<Result<SpaceAction, String>> {
+        self.sending = false;
+        self.due = None;
+        self.spoke = false;
+        self.prefix.clear();
+        self.rendered.clear();
+        Some(Ok(if text.trim().is_empty() {
+            SpaceAction::Draft(String::new())
+        } else {
+            SpaceAction::Send(text)
+        }))
     }
 
     /// Inbox and Feedback have no spoken output. Pauses commit words to
@@ -271,19 +402,21 @@ impl Dictation {
         if self.events.is_none() {
             let elapsed = self.started.elapsed();
             let level = self.released.unwrap_or_else(|| self.level(elapsed));
+            let Timings { dictate, call, configure, .. } = *timings();
             self.fill = match (self.released, level) {
                 (None, Tier::Dictate) => {
-                    (elapsed.as_millis() - DICTATE) as f32 / (CALL - DICTATE) as f32
+                    (elapsed.as_millis() - dictate) as f32 / (call - dictate) as f32
                 }
                 (None, Tier::Call) => {
-                    (elapsed.as_millis() - CALL) as f32 / (CONFIGURE - CALL) as f32
+                    (elapsed.as_millis() - call) as f32 / (configure - call) as f32
                 }
                 _ => 0.,
             };
             if self.released.is_none() {
-                let t = ((elapsed.as_millis().saturating_sub(DICTATE)) as f32 / 170.).min(1.);
+                let t = ((elapsed.as_millis().saturating_sub(dictate)) as f32 / 170.).min(1.);
                 self.expansion = t * t * (3. - 2. * t);
                 self.label = match level {
+                    Tier::Dictate if self.hands_free => "Auto-send",
                     Tier::Dictate => "Dictate",
                     Tier::Call => "Call",
                     Tier::Configure => "Configure",
@@ -300,31 +433,50 @@ impl Dictation {
         };
         loop {
             match self.events.as_mut().unwrap().try_recv() {
-                Ok(Event::Partial(s)) => self.preview.partial(s),
+                Ok(Event::Partial(s)) => {
+                    // (speaking again: the hands-free send waits for the next pause)
+                    self.due = None;
+                    self.preview.partial(s)
+                }
                 Ok(Event::Said(s)) => {
                     self.preview.clear();
                     let text = self.compose(s.trim());
                     let edited = std::mem::take(&mut self.edited_chars) > 0;
                     if s.trim().is_empty() || (edited && text == self.prefix) {
                         if self.release.is_none() {
+                            if self.sending {
+                                let text = self.prefix.clone();
+                                return self.sent(text);
+                            }
                             return Some(Ok(SpaceAction::Draft(String::new())));
+                        }
+                        // (noise, or words typed over: the pause before sending starts again)
+                        if self.spoke {
+                            self.due = Some(Instant::now() + send_after(&self.prefix));
                         }
                         continue;
                     }
                     if self.release.is_none() {
+                        if self.sending {
+                            return self.sent(text);
+                        }
                         return Some(Ok(SpaceAction::Draft(text)));
                     }
-                    // Slash commands stay editable and are never auto-run.
-                    if self.input_only || text.trim_start().starts_with('/') {
-                        self.prefix = text;
-                        continue;
+                    // A phrase goes into the box. Only Space sends it, or, hands-free, a long
+                    // enough pause after it. Slash commands stay editable and are never auto-run.
+                    if self.hands_free && !self.input_only && !text.trim_start().starts_with('/') {
+                        self.due = Some(Instant::now() + send_after(&text));
+                        self.spoke = true;
                     }
-                    self.prefix.clear();
-                    self.rendered.clear();
-                    return Some(Ok(SpaceAction::Send(text)));
+                    self.prefix = text;
+                    continue;
                 }
                 Ok(Event::Failed(e)) => return Some(Err(e)),
                 Err(mpsc::error::TryRecvError::Disconnected) => {
+                    if self.release.is_none() && self.sending {
+                        let text = self.prefix.clone();
+                        return self.sent(text);
+                    }
                     return Some(if self.release.is_none() {
                         Ok(SpaceAction::Draft(String::new()))
                     } else {
@@ -333,6 +485,13 @@ impl Dictation {
                 }
                 Err(_) => {
                     self.preview.tick();
+                    if self.due.is_some_and(|at| Instant::now() >= at)
+                        && self.preview.text().is_empty()
+                        && self.release.is_some()
+                    {
+                        let text = self.prefix.clone();
+                        return self.sent(text);
+                    }
                     return None;
                 }
                 _ => {}
@@ -533,30 +692,135 @@ fn hold_hint_restarts_at_call_and_clears_on_release() {
     assert_eq!(d.fill, 0.);
 }
 
+/// A recording session with no microphone: its events fed by the test.
+#[cfg(test)]
+fn recording(mut d: Dictation) -> (Dictation, mpsc::UnboundedSender<Event>) {
+    let (stop, _) = channel::channel();
+    let (tx, events) = mpsc::unbounded_channel();
+    d.release = Some(stop);
+    d.events = Some(events);
+    d.released = Some(Tier::Dictate);
+    (d, tx)
+}
+
+/// Hands-free: as if the pause before sending had gone by.
+#[cfg(test)]
+fn waited(d: &mut Dictation) {
+    assert!(d.due.is_some(), "a send waiting");
+    d.due = Some(Instant::now() - Duration::from_millis(1));
+}
+
 #[test]
-fn space_keeps_a_draft_while_silence_sends() {
-    for manual in [true, false] {
-        let mut d = Dictation::press(picker::Input::Streaming);
-        let (stop, _) = channel::channel();
-        let (tx, events) = mpsc::unbounded_channel();
-        d.release = Some(stop);
-        d.events = Some(events);
-        d.released = Some(Tier::Dictate);
-        assert!(!d.receiving());
-        d.received.store(true, Ordering::Relaxed);
-        assert!(d.receiving());
-        if manual {
-            d.release();
-            assert!(!d.receiving());
-        }
-        tx.send(Event::Said("spoken words".into())).unwrap();
-        let expected = if manual {
-            SpaceAction::Draft("spoken words".into())
-        } else {
-            SpaceAction::Send("spoken words".into())
-        };
-        assert_eq!(d.poll(), Some(Ok(expected)));
+fn a_pause_never_sends_and_space_does() {
+    let (mut d, tx) = recording(Dictation::gesture("Typed"));
+    assert!(!d.receiving());
+    d.received.store(true, Ordering::Relaxed);
+    assert!(d.receiving());
+    tx.send(Event::Said("spoken words.".into())).unwrap();
+    assert_eq!(d.poll_editor("Typed"), None);
+    assert_eq!(d.rendered(), "Typed spoken words.");
+    assert!(d.due.is_none());
+    tx.send(Event::Said("more".into())).unwrap();
+    assert_eq!(d.poll_editor("Typed spoken words."), None);
+    // Space: the last words, then everything in the box, sent.
+    d.send();
+    assert!(!d.receiving());
+    tx.send(Event::Said("last".into())).unwrap();
+    assert_eq!(
+        d.poll_editor("Typed spoken words. more"),
+        Some(Ok(SpaceAction::Send("Typed spoken words. more last".into())))
+    );
+    // (and nothing more once it's done)
+    drop(tx);
+    assert_eq!(d.poll_editor(""), Some(Ok(SpaceAction::Draft(String::new()))));
+
+    // Space with nothing more said: what's in the box goes.
+    let (mut d, tx) = recording(Dictation::gesture(""));
+    tx.send(Event::Said("hello".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    d.send();
+    drop(tx);
+    assert_eq!(d.poll_editor("hello"), Some(Ok(SpaceAction::Send("hello".into()))));
+
+    // The mic button: stops, keeping the words.
+    let (mut d, tx) = recording(Dictation::gesture(""));
+    d.release();
+    tx.send(Event::Said("spoken words".into())).unwrap();
+    assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft("spoken words".into()))));
+
+    // Inbox and Feedback boxes have nothing to send to: Space only stops there.
+    let (mut d, tx) = recording(Dictation::input_only("", true));
+    d.send();
+    tx.send(Event::Said("note".into())).unwrap();
+    assert_eq!(d.poll(), Some(Ok(SpaceAction::Draft("note".into()))));
+}
+
+#[test]
+fn endings_set_the_hands_free_wait() {
+    for (text, expected) in [
+        ("I went home.", Ending::Finished),
+        ("is it done?", Ending::Finished),
+        ("ship it", Ending::Unsure),
+        ("fix the build", Ending::Unsure),
+        ("and then", Ending::Unsure),
+        ("fix the", Ending::Unfinished),
+        ("I want to", Ending::Unfinished),
+        ("first,", Ending::Unfinished),
+        ("so...", Ending::Unfinished),
+        ("we'll see and", Ending::Unfinished),
+        ("I'm", Ending::Unfinished),
+        ("um", Ending::Unfinished),
+    ] {
+        assert_eq!(ending(text), expected, "{text}");
     }
+    let t = timings();
+    assert!(t.finished < t.unsure && t.unsure < t.unfinished);
+    assert_eq!(t.unfinished, Duration::from_secs(15));
+    assert_eq!(send_after("fix the"), t.unfinished - t.pause);
+}
+
+#[test]
+fn hands_free_sends_after_a_pause_and_speaking_again_waits() {
+    let (mut d, tx) = recording(Dictation::hands_free(""));
+    tx.send(Event::Said("fix the".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    let due = d.due.unwrap() - Instant::now();
+    assert!(due > Duration::from_secs(13), "{due:?}");
+    // Speaking again: no send till the next pause.
+    tx.send(Event::Partial("build".into())).unwrap();
+    assert_eq!(d.poll_editor("fix the"), None);
+    assert!(d.due.is_none());
+    // Noise (nothing said): the wait starts again.
+    tx.send(Event::Said("".into())).unwrap();
+    assert_eq!(d.poll_editor(d.rendered.clone().as_str()), None);
+    assert!(d.due.is_some());
+    tx.send(Event::Said("build.".into())).unwrap();
+    assert_eq!(d.poll_editor("fix the"), None);
+    assert_eq!(d.rendered(), "fix the build.");
+    assert!(d.due.unwrap() - Instant::now() < Duration::from_secs(2));
+    waited(&mut d);
+    assert_eq!(d.poll_editor("fix the build."), Some(Ok(SpaceAction::Send("fix the build.".into()))));
+    assert!(d.recording());
+    // (sent: nothing waits, and noise doesn't send an empty box)
+    tx.send(Event::Said("".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    assert!(d.due.is_none());
+    // Slash commands are never sent by themselves.
+    tx.send(Event::Said("/compact".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    assert!(d.due.is_none());
+    // Space still sends at once.
+    d.send();
+    drop(tx);
+    assert_eq!(d.poll_editor("/compact"), Some(Ok(SpaceAction::Send("/compact".into()))));
+}
+
+#[test]
+fn hold_hint_names_hands_free() {
+    let mut d = Dictation::hands_free("");
+    d.started -= Duration::from_millis(400);
+    assert!(d.poll_editor("").is_none());
+    assert_eq!(d.label, "Auto-send");
 }
 
 #[test]
@@ -589,7 +853,7 @@ fn recorded_speech_sends_twice_or_stays_editable() {
     ] {
         for manual in [false, true] {
             let (mic, frames) = mpsc::channel(2048);
-            let count = if manual { 1 } else { 2 };
+            let count = 1;
             for _ in 0..count {
                 for chunk in wave.samples().chunks(320) {
                     mic.try_send(chunk.iter().flat_map(|&x| [x; 3]).collect())
@@ -607,6 +871,8 @@ fn recorded_speech_sends_twice_or_stays_editable() {
             d.released = Some(Tier::Dictate);
             if manual {
                 d.release();
+            } else {
+                d.send();
             }
             drop(mic);
             transcribe(input, end, &tx, frames).unwrap();
@@ -634,14 +900,16 @@ fn recorded_speech_sends_twice_or_stays_editable() {
 
 #[test]
 fn restored_message_can_be_extended_across_sends() {
-    let mut d = Dictation::gesture("first");
+    let mut d = Dictation::hands_free("first");
     let (tx, events) = mpsc::unbounded_channel();
     d.events = Some(events);
     d.release = Some(channel::channel().0);
     d.started -= Duration::from_secs(300);
     tx.send(Event::Said("part".into())).unwrap();
+    assert_eq!(d.poll_editor("first"), None);
+    waited(&mut d);
     assert_eq!(
-        d.poll_editor("first"),
+        d.poll_editor("first part"),
         Some(Ok(SpaceAction::Send("first part".into())))
     );
     assert!(d.recording());
@@ -653,8 +921,10 @@ fn restored_message_can_be_extended_across_sends() {
     assert!(d.poll_editor(&restored).is_none());
     assert_eq!(d.rendered(), "first part s");
     tx.send(Event::Said("second part".into())).unwrap();
+    assert_eq!(d.poll_editor("first part s"), None);
+    waited(&mut d);
     assert_eq!(
-        d.poll_editor("first part s"),
+        d.poll_editor("first part second part"),
         Some(Ok(SpaceAction::Send("first part second part".into())))
     );
     tx.send(Event::Said("".into())).unwrap();
@@ -794,11 +1064,7 @@ fn cleared_caption_stays_deleted_across_silence_and_the_next_utterance() {
         assert_eq!(d.poll_editor(""), None);
         assert_eq!(d.rendered(), "");
         tx.send(Event::Said("new".into())).unwrap();
-        if d.input_only {
-            assert_eq!(d.poll_editor(""), None);
-            assert_eq!(d.rendered(), "new");
-        } else {
-            assert_eq!(d.poll_editor(""), Some(Ok(SpaceAction::Send("new".into()))));
-        }
+        assert_eq!(d.poll_editor(""), None);
+        assert_eq!(d.rendered(), "new");
     }
 }

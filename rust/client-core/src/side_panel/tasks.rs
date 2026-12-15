@@ -677,22 +677,24 @@ pub fn ran_at(run: &Run, clock: Option<&Clock>, short: bool) -> String {
     )
 }
 
-/// A finished run's row title: what it does (its description), else its name, else "Inline script".
-pub fn run_title(run: &Run) -> String {
-    run.description
-        .clone()
-        .or_else(|| run.name.clone())
-        .filter(|n| !n.trim().is_empty())
+/// When a run ended: when it started, if the host didn't say.
+fn ended(run: &Run) -> f64 {
+    run.ended.filter(|t| *t > 0.).unwrap_or(run.started)
+}
+
+/// A run's row title: what it does (its description), else its name, else its task's title, else "Inline script".
+pub fn run_title(run: &Run, task: Option<&str>) -> String {
+    [run.description.as_deref(), run.name.as_deref(), task]
+        .into_iter()
+        .flatten()
+        .find(|n| !n.trim().is_empty())
+        .map(str::to_owned)
         .unwrap_or_else(|| say("tasks.inline_name", &[]))
 }
 
 /// When a run ended (when it started, if the host didn't say), short.
 pub fn ended_at(run: &Run, clock: Option<&Clock>) -> String {
-    stamp(
-        run.ended.unwrap_or(run.started),
-        run.offset.or(clock.and_then(|c| c.offset)),
-        true,
-    )
+    stamp(ended(run), run.offset.or(clock.and_then(|c| c.offset)), true)
 }
 
 /// How a run is, as its state's icon: (icon name, its colour class: error, success, warning; None), or a spinner
@@ -1287,27 +1289,20 @@ impl TasksView {
         self.inline.iter().filter(|r| Self::going(r))
     }
 
-    /// Finished runs, newest first: inline runs and each task's last run once it has ended, together
-    /// (BaudeInternal#654). A task's run takes the task's title when it has no name.
-    pub fn finished(&self) -> Vec<Run> {
-        let mut runs: Vec<Run> = self
+    /// Finished runs, newest first, each with its row's title: inline runs and each task's last run once it has
+    /// ended, together (BaudeInternal#654). A run without a description or name is titled by its task.
+    pub fn finished(&self) -> Vec<(String, Run)> {
+        let mut runs: Vec<(String, Run)> = self
             .inline
             .iter()
             .filter(|r| !Self::going(r))
-            .cloned()
+            .map(|r| (run_title(r, None), r.clone()))
             .chain(self.tasks.iter().filter_map(|t| {
                 let r = t.last.as_ref().filter(|r| !Self::going(r))?;
-                let mut r = r.clone();
-                if r.name.as_deref().is_none_or(str::is_empty) {
-                    r.name = Some(t.title());
-                }
-                Some(r)
+                Some((run_title(r, Some(&t.title())), r.clone()))
             }))
             .collect();
-        runs.sort_by(|a, b| {
-            let at = |r: &Run| r.ended.unwrap_or(r.started);
-            at(b).total_cmp(&at(a))
-        });
+        runs.sort_by(|(_, a), (_, b)| ended(b).total_cmp(&ended(a)));
         runs
     }
 
@@ -1459,6 +1454,11 @@ impl TasksView {
     /// A run's page opened.
     pub fn open_run(&mut self, run: Run) -> Vec<Ask> {
         let id = run.id.clone();
+        // (opened from the list: Back goes to its own task, or to the list for a script run once)
+        if self.task.as_ref().is_none_or(|t| t.id != run.task) {
+            self.task = self.tasks.iter().find(|t| t.id == run.task).cloned();
+            self.runs.clear();
+        }
         self.run = Some(run);
         self.log.clear();
         self.shown = Shown::Run;

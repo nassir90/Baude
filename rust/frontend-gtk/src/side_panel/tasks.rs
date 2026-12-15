@@ -555,22 +555,25 @@ impl Inner {
             self.list.append(&row);
         }
         for r in v.inline_going() {
-            self.list.append(&self.run_row(r, &v, false));
+            self.list.append(&self.run_row(&core::run_title(r, None), r, &v, false));
         }
         widgets::clear(&self.finished);
         let done = v.finished();
         self.finished.set_visible(!done.is_empty());
         self.finished_head.set_visible(!done.is_empty());
-        for r in &done {
-            self.finished.append(&self.run_row(r, &v, true));
+        // ("No tasks" only when there's nothing at all: finished runs alone show without it)
+        self.list
+            .set_visible(done.is_empty() || !v.tasks.is_empty() || v.inline_going().next().is_some());
+        for (title, r) in &done {
+            self.finished.append(&self.run_row(title, r, &v, true));
         }
     }
 
     /// A run's row: its state's icon, what it does, when it started (or, finished, when it ended); a click opens
     /// the run, and a finished run asked for from a chat has a button that opens that chat.
-    fn run_row(self: &Rc<Self>, r: &core::Run, v: &TasksView, finished: bool) -> adw::ActionRow {
+    fn run_row(self: &Rc<Self>, title: &str, r: &core::Run, v: &TasksView, finished: bool) -> adw::ActionRow {
         let row = adw::ActionRow::builder()
-            .title(core::run_title(r))
+            .title(title)
             .use_markup(false)
             .activatable(true)
             .build();
@@ -586,10 +589,10 @@ impl Inner {
             let jump = flat("go-jump-symbolic", &say("tasks.open_from", &[]));
             let weak = Rc::downgrade(self);
             jump.connect_clicked(move |_| {
-                if let Some(inner) = weak.upgrade()
-                    && let Some(shell) = inner.shell()
-                    && let Some((host, _)) = inner.view.borrow().target().cloned()
-                {
+                let Some(inner) = weak.upgrade() else { return };
+                // (the view's borrow let go before opening: open redraws this panel)
+                let host = inner.view.borrow().target().map(|t| t.0.clone());
+                if let (Some(shell), Some(host)) = (inner.shell(), host) {
                     shell.open(client_core::state::HostItem {
                         host,
                         id: from.clone(),

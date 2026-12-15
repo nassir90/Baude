@@ -73,7 +73,7 @@ mod side_panel;
 pub(crate) use frontend_gpui::sidebar_tree;
 mod tool_cards;
 mod transcript_search;
-mod skin;
+use frontend_gpui::skin;
 mod view;
 mod voice;
 mod wells;
@@ -745,6 +745,36 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Self {
         let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(markdown_input::styler()));
+        // (the Git page's requests, to the open chat's host over the network; a commit the chat made shown in it)
+        let git_link: side_panel::git::Link = {
+            let (network, runtime) = (network.clone(), runtime.clone());
+            Rc::new(move |host: String, request: client_core::side_panel::git::GitRequest| {
+                let client = network.client(&host);
+                let task = runtime.spawn(async move {
+                    let Some(client) = client else {
+                        return client_core::side_panel::git::GitReply::Error("the server isn't there".into());
+                    };
+                    tokio::time::timeout(Duration::from_secs(60), request.send(&client))
+                        .await
+                        .unwrap_or_else(|_| client_core::side_panel::git::GitReply::Error("the server didn't answer".into()))
+                });
+                Box::pin(async move {
+                    task.await
+                        .unwrap_or_else(|e| client_core::side_panel::git::GitReply::Error(e.to_string()))
+                })
+            })
+        };
+        let git_jump: Rc<dyn Fn(&str, &mut App) -> bool> = {
+            let me = cx.entity().downgrade();
+            Rc::new(move |id: &str, cx: &mut App| {
+                me.update(cx, |shell, cx| {
+                    let hit = shell.jump_to_tool(id);
+                    cx.notify();
+                    hit
+                })
+                .unwrap_or(false)
+            })
+        };
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(client_core::copy::say("sidebar.search", &[]))
         });
@@ -808,11 +838,12 @@ impl Shell {
             scene_terminal_tabs: launch.scene.iter().filter(|s| *s == "terminal-tab").count(),
             network,
             runtime,
-            side: side_panel::Side {
-                page: launch.page.unwrap_or_default(),
-                scene: launch.scene.clone(),
-                ..Default::default()
-            },
+            side: side_panel::Side::new(
+                launch.page.unwrap_or_default(),
+                launch.scene.clone(),
+                cx.new(|_| side_panel::files::FilesPage::new(true)),
+                cx.new(|_| side_panel::git::GitPage::new(git_link, Some(git_jump))),
+            ),
             skin_pages: client_core::side_panel::pages(None),
             sidebar: true,
             menu: None,
@@ -1170,7 +1201,7 @@ impl Shell {
         }
         // (file:PATH: a file opened as a click on it in Files would: a picture large among its folder's)
         if let Some(path) = launch.scene.iter().find_map(|s| s.strip_prefix("file:")) {
-            side_panel::files::open_file(&mut shell, path);
+            shell.side.files.update(cx, |files, _| files.open_file(path));
         }
         // (meta:TEXT, as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {

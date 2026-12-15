@@ -1,6 +1,8 @@
 //! The Git page (schema/ui/Git.panel.json, gitview.GitPage): the open chat's branches' history as a log with lanes and
 //! authors' pictures, the branch picker, what the branch tracks and came from, Auto-fix, the pull requests the chat
-//! touches, a commit's card and its diff. What it reads and says is client_core::side_panel::git's (GitView).
+//! touches, a commit's card and its diff. What it reads and says is client_core::side_panel::git's (GitView). A view of
+//! its own (GitPage), given the chat it's for and a way to its host: Baude's side panel's open chat over the network,
+//! Record's right panel's chat read beside the notes, on this machine's host.
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -21,9 +23,10 @@ use client_core::{
         },
     },
 };
+use futures::future::BoxFuture;
 use gpui::{
     AnyElement, App, Bounds, Context, FontWeight, Hsla, InteractiveElement, InteractiveText,
-    IntoElement, ParentElement, PathBuilder, ScrollHandle, SharedString,
+    IntoElement, ParentElement, PathBuilder, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledText, TextLayout, Window, anchored, canvas, deferred,
     div, point, prelude::FluentBuilder, px, size,
 };
@@ -31,19 +34,16 @@ use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Theme, switch::Switch, tooltip::Tooltip,
 };
 
-use super::{
-    super::{
-        Shell,
-        skin::Skin,
-        view::{Metrics, column, flat, icon, row},
-    },
-    widgets,
+use super::widgets;
+use crate::{
+    skin::Skin,
+    ui::{Metrics, column, flat, icon, row},
 };
 
 /// What the page keeps while another is shown.
 #[derive(Default)]
-pub struct State {
-    pub view: GitView,
+struct State {
+    view: GitView,
     /// The branch list open, and what's chosen in it.
     menu: Option<Vec<String>>,
     log: ScrollHandle,
@@ -54,6 +54,114 @@ pub struct State {
     width: f32,
     /// Authors' pictures, decoded once.
     pictures: std::collections::HashMap<String, Arc<gpui::Image>>,
+}
+
+/// How the page's requests reach a host: the request sent to the host named, its reply as a future (run on the
+/// window's network runtime by whoever gives it).
+pub type Link = Rc<dyn Fn(String, core::GitRequest) -> BoxFuture<'static, core::GitReply>>;
+
+/// What the page is shown for: the chat (its host, session and folder), a count that changes as the chat goes on (its
+/// history read again then), whether Auto-fix is on for it, whether it's a Claude Desktop chat, its host's home folder.
+#[derive(Clone, Default)]
+pub struct GitChat {
+    pub target: Option<Target>,
+    pub went_on: Option<u64>,
+    pub autofix: bool,
+    pub desktop: bool,
+    pub home: Option<String>,
+}
+
+/// The Git page: what it keeps (State), how it reaches hosts, what its window last gave it.
+pub struct GitPage {
+    state: State,
+    link: Link,
+    /// "Show in the chat" on a commit the chat made: the chat scrolled to the tool that made it (false: it's further
+    /// up than what's read in). None: the window has no chat to show it in.
+    jump: Option<Rc<dyn Fn(&str, &mut App) -> bool>>,
+    chat: GitChat,
+    width: f32,
+    skin: Option<Rc<Skin>>,
+    metrics: Option<Metrics>,
+}
+
+impl GitPage {
+    pub fn new(link: Link, jump: Option<Rc<dyn Fn(&str, &mut App) -> bool>>) -> Self {
+        Self {
+            state: State::default(),
+            link,
+            jump,
+            chat: GitChat::default(),
+            width: super::PANEL_WIDTH,
+            skin: None,
+            metrics: None,
+        }
+    }
+
+    /// What it's drawn for next (the chat, the panel's width, the skin and sizes, the scenes' asks), the history read
+    /// for a chat it wasn't showing or that's gone on.
+    pub fn show(
+        &mut self,
+        chat: GitChat,
+        width: f32,
+        skin: &Rc<Skin>,
+        metrics: Metrics,
+        scene: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.scene.is_none() {
+            self.state.scene = Some(scene.iter().filter(|a| a.starts_with("git-")).cloned().collect());
+        }
+        let mut asks = if self.state.view.target() != chat.target.as_ref() {
+            self.state.view.show(chat.target.clone())
+        } else {
+            Vec::new()
+        };
+        if let Some(on) = chat.went_on {
+            asks.extend(self.state.view.went_on(on));
+        }
+        self.chat = chat;
+        self.width = width;
+        self.skin = Some(skin.clone());
+        self.metrics = Some(metrics);
+        if !asks.is_empty() {
+            send(self, asks, cx);
+        }
+    }
+
+    /// Signal's links: a commit or branch the pointer is on in the chat lit here, or None.
+    pub fn hover(&mut self, r: Option<GitRef>, cx: &mut Context<Self>) {
+        if self.state.view.hover(r) {
+            cx.notify();
+        }
+    }
+
+    /// Signal's links and Show in Git: a branch (rev), or a commit (sha) in the history of a branch that has it,
+    /// highlighted; folder: another repository's.
+    pub fn focus(
+        &mut self,
+        rev: Option<String>,
+        sha: Option<String>,
+        folder: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let asks = self.state.view.focus(rev, sha, folder);
+        send(self, asks, cx);
+        cx.notify();
+    }
+}
+
+impl Render for GitPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match (self.skin.clone(), self.metrics) {
+            (Some(skin), Some(metrics)) => render(self, &skin, metrics, window, cx),
+            _ => div().into_any_element(),
+        }
+    }
+}
+
+/// The count GitChat.went_on wants, from what changes as a chat goes on.
+pub fn went_on(what: impl Hash) -> u64 {
+    hash(what)
 }
 
 fn hex(c: &str) -> Hsla {
@@ -69,27 +177,16 @@ fn hash(what: impl Hash) -> u64 {
 }
 
 /// A request's reply, from the network's runtime, taken in by the view on the window's thread.
-fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
+fn send(page: &mut GitPage, asks: Vec<Ask>, cx: &mut Context<GitPage>) {
     for ask in asks {
-        let client = shell.network.client(&ask.host);
-        let request = ask.request;
         let token = ask.token;
-        let task = shell.runtime.spawn(async move {
-            let Some(client) = client else {
-                return core::GitReply::Error("the server isn't there".into());
-            };
-            tokio::time::timeout(Duration::from_secs(60), request.send(&client))
-                .await
-                .unwrap_or_else(|_| core::GitReply::Error("the server didn't answer".into()))
-        });
+        let reply = (page.link)(ask.host, ask.request);
         cx.spawn(async move |this, cx| {
-            let reply = task
-                .await
-                .unwrap_or_else(|e| core::GitReply::Error(e.to_string()));
-            let _ = this.update(cx, |shell, cx| {
-                let asks = shell.side.git.view.took(token, reply);
-                send(shell, asks, cx);
-                scene_step(shell, cx);
+            let reply = reply.await;
+            let _ = this.update(cx, |page, cx| {
+                let asks = page.state.view.took(token, reply);
+                send(page, asks, cx);
+                scene_step(page, cx);
                 cx.notify();
             });
         })
@@ -99,9 +196,9 @@ fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
 
 /// The scenes' asks (--scene git-open:SHA, git-merge:SHA, git-diff:SHA[:PATH], git-every, git-pick:A,B,
 /// git-branches), one at a time once what the one before read is in.
-fn scene_step(shell: &mut Shell, cx: &mut Context<Shell>) {
+fn scene_step(page: &mut GitPage, cx: &mut Context<GitPage>) {
     loop {
-        let state = &mut shell.side.git;
+        let state = &mut page.state;
         if state.view.reading || state.view.page.is_none() {
             return;
         }
@@ -139,92 +236,30 @@ fn scene_step(shell: &mut Shell, cx: &mut Context<Shell>) {
             _ => Vec::new(),
         };
         let waiting = !asks.is_empty();
-        send(shell, asks, cx);
+        send(page, asks, cx);
         if waiting {
             return;
         }
     }
 }
 
-/// Signal's links: a commit or branch the pointer is on in the chat lit here, or None.
-#[allow(dead_code)]
-pub fn hover(shell: &mut Shell, r: Option<GitRef>, cx: &mut Context<Shell>) {
-    if shell.side.git.view.hover(r) {
-        cx.notify();
-    }
-}
-
-/// Signal's links and Show in Git: a branch (rev), or a commit (sha) in the history of a branch that has it,
-/// highlighted; folder: another repository's.
-#[allow(dead_code)]
-pub fn focus(
-    shell: &mut Shell,
-    rev: Option<String>,
-    sha: Option<String>,
-    folder: Option<String>,
-    cx: &mut Context<Shell>,
-) {
-    let asks = shell.side.git.view.focus(rev, sha, folder);
-    send(shell, asks, cx);
-    cx.notify();
-}
-
-pub fn render(
-    shell: &mut Shell,
+fn render(
+    page: &mut GitPage,
     skin: &Rc<Skin>,
     metrics: Metrics,
     window: &mut Window,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<GitPage>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    if shell.side.git.scene.is_none() {
-        let asks: Vec<String> = shell
-            .side
-            .scene
-            .iter()
-            .filter(|a| a.starts_with("git-"))
-            .cloned()
-            .collect();
-        shell.side.git.scene = Some(asks);
-    }
-    let item = shell.view.selected_chat.clone();
-    let chat = shell.current().cloned();
-    let target = item.map(|item| Target {
-        host: item.host,
-        session: Some(item.id),
-        folder: chat.as_ref().and_then(|c| c.cwd.clone().flatten()),
-    });
-    let mut asks = if shell.side.git.view.target() != target.as_ref() {
-        shell.side.git.view.show(target)
-    } else {
-        Vec::new()
-    };
-    if let Some(chat) = &chat {
-        asks.extend(shell.side.git.view.went_on(hash((
-            chat.state.map(|s| s as u8),
-            chat.prompts.as_ref().and_then(|n| n.as_i64()),
-        ))));
-    }
-    if !asks.is_empty() {
-        send(shell, asks, cx);
-    }
-    read_pictures(shell, cx);
-    let home = shell.side.git.view.target().and_then(|t| {
-        shell
-            .network
-            .read(|app| app.hosts.remotes.get(&t.host)?.info.as_ref()?.home.clone())
-    });
-    let on = chat
-        .as_ref()
-        .is_some_and(|c| matches!(c.autofix, Some(Some(_))));
-    let desktop = chat.as_ref().is_some_and(|c| c.desktop == Some(true));
+    read_pictures(page, cx);
+    let home = page.chat.home.clone();
+    let on = page.chat.autofix;
+    let desktop = page.chat.desktop;
     // (toasts: a few seconds each)
-    let toasts = std::mem::take(&mut shell.side.git.view.toasts);
+    let toasts = std::mem::take(&mut page.state.view.toasts);
     if !toasts.is_empty() {
         let now = Instant::now();
-        shell
-            .side
-            .git
+        page.state
             .toasts
             .extend(toasts.into_iter().map(|t| (t, now)));
         cx.spawn(async move |this, cx| {
@@ -233,13 +268,11 @@ pub fn render(
         })
         .detach();
     }
-    shell
-        .side
-        .git
+    page.state
         .toasts
         .retain(|(_, at)| at.elapsed() < Duration::from_secs(4));
-    let width = shell.side.frame.width.unwrap_or(super::PANEL_WIDTH);
-    let state = &mut shell.side.git;
+    let width = page.width;
+    let state = &mut page.state;
     state.width = width;
     state.view.scroll = -f32::from(state.log.offset().y) as f64;
     let body = match state.view.shown {
@@ -258,7 +291,7 @@ pub fn render(
         Shown::Diff => diff_page(state, metrics, &theme, cx),
         Shown::Missing => missing_page(state, &theme, cx),
     };
-    let toast = shell.side.git.toasts.last().map(|(t, _)| t.clone());
+    let toast = page.state.toasts.last().map(|(t, _)| t.clone());
     div()
         .relative()
         .size_full()
@@ -454,7 +487,7 @@ fn paint_patches(
             Patch::Chip(ChipKind::Remote) => (fg, 0.08),
             Patch::Chip(_) => (primary, 0.14),
             Patch::Pill(state) => (
-                text::pr_color(state.as_deref()).map_or(frontend_gpui::theme::accent_text(cx), hex),
+                text::pr_color(state.as_deref()).map_or(crate::theme::accent_text(cx), hex),
                 if matches!(state.as_deref(), None | Some("closed")) {
                     0.09
                 } else {
@@ -467,7 +500,7 @@ fn paint_patches(
         if let Patch::Pill(state) = patch {
             let s = h * 0.72;
             let logo = Bounds::new(point(a.x + px(4.), top + (h - s) / 2.), size(s, s));
-            let c = text::pr_color(state.as_deref()).map_or(frontend_gpui::theme::accent_text(cx), hex);
+            let c = text::pr_color(state.as_deref()).map_or(crate::theme::accent_text(cx), hex);
             let _ = window.paint_svg(
                 logo,
                 "links/merge.svg".into(),
@@ -534,7 +567,7 @@ fn lane(lane: &LaneRow, cols: usize, chat: bool, dim: bool, mid: f32) -> AnyElem
 
 /// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
 /// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
-pub(in crate::shell) fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
+pub fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, size_px: f32) -> AnyElement {
     match picture {
         Some(picture) => shaded(gpui::img(picture).size_full().rounded_full(), size_px),
         None => initials(name, size_px),
@@ -542,13 +575,13 @@ pub(in crate::shell) fn avatar(name: &str, picture: Option<Arc<gpui::Image>>, si
 }
 
 /// Someone's or a Bot's initials on their colour, in the round, set into the page (frontend_gpui::faces).
-pub(in crate::shell) fn initials(name: &str, size_px: f32) -> AnyElement {
-    frontend_gpui::faces::initials(name, size_px)
+pub fn initials(name: &str, size_px: f32) -> AnyElement {
+    crate::faces::initials(name, size_px)
 }
 
 /// A picture (or initials) in the round, set into the page (frontend_gpui::faces).
-pub(in crate::shell) fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
-    frontend_gpui::faces::shaded(inside, size_px)
+pub fn shaded(inside: impl IntoElement, size_px: f32) -> AnyElement {
+    crate::faces::shaded(inside, size_px)
 }
 
 /// Someone's picture, if it's been read (decoded once).
@@ -571,19 +604,19 @@ fn picture(state: &mut State, email: &str) -> Option<Arc<gpui::Image>> {
 }
 
 /// The authors' pictures not known yet read, off the window's thread; drawn as they come.
-fn read_pictures(shell: &mut Shell, cx: &mut Context<Shell>) {
-    let wanted = shell.side.git.view.pictures_wanted();
+fn read_pictures(page: &mut GitPage, cx: &mut Context<GitPage>) {
+    let wanted = page.state.view.pictures_wanted();
     if wanted.is_empty() {
         return;
     }
-    let task = shell.runtime.spawn_blocking(move || {
+    let task = cx.background_executor().spawn(async move {
         wanted
             .into_iter()
             .filter_map(|(email, url)| core::avatars::fetch(&email, &url))
             .count()
     });
     cx.spawn(async move |this, cx| {
-        if task.await.unwrap_or(0) > 0 {
+        if task.await > 0 {
             let _ = this.update(cx, |_, cx| cx.notify());
         }
     })
@@ -630,7 +663,7 @@ fn list_page(
     desktop: bool,
     window: &mut Window,
     theme: &Theme,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<GitPage>,
 ) -> AnyElement {
     let view = &state.view;
     let repo = view.is_repo();
@@ -664,9 +697,9 @@ fn list_page(
                         )
                         .selected(every)
                         .tooltip(say("git.show_every_branch", &[]))
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            let asks = shell.side.git.view.set_every(!every);
-                            send(shell, asks, cx);
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            let asks = page.state.view.set_every(!every);
+                            send(page, asks, cx);
                             cx.notify();
                         })),
                 ),
@@ -678,9 +711,9 @@ fn list_page(
                 })
                 .when(fetching, |b| b.loading(true))
                 .tooltip(say("git.fetch_tip", &[]))
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    let asks = shell.side.git.view.refresh();
-                    send(shell, asks, cx);
+                .on_click(cx.listener(|page, _, _, cx| {
+                    let asks = page.state.view.refresh();
+                    send(page, asks, cx);
                     cx.notify();
                 })),
         );
@@ -710,9 +743,9 @@ fn list_page(
                         .checked(on)
                         .disabled(asking)
                         .tooltip(say("autofix.tip", &[]))
-                        .on_click(cx.listener(|shell, checked: &bool, _, cx| {
-                            let asks = shell.side.git.view.set_autofix(*checked);
-                            send(shell, asks, cx);
+                        .on_click(cx.listener(|page, checked: &bool, _, cx| {
+                            let asks = page.state.view.set_autofix(*checked);
+                            send(page, asks, cx);
                             cx.notify();
                         })),
                 ),
@@ -800,7 +833,7 @@ fn picker(
     metrics: Metrics,
     window: &mut Window,
     theme: &Theme,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<GitPage>,
 ) -> AnyElement {
     let (name, more, tip) = state.view.picker();
     let button = div()
@@ -832,10 +865,10 @@ fn picker(
         }))
         .child(div().flex_1())
         .child(icon("adwaita/pan-down-symbolic.svg").text_color(theme.foreground))
-        .on_click(cx.listener(|shell, _, _, cx| {
-            let state = &mut shell.side.git;
+        .on_click(cx.listener(|page, _, _, cx| {
+            let state = &mut page.state;
             if state.menu.is_some() {
-                close_menu(shell, cx);
+                close_menu(page, cx);
             } else {
                 state.menu = Some(
                     state
@@ -888,10 +921,10 @@ fn picker(
                             .text_color(theme.foreground)
                             .when(!b.picked, |el| el.opacity(0.)),
                     )
-                    .on_click(cx.listener(move |shell, ev: &gpui::ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |page, ev: &gpui::ClickEvent, _, cx| {
                         let m = ev.modifiers();
                         let add = m.shift || m.control || m.platform;
-                        let state = &mut shell.side.git;
+                        let state = &mut page.state;
                         if let Some(chosen) = state.menu.as_mut() {
                             if add {
                                 if let Some(at) = chosen.iter().position(|r| *r == rev) {
@@ -904,7 +937,7 @@ fn picker(
                             }
                         }
                         if ev.click_count() > 1 {
-                            close_menu(shell, cx);
+                            close_menu(page, cx);
                         }
                         cx.notify();
                     })),
@@ -918,8 +951,8 @@ fn picker(
                         .id("git-branch-backdrop")
                         .w(viewport.width)
                         .h(viewport.height)
-                        .cursor_pointer().on_click(cx.listener(|shell, _, _, cx| {
-                            close_menu(shell, cx);
+                        .cursor_pointer().on_click(cx.listener(|page, _, _, cx| {
+                            close_menu(page, cx);
                             cx.notify();
                         })),
                 ),
@@ -934,12 +967,12 @@ fn picker(
 }
 
 /// The branch list closed: the branches chosen in it shown, if they're others (none chosen: those shown stay).
-fn close_menu(shell: &mut Shell, cx: &mut Context<Shell>) {
-    let Some(chosen) = shell.side.git.menu.take() else {
+fn close_menu(page: &mut GitPage, cx: &mut Context<GitPage>) {
+    let Some(chosen) = page.state.menu.take() else {
         return;
     };
-    let asks = shell.side.git.view.pick(chosen);
-    send(shell, asks, cx);
+    let asks = page.state.view.pick(chosen);
+    send(page, asks, cx);
 }
 
 /// A name cut in the middle with … past most characters (the picker's: never widening the panel).
@@ -966,7 +999,7 @@ fn log(
     metrics: Metrics,
     window: &mut Window,
     theme: &Theme,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<GitPage>,
 ) -> AnyElement {
     if let Some(at) = state.view.scroll_wanted.take() {
         state.log.set_offset(point(px(0.), px(-(at as f32))));
@@ -1065,9 +1098,9 @@ fn log(
                     )),
             )
             .child(text_col)
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                let asks = shell.side.git.view.open_card(&sha);
-                send(shell, asks, cx);
+            .on_click(cx.listener(move |page, _, _, cx| {
+                let asks = page.state.view.open_card(&sha);
+                send(page, asks, cx);
                 cx.notify();
             }));
         if r.merge {
@@ -1082,10 +1115,10 @@ fn log(
                     flat(SharedString::from(format!("git-merge-{i}")))
                         .icon(gpui_kit::Icon::empty().path(path))
                         .tooltip(tip)
-                        .on_click(cx.listener(move |shell, _, _, cx| {
+                        .on_click(cx.listener(move |page, _, _, cx| {
                             cx.stop_propagation();
-                            let asks = shell.side.git.view.toggle_merge(&sha);
-                            send(shell, asks, cx);
+                            let asks = page.state.view.toggle_merge(&sha);
+                            send(page, asks, cx);
                             cx.notify();
                         })),
                 ),
@@ -1098,9 +1131,9 @@ fn log(
             div().flex().justify_center().pt(px(6.)).pb(px(10.)).child(
                 flat("git-more")
                     .label(say("git.show_more", &[]))
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        let asks = shell.side.git.view.show_more();
-                        send(shell, asks, cx);
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        let asks = page.state.view.show_more();
+                        send(page, asks, cx);
                         cx.notify();
                     })),
             ),
@@ -1111,11 +1144,11 @@ fn log(
 
 // ------------------------------------------------------------------------------------------- a commit's card --
 
-fn back(cx: &mut Context<Shell>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+fn back(cx: &mut Context<GitPage>) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
     let this = cx.entity().downgrade();
     move |_, _, cx| {
-        let _ = this.update(cx, |shell, cx| {
-            shell.side.git.view.back();
+        let _ = this.update(cx, |page, cx| {
+            page.state.view.back();
             cx.notify();
         });
     }
@@ -1126,7 +1159,7 @@ fn card_page(
     skin: &Rc<Skin>,
     metrics: Metrics,
     theme: &Theme,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<GitPage>,
 ) -> AnyElement {
     let Some(view) = state.view.card.clone() else {
         return div().into_any_element();
@@ -1178,11 +1211,11 @@ fn card_page(
                                 move |window, cx| Tooltip::new(s.clone()).build(window, cx)
                             })
                             .child(say("git.made_by_chat_show", &[]))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                if !id.as_deref().is_some_and(|id| shell.jump_to_tool(id)) {
-                                    shell
-                                        .side
-                                        .git
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                let jump = page.jump.clone();
+                                if !id.as_deref().zip(jump).is_some_and(|(id, jump)| jump(id, cx)) {
+                                    page
+                                        .state
                                         .view
                                         .toasts
                                         .push(say("git.chat_further_up", &[]));
@@ -1247,9 +1280,9 @@ fn card_page(
                                     .child(count),
                             )
                             .child(delta_bar(a, r, biggest, theme))
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                let asks = shell.side.git.view.open_diff(&sha, Some(&p));
-                                send(shell, asks, cx);
+                            .on_click(cx.listener(move |page, _, _, cx| {
+                                let asks = page.state.view.open_diff(&sha, Some(&p));
+                                send(page, asks, cx);
                                 cx.notify();
                             })),
                     );
@@ -1276,9 +1309,9 @@ fn card_page(
                     say("git.open_diff_tip", &[]),
                     theme,
                 )
-                .cursor_pointer().on_click(cx.listener(move |shell, _, _, cx| {
-                    let asks = shell.side.git.view.open_diff(&sha, None);
-                    send(shell, asks, cx);
+                .cursor_pointer().on_click(cx.listener(move |page, _, _, cx| {
+                    let asks = page.state.view.open_diff(&sha, None);
+                    send(page, asks, cx);
                     cx.notify();
                 })),
             );
@@ -1351,7 +1384,7 @@ fn diff_page(
     state: &mut State,
     metrics: Metrics,
     theme: &Theme,
-    cx: &mut Context<Shell>,
+    cx: &mut Context<GitPage>,
 ) -> AnyElement {
     let Some(diff) = state.view.diff.clone() else {
         return div().into_any_element();
@@ -1427,7 +1460,7 @@ fn diff_page(
         .into_any_element()
 }
 
-fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<Shell>) -> AnyElement {
+fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<GitPage>) -> AnyElement {
     let dep = state.view.page.as_ref().and_then(|p| p.missing.as_ref());
     let name = dep
         .map(|d| d.name.as_str())
@@ -1462,9 +1495,9 @@ fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<Shell>) -> An
         .child(
             gpui_kit::button::Button::new("git-again")
                 .label(say("common.try_again", &[]))
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    let asks = shell.side.git.view.load(false, None);
-                    send(shell, asks, cx);
+                .on_click(cx.listener(|page, _, _, cx| {
+                    let asks = page.state.view.load(false, None);
+                    send(page, asks, cx);
                     cx.notify();
                 })),
         )

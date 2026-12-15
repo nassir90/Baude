@@ -46,6 +46,12 @@ pub mod markdown_style;
 pub mod page_editor;
 #[cfg(feature = "gpui")]
 pub mod page_lines;
+#[cfg(feature = "gpui")]
+pub mod ui;
+#[cfg(feature = "gpui")]
+pub mod skin;
+#[cfg(feature = "gpui")]
+pub mod side_pages;
 
 /// The keys GPUI's again (macOS), a click having come to GPUI's own content: a native page (a WKWebView laid over
 /// the window: Emission's, the Browser page's) takes AppKit's first responder as it's clicked, and GPUI makes its view

@@ -1,0 +1,482 @@
+//! Meta in Record (recordchat.py, recordtools.py, recordmeta.py): what its chat's started with (Record's prompt, the
+//! app's tools relayed to Record: Meta's own SERVER), what it's told of the notebook open, and Record's own tools:
+//! the pages added, deleted, moved and edited at once (each saying what it changed, so a turn's are undone as one),
+//! and a page's text changed only by an edit proposed to the notebook's host, which the user accepts or rejects
+//! (the host's edit ops: propose, revise, withdraw, list). A head keeps the notebooks and draws; this decides.
+
+use std::collections::BTreeMap;
+
+use baude_mcp::server::Tool;
+use baude_wire::types as wire;
+
+use super::{HOME, pages::relinked_pages, store::Notebook};
+use crate::{copy::say, state::Settings};
+
+/// Record's tools (tools/record_meta.json: recordmeta.RECORD_TOOLS).
+const TOOLS: &str = include_str!("../../tools/record_meta.json");
+/// What Meta's proposals are by (meshtools.META).
+pub const BY: &str = "Meta";
+/// The heading of words heard but not understood yet (recordstore.TO_LEARN).
+pub const TO_LEARN: &str = "To learn";
+/// Of the notebook's pages, as much as its first message carries (past it: their files, to Read).
+const NOTES_MOST: usize = 30_000;
+
+/// Record's tools, as tools/list says them.
+pub fn tools() -> Vec<Tool> {
+    baude_mcp::server::listed(TOOLS, None)
+}
+
+/// Meta's prompt in Record (RECORD_PROMPT).
+pub fn system_prompt() -> String {
+    say("record_meta.system", &[("name", say("meta_settings.title", &[]).into()), ("to_learn", TO_LEARN.into())])
+}
+
+/// What Meta's chat in Record is started with: Meta's model and effort, Record's tools relayed back to it (its app
+/// server), its prompt, and the first message (what was said, then the notebook open: first_message).
+pub fn start(settings: &Settings, cwd: &str, first: String) -> Result<wire::Start, String> {
+    let model = crate::meta_settings::model(settings);
+    if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
+        return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
+    }
+    Ok(wire::Start {
+        op: wire::StartOp::Value,
+        cwd: Some(cwd.to_owned()),
+        model: Some(Some(model)),
+        effort: settings.meta_effort.clone().filter(|e| !e.is_empty() && e != "default").map(Some),
+        prompt: (!first.is_empty()).then_some(first),
+        app_tools: Some(vec![crate::meta::SERVER.to_owned()]),
+        system: Some(system_prompt()),
+        mode: Some(Some("default".to_owned())),
+        title: Some(Some(say("meta_settings.title", &[]))),
+        attach: Some(true),
+        ..Default::default()
+    })
+}
+
+fn attr(text: &str) -> String {
+    text.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;")
+}
+
+/// Pages in the order a notebook lists them: Home first, then by name.
+fn ordered(pages: &BTreeMap<String, String>) -> Vec<&String> {
+    let mut names: Vec<&String> = pages.keys().collect();
+    names.sort_by_key(|p| (p.as_str() != HOME, p.to_lowercase()));
+    names
+}
+
+/// What Meta's told of the notebook open (notebook_said): its host and name, each page's text (as far as NOTES_MOST:
+/// past it, its file to Read), and the folder the chat read is in (or why there's none).
+pub fn notebook_said(host: &str, notebook: &Notebook, file_of: impl Fn(&str) -> String, chat_folder: Result<&str, &str>) -> String {
+    let mut parts = vec![format!(r#"<notebook host="{}" name="{}">"#, attr(host), attr(&notebook.full_name()))];
+    let mut left = NOTES_MOST;
+    for name in ordered(&notebook.pages) {
+        let text = notebook.pages[name].trim();
+        let file = attr(&file_of(name));
+        if text.is_empty() {
+            parts.push(format!(r#"<page name="{}" file="{file}">(empty)</page>"#, attr(name)));
+        } else if text.len() <= left {
+            parts.push(format!("<page name=\"{}\" file=\"{file}\">\n{text}\n</page>", attr(name)));
+            left -= text.len();
+        } else {
+            parts.push(format!(r#"<page name="{}" file="{file}">(not put here: Read its file)</page>"#, attr(name)));
+        }
+    }
+    parts.push(format!(
+        "The chat read's folder: {}",
+        match chat_folder {
+            Ok(folder) => folder.to_owned(),
+            Err(why) => format!("none ({why})"),
+        }
+    ));
+    parts.push("</notebook>".into());
+    parts.join("\n")
+}
+
+/// What Meta's told while no notebook's open (none_open_said): that, and the notebooks there are, with their pages.
+pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> String {
+    let none = format!(r#"<no-notebook-open host="{}"/>"#, attr(host));
+    if notebooks.is_empty() {
+        return format!("{none} (and there are no notebooks on it yet)");
+    }
+    let books = notebooks.iter().take(30).map(|n| {
+        let pages: Vec<&str> = ordered(&n.pages).into_iter().take(40).map(String::as_str).collect();
+        format!(r#"<notebook name="{}">{}</notebook>"#, attr(&n.full_name()), pages.join(", "))
+    });
+    std::iter::once(none).chain(books).collect::<Vec<_>>().join("\n")
+}
+
+/// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
+pub fn first_message(said: &str, told: &str) -> String {
+    format!("{said}\n\n{told}")
+}
+
+// ---- the pages: changed at once, each change saying what it was before
+
+/// What a tool changed of the pages: what it says (an action's label), and each notebook's pages before it (by the
+/// notebook's id: a page's text, or None: it wasn't there), so undoing it puts them back; the pages it moved
+/// (old name -> new), for the head's tabs and lists to follow.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PagesChange {
+    pub label: String,
+    pub before: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    pub moved: BTreeMap<String, String>,
+}
+
+impl PagesChange {
+    /// Its pages put back as they were before, in the notebook (of those it changed).
+    pub fn undo(&self, notebook: &mut Notebook) {
+        for (page, was) in self.before.get(&notebook.id).into_iter().flatten() {
+            match was {
+                Some(text) => {
+                    notebook.pages.insert(page.clone(), text.clone());
+                }
+                None => {
+                    notebook.pages.remove(page);
+                }
+            }
+        }
+    }
+}
+
+/// A page's name as a tool gives it: its parts trimmed, without a leading or trailing ":".
+pub fn page_name(raw: &str) -> String {
+    raw.split(':').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(":")
+}
+
+/// The page of the notebook a name means (any case; or its own name past its parents', if just one has it).
+pub fn named_page(notebook: &Notebook, raw: &str) -> Result<String, String> {
+    // (as it's named, exactly; then any case, if just one page has it; then its own name past its parents')
+    for exact in [raw.trim().to_owned(), page_name(raw)] {
+        if notebook.pages.contains_key(&exact) {
+            return Ok(exact);
+        }
+    }
+    let name = page_name(raw);
+    let any_case: Vec<&String> = notebook.pages.keys().filter(|p| p.to_lowercase() == name.to_lowercase()).collect();
+    if let [one] = any_case.as_slice() {
+        return Ok((*one).clone());
+    }
+    let short: Vec<&String> = notebook
+        .pages
+        .keys()
+        .filter(|p| p.rsplit(':').next().is_some_and(|s| s.to_lowercase() == name.to_lowercase()))
+        .collect();
+    match short.as_slice() {
+        [one] => Ok((*one).clone()),
+        _ => {
+            let names: Vec<&str> = ordered(&notebook.pages).into_iter().take(40).map(String::as_str).collect();
+            Err(format!("There's no page {raw:?} in this notebook. Its pages: {}.", names.join(", ")))
+        }
+    }
+}
+
+fn short(page: &str) -> &str {
+    page.rsplit(':').next().unwrap_or(page)
+}
+
+/// add_page: a page added with its text (a page there already with words in it: that's propose_edit's).
+pub fn add_page(notebook: &mut Notebook, page: &str, text: &str) -> Result<PagesChange, String> {
+    let name = page_name(page);
+    if name.is_empty() {
+        return Err("A page's name is needed.".into());
+    }
+    if notebook.pages.get(&name).is_some_and(|t| !t.trim().is_empty()) {
+        return Err(format!("There's a page {name} in {} already: propose_edit changes its text.", notebook.full_name()));
+    }
+    let was = notebook.pages.insert(name.clone(), text.to_owned());
+    Ok(PagesChange {
+        label: format!("Added {}", short(&name)),
+        before: [(notebook.id.clone(), [(name, was)].into())].into(),
+        moved: BTreeMap::new(),
+    })
+}
+
+/// delete_page: a page deleted (not Home); its sub-pages stay.
+pub fn delete_page(notebook: &mut Notebook, page: &str) -> Result<PagesChange, String> {
+    let name = named_page(notebook, page)?;
+    if name == HOME {
+        return Err(format!("{HOME} can't be deleted."));
+    }
+    let was = notebook.pages.remove(&name);
+    Ok(PagesChange {
+        label: format!("Deleted {}", short(&name)),
+        before: [(notebook.id.clone(), [(name, was)].into())].into(),
+        moved: BTreeMap::new(),
+    })
+}
+
+/// Where old_text is in text (place_change): its offset and the text it replaces, or why it can't be placed. Once,
+/// as given or with its spaces either side left out; empty, the text's end.
+pub fn place(text: &str, old: &str) -> Result<(usize, String), String> {
+    if old.is_empty() {
+        return Ok((text.len(), String::new()));
+    }
+    for want in [old, old.trim()] {
+        if want.is_empty() {
+            continue;
+        }
+        let at: Vec<usize> = text.match_indices(want).map(|(i, _)| i).collect();
+        match at.as_slice() {
+            [one] => return Ok((*one, want.to_owned())),
+            [] => continue,
+            many => {
+                return Err(format!(
+                    "old_text is in the page {} times: give more of what's around it, so it's there once.",
+                    many.len()
+                ));
+            }
+        }
+    }
+    Err("old_text isn't in the page as it is now: copy it exactly from the page as it is now.".into())
+}
+
+/// edit_page: a page's text changed at once (part of the turn's change: undone with it).
+pub fn edit_page(notebook: &mut Notebook, page: &str, old: &str, new: &str) -> Result<PagesChange, String> {
+    let name = named_page(notebook, page)?;
+    if old == new {
+        return Err("new_text is old_text: that changes nothing.".into());
+    }
+    let text = notebook.pages.get(&name).cloned().unwrap_or_default();
+    let (at, found) = place(&text, old)?;
+    let now = format!("{}{new}{}", &text[..at], &text[at + found.len()..]);
+    notebook.pages.insert(name.clone(), now);
+    Ok(PagesChange {
+        label: format!("Edited {}", short(&name)),
+        before: [(notebook.id.clone(), [(name, Some(text))].into())].into(),
+        moved: BTreeMap::new(),
+    })
+}
+
+/// move_pages within one notebook: each page (with its sub-pages) under another (empty: the top), its own name
+/// kept; links to them follow (relinked_pages).
+pub fn move_pages(notebook: &mut Notebook, pages: &[String], under: &str) -> Result<PagesChange, String> {
+    let under = page_name(under);
+    let names: Vec<String> = pages.iter().map(|p| named_page(notebook, p)).collect::<Result<_, _>>()?;
+    if names.is_empty() {
+        return Err("Which pages? pages is empty.".into());
+    }
+    if names.iter().any(|n| n == HOME) {
+        return Err(format!("{HOME} stays where it is."));
+    }
+    let mut moved = BTreeMap::new();
+    for old in &names {
+        if under == *old || under.starts_with(&format!("{old}:")) {
+            return Err(format!("{old} can't go under itself."));
+        }
+        let new = if under.is_empty() { short(old).to_owned() } else { format!("{under}:{}", short(old)) };
+        for n in notebook.pages.keys().filter(|n| *n == old || n.starts_with(&format!("{old}:"))) {
+            moved.insert(n.clone(), format!("{new}{}", &n[old.len()..]));
+        }
+    }
+    moved.retain(|k, v| k != v);
+    // (nothing to move: said, not a failure; nothing changed)
+    if moved.is_empty() {
+        return Ok(PagesChange { label: "They're there already.".into(), ..Default::default() });
+    }
+    if let Some(clash) = moved.values().find(|to| notebook.pages.contains_key(*to) && !moved.contains_key(*to)) {
+        return Err(format!("There's a page {clash} in {} already.", notebook.full_name()));
+    }
+    let was = notebook.pages.clone();
+    let now = relinked_pages(&was, &moved);
+    let before: BTreeMap<String, Option<String>> = was
+        .keys()
+        .chain(now.keys())
+        .filter(|k| was.get(*k) != now.get(*k))
+        .map(|k| (k.clone(), was.get(k).cloned()))
+        .collect();
+    notebook.pages = now;
+    let list: Vec<&str> = names.iter().map(|n| short(n)).collect();
+    Ok(PagesChange {
+        label: format!(
+            "Moved {} {}",
+            list.join(", "),
+            if under.is_empty() { "to the top".to_owned() } else { format!("under {}", short(&under)) }
+        ),
+        before: [(notebook.id.clone(), before)].into(),
+        moved,
+    })
+}
+
+/// move_pages from one notebook into another: each page (with its sub-pages) under a page of the other's.
+pub fn move_pages_between(from: &mut Notebook, to: &mut Notebook, pages: &[String], under: &str) -> Result<PagesChange, String> {
+    if from.id == to.id {
+        return Err(format!(
+            "{} and {} are copies of one notebook (the same id): pages can't be moved between them here.",
+            from.full_name(),
+            to.full_name()
+        ));
+    }
+    let under = page_name(under);
+    let names: Vec<String> = pages.iter().map(|p| named_page(from, p)).collect::<Result<_, _>>()?;
+    if names.is_empty() {
+        return Err("Which pages? pages is empty.".into());
+    }
+    if names.iter().any(|n| n == HOME) {
+        return Err(format!("{HOME} stays where it is."));
+    }
+    let mut moved = BTreeMap::new();
+    for old in &names {
+        let new = if under.is_empty() { short(old).to_owned() } else { format!("{under}:{}", short(old)) };
+        for n in from.pages.keys().filter(|n| *n == old || n.starts_with(&format!("{old}:"))) {
+            moved.insert(n.clone(), format!("{new}{}", &n[old.len()..]));
+        }
+    }
+    if let Some(clash) = moved.values().find(|to_name| to.pages.contains_key(*to_name)) {
+        return Err(format!("There's a page {clash} in {} already.", to.full_name()));
+    }
+    let mut before: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+    for (old, new) in &moved {
+        before.entry(from.id.clone()).or_default().insert(old.clone(), from.pages.get(old).cloned());
+        before.entry(to.id.clone()).or_default().insert(new.clone(), None);
+        if let Some(text) = from.pages.remove(old) {
+            to.pages.insert(new.clone(), text);
+        }
+    }
+    let list: Vec<&str> = names.iter().map(|n| short(n)).collect();
+    Ok(PagesChange {
+        label: format!("Moved {} from {} into {}", list.join(", "), from.full_name(), to.full_name()),
+        before,
+        moved,
+    })
+}
+
+// ---- a page's edits: asked of the notebook's host (its edit ops), which keeps them
+
+/// propose_edit's request: a change to a page, by Meta, waiting for the user (near: where the selection was).
+pub fn propose(notebook: &str, page: &str, old: &str, new: &str, near: Option<usize>) -> wire::EditPropose {
+    wire::EditPropose {
+        notebook: notebook.to_owned(),
+        page: page.to_owned(),
+        old_text: Some(old.to_owned()),
+        new_text: new.to_owned(),
+        near: near.map(|n| (n as i64).into()),
+        by: BY.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// revise_edit's request.
+pub fn revise(notebook: &str, id: &str, new: &str, old: Option<&str>) -> wire::EditRevise {
+    wire::EditRevise {
+        notebook: notebook.to_owned(),
+        id: id.to_owned(),
+        new_text: new.to_owned(),
+        old_text: old.map(str::to_owned),
+        by: BY.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// withdraw_edit's request.
+pub fn withdraw(notebook: &str, id: &str) -> wire::EditWithdraw {
+    wire::EditWithdraw { notebook: notebook.to_owned(), id: id.to_owned(), ..Default::default() }
+}
+
+/// list_edits's request: the notebook's pending edits (or one page's).
+pub fn list(notebook: &str, page: Option<&str>) -> wire::Edits {
+    wire::Edits { notebook: Some(notebook.to_owned()), page: page.map(str::to_owned), ..Default::default() }
+}
+
+/// What an edit's answer tells Meta: its id and where it stands.
+pub fn edit_said(edit: &wire::Edit) -> String {
+    let status = serde_json::to_value(edit.status).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+    match status.as_str() {
+        "pending" => format!(
+            "Edit {} to {} shown on the page, waiting for the user to accept or reject it.",
+            edit.id, edit.page
+        ),
+        other => format!("Edit {} to {} is {other}.", edit.id, edit.page),
+    }
+}
+
+/// What list_edits tells Meta: each pending edit, in page order, with who proposed it.
+pub fn edits_said(edits: &[wire::Edit]) -> String {
+    let mut pending: Vec<&wire::Edit> = edits
+        .iter()
+        .filter(|e| serde_json::to_value(e.status).ok().and_then(|v| v.as_str().map(|s| s == "pending")) == Some(true))
+        .collect();
+    if pending.is_empty() {
+        return "No edits are waiting.".into();
+    }
+    pending.sort_by(|a, b| a.page.cmp(&b.page));
+    pending
+        .iter()
+        .map(|e| {
+            let by = e.by.clone().filter(|b| b != BY).map_or("you".to_owned(), |b| b);
+            serde_json::json!({"id": e.id, "page": e.page, "old_text": e.old, "new_text": e.new, "by": by}).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(pages: &[(&str, &str)]) -> Notebook {
+        let mut n = Notebook::new("Work");
+        n.pages = pages.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        n
+    }
+
+    #[test]
+    fn record_tools_listed() {
+        let names: Vec<String> = tools().into_iter().map(|t| t.name).collect();
+        assert_eq!(names.len(), 10);
+        assert!(names.contains(&"propose_edit".to_owned()) && names.contains(&"move_pages".to_owned()));
+        assert!(system_prompt().contains(TO_LEARN));
+    }
+
+    #[test]
+    fn pages_added_edited_deleted_and_undone() {
+        let mut n = book(&[("Home", "hi"), ("Plans", "one two")]);
+        let added = add_page(&mut n, " Plans : Q1 ", "goals").unwrap();
+        assert_eq!(n.pages.get("Plans:Q1").map(String::as_str), Some("goals"));
+        assert!(add_page(&mut n, "Plans", "x").is_err());
+        let edited = edit_page(&mut n, "plans", "two", "three").unwrap();
+        assert_eq!(n.pages["Plans"], "one three");
+        assert!(edit_page(&mut n, "Plans", "nowhere", "x").is_err());
+        assert!(delete_page(&mut n, "Home").is_err());
+        let deleted = delete_page(&mut n, "Q1").unwrap();
+        assert!(!n.pages.contains_key("Plans:Q1"));
+        deleted.undo(&mut n);
+        edited.undo(&mut n);
+        added.undo(&mut n);
+        assert_eq!(n.pages, book(&[("Home", "hi"), ("Plans", "one two")]).pages);
+    }
+
+    #[test]
+    fn pages_moved_with_their_sub_pages_and_links() {
+        let mut n = book(&[("Home", "see [[Plans]]"), ("Plans", ""), ("Plans:Q1", ""), ("Work", "")]);
+        let change = move_pages(&mut n, &["Plans".into()], "Work").unwrap();
+        assert!(n.pages.contains_key("Work:Plans") && n.pages.contains_key("Work:Plans:Q1"));
+        assert!(!n.pages["Home"].contains("[[Plans]]"));
+        assert!(move_pages(&mut n, &["Work".into()], "Work:Plans").is_err());
+        change.undo(&mut n);
+        assert!(n.pages.contains_key("Plans:Q1") && n.pages["Home"].contains("[[Plans]]"));
+        let mut other = book(&[("Home", "")]);
+        other.id = "other".into();
+        let between = move_pages_between(&mut n, &mut other, &["Plans".into()], "").unwrap();
+        assert!(other.pages.contains_key("Plans:Q1") && !n.pages.contains_key("Plans"));
+        between.undo(&mut n);
+        between.undo(&mut other);
+        assert!(n.pages.contains_key("Plans:Q1") && !other.pages.contains_key("Plans"));
+    }
+
+    #[test]
+    fn a_page_named_exactly_first() {
+        let n = book(&[("Plans", ""), ("plans", ""), ("Work:Q1", "")]);
+        assert_eq!(named_page(&n, "plans").unwrap(), "plans");
+        assert_eq!(named_page(&n, "Plans").unwrap(), "Plans");
+        assert!(named_page(&n, "PLANS").is_err());
+        assert_eq!(named_page(&n, "q1").unwrap(), "Work:Q1");
+    }
+
+    #[test]
+    fn a_passage_placed_once_or_said_why_not() {
+        assert_eq!(place("a b a", "b"), Ok((2, "b".into())));
+        assert!(place("a b a", "a").unwrap_err().contains("2 times"));
+        assert_eq!(place("abc", ""), Ok((3, String::new())));
+        assert_eq!(place("x foo y", " foo "), Ok((1, " foo ".into())));
+    }
+}

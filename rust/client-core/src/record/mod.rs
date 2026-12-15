@@ -6,6 +6,7 @@ pub mod export;
 pub mod hosted;
 pub mod listen;
 pub mod markdown;
+pub mod meta;
 pub mod pages;
 pub mod store;
 pub mod transcripts;

@@ -54,7 +54,7 @@ from _baudetask_vars import Model, vars  # noqa: E402,A004 (beside this file, on
 __all__ = ["inputs", "payload", "vars", "Model", "run", "say", "secret", "ask", "fallback", "inbox", "Asked", "Unanswered", "agent",
            "main", "Refused", "decide",
            "deciders", "choice", "noul", "score", "Decision", "DecisionUnavailable",
-           *(SDK := ("emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "hosts", "models",
+           *(SDK := ("emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "mcp", "hosts", "models",
                     "subscriptions"))]
 
 run = os.environ.get("BAUDE_TASK_RUN")

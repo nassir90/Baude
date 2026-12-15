@@ -1,5 +1,5 @@
 """The task-script SDK (site/docs/tasks.md): everything a Bot can reach, for its tasks' scripts, as baudetask's
-emission, terminal, kube, docker, db, chats, sessions, ops, hosts() and models(). Its calls are generated from the
+emission, terminal, kube, docker, db, chats, sessions, ops, mcp, hosts() and models(). Its calls are generated from the
 schema (generated.py: don't change it there); this is the hand-written glue over them: the typed objects a list
 answers, which carry where they're from so they can be passed back (kube.logs(pod)), and what's more than one request
 (hosts, models, a session on another host, a command run in a terminal). Nothing here but Python's own library."""
@@ -10,9 +10,9 @@ import threading
 import time
 
 from . import generated
-from .client import Conn, Obj, Refused, bot, call, failed, here, where
+from .client import Area, Conn, Obj, Refused, bot, call, failed, here, where
 
-__all__ = ["emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "hosts", "models",
+__all__ = ["emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "mcp", "hosts", "models",
            "subscriptions", "Host", "Model", "Subscription", "Refused", "Obj"]
 
 _DENIED = "Nobody was there to ask (a task's agent)."
@@ -577,6 +577,33 @@ class Sessions(generated.Area):
         return [s for s in chats.list(host=host) if me and s.get("spawned_by") == me]
 
 
+class Mcp(Area):
+    """The MCP servers a host's Claude Code is set up with (its user settings' and each project's), reached by a
+    script code-mode style: each started for a call and stopped after it (BaudeInternal#577). Only servers run as a
+    command; one reached by URL needs a sign-in this doesn't do. Needs the shell rule on the host."""
+
+    def servers(self, *, host=None):
+        """Its servers, each an Obj: name, project (None: the user's), command, url."""
+        return [Obj(s) for s in self._call("mcp_servers", {}, host).get("servers") or []]
+
+    def tools(self, server, *, project=None, host=None, timeout=60):
+        """server's tools, each an Obj as the server gives it: name, description, inputSchema."""
+        got = self._call("mcp_call", {"server": server, "project": project, "timeout": timeout}, host,
+                         timeout=timeout + 15)
+        return [Obj(t) for t in got.get("tools") or []]
+
+    def call(self, server, tool, arguments=None, *, project=None, host=None, timeout=60, **more):
+        """server's tool called with arguments (a dict, or keywords): its result as the server gives it (content,
+        structuredContent, isError). Refused if the server refused it or said it's an error."""
+        fields = {"server": server, "tool": tool, "arguments": {**(arguments or {}), **more}, "project": project,
+                  "timeout": timeout}
+        result = self._call("mcp_call", fields, host, timeout=timeout + 15).get("result") or {}
+        if isinstance(result, dict) and result.get("isError"):
+            said = " ".join(c.get("text", "") for c in result.get("content") or [] if isinstance(c, dict))
+            raise Refused(f"mcp {server} {tool}: {said or 'an error'}", op="mcp_call", host=host)
+        return Obj(result) if isinstance(result, dict) else result
+
+
 emission = Emission()
 terminal = Terminal()
 kube = Kube()
@@ -586,6 +613,7 @@ chats = Chats()
 sessions = Sessions()
 subagents = sessions  # (its name before: scripts written then)
 ops = generated.Ops()
+mcp = Mcp()
 AREAS = {"emission": emission, "terminal": terminal, "kube": kube, "docker": docker, "db": db, "chats": chats,
-         "sessions": sessions}
+         "sessions": sessions, "mcp": mcp}
 TOP = ("hosts", "models", "subscriptions")

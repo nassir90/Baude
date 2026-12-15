@@ -59,6 +59,9 @@ pub(super) struct Voice {
     dictation: RefCell<Option<baude_voice::Dictation>>,
     configuring: Cell<bool>,
     dictating: Cell<bool>,
+    /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's
+    /// scrolled to, as a call's turns do (dispatch_message).
+    pub(crate) dictated: Cell<bool>,
     receiving: Cell<bool>,
 }
 
@@ -84,6 +87,7 @@ impl Voice {
             dictation: RefCell::default(),
             configuring: Cell::new(false),
             dictating: Cell::new(false),
+            dictated: Cell::new(false),
             receiving: Cell::new(false),
         }
     }
@@ -307,7 +311,8 @@ impl Shell {
     fn hold_space(self: &Rc<Self>, meta: bool, hands_free: bool) -> bool {
         let v = &self.chat().voice;
         if let Some(d) = v.dictation.borrow_mut().as_mut() {
-            if d.recording() { d.send(); }
+            // (Space while dictating stops, keeping the words: Enter sends them)
+            if d.recording() { d.release(); }
             return true;
         }
         let owner = self.view.borrow().selected_chat.clone();
@@ -402,7 +407,7 @@ impl Shell {
             if let Ok(SpaceAction::Send(text)) = &result {
                 drop(slot);
                 if meta { shell.meta.ask(text); }
-                else { buffer.set_text(text); shell.send(); }
+                else { buffer.set_text(text); voice.dictated.set(true); shell.send(); voice.dictated.set(false); }
                 return glib::ControlFlow::Continue;
             }
             slot.take();
@@ -473,6 +478,15 @@ impl Shell {
             if key == gdk::Key::Escape && shell.chat().voice.dictation.borrow_mut().take().is_some() {
                 shell.clear_hold();
                 shell.refresh_voice_button(shell.is_busy());
+                return glib::Propagation::Stop;
+            }
+            // (Enter, or the send key, while dictating: what's in the box sent once the last words are in;
+            // Shift+Enter still a new line)
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && !state.intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK)
+                && let Some(d) = shell.chat().voice.dictation.borrow_mut().as_mut().filter(|d| d.recording())
+            {
+                d.send();
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::space && down.get() {

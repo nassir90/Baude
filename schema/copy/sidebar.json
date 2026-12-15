@@ -43,6 +43,7 @@
     "rotate_anyway_heading": "Still Running in the Background",
     "rotate_anyway_body": "It's listed as running: {$what}. Rotating stops it, and anything long since finished that's still listed.",
     "rotate_anyway": "Rotate Anyway",
+    "rotate_anyway_stops": "Rotating stops these, and anything long since finished that's still listed.",
     "rotate": "Rotate",
     "rename_group_ellipsis": "Rename Group",
     "delete_group": "Delete Group",

@@ -8,6 +8,9 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -94,8 +97,10 @@ internal fun HoldSend(
     pressed: () -> Unit = {}, // (a hold begun: the box's state then noted, the keyboard's)
     stopDictating: () -> Unit,
     canCall: Boolean = true, // (none where no call can be had, Meta's box: Call's time is Configure's, as GPUI's input_only)
+    sendDictated: (now: Boolean) -> Unit = { stopDictating() }, // (the Dictating chip tapped: the box sent; held: at once)
     preview: Long? = null, // (scenes: a hold this long, drawn still)
 ) {
+    if (dictating) return DictatingChip(sendDictated, stopDictating)
     fun tierOf(ms: Long) = Hold.of(ms).let { if (it == Hold.Call && !canCall) Hold.Configure else it }
     val c = LocalBaude.current
     var held by remember { mutableLongStateOf(preview ?: -1L) }
@@ -162,20 +167,33 @@ internal fun HoldSend(
     }
 }
 
-/** Your words, heard by the phone's own recognizer (on-device where it has one), written into the box as they come:
- * after what's there, the partial words replaced by the final ones. Written in the box meanwhile is kept: the words
- * go on after it. One utterance; stop() waits for the last words (a second at most) and keeps them. */
+/** Your words, heard by the phone's own recognizer (on-device where it has one), written into the box as they come
+ * (the desktop's dictation, #1522, schema/tokens dictation.*): it goes on listening across pauses, each phrase written
+ * after what's there (and after what's typed meanwhile), and never sends by itself. finish() takes its last words in
+ * and then sends (the Dictating chip tapped); stop() keeps them. Hands-free (auto), it sends after a pause whose length
+ * is by how the words end (a full stop, none, mid-sentence: dictation.send.*); speaking again starts the wait over; a
+ * slash command's never sent by itself. */
 internal class Dictation(
     private val context: Context,
     private val owner: Any, // (the chat whose box it writes: CloseDictationWith's)
     private val text: () -> String,
     private val write: (String) -> Unit,
+    private val send: () -> Unit = {}, // (the box sent: finish's, and hands-free's)
     private val ended: (String?) -> Unit, // (null: ended well; else why not)
 ) : RecognitionListener {
     private var recognizer: SpeechRecognizer? = null
     private var closed = false
     private var base = ""
     private var wrote: String? = null
+    private var after: (() -> Unit)? = null // (finishing: what's done once its last words are in)
+    private var wait = 0 // (hands-free's wait numbered: speaking again, or another phrase, makes an older one void)
+    /** Hands-free: sends after a pause by how the words end (the desktop's Shift+Space, the phone's Auto). */
+    val auto = mutableStateOf(false)
+
+    private fun intent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 
     /** Started, as the box's dictation: Dictating.now set first, so one that ends at once (no recognizer) clears it. */
     fun start() {
@@ -188,10 +206,7 @@ internal class Dictation(
             recognizer = (if (local && Build.VERSION.SDK_INT >= 31) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
                 else SpeechRecognizer.createSpeechRecognizer(context)).also {
                 it.setRecognitionListener(this)
-                it.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+                it.startListening(intent())
             }
         } catch (e: Exception) {
             end("Android speech recognition failed: ${e.message}")
@@ -200,16 +215,31 @@ internal class Dictation(
 
     fun owns(key: Any) = owner == key
 
-    /** Stopped: the recognizer told to finish, its last words (onResults) kept, or the end a second later regardless. */
-    fun stop() {
+    /** Stopped: its last words kept (the recognizer's result for what's being said), nothing sent. */
+    fun stop() = finish {}
+
+    /** Its last words taken in (the recognizer's result for what's being said), then then(): sending, or nothing; a
+     * recognizer that never answers, a second later regardless. */
+    fun finish(then: () -> Unit) {
+        if (closed || after != null) return // (already finishing, or done: never a second send)
+        after = then
+        wait++
+        recognizer?.stopListening() ?: return done()
+        Mesh.later(1000) { done() }
+    }
+
+    private fun done() {
+        val then = after ?: return
+        after = null // (once: the recognizer's answer or the second's wait, whichever's first, never both)
         if (closed) return
-        recognizer?.stopListening() ?: return end(null)
-        Mesh.later(1000) { end(null) }
+        end(null)
+        then()
     }
 
     private fun end(why: String?) {
         if (closed) return
         closed = true
+        wait++
         recognizer?.destroy()
         if (Dictating.now.value === this) Dictating.now.value = null
         ended(why)
@@ -224,20 +254,77 @@ internal class Dictation(
         write(all)
     }
 
+    /** Listening again for the next phrase (the recognizer hears one at a time): what's written so far kept as base. */
+    private fun next() {
+        if (closed || after != null) return
+        base = wrote ?: text()
+        wrote = null
+        try { recognizer?.startListening(intent()) } catch (_: Exception) { end(null) }
+    }
+
+    /** Hands-free: the box sent once the phrase that ended it is followed by silence as long as its ending asks. */
+    private fun hold(phrase: String) {
+        if (!auto.value) return
+        val box = text().trim()
+        if (box.isEmpty() || box.startsWith("/")) return // (a slash command's never sent by itself)
+        val mine = ++wait
+        val ms = (sendAfter(phrase) * 1000).toLong()
+        Mesh.later(ms) { if (mine == wait && !closed) finish(send) }
+    }
+
     private fun words(data: Bundle?) = data?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-    override fun onPartialResults(results: Bundle?) = put(words(results))
-    override fun onResults(results: Bundle?) { put(words(results)); end(null) }
-    override fun onError(error: Int) = end(when (error) {
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_CLIENT -> null
-        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> Wording.Voice.microphoneDenied
-        else -> "Android speech recognition failed ($error)"
-    })
+    override fun onPartialResults(results: Bundle?) {
+        val w = words(results)
+        if (w.isNotBlank()) wait++ // (speaking again: the wait starts over)
+        put(w)
+    }
+    override fun onResults(results: Bundle?) {
+        val w = words(results)
+        put(w)
+        if (after != null) return done()
+        hold(w)
+        next()
+    }
+    override fun onError(error: Int) {
+        if (after != null) return done()
+        when (error) { // (silence, nothing heard: listened for again, as the desktop's goes on through pauses)
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH -> next()
+            SpeechRecognizer.ERROR_CLIENT -> end(null)
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> end(Wording.Voice.microphoneDenied)
+            else -> end("Android speech recognition failed ($error)")
+        }
+    }
     override fun onReadyForSpeech(params: Bundle?) {}
-    override fun onBeginningOfSpeech() {}
+    override fun onBeginningOfSpeech() { wait++ } // (speaking again: hands-free's wait starts over)
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
     override fun onEndOfSpeech() {}
     override fun onEvent(eventType: Int, params: Bundle?) {}
+
+    companion object {
+        /** Words a spoken sentence almost never ends on (voice/src/dictation.rs's DANGLING). */
+        private val DANGLING = setOf("a", "an", "the", "and", "or", "but", "nor", "so", "because", "cause", "since",
+            "than", "if", "when", "while", "whereas", "although", "though", "unless", "until", "whether", "to", "of",
+            "in", "into", "onto", "on", "at", "for", "with", "without", "from", "by", "about", "like", "as", "via",
+            "which", "who", "whose", "where", "is", "are", "was", "were", "be", "been", "being", "am", "i", "i'm",
+            "my", "your", "our", "their", "its", "we", "they", "you", "he", "she", "can", "could", "would", "should",
+            "will", "shall", "might", "must", "do", "does", "did", "don't", "not", "very", "just", "also", "really",
+            "um", "uh", "er", "erm", "hmm", "maybe", "let's", "there's", "it's", "what's", "that's")
+
+        /** Hands-free's silence after a phrase before sending (s), by how it ends (dictation.rs's send_after: the
+         * recognizer's own pause already waited out). */
+        fun sendAfter(phrase: String): Double {
+            val t = phrase.trimEnd().replace('’', '\'')
+            val last = t.split(Regex("\\s+")).lastOrNull().orEmpty().trim { !it.isLetterOrDigit() && it != '\'' }.lowercase()
+            val wait = when {
+                t.endsWith("...") || t.lastOrNull() in setOf('…', ',', ';', ':', '-', '–', '—') -> Tokens.Dictation.Send.unfinishedS
+                t.lastOrNull() in setOf('.', '?', '!') -> Tokens.Dictation.Send.finishedS
+                last in DANGLING -> Tokens.Dictation.Send.unfinishedS
+                else -> Tokens.Dictation.Send.unsureS
+            }
+            return (wait - Tokens.Dictation.pauseS).coerceAtLeast(0.0)
+        }
+    }
 }
 
 internal object Dictating {
@@ -247,4 +334,33 @@ internal object Dictating {
 @Composable
 internal fun CloseDictationWith(key: Any) {
     DisposableEffect(key) { onDispose { Dictating.now.value?.takeIf { it.owns(key) }?.stop() } }
+}
+
+/** While dictating, the box's button (the desktop's #1522 on a phone): Dictating, tapped, takes the last words in and
+ * sends the box (queued if the chat's at work), held (dictation.hold.send-now) sends at once; Auto lit, it's hands-free
+ * (sent after a pause by how the words end: the desktop's Shift+Space); ✕ stops, keeping the words. */
+@Composable
+private fun DictatingChip(send: (now: Boolean) -> Unit, stop: () -> Unit) {
+    val c = LocalBaude.current
+    val d = Dictating.now.value
+    val auto = d?.auto?.value == true
+    Row(Modifier.height(Gap.composerButton).clip(RoundedCornerShape(8.dp)).background(c.accentBg.copy(alpha = 0.14f)),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxHeight()
+            .semantics { contentDescription = Wording.Common.send; onClick(Wording.Common.send) { send(false); true } }
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { send(false) }, onLongPress = { send(true) })
+            }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Icon(Adwaita.AudioInputMicrophone, null, tint = c.accentBg, modifier = Modifier.size(18.dp.icon))
+            Text("Dictating", style = Type.caption, color = c.accentBg, maxLines = 1)
+        }
+        // (hands-free: lit while it sends by itself after a pause)
+        Text("Auto", style = Type.caption, color = if (auto) c.accentFg else c.accentBg, maxLines = 1,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (auto) c.accentBg else c.accentBg.copy(alpha = 0.14f))
+                .clickable { d?.auto?.value = !auto }.padding(horizontal = 6.dp, vertical = 3.dp))
+        Box(Modifier.size(Gap.composerButton).clickable(onClick = stop), contentAlignment = Alignment.Center) {
+            Icon(Adwaita.WindowClose, "Stop dictating", tint = c.accentBg, modifier = Modifier.size(14.dp.icon))
+        }
+    }
 }

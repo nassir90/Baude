@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One of this host's MCP servers (mcp_servers) started, one of its tools called (or, no tool named, its tools listed), and stopped again. Needs the shell rule.",
+  "properties": {
+    "op": {
+      "const": "mcp_call",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "server": {
+      "type": "string",
+      "description": "The server's name."
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The project folder to take it from, where several have one of that name (none: the user's, else the only one)."
+    },
+    "tool": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The tool to call (none: its tools listed)."
+    },
+    "arguments": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The tool's arguments: any JSON object, as its input schema has them."
+    },
+    "timeout": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Seconds to wait for it, starting included (default 60, at most 600)."
+    }
+  },
+  "required": [
+    "op",
+    "server"
+  ],
+  "additionalProperties": false
+}

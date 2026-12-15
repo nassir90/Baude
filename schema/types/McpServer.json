@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An MCP server a host's Claude Code is set up with.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Its name, as mcp_call takes it."
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The project folder whose server it is (null: the user's, for every project)."
+    },
+    "command": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The command it runs (null: one reached by URL, which mcp_call can't start)."
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Its URL, for one reached over HTTP."
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "additionalProperties": false
+}

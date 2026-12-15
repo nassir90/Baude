@@ -459,9 +459,10 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             focus.requestFocus()
             keyboard?.show()
         }
+        val sendRef = remember { arrayOf<() -> Unit>({}) } // (the box's send, made further down: dictation's, hands-free)
         fun held(tier: Hold) = when (tier) {
             Hold.Dictate -> withMic {
-                Dictation(ctx, chat, text = { text }, write = { text = it }) { why -> why?.let { toast(it) } }.start()
+                Dictation(ctx, chat, text = { text }, write = { text = it }, send = { sendRef[0]() }) { why -> why?.let { toast(it) } }.start()
                 keyboardBack()
             }
             Hold.Call -> if (chat.sender == null) withMic { Voice.start(ctx, chat, through()); keyboardBack() } else Unit
@@ -497,7 +498,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 reverting?.asked != true
             val sendable = ready || (chat.sender == null && isLocal(text)) ||
                 Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)
-            val send = {
+            val send: () -> Unit = {
                 val typed = text.trim()
                 val local = host && localCommand(chat, typed, busy, { Mesh.boxSent(chat); text = ""; marks.at = -1 }, openPage, open)
                 if (!local) {
@@ -519,6 +520,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     }
                 }
             }
+            sendRef[0] = send
             fun key(e: androidx.compose.ui.input.key.KeyEvent): Boolean { // (the lists' keys, the box's, then Ctrl+Enter sends)
                 if (e.type != KeyEventType.KeyDown) return false
                 val sends = e.key == Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
@@ -612,6 +614,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                             val own = LocalSkin.current?.send
                             HoldSend(enabled = sendable && !empty, pressed = { typing = boxFocused }, tint = own?.ink ?: c.fg, fill = own?.fill ?: c.fg.copy(alpha = 0.10f),
                                 dictating = dictation != null, send = { send() }, stopDictating = { dictation?.stop() },
+                                // (the Dictating chip: its last words in, the box sent (queued if it's at work); held, at
+                                // once, the turn going stopped (#1522's Space and held Space))
+                                sendDictated = { now -> dictation?.finish { if (now && busy) stop?.invoke(); send() } },
                                 released = { tier -> held(tier) }, canCall = chat.sender == null)
                         }
                     }

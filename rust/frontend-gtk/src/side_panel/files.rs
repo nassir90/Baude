@@ -1050,6 +1050,25 @@ impl View {
     // ---- per chat
 
     /// What the page shows kept for the chat it's for.
+    /// A folder shown from its top (Record's panel: the chat read's folder, BaudeInternal#674); the same one again
+    /// left as it is.
+    pub fn show_folder(&self, folder: &str) {
+        // (from its repository's top, as Baude's page shows a chat's folder)
+        let root = core::root_for_chat(folder);
+        if self.0.root.borrow().as_deref() == Some(root.as_str()) {
+            return;
+        }
+        *self.0.gallery.borrow_mut() = None;
+        *self.0.root.borrow_mut() = None;
+        self.set_root(&root, &[]);
+        self.show_gallery(false, None, false);
+    }
+
+    /// What it's drawn in, to put in a window that isn't Baude's.
+    pub fn widget(&self) -> gtk::Widget {
+        self.0.toasts.clone().upcast()
+    }
+
     fn keep(&self) {
         let Some(chat) = self.0.chat.borrow().clone() else {
             return;

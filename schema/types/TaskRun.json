@@ -18,6 +18,20 @@
       ],
       "description": "The task's name as it ran."
     },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "One line: what an inline run's script does, as it was run with it."
+    },
+    "from": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The chat that ran it by hand (its session id), where that's known: where its run was asked for."
+    },
     "version": {
       "type": [
         "string",

@@ -19,12 +19,13 @@ use crate::{
 };
 
 const TOOLED: [&str; 4] = ["claude", "pi", "codex", "antigravity"];
-pub(crate) const ASKED: [&str; 5] = [
+/// The mesh's tools that run code here, asked about rather than allowed (start_session isn't: a new session is
+/// started without a permission card, as a regular tool call: BaudeInternal#622).
+pub(crate) const ASKED: [&str; 4] = [
     "set_task",
     "run_task",
     "inline_task",
     "call_op",
-    "start_session",
 ];
 
 static SOCKET: OnceLock<PathBuf> = OnceLock::new();
@@ -58,24 +59,12 @@ pub(crate) fn browser_as(server: &Server, session: &Session) -> BotRef {
     }
 }
 
-/// What claude's started with for them: --mcp-config, the rules (claude's --allowedTools, put first among the chat's
-/// own) and the --settings that asks about a new session; None for an agent that has none.
+/// What claude's started with for them: --mcp-config and the rules (claude's --allowedTools, put first among the
+/// chat's own); None for an agent that has none.
 pub(crate) struct Tools {
     /// Its MCP servers, by name.
     pub servers: BTreeMap<String, McpServerSpec>,
     pub rules: Vec<String>,
-    pub settings: Option<Settings>,
-}
-
-/// claude's --settings for a chat: the tools it asks about.
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Settings {
-    pub permissions: Permissions,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct Permissions {
-    pub ask: Vec<String>,
 }
 
 /// claude's --mcp-config: its MCP servers.
@@ -90,11 +79,6 @@ impl Tools {
     pub fn config(&self) -> String {
         serde_json::to_string(&McpConfig { mcp_servers: &self.servers }).unwrap_or_default()
     }
-
-    /// claude's --settings, as its argument (if it has any).
-    pub fn settings_arg(&self) -> Option<String> {
-        self.settings.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default())
-    }
 }
 
 pub(crate) fn supports_tools(session: &Session) -> bool {
@@ -102,7 +86,6 @@ pub(crate) fn supports_tools(session: &Session) -> bool {
 }
 
 pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
-    let program = crate::sessions::program(session.meta.model.as_deref());
     if !supports_tools(session) {
         return None;
     }
@@ -146,7 +129,6 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         servers.insert(name, spec(args, BTreeMap::new()));
         head_tools = true;
     }
-    let unattended = session.meta.spawned_by.as_deref().is_some_and(|s| !s.is_empty()) || session.meta.task_run.is_some();
     // (the mesh's tools: a Bot's and its chats'; and Meta's (a chat a head relays its own tools to: start's app_tools),
     // which operates the app for its user and talks to their agents on any host, as a Bot does: owner, 2026-12-13)
     let mesh_tools = session.meta.bot.is_some() || bot.is_some() || head_tools;
@@ -158,9 +140,7 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
         rules.extend(
             names(crate::tools::lists::MESH)
                 .iter()
-                .filter(|t| {
-                    !ASKED.contains(&t.as_str()) || t.as_str() == "start_session" && unattended
-                })
+                .filter(|t| !ASKED.contains(&t.as_str()))
                 .map(|t| format!("mcp__mesh__{t}")),
         );
         if session.meta.bot.is_some() {
@@ -176,7 +156,5 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
             );
         }
     }
-    let settings = (program == "claude" && servers.contains_key("mesh") && !unattended)
-        .then(|| Settings { permissions: Permissions { ask: vec!["mcp__mesh__start_session".into()] } });
-    Some(Tools { servers, rules, settings })
+    Some(Tools { servers, rules })
 }

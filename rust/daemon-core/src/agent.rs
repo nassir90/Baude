@@ -218,9 +218,6 @@ impl Agent {
         }
         if let Some(tools) = &tools {
             command.args(["--mcp-config", &tools.config()]);
-            if let Some(settings) = tools.settings_arg() {
-                command.args(["--settings", &settings]);
-            }
         }
         for (key, _) in env::vars_os() {
             if key.to_string_lossy().starts_with("CLAUDE_CODE_")

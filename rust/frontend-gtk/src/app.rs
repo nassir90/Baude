@@ -2417,6 +2417,10 @@ impl Shell {
             self.apply_parsed_transcript(item, None, empty_hist, empty_blocks, reset);
             return;
         };
+        // (a reply waiting in this pane is its old chat's ask's: let go of as another chat's opened, cached or not)
+        if reset && self.chat().replying.borrow().as_ref().is_some_and(|a| a.host != item_key.host || a.ask.session != item_key.id) {
+            self.reply_to(None);
+        }
         // Fast path: LRU hit for recently opened chat (0 ms parse time).
         let cached = self
             .transcript_cache
@@ -3252,7 +3256,8 @@ impl Shell {
         pane.reply_bar.set_visible(ask.is_some());
         let focus = ask.is_some();
         *pane.replying.borrow_mut() = ask;
-        if focus {
+        // (never while another pane's drawn in its place: the focus is the active one's)
+        if focus && !self.drawing_inactive.get() {
             pane.input.grab_focus();
         }
     }
@@ -3268,8 +3273,11 @@ impl Shell {
             return self.noted(say("chat_tile.host_away", &[("host", self.host_name(&ask.host).into())]));
         };
         let typed = self.draft();
+        // (sent as any send is: the box's kept draft let go of)
+        crate::host_draft::sent(self);
         self.chat().input.buffer().set_text("");
         self.reply_to(None);
+        let well = self.wells.borrow().active();
         let id = ask.ask.id.clone();
         let task = tokio::spawn(async move { client.inbox_say(&id, &text, &[]).await });
         let weak = Rc::downgrade(self);
@@ -3280,11 +3288,17 @@ impl Shell {
                 Err(e) => Some(e.to_string()),
             };
             let (Some(shell), Some(why)) = (weak.upgrade(), failed) else { return };
-            // (not taken: its words back in the box, still replying, and why said)
-            if shell.draft().is_empty() {
-                shell.chat().input.buffer().set_text(&typed);
-            }
-            shell.reply_to(Some(ask));
+            // (not taken: in the pane it was sent from (whichever's active now), its words back in its box and still
+            // replying, if it's still that chat; why said either way)
+            shell.in_well(well, |shell| {
+                let same = shell.view.borrow().selected_chat.as_ref().is_some_and(|c| c.host == ask.host && c.id == ask.ask.session);
+                if same {
+                    if shell.draft().is_empty() {
+                        shell.chat().input.buffer().set_text(&typed);
+                    }
+                    shell.reply_to(Some(ask.clone()));
+                }
+            });
             shell.noted(why);
         });
     }
@@ -3449,6 +3463,11 @@ impl Shell {
         }
         // (replying to one of the chat's asks: what's written goes to it (inbox_say), not the chat; Baude's own
         // commands still the chat's; with files attached the chat's too, the reply let go of (an ask's answer is words))
+        // (only ever the open chat's own ask: one of another chat's let go of, what's written the chat's)
+        let selected = self.view.borrow().selected_chat.clone();
+        if self.chat().replying.borrow().as_ref().is_some_and(|a| selected.as_ref().is_none_or(|c| c.host != a.host || c.id != a.ask.session)) {
+            self.reply_to(None);
+        }
         if !own_command && self.chat().replying.borrow().is_some() {
             if self.chat().attached.first_child().is_some() {
                 self.reply_to(None);

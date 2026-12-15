@@ -2228,7 +2228,24 @@ pub(crate) mod asks_in_chat {
                 line.set_visible(live.is_none());
             }
             match live {
-                Some(ask) => holder.append(&shell.inbox.ask_card(shell, &ask, false)),
+                Some(ask) => {
+                    holder.append(&shell.inbox.ask_card(shell, &ask, false));
+                    // (answered in words from the chat's own box: Reply, the bar over it (BaudeInternal#680))
+                    let reply = gtk::Button::builder()
+                        .label(say("inbox.reply", &[]))
+                        .tooltip_text(say("inbox.reply_tip", &[]))
+                        .halign(gtk::Align::Start)
+                        .css_classes(["flat"])
+                        .margin_top(4)
+                        .build();
+                    let (weak, ask) = (Rc::downgrade(shell), ask.clone());
+                    reply.connect_clicked(move |_| {
+                        if let Some(shell) = weak.upgrade() {
+                            shell.reply_to(Some(ask.clone()));
+                        }
+                    });
+                    holder.append(&reply);
+                }
                 None => holder.append(
                     &gtk::Label::builder()
                         .label(say("inbox.answered_in_chat", &[]))

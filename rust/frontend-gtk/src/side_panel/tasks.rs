@@ -36,6 +36,10 @@ struct Inner {
     shell: RefCell<Option<std::rc::Weak<Shell>>>,
     stack: gtk::Stack,
     list: gtk::ListBox,
+    /// Finished runs (inline and the tasks' own), newest first, folded under Finished as Subagents' and Processes'
+    /// are (BaudeInternal#654); `list` is its live list.
+    folding: super::lists::Folding,
+    finished_open: Cell<bool>,
     task_title: gtk::Label,
     task_head: gtk::Box,
     task_back: gtk::Button,
@@ -178,19 +182,15 @@ impl View {
             .build();
         root.append(&stack);
         // (edge to edge on its left, a gap on its right, as the side panel's other lists are: BaudeInternal#355)
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .margin_start(0)
-            .margin_end(px("gap.inside"))
-            .margin_top(10)
-            .valign(gtk::Align::Start)
-            .css_classes(["boxed-list"])
-            .build();
-        list.set_placeholder(Some(&widgets::empty(&say("tasks.no_tasks", &[]))));
+        let folding = super::lists::Folding::new(&say("tasks.no_tasks", &[]));
+        folding.root.set_margin_top(10);
+        folding.root.set_margin_end(px("gap.inside"));
+        folding.root.set_valign(gtk::Align::Start);
+        let list = folding.live.clone();
         stack.add_named(
             &gtk::ScrolledWindow::builder()
                 .vexpand(true)
-                .child(&list)
+                .child(&folding.root)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .build(),
             Some("list"),
@@ -213,6 +213,8 @@ impl View {
             shell: RefCell::default(),
             stack,
             list,
+            folding,
+            finished_open: Cell::new(false),
             task_title,
             task_head,
             task_back,
@@ -227,6 +229,16 @@ impl View {
             busy: Cell::new(false),
             scene: RefCell::default(),
         });
+        {
+            let weak = Rc::downgrade(&inner);
+            inner.folding.header.arrow.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                inner.finished_open.set(!inner.finished_open.get());
+                let v = inner.view.borrow();
+                let live = v.tasks.len() + v.inline_going().count();
+                inner.folding.show(live, v.finished().len(), inner.finished_open.get());
+            });
+        }
         for back in [&inner.task_back, &inner.run_back] {
             let weak = Rc::downgrade(&inner);
             back.connect_clicked(move |_| {
@@ -529,29 +541,59 @@ impl Inner {
             });
             self.list.append(&row);
         }
-        for r in &v.inline {
-            let row = adw::ActionRow::builder()
-                .title(
-                    r.name
-                        .clone()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| say("tasks.inline_name", &[])),
-                )
-                .use_markup(false)
-                .activatable(true)
-                .build();
-            row.add_prefix(&status_icon(Some(&r.status)));
-            row.add_suffix(&dim(&core::ran_at(r, v.clock.as_ref(), true)));
-            let (weak, run) = (Rc::downgrade(self), r.clone());
-            row.connect_activated(move |_| {
-                if let Some(inner) = weak.upgrade() {
-                    let asks = inner.view.borrow_mut().open_run(run.clone());
-                    inner.send(asks);
-                    inner.draw(true);
+        for r in v.inline_going() {
+            self.list.append(&self.run_row(&core::run_title(r, None), r, &v, false));
+        }
+        widgets::clear(&self.folding.done);
+        let done = v.finished();
+        for (title, r) in &done {
+            self.folding.done.append(&self.run_row(title, r, &v, true));
+        }
+        let live = v.tasks.len() + v.inline_going().count();
+        self.folding.show(live, done.len(), self.finished_open.get());
+    }
+
+    /// A run's row: its state's icon, what it does, when it started (or, finished, when it ended); a click opens
+    /// the run, and a finished run asked for from a chat has a button that opens that chat.
+    fn run_row(self: &Rc<Self>, title: &str, r: &core::Run, v: &TasksView, finished: bool) -> adw::ActionRow {
+        let row = adw::ActionRow::builder()
+            .title(title)
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        row.add_prefix(&status_icon(Some(&r.status)));
+        row.add_suffix(&dim(&if finished {
+            core::ended_at(r, v.clock.as_ref())
+        } else {
+            core::ran_at(r, v.clock.as_ref(), true)
+        }));
+        if finished
+            && let Some(from) = r.from.clone().filter(|f| !f.is_empty())
+        {
+            let jump = flat("go-jump-symbolic", &say("tasks.open_from", &[]));
+            let weak = Rc::downgrade(self);
+            jump.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                // (the view's borrow let go before opening: open redraws this panel)
+                let host = inner.view.borrow().target().map(|t| t.0.clone());
+                if let (Some(shell), Some(host)) = (inner.shell(), host) {
+                    shell.open(client_core::state::HostItem {
+                        host,
+                        id: from.clone(),
+                    });
                 }
             });
-            self.list.append(&row);
+            row.add_suffix(&jump);
         }
+        let (weak, run) = (Rc::downgrade(self), r.clone());
+        row.connect_activated(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                let asks = inner.view.borrow_mut().open_run(run.clone());
+                inner.send(asks);
+                inner.draw(true);
+            }
+        });
+        row
     }
 
     fn start(self: &Rc<Self>, task: &Task) {

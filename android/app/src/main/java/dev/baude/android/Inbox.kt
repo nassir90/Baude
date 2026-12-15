@@ -494,7 +494,7 @@ private fun InboxRowPlain(onClick: () -> Unit) {
     val c = LocalBaude.current
     val n = Inbox.waiting()
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).tip(Wording.Inbox.tip, onClick)
-        .padding(start = 8.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+        .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp), // (its icon and name in line with New session's)
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(Adwaita.MailUnread, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         Text(Wording.Inbox.title, style = Type.body, color = c.fg, maxLines = 1, modifier = Modifier.weight(1f))

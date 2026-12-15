@@ -284,7 +284,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 ChatMenu(at, sid, feedback, screen, writes = chat.chrome.writes.value,
                     tool = { s, h -> if (h == at) screen(s) else tool(s, h) })
             })
-        if (inPane && !wide) chatControls(false)
+        if (inPane && !wide && shown == "chat") chatControls(false) // (its model row only while its chat's shown: not over its browser)
         } }
         }
         androidx.compose.runtime.CompositionLocalProvider(LocalChatPlace provides place, LocalBaude provides onGlass) {

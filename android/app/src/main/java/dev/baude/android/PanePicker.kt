@@ -52,11 +52,10 @@ fun BoxScope.PanePickerSheet() {
     var query by remember { mutableStateOf("") }
     Mesh.tick.value
     val now = Panes.activeRoute() // (the pages of the chat in the pane touched last)
-    Box(Modifier.fillMaxSize().background(c.fg.copy(alpha = 0.08f))
+    Box(Modifier.fillMaxSize().background(sheetScrim(c))
         .clickable(remember { MutableInteractionSource() }, indication = null) { close() })
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 560.dp).imePadding()
-        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(c.dialog)
-        .border(1.dp, c.border, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+        .sheet(c) // (its own ground, rounded, with a shadow: never the page's bottom)
         .clickable(remember { MutableInteractionSource() }, indication = null) {}
         .navigationBarsPadding().padding(vertical = 8.dp)) {
         Text(Wording.Panes.openIn.trimEnd('…'), style = Type.title, color = c.fg, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))

@@ -58,9 +58,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /** Meta's shell on the phone (GPUI's Meta shell, ⌘/ there): summoned over any screen by the wrench at a bar's top
- * right, a sheet at the foot: Meta's last reply echoed (three lines, Show more), and a box to ask it; what you sent
- * stays there dim with working dots till it answers. Dragged up, it's Meta in full (its screen); down, or a tap off
- * it, it's put away. */
+ * right, a drawer at the screen's foot that lifts the page above it, as GPUI's: Meta's last reply echoed (three lines, Show more), and a box to ask it; what you sent
+ * stays there dim with working dots till it answers. Dragged up, it's Meta in full (its screen); down, or Back, it's
+ * put away. */
 object MetaShell {
     val open = mutableStateOf(false)
     val sent = mutableStateOf<String?>(null) // (what you asked from the shell, shown dim while Meta works on it)
@@ -77,10 +77,10 @@ fun MetaShellButton() {
         background = if (MetaShell.open.value) c.fg.copy(alpha = 0.10f) else null) { MetaShell.toggle() }
 }
 
-/** The sheet, over whatever's up (MainActivity's): full opens Meta's own screen; chatHost, the chat that's open's host
+/** The drawer at the screen's foot, under whatever's up, lifting it (MainActivity's): full opens Meta's own screen; chatHost, the chat that's open's host
  * (Meta run there, where it can be: as MetaPage picks it). */
 @Composable
-fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
+fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
     if (!MetaShell.open.value) return
     val c = LocalBaude.current
     Mesh.tick.value
@@ -128,18 +128,12 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
             more = false
         }
     }
-    // (off the sheet: a faint shade, a tap there puts it away)
-    Box(Modifier.fillMaxSize().background(c.fg.copy(alpha = 0.08f))
-        .clickable(remember { MutableInteractionSource() }, indication = null) { close() })
-    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-        .offset { IntOffset(0, pulled.coerceAtLeast(0f).roundToInt()) }
-        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).background(c.frame)
-        .border(1.dp, c.border, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-        .clickable(remember { MutableInteractionSource() }, indication = null) {} // (a tap on it stays on it)
-        // (the keyboard's or the navigation bar's room, whichever's more: never both)
-        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.Companion.ime.union(androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars))) {
-        // (the handle and the echo: what's dragged; up past far, Meta in full; down past it, away)
-        Column(Modifier.fillMaxWidth().draggable(rememberDraggableState { pulled += it }, Orientation.Vertical,
+    // (as GPUI's: no card over the page, nothing greyed, no rounded corners: the foot of the screen, on the frame, the
+    // page lifted above it; the keyboard's or the navigation bar's room taken here, whichever's more)
+    // (no handle: a drag up anywhere on it, as a scroll up, grows it under the finger into Meta in full; down, away)
+    Column(Modifier.fillMaxWidth().background(c.frame)
+        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.Companion.ime.union(androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars))
+        .draggable(rememberDraggableState { pulled += it }, Orientation.Vertical,
             onDragStopped = {
                 when {
                     pulled < -far || it < -2400f -> { close(); full() } // (or flicked up)
@@ -147,11 +141,9 @@ fun BoxScope.MetaShellSheet(chatHost: String?, full: () -> Unit) {
                     else -> pulled = 0f
                 }
             })) {
-            // (dragged up: the sheet grows under the finger)
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            // (dragged up: it grows under the finger)
             Spacer(Modifier.height(with(LocalDensity.current) { (-pulled).coerceAtLeast(0f).toDp() }))
-            Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(36.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(c.dim.copy(alpha = 0.4f)))
-            }
             if (pulled < 0f) Text(if (pulled < -far) Wording.MetaShell.letGoFull else Wording.MetaShell.dragFull,
                 style = Type.caption, color = c.dim, modifier = Modifier.align(Alignment.CenterHorizontally))
             if (reply != null) {

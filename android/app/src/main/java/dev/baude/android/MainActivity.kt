@@ -16,6 +16,11 @@ import dev.baude.android.scene.ThemePackage
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,8 +100,16 @@ class MainActivity : ComponentActivity() {
                 Panes.goMain = { go(it) }
                 // (both panes alike: each its screen, going and back on its own; the main pane's going is the app's,
                 // as a share or feedback's capture are)
-                PaneFrame(main = { Route(now, ::go, ::back) }, other = { r -> Route(r, Panes::go, Panes::back) })
-                if (now[0] != "meta") MetaShellSheet(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }
+                // (Meta's shell, when it's up, the screen's foot: the page lifted above it, as GPUI's drawer lifts the
+                // window's content; the page leaves the keyboard's and navigation bar's room to it)
+                val shell = MetaShell.open.value && now[0] != "meta"
+                Column(Modifier.fillMaxSize()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().then(if (shell) Modifier.consumeWindowInsets(
+                        androidx.compose.foundation.layout.WindowInsets.Companion.navigationBars.union(androidx.compose.foundation.layout.WindowInsets.Companion.ime)) else Modifier)) {
+                        PaneFrame(main = { Route(now, ::go, ::back) }, other = { r -> Route(r, Panes::go, Panes::back) })
+                    }
+                    if (shell) MetaShellDrawer(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }
+                }
                 PanePickerSheet()
                 if (feedbackCapturePending.value) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .background(LocalBaude.current.frame).navigationBarsPadding().padding(12.dp),

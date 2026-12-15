@@ -19,6 +19,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
@@ -228,6 +231,32 @@ private fun ProcessTitle(chat: Chat, t: JSONObject, modifier: Modifier, wrap: Bo
             overflow = TextOverflow.Ellipsis)
         if (sub.isNotBlank()) Text(sub, style = Type.caption, color = c.dim, maxLines = if (wrap) Int.MAX_VALUE else 1,
             overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** What a chat's agent runs in the background, as its host lists it (its session's commands): the list Rotate Anyway's
+ * dialog shows, as the Processes page draws them, each with its Stop where the host takes it (BaudeInternal#616). The
+ * host's own list, so it's what the rotate was refused over, with nothing of the chat opened here. */
+@Composable
+internal fun RunningRows(hostId: String, sid: String, rows: List<Msg.Command>) {
+    val c = LocalBaude.current
+    var asked by remember { mutableStateOf(setOf<String>()) } // (those asked to stop: their Stop gone till they are)
+    Column {
+        for (t in rows) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AgentStatus("running")
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(t.what.orEmpty(), style = Type.body.copy(fontFamily = CodeFont.family), color = c.fg, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                t.since?.let { Text(ago(it.toLong()), style = Type.caption, color = c.dim, maxLines = 1) }
+            }
+            val id = t.id.orEmpty()
+            if (id.isNotEmpty() && id !in asked && takes(hostId, "control"))
+                IconButton(Adwaita.MediaPlaybackStop, Wording.SidePanel.stopProcess) {
+                    asked = asked + id
+                    control(hostId, sid, JSONObject().put("subtype", "stop_task").put("task_id", id)) {}
+                }
+        }
     }
 }
 

@@ -266,6 +266,24 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
+/// What a Bot's told of its browser opened again (its tabs restored from their addresses), by why its last one went
+/// (keep_pages' why: "idle", "moved", else a restart); None if it had no pages or its owner closed it.
+pub fn reopened_note(urls: &[String], why: Option<&str>) -> Option<String> {
+    (!urls.is_empty() && why != Some("owner")).then(|| {
+        let first: Vec<&str> = urls.iter().take(10).map(String::as_str).collect();
+        format!(
+            "{}: its pages were opened again from their addresses, in new tabs (what was typed in them, and their \
+             history, is gone): {}",
+            match why {
+                Some("idle") => "This browser was closed after going unused for a while",
+                Some("moved") => "This browser moved into Baude",
+                _ => "This browser was restarted (Baude or its host restarted)",
+            },
+            first.join(", ")
+        )
+    })
+}
+
 /// What the Bot's to be told about its browser, kept till it is: Some("") once it's told; None, read.
 pub fn pending_note(pid: &str, note: Option<&str>, slot: &str) -> Option<String> {
     let path = data_home().join("profiles").join(format!("{pid}.{slot}"));

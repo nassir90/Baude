@@ -137,6 +137,7 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
 
     fun stop() {
         if (stopped) return
+        send(false) // (what you said and hadn't sent: sent, not lost with the call)
         stopped = true
         phone?.close()
         phone = null
@@ -183,15 +184,20 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     /** What you said: the end of voice, an answer to the one ask, or a message for the chat. */
     private fun said(text: String) {
         heard = ""
-        if (text.isBlank()) return
+        if (text.isBlank()) return schedule() // (noise: what's waiting still goes after its pause)
         if (Voice.ends(text)) return stop()
         Voice.decision(text)?.let { allow ->
             val ask = chat.asks.singleOrNull()
             if (ask != null) Mesh.answer(chat, ask, allow) else say(Wording.Voice.noAsk)
-            return
+            return schedule()
         }
         pending = listOf(pending, text.trim()).filter { it.isNotBlank() }.joinToString(" ")
-        if (!auto) return
+        schedule()
+    }
+
+    /** Call →: what's waiting sent after its pause (Dictate →'s rule), unless you speak again first. */
+    private fun schedule() {
+        if (!auto || pending.isBlank()) return
         val n = ++wait
         Mesh.later((Dictation.sendAfter(pending) * 1000).toLong()) { if (n == wait && !stopped && auto) send(false) }
     }
@@ -199,10 +205,9 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
     /** Your turn sent (Send's tap, or Call →'s pause): queued behind a turn going on, as a typed one is; now, through
      * that queued message's own Send now (Send held, the desktop's held Space). */
     fun send(now: Boolean) {
-        val text = listOf(pending, heard).filter { it.isNotBlank() }.joinToString(" ").trim()
+        val text = pending.trim() // (not what's still being heard: the recognizer gives it as a result of its own)
         wait++
         pending = ""
-        heard = ""
         if (text.isEmpty()) return
         val working = isWorking(chat)
         Queue.submit(chat, working, text, emptyList())
@@ -371,7 +376,7 @@ fun VoiceStatus(chat: Chat) {
         androidx.compose.material3.Text(turn.ifBlank { call.state }, style = Type.caption, color = c.dim, maxLines = 2,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = androidx.compose.ui.Modifier.weight(1f))
         if (!Voice.realtime(ctx, chat)) { // (Call's Send: a tap sends your turn, held sends it now; Auto: Call →)
-            if (!call.auto && turn.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
+            if (!call.auto && call.pending.isNotBlank()) androidx.compose.material3.Text(Wording.Common.send, style = Type.caption, color = c.accentFg,
                 maxLines = 1, modifier = androidx.compose.ui.Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
                     .background(c.accentBg)
                     .pointerInput(call) { detectTapGestures(onTap = { call.send(false) }, onLongPress = { call.send(true) }) }

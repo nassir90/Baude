@@ -676,8 +676,8 @@ private fun PickKind(host: HostAccounts, hosts: List<String>, moved: (String) ->
                         Text(hostName, style = Type.body, color = c.dim)
                         Icon(Adwaita.PanDown, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
                     }
-                    Popover(choosing, { choosing = false }, ticks = Ticks.END) {
-                        for (h in hosts) MenuChoice(Mesh.label(h), h == host.hostId) { choosing = false; moved(h) }
+                    Popover(choosing, { choosing = false }) { // (the one host list, as every host's picked)
+                        HostList(hosts.map { hostItem(it) }, setOf(host.hostId), several = false) { h, _ -> choosing = false; moved(h) }
                     }
                 }
                 for ((provider, title) in HostAccounts.PROVIDERS) {

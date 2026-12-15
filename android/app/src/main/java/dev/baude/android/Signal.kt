@@ -85,7 +85,9 @@ object SignalNames {
     private class Held(val reply: Msg.SignalNamesReply, val by: Map<String, Msg.SignalRef>)
     private val held = HashMap<String, Held>()
     private val asked = HashSet<String>()
-    private var chat: Chat? = null
+    private val listening = mutableListOf<Chat>() // (the chats shown, in either pane)
+    // (the one its names are of: the chat in front if it's one of them, else the one shown last)
+    private val chat: Chat? get() = listening.lastOrNull { it === Mesh.open } ?: listening.lastOrNull()
 
     private fun key(hostId: String, cwd: String, sid: String) = "$hostId|$cwd|$sid"
 
@@ -174,7 +176,7 @@ object SignalNames {
 
     /** Hear the chat's turns end (its names are read again); the way to stop hearing. */
     fun listen(chat: Chat): () -> Unit {
-        this.chat = chat
+        listening.add(chat)
         val l: (String, JSONObject) -> Unit = { at, msg ->
             if (at == chat.hostId && msg.optString("op") == Op.TURN_ENDED && Msg.TurnEnded.from(msg).session.orEmpty() == chat.sid)
                 read(chat.hostId, chat.sid)
@@ -182,7 +184,7 @@ object SignalNames {
         Mesh.listeners.add(l)
         return {
             Mesh.listeners.remove(l)
-            if (this.chat === chat) this.chat = null
+            listening.remove(chat)
         }
     }
 }

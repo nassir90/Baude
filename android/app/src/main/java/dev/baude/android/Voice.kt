@@ -7,6 +7,7 @@ import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
@@ -281,6 +282,13 @@ fun VoiceButton(chat: Chat) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val call = Voice.call?.takeIf { it.chat === chat }
     var options by androidx.compose.runtime.remember(chat) { mutableStateOf(false) }
+    // (GPUI's: a tint of the muted ink, the accent's while a call's on, beating while it hears you)
+    val ink = if (call != null) c.accentBg else c.dim
+    val hearing = call != null && (call.state == "Listening" || call.heard.isNotBlank())
+    // (an infinite animation only while it beats: one left running keeps the app from ever being idle)
+    val beat = if (hearing) androidx.compose.animation.core.rememberInfiniteTransition(label = "mic").animateFloat(1f, 0.45f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(Tokens.Motion.pulseMs),
+            androidx.compose.animation.core.RepeatMode.Reverse), label = "beat").value else 1f
     val through = { Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: chat.hostId }
     val mic = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
@@ -289,7 +297,7 @@ fun VoiceButton(chat: Chat) {
     androidx.compose.foundation.layout.Box {
         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.size(Gap.composerButton)
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-            .background(if (call != null) c.accentBg else c.fg.copy(alpha = 0.10f))
+            .background(ink.copy(alpha = ink.alpha * 0.14f * beat))
             .combinedClickable(onClickLabel = if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip,
                 onLongClick = { options = true }) {
                 when {
@@ -300,7 +308,7 @@ fun VoiceButton(chat: Chat) {
                 }
             }, contentAlignment = androidx.compose.ui.Alignment.Center) {
             androidx.compose.material3.Icon(Adwaita.AudioInputMicrophone, if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip,
-                tint = if (call != null) c.accentFg else c.fg, modifier = androidx.compose.ui.Modifier.size(18.dp.icon))
+                tint = ink.copy(alpha = ink.alpha * beat), modifier = androidx.compose.ui.Modifier.size(18.dp.icon))
         }
         Popover(options, { options = false }) {
             SpeechOptions(chat, through()) { options = false }

@@ -31,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.composed
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.draw.drawBehind
@@ -115,6 +117,7 @@ private fun gaussTail(x: Float): Float {
 }
 
 private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .status-dot.done)
+private val WAITING = androidx.compose.ui.graphics.Color(0xFFE5A50A) // (.status-dot.waiting: GPUI's, light and dark)
 
 /** A chat's state, as Baude's StatusDot: working (grey, pulsing), waiting (asking: yellow), done (blue: where it's
  * said, a run's Started); nothing between turns. */
@@ -122,8 +125,8 @@ private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .s
 fun StatusDot(state: String, asking: Boolean) {
     val c = LocalBaude.current
     val colour = when {
-        asking -> c.warning
-        state == "working" -> c.fg.copy(alpha = 0.45f)
+        asking -> WAITING
+        state == "working" -> c.fg.copy(alpha = 0.55f)
         state == "done" -> DONE
         else -> return
     }
@@ -139,9 +142,14 @@ fun StatusDot(state: String, asking: Boolean) {
 @Composable
 fun Bar(title: String, start: (@Composable RowScope.() -> Unit)? = null, end: (@Composable RowScope.() -> Unit)? = null,
         subtitle: String? = null, lead: (@Composable () -> Unit)? = null, left: Boolean = false) {
-    // (over a theme's scene: its buttons in the header's ink, as its title)
-    if (LocalOverScene.current) OnScene(LocalSkin.current) { BarIn(title, start, end, subtitle, lead, left) }
-    else BarIn(title, start, end, subtitle, lead, left)
+    // (with two panes: any screen's bar at the screen's top, the pane touched last's (PaneTop); over a theme's
+    // scene: its buttons in the header's ink, as its title)
+    val over = LocalOverScene.current // (its screen's: read here, not where the header's drawn)
+    val skin = LocalSkin.current
+    PaneTop {
+        if (over) OnScene(skin) { BarIn(title, start, end, subtitle, lead, left) }
+        else BarIn(title, start, end, subtitle, lead, left)
+    }
 }
 
 @Composable
@@ -268,12 +276,18 @@ fun Button(label: String, suggested: Boolean = false, destructive: Boolean = fal
 
 /** Set into the frame as Baude's inside is (widgets.inside, .baude-inside): Gap.inside in from the frame's sides and
  * bottom, square, its 1px edge the rule, the inside's fill. */
-fun Modifier.inside(c: BaudeColors): Modifier = this.padding(start = Gap.inside, end = Gap.inside, bottom = Gap.inside)
-    .border(1.dp, c.rule).background(c.inside).padding(1.dp)
+fun Modifier.inside(c: BaudeColors): Modifier = composed {
+    val g = LocalInsideGap.current
+    padding(start = g, end = g, bottom = g)
+        .border(1.dp, c.border, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp)).background(c.inside).padding(1.dp)
+}
+
+/** The inside's margins from the frame: Gap.inside; none in a pane, whose frame (PaneFrame) lays the cards out. */
+val LocalInsideGap = androidx.compose.runtime.staticCompositionLocalOf { Gap.inside }
 
 /** A box with Baude's one edge (.tool-card's: a 1px rule, rounded 8). */
 fun Modifier.card(c: BaudeColors): Modifier =
-    this.border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)
+    this.border(1.dp, c.border, RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)
 
 /** libadwaita's card (.card, list.boxed-list): card_bg_color rounded 12, and its shadows instead of an edge (a 1px ring
  * of RGB 0 0 6 at 3%, 0 1px 3px 1px at 7%, 0 2px 6px 2px at 3%; light and dark alike), drawn round it only, so a
@@ -343,3 +357,13 @@ fun Modifier.treeStem(x: Dp, color: Color, under: DrawScope.() -> Float): Modifi
     val top = under() + 1.dp.toPx()
     if (top < size.height) drawRect(color, Offset(x.toPx(), top), Size(1.dp.toPx(), size.height - top))
 }
+
+/** A sheet over the screen (the Meta shell's, Open in Other Pane's): rounded at the top, on the dialogs' ground with a
+ * shadow and an edge, so it stands off the page under it. */
+val SheetShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+
+fun Modifier.sheet(c: BaudeColors): Modifier =
+    this.shadow(12.dp, SheetShape).clip(SheetShape).background(c.dialog).border(1.dp, c.border, SheetShape)
+
+/** What's under a sheet, greyed (as a dialog's scrim is): darker in dark mode, where a light shade wouldn't show. */
+fun sheetScrim(c: BaudeColors) = androidx.compose.ui.graphics.Color.Black.copy(alpha = if (c.dark) 0.5f else 0.32f)

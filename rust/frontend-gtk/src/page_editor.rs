@@ -38,7 +38,7 @@ mod imp {
     /// The text view with what's drawn over its unseen markers: a list's bullets, a rule (recordui.NotesView).
     #[derive(Default)]
     pub struct NotesView {
-        /// (offset, kind, list level): "bullet", "hollow", "rule".
+        /// (offset, kind, list level): "bullet", "hollow", "rule", "quote".
         pub marks: RefCell<Vec<(i32, &'static str, i32)>>,
     }
 
@@ -64,6 +64,20 @@ mod imp {
             for (offset, kind, _level) in self.marks.borrow().iter() {
                 let it = buffer.iter_at_offset(*offset);
                 let (here, _) = view.cursor_locations(Some(&it));
+                if *kind == "quote" {
+                    // (its whole line, wrapped or not, at the page's margin: the bar at markdown.quote-rule-opacity)
+                    let mut end = it;
+                    if !end.ends_line() {
+                        end.forward_to_line_end();
+                    }
+                    let (last, _) = view.cursor_locations(Some(&end));
+                    let mut bar = color;
+                    bar.set_alpha(color.alpha() * client_core::prefs::token_number("markdown.quote-rule-opacity") as f32);
+                    let top = here.y() as f32;
+                    let bottom = (last.y() + last.height()) as f32;
+                    snapshot.append_color(&bar, &graphene::Rect::new(MARGIN as f32, top, crate::widgets::px("markdown.quote-rule") as f32, bottom - top));
+                    continue;
+                }
                 if *kind == "rule" {
                     let mut faint = color;
                     faint.set_alpha(color.alpha() * 0.3);
@@ -212,13 +226,15 @@ impl PageEditor {
         add(t);
         let t = tag("pre");
         t.set_family(Some("monospace"));
-        t.set_left_margin(34 - MARGIN);
+        t.set_left_margin(34); // (a ``` block: in from the page's text, as diaryeditor's pre (a tag's margin is the line's whole margin))
         t.set_right_margin(34);
         t.set_scale(0.9);
         t.set_paragraph_background(Some("rgba(128,128,128,0.10)"));
         add(t);
+        // (in from the page's margin by its bar and the bar's gap: diaryeditor's MARGIN + QUOTE_RULE + QUOTE_PAD; a tag's
+        // margin is the line's whole margin, not added to the view's)
         let t = tag("quote");
-        t.set_left_margin(3 + 10);
+        t.set_left_margin(MARGIN + crate::widgets::px("markdown.quote-rule") + crate::widgets::px("markdown.quote-pad"));
         add(t);
         let t = tag("link");
         t.set_underline(pango::Underline::Single);
@@ -619,7 +635,11 @@ impl PageEditor {
                 }
                 LineKind::Item { level, .. } => whole(&format!("inum{level}")),
                 LineKind::ItemMore => whole("item0"),
-                LineKind::Quote => whole("quote"),
+                LineKind::Quote => {
+                    whole("quote");
+                    // (its bar drawn down its side, as Baude's quotes have: composerview.draw_quote_rules)
+                    marks.push((line_start, "quote", 0));
+                }
                 LineKind::Code { .. } => whole("pre"),
                 LineKind::Rule if !here => marks.push((line_start, "rule", 0)),
                 _ => {}

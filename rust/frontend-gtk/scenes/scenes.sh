@@ -118,6 +118,10 @@ if [ -n "${SHOT:-}" ]; then
     case "$SHOT" in
         chat) shot chat default light --session "$(id login)" --panel ;;
         empty) shot empty default light ;;
+        page-editor) shot page-editor default light --session "$(id login)" --open page-editor ;;
+        inbox-reply) shot inbox-reply default light --session "$(id login)" --open inbox-reply ;;
+        transcript-search) shot transcript-search default light --session "$(id login)" --open "transcript-search:files" ;;
+        ask-done) shot ask-done default light --session "$(id login)" --open ask-done ;;
         ask-in-chat) shot ask-in-chat default light --session "$(id login)" --open ask-in-chat ;;
         ask-in-chat-dark) shot ask-in-chat default dark --session "$(id login)" --open ask-in-chat ;;
         revert) shot revert default light --session "$(id login)" --open revert ;;

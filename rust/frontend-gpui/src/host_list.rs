@@ -24,6 +24,8 @@ pub struct Item {
 }
 
 pub type Pick<T> = Rc<dyn Fn(&mut T, String, bool, &mut Window, &mut Context<T>)>;
+/// An item right-clicked: its key, where the pointer is (its menu shown there).
+pub type Menu<T> = Rc<dyn Fn(&mut T, String, gpui::Point<gpui::Pixels>, &mut Window, &mut Context<T>)>;
 
 pub fn list<T: 'static>(
     search: &Entity<InputState>,
@@ -32,6 +34,21 @@ pub fn list<T: 'static>(
     picked: &[String],
     several: bool,
     on_pick: Pick<T>,
+    cx: &mut Context<T>,
+) -> Div {
+    list_with_menu(search, id, items, picked, several, on_pick, None, cx)
+}
+
+/// list, an item right-clicked handed to on_menu (the Groups filter's Rename Group…, Delete Group).
+#[allow(clippy::too_many_arguments)]
+pub fn list_with_menu<T: 'static>(
+    search: &Entity<InputState>,
+    id: &str,
+    items: Vec<Item>,
+    picked: &[String],
+    several: bool,
+    on_pick: Pick<T>,
+    on_menu: Option<Menu<T>>,
     cx: &mut Context<T>,
 ) -> Div {
     let theme = cx.theme().clone();
@@ -48,6 +65,7 @@ pub fn list<T: 'static>(
     {
         let on = picked.contains(&item.key);
         let (pick, key) = (on_pick.clone(), item.key.clone());
+        let menu = on_menu.clone().map(|m| (m, item.key.clone()));
         list = list.child(
             div()
                 .id(SharedString::from(format!("{id}-{}", item.key)))
@@ -72,7 +90,13 @@ pub fn list<T: 'static>(
                     let m = ev.modifiers();
                     let additive = several && (m.shift || m.control || m.platform);
                     pick(this, key.clone(), additive, window, cx);
-                })),
+                }))
+                .when_some(menu, |el, (menu, key)| {
+                    el.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        menu(this, key.clone(), ev.position, window, cx);
+                    }))
+                }),
         );
     }
     list

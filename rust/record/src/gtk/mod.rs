@@ -410,7 +410,7 @@ impl Win {
         let side_toggle = gtk::ToggleButton::builder()
             .icon_name("sidebar-show-symbolic")
             .active(true)
-            .tooltip_text("Notebooks and pages (Ctrl+B)")
+            .tooltip_text(if cfg!(target_os = "macos") { "Notebooks and pages (⌘B)" } else { "Notebooks and pages (Ctrl+B)" })
             .build();
         head.pack_start(&side_toggle);
         let here = say("senders.local", &[]);
@@ -539,6 +539,20 @@ impl Win {
                 side.set_visible(t.is_active());
             }
         });
+        // (Ctrl+B / ⌘B, as its tooltip says: the notebooks and pages shown or hidden)
+        let side_keys = gtk::ShortcutController::new();
+        side_keys.set_scope(gtk::ShortcutScope::Global);
+        let toggle = side_toggle.downgrade();
+        side_keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<primary>b"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                if let Some(t) = toggle.upgrade() {
+                    t.set_active(!t.is_active());
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        me.window.add_controller(side_keys);
         let weak = Rc::downgrade(&me);
         pages_plus.connect_clicked(move |_| {
             if let Some(me) = weak.upgrade() {

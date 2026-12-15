@@ -42,9 +42,11 @@ class HostTerm(val hostId: String, private val argv: List<String>? = null, priva
         if (closed || ended != null) return true
         if (conn != null) return true
         val g = ++gen
+        var asked = false // (asked once on this connection: its "up" can come again, and a second ask is refused)
         conn = Mesh.watch(hostId, { _, m -> heard(g, m) }) { c ->
             if (g != gen) return@watch
-            if (c.state == "up") c.send(request().json())
+            if (c.state != "up") asked = false // (gone and back: a new connection there, asked again)
+            else if (!asked) { asked = true; c.send(request().json()) }
         }
         if (conn == null) said = Connection.NOT_CONNECTED
         return conn != null
@@ -130,6 +132,7 @@ class HostTerm(val hostId: String, private val argv: List<String>? = null, priva
             onEnd(-1)
             return
         }
+        if (id != null && e == ONE_A_CONNECTION) return // (asked again while it's this connection's already: it is)
         said = e
     }
 
@@ -162,6 +165,8 @@ class HostTerm(val hostId: String, private val argv: List<String>? = null, priva
 
     companion object {
         const val REQ = 1 // (the terminal's own: no request of the connection's is numbered so)
+        /** The host's refusal of a second terminal on one connection (daemon-core terminal.rs). */
+        const val ONE_A_CONNECTION = "This connection already has a terminal open: one at a time"
 
         /** The control character Ctrl and c make (Ctrl+C: 3), or null for one it doesn't change. */
         fun controlled(c: Int): Int? = when (c) {
@@ -188,16 +193,18 @@ object Terms {
         live.firstOrNull { it.hostId == hostId && it.id == tid && it.ended == null }
             ?: HostTerm(hostId, attachTo = tid).also { add(it) }
 
-    /** The host's Terminal page's terminal: the one this phone had there, attached to again if it's still running
-     * (kept in the settings: the app may have gone since), or a new one (the host's login shell). */
-    fun plain(hostId: String): HostTerm {
-        plain[hostId]?.let { if (it.ended == null) return it else forget(it) }
+    /** The host's Terminal page's terminal in a pane (slot: the pane, 0 or 1: each its own shell, as two terminals
+     * on a desktop are): the one this phone had there, attached to again if it's still running (kept in the settings:
+     * the app may have gone since), or a new one (the host's login shell). */
+    fun plain(hostId: String, slot: Int = 0): HostTerm {
+        val at = if (slot == 0) hostId else "$hostId#$slot"
+        plain[at]?.let { if (it.ended == null) return it else forget(it) }
         val prefs = Mesh.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-        val key = "terminal.$hostId"
+        val key = "terminal.$at"
         return HostTerm(hostId, attachTo = prefs.getString(key, null)).also { t ->
             t.onOpened = { prefs.edit().putString(key, it).apply() }
             t.onEnd = { prefs.edit().remove(key).apply() }
-            plain[hostId] = t
+            plain[at] = t
             add(t)
         }
     }
@@ -208,8 +215,11 @@ object Terms {
 
     fun forget(t: HostTerm) {
         live.remove(t)
-        if (plain.entries.removeAll { it.value === t })
-            Mesh.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().remove("terminal.${t.hostId}").apply()
+        val gone = plain.entries.filter { it.value === t }.map { it.key }
+        gone.forEach { at ->
+            plain.remove(at)
+            Mesh.app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().remove("terminal.$at").apply()
+        }
     }
 
     /** The app on screen or not (MainActivity's start and stop): each terminal's connection let go of, or made again

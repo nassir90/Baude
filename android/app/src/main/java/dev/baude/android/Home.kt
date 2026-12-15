@@ -451,7 +451,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 HostPick()
             }
             InboxRow(inbox) // (right over the search: what's waiting on you, Inbox.kt)
-            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { meta() } // (Meta, under the
+            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { MetaShell.toggle() } // (its shell, as the wrench: dragged up, Meta in full) // (Meta, under the
             // Inbox, opened full screen: BaudeInternal#428)
             SidebarAction(Adwaita.TextXGeneric, Wording.SharedDocs.title, Modifier.fillMaxWidth()) { shared() } // (the
             // Shared docs, a notebook of their own, under Meta: BaudeInternal#448)
@@ -744,7 +744,7 @@ private fun HeaderIn(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle:
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             val skin = LocalSkin.current?.takeIf { LocalOverScene.current }
             // (over a scene: white, in the skin's title face, as the bar's title: no card of its own)
-            val style = if (skin != null) Type.folder.copy(fontSize = 14.sp).skinned(skin, 1.6f).overScene(skin) else Type.folder.copy(fontSize = 14.sp)
+            val style = if (skin != null) Type.folder.copy(fontSize = Tokens.Font.body * 0.85f).skinned(skin, 1.6f).overScene(skin) else Type.folder.copy(fontSize = Tokens.Font.body * 0.85f)
             Text(sec.label, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).weight(1f, fill = false))
             Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
@@ -888,7 +888,7 @@ private fun HeldTag(s: Msg.Session) {
 fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier = Modifier,
                   onClick: () -> Unit) {
     val c = LocalBaude.current
-    Row(modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 7.dp),
+    Row(modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).heightIn(min = 28.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(icon, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         Text(label, style = Type.body, color = c.fg, maxLines = 1)
@@ -899,13 +899,13 @@ fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: 
 @Composable
 fun SearchField(value: String, set: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
     val c = LocalBaude.current
-    Row(modifier.clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.08f)).padding(horizontal = 8.dp, vertical = 7.dp),
+    Row(modifier.clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.10f)).heightIn(min = 34.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(Adwaita.SystemSearch, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(hint, style = Type.body, color = c.dim, maxLines = 1)
             BasicTextField(value, set, singleLine = true, textStyle = Type.body.copy(color = c.fg),
-                cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth())
+                cursorBrush = SolidColor(c.fg), modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1022,7 +1022,7 @@ fun Heading(text: String) {
 fun Menu(items: List<Pair<String, () -> Unit>>) {
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(Adwaita.ViewMore, Wording.ChatHeader.menu) { open = true }
+        IconButton(Adwaita.OpenMenu, Wording.ChatHeader.menu) { open = true }
         Popover(open, { open = false }) {
             for ((label, go) in items) MenuChoice(label, false) { open = false; go() }
         }

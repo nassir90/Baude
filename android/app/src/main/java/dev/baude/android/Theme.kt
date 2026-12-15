@@ -29,6 +29,7 @@ data class BaudeColors(
     val window: Color,     // (window_bg_color)
     val fg: Color,         // (window_fg_color)
     val rule: Color,       // (borders at 0.9: every edge)
+    val border: Color,     // (borders: GPUI's theme.border, a card's and the chat's edge)
     val raised: Color,     // (view_fg_color at 0.06: a code block, a table's head)
     val card: Color,       // (card_bg_color)
     val accentBg: Color,   // (accent_bg_color: a suggested button)
@@ -43,7 +44,7 @@ data class BaudeColors(
     val added: Color,      // (diff.added: one put in, green)
     val dark: Boolean,     // (drawn for dark: Tokens.dark's)
 ) {
-    val dim: Color get() = fg.copy(alpha = fg.alpha * 0.6f)        // (.sysnote, .dim-label: 0.55–0.6)
+    val dim: Color get() = fg.copy(alpha = fg.alpha * 0.55f)       // (.sysnote, .dim-label; GPUI's muted foreground)
     val bubble: Color get() = accentBg.copy(alpha = 0.15f)          // (.user-bubble)
     val quiet: Color get() = fg.copy(alpha = fg.alpha * 0.07f)      // (.queued-bubble, .sender-bubble)
     val quietFg: Color get() = fg.copy(alpha = fg.alpha * 0.55f)    // (.queued-bubble's text)
@@ -52,7 +53,7 @@ data class BaudeColors(
 
 private fun baudeColors(t: ThemeTokens, dark: Boolean) = with(t.libadwaita) {
     BaudeColors(
-        frame = t.baude.frame, inside = t.baude.inside, window = windowBgColor, fg = windowFgColor, rule = t.baude.rule,
+        frame = t.baude.frame, inside = t.baude.inside, window = windowBgColor, fg = windowFgColor, rule = t.baude.rule, border = borders,
         raised = t.baude.raised, card = cardBgColor, accentBg = accentBgColor, accentFg = accentFgColor,
         accent = accentColor, destructive = destructiveColor, error = errorColor, warning = warningColor, success = successColor,
         dialog = dialogBgColor, removed = t.diff.removed, added = t.diff.added, dark = dark,
@@ -76,7 +77,7 @@ fun BaudeColors.themed(theme: Msg.Theme?): BaudeColors {
     val accentBg = c("libadwaita.accent_bg_color", accentBg)
     return copy(
         frame = c("baude.frame", frame), inside = c("baude.inside", inside), window = c("libadwaita.window_bg_color", window),
-        fg = c("libadwaita.window_fg_color", fg), rule = c("baude.rule", rule), raised = c("baude.raised", raised),
+        fg = c("libadwaita.window_fg_color", fg), rule = c("baude.rule", rule), border = c("libadwaita.borders", border), raised = c("baude.raised", raised),
         card = c("libadwaita.card_bg_color", card), accentBg = accentBg, accentFg = c("libadwaita.accent_fg_color", accentFg),
         accent = over["libadwaita.accent_color"]?.let(::hexColor)
             ?: if ("libadwaita.accent_bg_color" in over) Settings.standalone(accentBg, dark) else accent,
@@ -139,7 +140,9 @@ val LocalThemeBaude = staticCompositionLocalOf { LightBaude }
  * skin with fonts.ui its words are in that font, and a page's and a dialog's titles in fonts.heading at its
  * headingWeight (Skin.ui, Skin.heading): read as they're drawn, so a theme picked restyles what's shown. */
 object Type {
-    private val ui: FontFamily? get() = ThemeScene.skin.value?.ui
+    // (a skin's fonts.ui, else Inter: GPUI's face on a Mac is the system's, SF, which only Apple's platforms may carry;
+    // Inter is drawn to sit with it)
+    private val ui: FontFamily get() = ThemeScene.skin.value?.ui ?: UiFont.family
     /** A title's style made of style: in the skin's heading font at its weight, else as it is. */
     private fun heading(style: TextStyle): TextStyle = ThemeScene.skin.value?.takeIf { it.heading != null }
         ?.let { style.copy(fontFamily = it.heading, fontWeight = androidx.compose.ui.text.font.FontWeight(it.headingWeight)) } ?: style
@@ -182,11 +185,11 @@ fun BaudeTheme(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalBaude provides c, LocalThemeBaude provides c, LocalSkin provides ThemeScene.skin.value,
         androidx.compose.ui.platform.LocalDensity provides
         androidx.compose.ui.unit.Density(density.density * Settings.BASE_SCALE * Settings.globalScale.value,
-            density.fontScale * Settings.textScale.value)) {
+            density.fontScale * Settings.textScale.value * UiFont.SCALE)) {
         // (Material's own text (a menu's, a button's) in the skin's fonts.ui too, and its shapes the skin's: fields and
         // the small ones its control's, menus, cards and sheets its card's)
         val type = Typography(bodyLarge = Type.body, bodyMedium = Type.body).let { t ->
-            val ui = skin?.ui ?: return@let t
+            val ui = skin?.ui ?: UiFont.family
             Typography(displayLarge = t.displayLarge.copy(fontFamily = ui), displayMedium = t.displayMedium.copy(fontFamily = ui),
                 displaySmall = t.displaySmall.copy(fontFamily = ui), headlineLarge = t.headlineLarge.copy(fontFamily = ui),
                 headlineMedium = t.headlineMedium.copy(fontFamily = ui), headlineSmall = t.headlineSmall.copy(fontFamily = ui),
@@ -233,4 +236,25 @@ fun initials(name: String): String {
     if (words.isEmpty()) return ""
     val first = words.first().first().uppercase()
     return if (words.size > 1) first + words.last().first().uppercase() else first
+}
+
+/** The app's text face where a skin names none: Inter (fonts/Inter, as res/font/inter: build.gradle.kts's UiFontRes; its
+ * weights from its one variable file), and the size it's drawn at: GPUI's way, the tokens' every size in proportion to a smaller body
+ * (theirs is 15 for libadwaita's 11pt; GPUI draws 12 on a Mac, the phone 13, held closer). */
+object UiFont {
+    const val SCALE = 13f / 15f
+
+    @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+    val family: FontFamily by lazy {
+        fun font(res: Int, weight: Int, style: androidx.compose.ui.text.font.FontStyle) =
+            androidx.compose.ui.text.font.Font(res, androidx.compose.ui.text.font.FontWeight(weight), style,
+                variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
+                    androidx.compose.ui.text.font.FontVariation.weight(weight),
+                    // (its text cut, as SF's at a UI's sizes)
+                    androidx.compose.ui.text.font.FontVariation.Setting("opsz", 14f)))
+        FontFamily(listOf(400, 500, 600, 700).flatMap { w ->
+            listOf(font(R.font.inter, w, androidx.compose.ui.text.font.FontStyle.Normal),
+                font(R.font.inter_italic, w, androidx.compose.ui.text.font.FontStyle.Italic))
+        })
+    }
 }

@@ -3227,19 +3227,12 @@ impl Shell {
                         shell.chat().input.buffer().place_cursor(&shell.chat().input.buffer().end_iter());
                         shell.chat().input.grab_focus();
                     }
+                    if what == "send" {
+                        return shell.queue_send_now_turn(item.clone(), id.clone());
+                    }
                     let (network, item, id) = (shell.network.clone(), item.clone(), id.clone());
-                    // (send now's: each command and subagent running in the foreground moved to the background, so the
-                    // turn takes in what's sent now; unsaid if one can't be: windowdrafts.move_foreground)
-                    let moving = if what == "send" && shell.offers_background() && shell.history.borrow().0.as_ref() == Some(&item) { shell.history.borrow().1.backgroundable(&shell.chat().transcript.asks()) } else { Vec::new() };
                     let task = tokio::spawn(async move {
-                        // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
-                        for tool_use_id in moving {
-                            let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
-                        }
-                        let queue = match what {
-                            "send" => client.queue_send_now(&item.id, &id).await?,
-                            _ => client.queue_drop(&item.id, &id).await?,
-                        };
+                        let queue = client.queue_drop(&item.id, &id).await?;
                         network.queue_now(&item.host, &item.id, queue);
                         Ok(())
                     });
@@ -3250,6 +3243,25 @@ impl Shell {
                 .queued
                 .append(&chat::queued_turn(&turn.text, full, asleep, act("drop"), act("send"), act("edit")));
         }
+    }
+
+    /// A queued message sent now: its Send now button, and Space held while dictating (once queued). The one way it's
+    /// done: each command and subagent running in the foreground moved to the background, so the turn takes in
+    /// what's sent now (unsaid if one can't be: windowdrafts.move_foreground), then the host told.
+    fn queue_send_now_turn(self: &Rc<Self>, item: HostItem, id: String) {
+        let Some(client) = self.network.client(&item.host) else { return };
+        let network = self.network.clone();
+        let moving = if self.offers_background() && self.history.borrow().0.as_ref() == Some(&item) { self.history.borrow().1.backgroundable(&self.chat().transcript.asks()) } else { Vec::new() };
+        let task = tokio::spawn(async move {
+            // (moved first: send now may stop the turn, and a command stopped can't go on in the background)
+            for tool_use_id in moving {
+                let _ = client.control(&item.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+            }
+            let queue = client.queue_send_now(&item.id, &id).await?;
+            network.queue_now(&item.host, &item.id, queue);
+            Ok(())
+        });
+        self.finish(task, |shell, ()| shell.refresh());
     }
 
     /// Whether what's sent to the open chat waits for its subscription (disabled, or used up till it resets): its host
@@ -3595,12 +3607,18 @@ impl Shell {
     fn enqueue_message(self: &Rc<Self>, item: HostItem, text: String) -> bool {
         let Some(client) = self.network.client(&item.host) else {return false;};
         let network = self.network.clone();
+        let queued = client_core::queue::message(&text);
+        // (Space held while dictating: once queued, sent now by the queued message's own Send now)
+        let now = self.chat().voice.dictated_now.get().then(|| (item.clone(), queued.id.clone()));
         let task = tokio::spawn(async move {
-            let queue = client.queue_add(&item.id, &text).await?;
+            let queue = client.queue_add(&item.id, queued).await?;
             network.queue_now(&item.host, &item.id, queue);
             Ok(())
         });
-        self.finish(task, |shell, ()| shell.refresh());
+        self.finish(task, move |shell, ()| {
+            shell.refresh();
+            if let Some((item, id)) = now { shell.queue_send_now_turn(item, id); }
+        });
         true
     }
 

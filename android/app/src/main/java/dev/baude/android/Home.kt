@@ -460,6 +460,9 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 SearchField(query, { query = it }, Wording.Sidebar.search, Modifier.weight(1f))
                 ViewMenu(snack)
             }
+            // (what's typed looked for in every chat's words too, a tap away: BaudeInternal#629)
+            if (query.isNotBlank()) SidebarAction(Adwaita.SystemSearch, Wording.TranscriptSearch.inWords(query = query.trim()),
+                Modifier.fillMaxWidth()) { Panes.goMain(listOf("search", query.trim())) }
         }
         }
         val said = hostState(picked())
@@ -898,8 +901,10 @@ fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: 
 
 /** A search entry, as Gtk.SearchEntry's: its icon, rounded, on the faint fill. */
 @Composable
-fun SearchField(value: String, set: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
+fun SearchField(value: String, set: (String) -> Unit, hint: String, modifier: Modifier = Modifier, focus: Boolean = false) {
     val c = LocalBaude.current
+    val ask = remember { androidx.compose.ui.focus.FocusRequester() }
+    if (focus) LaunchedEffect(Unit) { ask.requestFocus() } // (typed into as it's shown, where it's the screen's own)
     // (its glass and words as a sidebar action's icon and name are: 10 in, 10 between, so on Home they're in line)
     Row(modifier.clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.10f)).heightIn(min = 34.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -907,7 +912,7 @@ fun SearchField(value: String, set: (String) -> Unit, hint: String, modifier: Mo
         Box(Modifier.weight(1f)) {
             if (value.isEmpty()) Text(hint, style = Type.body, color = c.dim, maxLines = 1)
             BasicTextField(value, set, singleLine = true, textStyle = Type.body.copy(color = c.fg),
-                cursorBrush = SolidColor(c.fg), modifier = Modifier.fillMaxWidth())
+                cursorBrush = SolidColor(c.fg), modifier = Modifier.fillMaxWidth().focusRequester(ask))
         }
     }
 }

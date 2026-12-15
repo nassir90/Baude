@@ -1,0 +1,230 @@
+[
+ {
+  "name": "propose_edit",
+  "description": "Propose a change to a page of the user's notes, in the notebook open. The user sees it on the page as a diff and accepts or rejects it; nothing is written until they accept. old_text is the text that new_text replaces, copied exactly (whitespace and Markdown too), and found once in the page as it reads with the pending edits applied (list_edits): give more of what's around it if it's there more than once. Text one of the pending edits puts in, or text it replaces: that edit is revised to take this in, not a second one made. To fill in or change a passage the user selected, old_text is that selection. An empty old_text adds new_text at the page's end. Returns the edit's id, or why nothing was shown.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "page",
+    "old_text",
+    "new_text"
+   ],
+   "properties": {
+    "page": {
+     "type": "string",
+     "description": "the page's name (Spec, or Spec:Auth for a sub-page) or its file"
+    },
+    "old_text": {
+     "type": "string"
+    },
+    "new_text": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "list_edits",
+  "description": "The edits still waiting for the user to accept or reject, in the notebook open (or on one page), in page order: each one's id, page, old_text (what it replaces, as the page has it now), new_text and by (who proposed it: you, or their name).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "page": {
+     "type": "string",
+     "description": "only this page's (its name or its file)"
+    }
+   }
+  }
+ },
+ {
+  "name": "revise_edit",
+  "description": "Change a pending edit (list_edits): new_text is what it puts in now; old_text, if given, what it replaces now (found once in the page, not in another pending edit's passage). It stays one edit, waiting for the user. new_text the same as what it replaces takes it back.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "id",
+    "new_text"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "new_text": {
+     "type": "string"
+    },
+    "old_text": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "withdraw_edit",
+  "description": "Take back a pending edit (list_edits): it goes from the page, the page as it is.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "id"
+   ],
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "add_page",
+  "description": "Add a page to a notebook, with its text (Markdown). A sub-page's name is its parent's and its own: Work:Plans. notebook: the one it goes in (left out: the one open).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "page"
+   ],
+   "properties": {
+    "page": {
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "notebook": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "the host the notebook's on (left out: the one picked)"
+    }
+   }
+  }
+ },
+ {
+  "name": "delete_page",
+  "description": "Delete a page (not Home); its sub-pages stay. notebook and host: where it is (left out: the one open).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "page"
+   ],
+   "properties": {
+    "page": {
+     "type": "string"
+    },
+    "notebook": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "the host the notebook's on (left out: the one picked)"
+    }
+   }
+  }
+ },
+ {
+  "name": "move_pages",
+  "description": "Move pages, each with its sub-pages, under another page (under: its name; empty: the top), keeping their own names; links to them follow. from_notebook: the notebook they're in, to_notebook: the one they go to (either left out: the one open).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "pages",
+    "under"
+   ],
+   "properties": {
+    "pages": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "under": {
+     "type": "string"
+    },
+    "from_notebook": {
+     "type": "string"
+    },
+    "to_notebook": {
+     "type": "string"
+    },
+    "from_host": {
+     "type": "string",
+     "description": "the host from_notebook's on (left out: host's, or the one picked)"
+    },
+    "to_host": {
+     "type": "string",
+     "description": "the host to_notebook's on (left out: host's, or the one picked)"
+    },
+    "host": {
+     "type": "string",
+     "description": "both notebooks' host, where from_host and to_host aren't given"
+    }
+   }
+  }
+ },
+ {
+  "name": "add_notebook",
+  "description": "Make a notebook, empty but for Home, at once (not opened): add_page notebook and move_pages to_notebook fill it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "the host the notebook's on (left out: the one picked)"
+    }
+   }
+  }
+ },
+ {
+  "name": "edit_page",
+  "description": "Change a page's text at once, as part of the change you're making to the pages this turn (fixing what refers to pages you moved, say): undone with the rest of it, as one. old_text is the text it replaces, copied exactly and found once in the page; empty, new_text goes at the page's end. For writing the user should review first: propose_edit. notebook and host: where the page is (left out: the one open).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "page",
+    "old_text",
+    "new_text"
+   ],
+   "properties": {
+    "page": {
+     "type": "string"
+    },
+    "old_text": {
+     "type": "string"
+    },
+    "new_text": {
+     "type": "string"
+    },
+    "notebook": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string",
+     "description": "the host the notebook's on (left out: the one picked)"
+    }
+   }
+  }
+ },
+ {
+  "name": "highlight_pages",
+  "description": "Mark pages in the pages' list, changing nothing, to show the user which you mean (till their next message).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "pages"
+   ],
+   "properties": {
+    "pages": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ }
+]

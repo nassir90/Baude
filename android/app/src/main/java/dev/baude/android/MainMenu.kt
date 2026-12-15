@@ -98,6 +98,7 @@ fun ChatMenu(hostId: String, sid: String, feedback: () -> Unit, screen: (String)
     MainMenu(listOf(
         listOfNotNull(
             MenuItem(Wording.Find.placeholder) { Find.open["$hostId/$sid"] = true },
+            MenuItem(Wording.TranscriptSearch.title) { Panes.goMain(listOf("search")) }, // (every chat's words: BaudeInternal#629)
             MenuItem(Wording.Window.copyTranscript) { copyReport(ctx, hostId, sid) },
             if (sid.isEmpty()) null else MenuItem(Wording.Window.readOnly, Settings.isReadOnly(sid) || isArchived(hostId, sid) ||
                 !writes, enabled = !isArchived(hostId, sid) && writes) { // (writes false: its host lets this phone only read it)
@@ -132,6 +133,7 @@ fun HomeMenu(settings: () -> Unit, changelog: () -> Unit, mesh: () -> Unit, feed
              tool: (String, String) -> Unit = { _, _ -> }, subscriptions: () -> Unit = {}) {
     val host = picked()?.takeIf { it != "phone" }
     MainMenu(listOf(
+        listOf(MenuItem(Wording.TranscriptSearch.title) { Panes.goMain(listOf("search")) }), // (every chat's words: BaudeInternal#629)
         listOf(fullWidth()),
         paneItems(),
         listOfNotNull(

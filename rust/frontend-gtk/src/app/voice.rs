@@ -62,6 +62,8 @@ pub(super) struct Voice {
     /// A send that dictation makes (Enter, or hands-free's pause): it leaves the conversation where it's
     /// scrolled to, as a call's turns do (dispatch_message).
     pub(crate) dictated: Cell<bool>,
+    /// That send at once (Space held): queued and sent now if the chat's busy (enqueue_message).
+    pub(crate) dictated_now: Cell<bool>,
     receiving: Cell<bool>,
 }
 
@@ -88,6 +90,7 @@ impl Voice {
             configuring: Cell::new(false),
             dictating: Cell::new(false),
             dictated: Cell::new(false),
+            dictated_now: Cell::new(false),
             receiving: Cell::new(false),
         }
     }
@@ -311,8 +314,9 @@ impl Shell {
     fn hold_space(self: &Rc<Self>, meta: bool, hands_free: bool) -> bool {
         let v = &self.chat().voice;
         if let Some(d) = v.dictation.borrow_mut().as_mut() {
-            // (Space while dictating stops, keeping the words: Enter sends them)
-            if d.recording() { d.release(); }
+            // (Space while dictating sends what's in the box, as Enter does: a tap queued behind the turn going, held
+            // sent at once; the mic button stops, keeping it)
+            if d.recording() { d.press_send(); }
             return true;
         }
         let owner = self.view.borrow().selected_chat.clone();
@@ -404,10 +408,18 @@ impl Shell {
                 }
                 return glib::ControlFlow::Continue;
             };
-            if let Ok(SpaceAction::Send(text)) = &result {
+            if let Ok(SpaceAction::Send(text) | SpaceAction::SendNow(text)) = &result {
+                let now = matches!(result, Ok(SpaceAction::SendNow(_)));
                 drop(slot);
                 if meta { shell.meta.ask(text); }
-                else { buffer.set_text(text); voice.dictated.set(true); shell.send(); voice.dictated.set(false); }
+                else {
+                    buffer.set_text(text);
+                    voice.dictated.set(true);
+                    voice.dictated_now.set(now);
+                    shell.send();
+                    voice.dictated.set(false);
+                    voice.dictated_now.set(false);
+                }
                 return glib::ControlFlow::Continue;
             }
             slot.take();

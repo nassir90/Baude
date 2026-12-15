@@ -594,7 +594,12 @@ impl InboxPage {
         for name in missing {
             self.fetch_picture(shell, &ask.host, &ask.ask.id, number, name);
         }
-        card.append(&crate::chat::markdown(&body));
+        let shown_body = crate::chat::markdown(&body);
+        if full {
+            card.append(&shown_body);
+        } else {
+            card.append(&self.cut_body(shell, ask, shown_body.upcast()));
+        }
         // (what Send to model now says if it can't)
         let queued_note = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).css_classes(["error", "caption"]).build();
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
@@ -815,6 +820,86 @@ impl InboxPage {
         }
         card.append(&write);
         frame.upcast()
+    }
+
+    /// A listed ask's body (BaudeInternal#682, inboxview.Cut): at most CUT tall, fading over its last FADE, with Show
+    /// more / Show less under it, only when the cut hides something; a click on it (not a link's, not a selection's)
+    /// opens the ask on its own page (#675).
+    fn cut_body(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef, body: gtk::Widget) -> gtk::Widget {
+        const CUT: i32 = 160;
+        const FADE: i32 = 48;
+        let column = column(4);
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .propagate_natural_height(true)
+            .max_content_height(CUT)
+            .child(&body)
+            .build();
+        let fade = gtk::Box::builder().height_request(FADE).valign(gtk::Align::End).can_target(false).css_classes(["ask-fade"]).visible(false).build();
+        let over = gtk::Overlay::builder().child(&scroller).build();
+        over.add_overlay(&fade);
+        column.append(&over);
+        let more = gtk::Button::builder().label(say("git.show_more", &[])).halign(gtk::Align::Start).css_classes(["flat", "ask-more"]).visible(false).build();
+        column.append(&more);
+        // (the cut only where it hides something: measured once it's laid out at its width, again as that changes)
+        let whole = Rc::new(std::cell::Cell::new(false));
+        {
+            let (body, fade, more, whole) = (body.clone(), fade.downgrade(), more.downgrade(), Rc::clone(&whole));
+            let measured = std::cell::Cell::new(0);
+            scroller.add_tick_callback(move |sc, _| {
+                let width = sc.width();
+                if width > 0 && !whole.get() && measured.replace(width) != width {
+                    let (_, tall, _, _) = body.measure(gtk::Orientation::Vertical, width);
+                    let long = tall > CUT + 1;
+                    if let Some(f) = fade.upgrade() {
+                        f.set_visible(long);
+                    }
+                    if let Some(m) = more.upgrade() {
+                        m.set_visible(long);
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+        {
+            let (sc, fade, whole) = (scroller.downgrade(), fade.downgrade(), Rc::clone(&whole));
+            more.connect_clicked(move |b| {
+                let open = !whole.get();
+                whole.set(open);
+                if let Some(sc) = sc.upgrade() {
+                    sc.set_max_content_height(if open { -1 } else { CUT });
+                }
+                if let Some(f) = fade.upgrade() {
+                    f.set_visible(!open);
+                }
+                b.set_label(&say(if open { "inbox.show_less" } else { "git.show_more" }, &[]));
+            });
+        }
+        // (a plain click on it: its page; one on a link, or that's left a selection, the text's own)
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (page, weak, item) = (Rc::downgrade(self), Rc::downgrade(shell), ask.item());
+        click.connect_released(move |g, n, x, y| {
+            if n != 1 {
+                return;
+            }
+            let Some(w) = g.widget() else { return };
+            let picked = w.pick(x, y, gtk::PickFlags::DEFAULT);
+            let label = picked.as_ref().and_then(|p| p.downcast_ref::<gtk::Label>().cloned().or_else(|| p.ancestor(gtk::Label::static_type()).and_downcast()));
+            if label.as_ref().is_some_and(|l| l.current_uri().is_some() || l.selection_bounds().is_some()) {
+                return;
+            }
+            let (page, weak, item) = (page.clone(), weak.clone(), item.clone());
+            // (after the press is done with: the text's own handling first)
+            glib::idle_add_local_once(move || {
+                if let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) {
+                    page.open_ask(&shell, item);
+                }
+            });
+        });
+        over.add_controller(click);
+        column.upcast()
     }
 
     /// An ask's form: each field a row of its kind, what's typed kept by the page.

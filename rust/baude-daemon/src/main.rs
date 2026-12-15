@@ -18,6 +18,16 @@ fn main() -> ExitCode {
     {
         return daemon_core::piclaude::main();
     }
+    // (a chat's MCP tool as a command in its agent's shell, a link to this binary named mcp__server__tool: shellmcp)
+    if let Some(name) = env::args_os().next().and_then(|a| {
+        std::path::Path::new(&a)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(daemon_core::shellmcp::PREFIX))
+    }) {
+        let args: Vec<String> = env::args().skip(1).collect();
+        return ExitCode::from(daemon_core::shellmcp::shim(&name, &args) as u8);
+    }
     // (a chat's tool servers: chat-tools, mesh-tools, emission-tools, multiplex-tools; no runtime, no daemon)
     let args: Vec<String> = env::args().skip(1).collect();
     if let Some(code) = daemon_core::tools::run(&args) {

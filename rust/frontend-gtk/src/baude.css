@@ -127,6 +127,8 @@ button.sort-on { background: alpha(currentColor, 0.15); }
 .attach-thumb { border-radius: 6px; }
 .file-thumb { border-radius: 3px; }
 .attach-chip.image { background: none; padding: 0; }
+.shell-call { background: @baude_raised; border-radius: {radius.card}; padding: 1px 6px; font-size: smaller; }
+.shell-calls flowboxchild { padding: 0; min-width: 0; }
 .codeblock { background: @baude_raised; border-radius: {radius.code}; }
 .kube-error-fix, .dep-fix { background: @baude_raised; border-radius: {radius.code}; padding: 2px 2px 2px 10px; }
 .codeblock .code-scroll > viewport > label, .codeblock .code-scroll > label { padding: 6px 8px; }

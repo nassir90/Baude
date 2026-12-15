@@ -4371,6 +4371,15 @@ impl Shell {
                             {"header": "Platforms", "question": "Which builds should run?", "multiSelect": true, "options": "(list)"}]}})).unwrap();
                     shell.chat().transcript.set_asks(vec![ask], Rc::new(|_, _, _| {}));
                 }
+                // (with "shell-mcp": a Bash call that runs MCP tools as commands, its input opened: what it calls under it)
+                if shell.scene.iter().any(|s| s == "shell-mcp") {
+                    let command = "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1\ndone | mcp__chat__ask_user --text \"$(cat)\"";
+                    tool.name = "Bash".into();
+                    tool.input = serde_json::json!({"command": command, "description": "Read each chat's last message"});
+                    tool.body = command.into();
+                    tool.output = Some(text.replace("\\n", "\n"));
+                    shell.chat().transcript.open_input("scene-tool");
+                }
                 // (with "mcp": an MCP tool's call, its input opened: its arguments as a table)
                 if shell.scene.iter().any(|s| s == "mcp") {
                     tool.name = "mcp__mesh__start_session".into();

@@ -672,7 +672,31 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                     .children(q.answer.map(|a| div().pl(px(8.)).child(format!("→  {a}"))))
             }))
             .into_any_element(),
-        InputView::Shell(command) => code_box(&format!("{}:in", tool.id), &command, "bash", m, window, cx),
+        InputView::Shell { command, tools } if tools.is_empty() => code_box(&format!("{}:in", tool.id), &command, "bash", m, window, cx),
+        // (the MCP tools it runs as commands, BaudeInternal#688: under it, each once, as the chat names a tool)
+        InputView::Shell { command, tools } => {
+            let theme = cx.theme().clone();
+            column()
+                .gap(px(6.))
+                .child(code_box(&format!("{}:in", tool.id), &command, "bash", m, window, cx))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .items_center()
+                        .child(div().text_color(theme.muted_foreground).child(say("tool_calls.shell_calls", &[])))
+                        .children(tools.into_iter().map(|t| {
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(6.))
+                                .text_size(px(m.body * 0.9))
+                                .bg(theme.foreground.opacity(0.08))
+                                .child(t.label)
+                        })),
+                )
+                .into_any_element()
+        }
         InputView::Table(rows) => kv_table(&tool.id, &rows, m, window, cx),
         InputView::Json(json) => code_box(&format!("{}:in", tool.id), &json, "json", m, window, cx),
     }
@@ -1026,6 +1050,13 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     asking.ended = false;
     let mut failed = call("scene-failed", "Bash", serde_json::json!({"command": "false", "description": "Fail"}), Some("exit status 1"));
     failed.failed = true;
+    // (a command that runs MCP tools as commands: what it calls under it, BaudeInternal#688)
+    let shell_mcp = call(
+        "scene-shell-mcp",
+        "Bash",
+        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
+        Some("asked"),
+    );
     let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));
     let second = call("scene-run-1", "Glob", serde_json::json!({"pattern": "**/*.rs"}), Some("src/main.rs\nsrc/lib.rs"));
     let run = history::ToolRun(vec![Arc::new(ChatBlock::Tool(first)), Arc::new(ChatBlock::Tool(second))]);
@@ -1033,6 +1064,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ("scene-edit".into(), false),
         ("scene-todo".into(), false),
         ("scene-mcp".into(), false),
+        ("scene-shell-mcp".into(), false),
         ("scene-read".into(), true),
         ("scene-failed".into(), true),
         (tool_view::run_key(&run), false),
@@ -1042,6 +1074,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         ChatBlock::Tool(agent),
         ChatBlock::Tool(todo),
         ChatBlock::Tool(mcp),
+        ChatBlock::Tool(shell_mcp),
         ChatBlock::Tool(read),
         ChatBlock::Tool(stopped),
         ChatBlock::Tool(asking),

@@ -235,7 +235,8 @@ impl Agent {
         }
         command
             .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
-            .envs(&session.environment);
+            .envs(&session.environment)
+            .envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
         // (its Claude account's sign-in: claude.py's claude_launch)
         let token = crate::accounts::claude_account(&session.meta, &mut command)?;
         let agent = Self::run(
@@ -313,7 +314,8 @@ impl Agent {
         }
         command
             .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
-            .envs(&session.environment);
+            .envs(&session.environment)
+            .envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
         let agent = Self::run(
             command,
             Box::new(Claude),

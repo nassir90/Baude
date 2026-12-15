@@ -98,8 +98,8 @@ pub enum InputView {
     Prompt { prompt: String, rest: Vec<KvRow> },
     /// An AskUserQuestion's questions and their answers.
     Questions(Vec<Question>),
-    /// A command as it is.
-    Shell(String),
+    /// A command as it is, and the MCP tools it runs as shell commands (BaudeInternal#688), each once.
+    Shell { command: String, tools: Vec<ShellTool> },
     /// Anything else, an MCP tool's say: its arguments as a table.
     Table(Vec<KvRow>),
     /// Nothing a table can show: its input as JSON.
@@ -119,6 +119,36 @@ pub enum OutputView {
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
+}
+
+/// An MCP tool a shell command runs by its command (mcp__server__tool, a chat's agent's PATH has one for each of its
+/// tools: BaudeInternal#688): its name, and as it's shown ("Mesh / Hosts").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellTool {
+    pub name: String,
+    pub label: String,
+}
+
+/// The MCP tools a command runs, each once, in the order it first names them: every word that starts mcp__ and names a
+/// server and a tool.
+pub fn shell_tools(command: &str) -> Vec<ShellTool> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out: Vec<ShellTool> = Vec::new();
+    let mut at = 0;
+    while let Some(found) = command[at..].find("mcp__") {
+        let start = at + found;
+        let end = command[start..].find(|c: char| !word(c)).map_or(command.len(), |n| start + n);
+        at = end.max(start + 5);
+        if command[..start].chars().next_back().is_some_and(word) {
+            continue;
+        }
+        let name = &command[start..end];
+        let named = name["mcp__".len()..].split_once("__").is_some_and(|(server, tool)| !server.is_empty() && !tool.is_empty());
+        if named && !out.iter().any(|t| t.name == name) {
+            out.push(ShellTool { name: name.to_owned(), label: crate::history::tool_label(name) });
+        }
+    }
+    out
 }
 
 /// A file's language by its name's extension ("" none).
@@ -224,7 +254,7 @@ pub fn input_view(tool: &ToolCall) -> InputView {
                     .collect(),
             )
         }
-        _ if tool.is_shell() => InputView::Shell(tool.body.clone()),
+        _ if tool.is_shell() => InputView::Shell { command: tool.body.clone(), tools: shell_tools(&tool.body) },
         _ => match kv_rows(input, &[]) {
             rows if rows.is_empty() => InputView::Json(tool.body.clone()),
             rows => InputView::Table(rows),
@@ -460,7 +490,18 @@ mod tests {
         assert_eq!(rows[1].key, "prompt");
         assert!(rows[1].block);
         let bash = call("Bash", serde_json::json!({"command": "ls"}));
-        assert_eq!(input_view(&bash), InputView::Shell("ls".into()));
+        assert_eq!(input_view(&bash), InputView::Shell { command: "ls".into(), tools: Vec::new() });
+    }
+
+    #[test]
+    fn a_command_names_the_mcp_tools_it_runs_once_each() {
+        let names = |c: &str| super::shell_tools(c).into_iter().map(|t| t.name).collect::<Vec<_>>();
+        assert_eq!(
+            names("mcp__mesh__hosts | jq .; mcp__chat__ask_user --q 'x' && mcp__mesh__hosts"),
+            ["mcp__mesh__hosts", "mcp__chat__ask_user"]
+        );
+        assert!(names("echo xmcp__mesh__hosts mcp__ mcp__mesh mcp__mesh__").is_empty());
+        assert_eq!(names("$(mcp__emission__tabs_context)"), ["mcp__emission__tabs_context"]);
     }
 
     #[test]

@@ -199,22 +199,35 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
         )));
     };
     let wait = asked.timeout.clone().flatten().and_then(|t| t.as_f64()).filter(|t| *t > 0.0).map_or(WAIT_S, |t| t.min(MOST_S));
-    let end = Instant::now() + Duration::from_secs_f64(wait);
     let folder = found.project.as_deref().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(crate::state::home);
     let mut command = Command::new(expanded(command));
     command
         .args(found.config.args.iter().map(|a| expanded(a)))
         .envs(found.config.env.iter().map(|(k, v)| (k.clone(), expanded(v))))
-        .current_dir(folder)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .current_dir(folder);
+    let tool = asked.tool.clone().flatten().filter(|t| !t.is_empty());
+    let arguments = serde_json::to_value(asked.arguments.clone().flatten().unwrap_or_default()).unwrap_or(Value::Null);
+    exchange(&found.name, command, wait, tool.as_deref(), arguments)
+}
+
+/// A server run as command: started, initialized, its tools listed (no tool) or the tool called with arguments (a JSON
+/// object), and stopped, all within wait seconds. Its answer's its own (any JSON, read by its caller).
+pub(crate) fn exchange(
+    name: &str,
+    mut command: Command,
+    wait: f64,
+    tool: Option<&str>,
+    arguments: Value,
+) -> Result<wire::McpCallReply, Failure> {
+    let end = Instant::now() + Duration::from_secs_f64(wait);
+    let found_name = name.to_owned();
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     // (a group of its own: an npx or uvx wrapper's server stopped with it)
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .spawn()
-        .map_err(|e| Failure::value(format!("{} didn't start: {}", found.name, crate::state::os_text(&e, None))))?;
+        .map_err(|e| Failure::value(format!("{found_name} didn't start: {}", crate::state::os_text(&e, None))))?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     // (written on a thread of its own: a server that stops reading can't hold the call past its time)
@@ -234,7 +247,7 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
             }
         }
     });
-    let name = found.name.clone();
+    let name = found_name.clone();
     let send = |msg: Value| -> Result<(), Failure> {
         to_server.send(msg).map_err(|_| Failure::value(format!("{name} stopped taking requests")))
     };
@@ -245,10 +258,10 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
             let line = match rx.recv_timeout(left) {
                 Ok(line) => line,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return Err(Failure::value(format!("{} didn't answer within {wait} s", found.name)));
+                    return Err(Failure::value(format!("{} didn't answer within {wait} s", found_name)));
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(Failure::value(format!("{} stopped before it answered", found.name)));
+                    return Err(Failure::value(format!("{} stopped before it answered", found_name)));
                 }
             };
             let Ok(got) = serde_json::from_str::<Answer>(&line) else { continue };
@@ -268,7 +281,7 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
                 continue;
             }
             if let Some(error) = got.error {
-                return Err(Failure::value(format!("{}: {}", found.name, error.message)));
+                return Err(Failure::value(format!("{}: {}", found_name, error.message)));
             }
             return Ok(got.result.unwrap_or(Value::Null));
         }
@@ -279,9 +292,8 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
             "clientInfo": {"name": "baude-task", "version": env!("CARGO_PKG_VERSION")}}}))?;
         answer(1)?;
         send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
-        match asked.tool.clone().flatten().filter(|t| !t.is_empty()) {
+        match tool {
             Some(tool) => {
-                let arguments = asked.arguments.clone().flatten().unwrap_or_default();
                 send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                     "params": {"name": tool, "arguments": arguments}}))?;
                 Ok(wire::McpCallReply { result: Some(answer(2)?), ..Default::default() })
@@ -298,10 +310,10 @@ fn call_with(asked: &wire::McpCall, config: &std::path::Path) -> Result<wire::Mc
                     match page.get("nextCursor").filter(|c| !c.is_null()) {
                         None => break,
                         Some(_) if id >= 50 => {
-                            return Err(Failure::value(format!("{} lists more than 50 pages of tools", found.name)));
+                            return Err(Failure::value(format!("{} lists more than 50 pages of tools", found_name)));
                         }
                         Some(next) if cursor_seen.contains(next) => {
-                            return Err(Failure::value(format!("{} lists the same page of tools again", found.name)));
+                            return Err(Failure::value(format!("{} lists the same page of tools again", found_name)));
                         }
                         Some(next) => {
                             cursor_seen.push(next.clone());

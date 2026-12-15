@@ -70,6 +70,15 @@ pub(crate) struct Tools {
     /// Its MCP servers, by name.
     pub servers: BTreeMap<String, McpServerSpec>,
     pub rules: Vec<String>,
+    /// Its tools as commands in its agent's shell (shellmcp): None where there's no folder for them.
+    pub shell: Option<crate::shellmcp::Shell>,
+}
+
+impl Tools {
+    /// What an agent's command is started with for its shell's tools (shellmcp::Shell::env), if it has them.
+    pub fn shell_env(&self, environment: &BTreeMap<String, String>) -> Vec<(String, String)> {
+        self.shell.as_ref().map(|s| s.env(environment).to_vec()).unwrap_or_default()
+    }
 }
 
 /// claude's --mcp-config: its MCP servers.
@@ -161,5 +170,6 @@ pub(crate) fn agent_tools(server: &Server, session: &Session) -> Option<Tools> {
             );
         }
     }
-    Some(Tools { servers, rules })
+    let shell = crate::shellmcp::prepare(session, &servers, &rules);
+    Some(Tools { servers, rules, shell })
 }

@@ -1979,7 +1979,8 @@ fn task_op(
             // (what it does, in a line, and the chat it was asked for from: kept with its run)
             let description = r.description.clone().flatten().as_deref().and_then(one_line);
             let from = r.from.clone().flatten().filter(|f| crate::state::is_id(f));
-            let run = if description.is_some() || from.is_some() {
+            // (not a skipped record: it stands for every firing while the task ran, whoever asked)
+            let run = if (description.is_some() || from.is_some()) && run.status != wire::TaskRunStatus::Skipped {
                 server.tasks.stores.get_mut(&sid).unwrap().update(&run.id, |kept| {
                     kept.description = description;
                     kept.from = from;

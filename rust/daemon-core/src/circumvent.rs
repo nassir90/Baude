@@ -77,6 +77,8 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
         mode: Some(Some("auto".into())),
         spawned_by: Some(sid.clone()),
         start_key: Some(uuid::Uuid::new_v4().to_string()),
+        // (the caller's: a refusal of the start answers its circumvent)
+        req: asked.req.clone(),
         ..Default::default()
     };
     let start_msg = serde_json::to_value(&start).unwrap_or_default();

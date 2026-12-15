@@ -83,6 +83,11 @@
     "no_local_models": "No Local Models Loaded",
     "model_chats": ".input {$chats :number} .match $chats one {{{$provider} · {$chats} Chat}} * {{{$provider} · {$chats} Chats}}",
     "model_gpu": "{$size} · {$gpu} on GPU",
-    "chat_cache": "{$tokens} Tokens · {$cache}"
+    "chat_cache": "{$tokens} Tokens · {$cache}",
+    "disk_title": "Disk",
+    "disk_total": "Baude takes",
+    "disk_total_tip": "All of Baude's folders on this host, and the agents' transcripts of its chats, measured at most once an hour",
+    "disk_transcripts": "Agents' transcripts",
+    "disk_files": "{$n} files"
   }
 }

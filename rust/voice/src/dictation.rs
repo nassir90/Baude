@@ -42,9 +42,9 @@ fn timings() -> &'static Timings {
             call: token("hold.call", 850).as_millis(),
             configure: token("hold.configure", 1650).as_millis(),
             pause: token("pause", 720),
-            finished: token("send.finished", 1500),
-            unsure: token("send.unsure", 6000),
-            unfinished: token("send.unfinished", 15000),
+            finished: token("send.finished", 5000),
+            unsure: token("send.unsure", 8000),
+            unfinished: token("send.unfinished", 12000),
         }
     })
 }
@@ -126,9 +126,9 @@ fn send_after(text: &str) -> Duration {
 pub struct Dictation {
     input: picker::Input,
     input_only: bool,
-    /// Shift+Space: sends by itself after a pause (send_after). Otherwise only Space sends.
+    /// Shift+Space: sends by itself after a pause (send_after). Otherwise only Enter sends.
     hands_free: bool,
-    /// Space pressed while dictating: send once the last words are in.
+    /// Enter pressed while dictating: send once the last words are in.
     sending: bool,
     /// Hands-free: when what's in the box goes, unless speech starts again first.
     due: Option<Instant>,
@@ -223,7 +223,7 @@ impl Dictation {
         true
     }
 
-    /// Space while dictating: stop listening and send what's in the box once the last words are in
+    /// Enter while dictating: stop listening and send what's in the box once the last words are in
     /// (Inbox and Feedback boxes have nothing to send to: there it only stops).
     pub fn send(&mut self) {
         self.sending = self.recording() && !self.input_only;
@@ -417,7 +417,7 @@ impl Dictation {
                 let t = ((elapsed.as_millis().saturating_sub(dictate)) as f32 / 170.).min(1.);
                 self.expansion = t * t * (3. - 2. * t);
                 self.label = match level {
-                    Tier::Dictate if self.hands_free => "Auto-send",
+                    Tier::Dictate if self.hands_free => "Dictate · auto-send",
                     Tier::Dictate => "Dictate",
                     Tier::Call => "Call",
                     Tier::Configure => "Configure",
@@ -459,7 +459,7 @@ impl Dictation {
                         self.prefix = text;
                         continue;
                     }
-                    // A phrase goes into the box. Only Space sends it, or, hands-free, a long
+                    // A phrase goes into the box. Only Enter sends it, or, hands-free, a long
                     // enough pause after it. Slash commands stay editable and are never auto-run.
                     if self.hands_free && !self.input_only && !text.trim_start().starts_with('/') {
                         self.due = Some(Instant::now() + send_after(&text));
@@ -708,7 +708,7 @@ fn waited(d: &mut Dictation) {
 }
 
 #[test]
-fn a_pause_never_sends_and_space_does() {
+fn a_pause_never_sends_and_enter_does() {
     let (mut d, tx) = recording(Dictation::gesture("Typed"));
     assert!(!d.receiving());
     d.received.store(true, Ordering::Relaxed);
@@ -719,7 +719,7 @@ fn a_pause_never_sends_and_space_does() {
     assert!(d.due.is_none());
     tx.send(Event::Said("more".into())).unwrap();
     assert_eq!(d.poll_editor("Typed spoken words."), None);
-    // Space: the last words, then everything in the box, sent.
+    // Enter: the last words, then everything in the box, sent.
     d.send();
     assert!(!d.receiving());
     // (phrases still decoding, a noise blip among them, all go in before it's sent)
@@ -777,7 +777,7 @@ fn endings_set_the_hands_free_wait() {
     }
     let t = timings();
     assert!(t.finished < t.unsure && t.unsure < t.unfinished);
-    assert_eq!(t.unfinished, Duration::from_secs(15));
+    assert_eq!(t.unfinished, Duration::from_secs(12));
     assert_eq!(send_after("fix the"), t.unfinished - t.pause);
 }
 
@@ -787,7 +787,7 @@ fn hands_free_sends_after_a_pause_and_speaking_again_waits() {
     tx.send(Event::Said("fix the".into())).unwrap();
     assert_eq!(d.poll_editor(""), None);
     let due = d.due.unwrap() - Instant::now();
-    assert!(due > Duration::from_secs(13), "{due:?}");
+    assert!(due > Duration::from_secs(10), "{due:?}");
     // Speaking again: no send till the next pause.
     tx.send(Event::Partial("build".into())).unwrap();
     assert_eq!(d.poll_editor("fix the"), None);
@@ -799,7 +799,7 @@ fn hands_free_sends_after_a_pause_and_speaking_again_waits() {
     tx.send(Event::Said("build.".into())).unwrap();
     assert_eq!(d.poll_editor("fix the"), None);
     assert_eq!(d.rendered(), "fix the build.");
-    assert!(d.due.unwrap() - Instant::now() < Duration::from_secs(2));
+    assert!(d.due.unwrap() - Instant::now() < Duration::from_secs(5));
     waited(&mut d);
     assert_eq!(d.poll_editor("fix the build."), Some(Ok(SpaceAction::Send("fix the build.".into()))));
     assert!(d.recording());
@@ -822,7 +822,7 @@ fn hold_hint_names_hands_free() {
     let mut d = Dictation::hands_free("");
     d.started -= Duration::from_millis(400);
     assert!(d.poll_editor("").is_none());
-    assert_eq!(d.label, "Auto-send");
+    assert_eq!(d.label, "Dictate · auto-send");
 }
 
 #[test]

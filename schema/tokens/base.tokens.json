@@ -585,7 +585,7 @@
     "zoom-key": {"$type": "number", "$description": "A zoom key's step.", "$value": 1.5}
   },
   "dictation": {
-    "$description": "Dictation's timings, the same on every head (GTK and GPUI read them through voice/src/dictation.rs, the phone through Tokens.Dictation). Held Space (the phone: held ↵) dictates and never sends by itself: Space (a tap on ↵) sends. Shift+Space dictates hands-free, sending after a pause whose length depends on how the words end.",
+    "$description": "Dictation's timings, the same on every head (GTK and GPUI read them through voice/src/dictation.rs, the phone through Tokens.Dictation). Held Space (the phone: held ↵) dictates and never sends by itself: Enter (a tap on ↵) sends, Space stops keeping the words. Shift+Space dictates hands-free, sending after a pause whose length depends on how the words end.",
     "$type": "duration",
     "hold": {
       "$description": "How long Space is held before letting go picks each choice.",
@@ -597,9 +597,9 @@
     "pause": {"$description": "Silence that ends a phrase: its words are written into the box (the voice activity detector's least silence).", "$value": {"value": 0.72, "unit": "s"}},
     "send": {
       "$description": "Hands-free only: silence after a phrase before what's in the box is sent, by how the words end. Speaking again starts the wait over.",
-      "finished": {"$description": "Ends a sentence (. ? or !).", "$value": {"value": 1.5, "unit": "s"}},
-      "unsure": {"$description": "Ends with no punctuation, on a word a sentence can end with (the streaming model never punctuates).", "$value": {"value": 6, "unit": "s"}},
-      "unfinished": {"$description": "Ends mid-sentence: a comma, a dash, an ellipsis, or a word that needs one after it (and, the, to…).", "$value": {"value": 15, "unit": "s"}}
+      "finished": {"$description": "Ends a sentence (. ? or !).", "$value": {"value": 5, "unit": "s"}},
+      "unsure": {"$description": "Ends with no punctuation, on a word a sentence can end with (the streaming model never punctuates).", "$value": {"value": 8, "unit": "s"}},
+      "unfinished": {"$description": "Ends mid-sentence: a comma, a dash, an ellipsis, or a word that needs one after it (and, the, to…).", "$value": {"value": 12, "unit": "s"}}
     }
   }
 }

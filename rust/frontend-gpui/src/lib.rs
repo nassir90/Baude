@@ -43,6 +43,8 @@ pub mod host_list;
 #[cfg(feature = "gpui")]
 pub mod markdown_style;
 #[cfg(feature = "gpui")]
+pub mod markdown_file;
+#[cfg(feature = "gpui")]
 pub mod page_editor;
 #[cfg(feature = "gpui")]
 pub mod page_lines;

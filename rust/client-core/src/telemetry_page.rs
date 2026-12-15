@@ -44,11 +44,12 @@ pub const SPARK_H: i32 = 26;
 pub const LOGO_PX: i32 = 16;
 pub const PROFILED: [&str; 3] = ["host", "baude", "record"];
 /// The page's groups, in order.
-pub const GROUPS: [&str; 13] = [
+pub const GROUPS: [&str; 14] = [
     "error",
     "tokens",
     "models",
     "machine",
+    "disk",
     "local",
     "processes",
     "memory",
@@ -741,6 +742,10 @@ impl Telemetry {
             }
             (TelemetryRequest::Read(read_req), TelemetryReply::Read(r)) => {
                 self.took_state(&r.state);
+                // (what Baude takes of the disk, with every read: BaudeInternal#620)
+                if let Some(disk) = r.disk.as_ref().and_then(Option::as_ref) {
+                    self.took_disk(disk);
+                }
                 let what = read_req.what.as_deref().and_then(|w| w.first().copied());
                 match what {
                     Some(TelemetryReadWhatItem::Usage) => self.took_usage(r),
@@ -801,6 +806,27 @@ impl Telemetry {
                 tip: Some(say("telemetry.sample_machine_tip", &[])),
             },
         ]
+    }
+
+    /// What Baude takes of its host's disk: its total, then each part (a folder, ~ for home; the agents' transcripts),
+    /// the largest first, with how many files.
+    fn took_disk(&mut self, disk: &baude_wire::types::TelemetryDisk) {
+        let bytes = |n: &baude_wire::Integer| n.as_i64().map(|b| b as f64);
+        let mut total = plain(say("telemetry.disk_total", &[]), vec![said_size(bytes(&disk.total), false)]);
+        if let Row::Plain { tip, .. } = &mut total {
+            *tip = Some(say("telemetry.disk_total_tip", &[]));
+        }
+        let mut rows = vec![total];
+        for part in &disk.parts {
+            let title = part.path.clone().flatten().unwrap_or_else(|| say("telemetry.disk_transcripts", &[]));
+            let files = part.files.as_i64().unwrap_or(0);
+            let mut row = plain(title, vec![said_size(bytes(&part.bytes), false), say("telemetry.disk_files", &[("n", files.into())])]);
+            if let Row::Plain { mono, .. } = &mut row {
+                *mono = part.path.as_ref().is_some_and(Option::is_some);
+            }
+            rows.push(row);
+        }
+        self.group("disk", Some(say("telemetry.disk", &[])), rows);
     }
 
     fn took_usage(&mut self, reply: &TelemetryReadReply) {

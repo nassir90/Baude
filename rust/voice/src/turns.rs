@@ -172,18 +172,26 @@ impl Call {
         self.turns.send(false);
     }
 
-    /// Space down: a tap sends the turn (release_send), held past hold.send-now it's sent at once (try_event).
+    /// Space down: what letting it go does is release_send's.
     pub fn press_send(&mut self) {
         self.turns.key.press();
     }
 
-    /// Space let go: a tap sends the turn. Whether Space was down for this call.
-    pub fn release_send(&mut self) -> bool {
-        let tapped = self.turns.key.release();
-        if tapped {
-            self.turns.send(false);
+    /// Space let go, if it was down for this call: held, the turn sent (queued); held long, sent now; a tap
+    /// (SendHold::Edit) the head's to do: the call ended, what's been said left in the box to edit.
+    pub fn release_send(&mut self) -> Option<super::SendHold> {
+        let hold = self.turns.key.release()?;
+        match hold {
+            super::SendHold::Queue => self.turns.send(false),
+            super::SendHold::Now => self.turns.send(true),
+            super::SendHold::Edit => {}
         }
-        tapped
+        Some(hold)
+    }
+
+    /// The chip while Space is held in a Call (as dictation's): its label, sweep, and how far it's grown out.
+    pub fn send_hint(&self) -> Option<(&'static str, f32, f32)> {
+        self.turns.key.hint()
     }
 
     /// Whether the turn just given (Event::Said) goes at once: Space held. Sent by the queued message's own Send
@@ -246,9 +254,6 @@ impl Call {
                 }
                 other => Ok(other),
             };
-        }
-        if self.turns.key.held() {
-            self.turns.send(true);
         }
         let event = self.events.try_recv();
         if matches!(

@@ -2167,22 +2167,32 @@ impl Shell {
     }
 
     pub(super) fn hold_hint(&self, meta: bool, cx: &Context<Self>) -> Option<AnyElement> {
-        let d = self.voice.dictation.as_ref()?;
-        if self.voice.draft_target.is_some() || self.voice.dictating_meta != meta { return None; }
-        Self::draft_hint(d, cx)
+        if let Some(d) = self.voice.dictation.as_ref() {
+            if self.voice.draft_target.is_some() || self.voice.dictating_meta != meta { return None; }
+            return Self::draft_hint(d, cx);
+        }
+        // (Space held in a Call: what letting it go does, the same chip)
+        if self.voice.meta != meta { return None; }
+        let (label, fill, expansion) = self.voice.call.as_ref()?.send_hint()?;
+        Self::hold_chip(label, fill, expansion, cx)
     }
 
     pub(super) fn draft_hint(d: &baude_voice::Dictation, cx: &Context<Self>) -> Option<AnyElement> {
-        if d.label.is_empty() { return None; }
+        Self::hold_chip(d.label, d.fill, d.expansion, cx)
+    }
+
+    /// A held key's chip: the mic, what letting go does, its sweep to the next.
+    fn hold_chip(label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        if label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let radius = px(8.);
-        Some(row().relative().justify_center().gap(px(5. * d.expansion))
-            .w(px(28. + 80. * d.expansion)).h(px(28.)).rounded(radius).overflow_hidden().flex_none()
+        Some(row().relative().justify_center().gap(px(5. * expansion))
+            .w(px(28. + 80. * expansion)).h(px(28.)).rounded(radius).overflow_hidden().flex_none()
             .bg(color.opacity(0.14)).text_color(color)
             .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color))
-            .child(div().flex_none().max_w(px(80. * d.expansion)).overflow_hidden()
-                .whitespace_nowrap().opacity(d.expansion).child(d.label))
-            .child(super::docs_pane::hold_fill(d.fill).rounded_tl(radius).rounded_bl(radius))
+            .child(div().flex_none().max_w(px(80. * expansion)).overflow_hidden()
+                .whitespace_nowrap().opacity(expansion).child(label))
+            .child(super::docs_pane::hold_fill(fill).rounded_tl(radius).rounded_bl(radius))
             .into_any_element())
     }
 

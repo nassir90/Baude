@@ -26,6 +26,7 @@ struct Timings {
     dictate: u128,
     call: u128,
     configure: u128,
+    queue: Duration,
     send_now: Duration,
     pause: Duration,
     finished: Duration,
@@ -44,7 +45,8 @@ fn timings() -> &'static Timings {
             dictate: token("hold.dictate", 190).as_millis(),
             call: token("hold.call", 850).as_millis(),
             configure: token("hold.configure", 1650).as_millis(),
-            send_now: token("hold.send-now", 500),
+            queue: token("hold.queue", 300),
+            send_now: token("hold.send-now", 1000),
             pause: token("pause", 720),
             finished: token("send.finished", 5000),
             unsure: token("send.unsure", 8000),
@@ -125,8 +127,31 @@ pub(crate) fn send_after(text: &str, pause: Duration) -> Duration {
     wait.saturating_sub(pause)
 }
 
-/// Space pressed to send (what's dictated, a call's turn): let go, it sends; held past hold.send-now, it sends
-/// at once (the queued message's Send now). The one timer both use.
+/// What letting Space go does while dictating or in a Call, by how long it was held: a tap ends it, the words
+/// left in the box to edit; held past dictation.hold.queue, sent (queued behind the turn going); held past
+/// dictation.hold.send-now, sent now (the queued message's own Send now).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SendHold {
+    Edit,
+    Queue,
+    Now,
+}
+
+impl SendHold {
+    fn of(held: Duration) -> Self {
+        let t = timings();
+        if held >= t.send_now {
+            Self::Now
+        } else if held >= t.queue {
+            Self::Queue
+        } else {
+            Self::Edit
+        }
+    }
+}
+
+/// Space down while dictating or in a Call: what letting it go does (SendHold), and the chip that says so as
+/// it's held. The one timer both use.
 #[derive(Default)]
 pub(crate) struct SendKey(Option<Instant>);
 
@@ -134,17 +159,27 @@ impl SendKey {
     pub(crate) fn press(&mut self) {
         self.0.get_or_insert_with(Instant::now);
     }
-    /// Let go: whether it was still down (a tap: send).
-    pub(crate) fn release(&mut self) -> bool {
-        self.0.take().is_some()
+    /// Let go: what it does, if it was down.
+    pub(crate) fn release(&mut self) -> Option<SendHold> {
+        self.0.take().map(|at| SendHold::of(at.elapsed()))
     }
-    /// Held past hold.send-now: send at once (true once).
-    pub(crate) fn held(&mut self) -> bool {
-        if self.0.is_some_and(|at| at.elapsed() >= timings().send_now) {
-            self.0 = None;
-            return true;
+    /// The chip while it's held past a tap: its label, its sweep to the next, how far it's grown out.
+    pub(crate) fn hint(&self) -> Option<(&'static str, f32, f32)> {
+        let held = self.0?.elapsed();
+        let t = timings();
+        let grown = |from: Duration| {
+            let t = ((held.saturating_sub(from)).as_secs_f32() / 0.17).min(1.);
+            t * t * (3. - 2. * t)
+        };
+        match SendHold::of(held) {
+            SendHold::Edit => None,
+            SendHold::Queue => Some((
+                "Queue",
+                (held - t.queue).as_secs_f32() / (t.send_now - t.queue).as_secs_f32(),
+                grown(t.queue),
+            )),
+            SendHold::Now => Some(("Send now", 0., 1.)),
         }
-        false
     }
 }
 
@@ -247,8 +282,19 @@ impl Dictation {
         let Some(d) = slot else {
             return false;
         };
-        if d.pressed.release() {
-            d.send();
+        if let Some(hold) = d.pressed.release() {
+            d.label = "";
+            d.fill = 0.;
+            d.expansion = 0.;
+            match hold {
+                // (a tap: ended, the words left in the box to edit)
+                SendHold::Edit => d.release(),
+                SendHold::Queue => d.send(),
+                SendHold::Now => {
+                    d.now = !d.input_only;
+                    d.send();
+                }
+            }
             return true;
         }
         if !d.recording() {
@@ -481,10 +527,10 @@ impl Dictation {
                 Tier::Dictate => self.begin().err().map(|e| Err(e.to_string())),
             };
         };
-        // (Space held while dictating: sent at once, without waiting to be let go)
-        if self.pressed.held() {
-            self.now = !self.input_only;
-            self.send();
+        // (Space held while dictating: the chip says what letting it go does)
+        if !self.input_only && self.closing.is_none() {
+            let (label, fill, expansion) = self.pressed.hint().unwrap_or(("", 0., 0.));
+            (self.label, self.fill, self.expansion) = (label, fill, expansion);
         }
         loop {
             match self.events.as_mut().unwrap().try_recv() {
@@ -871,32 +917,62 @@ fn hands_free_sends_after_a_pause_and_speaking_again_waits() {
     assert_eq!(d.poll_editor("/compact"), Some(Ok(SpaceAction::Send("/compact".into()))));
 }
 
+/// Space let go, `held` after it went down, while dictating.
+#[cfg(test)]
+fn let_go(d: Dictation, held: Duration) -> Dictation {
+    let mut d = d;
+    d.press_send();
+    d.pressed.0 = d.pressed.0.map(|at| at - held);
+    let mut slot = Some(d);
+    assert!(Dictation::key_up(&mut slot));
+    slot.unwrap()
+}
+
 #[test]
-fn space_tapped_sends_and_held_sends_now() {
-    // A tap: sent (queued behind the turn going) once let go.
+fn space_taps_to_edit_holds_to_queue_and_holds_long_to_send_now() {
+    let t = timings();
+    // A tap: ended, the words kept in the box to edit.
     let (mut d, tx) = recording(Dictation::gesture(""));
     tx.send(Event::Said("tapped".into())).unwrap();
     assert_eq!(d.poll_editor(""), None);
-    d.press_send();
-    assert_eq!(d.poll_editor("tapped"), None);
-    let mut slot = Some(d);
-    assert!(Dictation::key_up(&mut slot));
-    let mut d = slot.unwrap();
+    let mut d = let_go(d, Duration::ZERO);
     drop(tx);
-    assert_eq!(d.poll_editor("tapped"), Some(Ok(SpaceAction::Send("tapped".into()))));
+    assert_eq!(d.poll_editor("tapped"), Some(Ok(SpaceAction::Draft("tapped".into()))));
 
-    // Held past hold.send-now: sent at once, without waiting to be let go.
+    // Held: sent, queued behind the turn going.
     let (mut d, tx) = recording(Dictation::gesture(""));
     tx.send(Event::Said("held".into())).unwrap();
     assert_eq!(d.poll_editor(""), None);
-    d.press_send();
-    d.pressed.0 = d.pressed.0.map(|at| at - timings().send_now);
+    let mut d = let_go(d, t.queue);
     drop(tx);
-    assert_eq!(d.poll_editor("held"), Some(Ok(SpaceAction::SendNow("held".into()))));
-    // (let go after: nothing more)
+    assert_eq!(d.poll_editor("held"), Some(Ok(SpaceAction::Send("held".into()))));
+
+    // Held long: sent now.
+    let (mut d, tx) = recording(Dictation::gesture(""));
+    tx.send(Event::Said("urgent".into())).unwrap();
+    assert_eq!(d.poll_editor(""), None);
+    let mut d = let_go(d, t.send_now);
+    drop(tx);
+    assert_eq!(d.poll_editor("urgent"), Some(Ok(SpaceAction::SendNow("urgent".into()))));
+}
+
+#[test]
+fn the_chip_names_what_letting_space_go_does() {
+    let t = timings();
+    let (mut d, _tx) = recording(Dictation::gesture(""));
+    d.press_send();
+    d.poll_editor("");
+    assert_eq!(d.label, "");
+    d.pressed.0 = d.pressed.0.map(|at| at - t.queue - (t.send_now - t.queue) / 2);
+    d.poll_editor("");
+    assert_eq!(d.label, "Queue");
+    assert!((d.fill - 0.5).abs() < 0.05);
+    d.pressed.0 = d.pressed.0.map(|at| at - t.send_now);
+    d.poll_editor("");
+    assert_eq!((d.label, d.expansion), ("Send now", 1.));
     let mut slot = Some(d);
     Dictation::key_up(&mut slot);
-    assert_eq!(slot.as_mut().unwrap().poll_editor(""), Some(Ok(SpaceAction::Draft(String::new()))));
+    assert_eq!(slot.unwrap().label, "");
 }
 
 #[test]

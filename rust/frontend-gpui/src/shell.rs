@@ -604,8 +604,10 @@ struct Shell {
     older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
-    /// Permission asks answered here, by request id, till they're gone from the chat (both buttons let go of).
-    answered_asks: BTreeSet<String>,
+    /// Permission asks answered here, by their chat and request id, till they're gone from it (both buttons let go
+    /// of). The chat too: Codex's ids are its JSON-RPC ids, 0, 1, 2… in each of its processes, so another chat's,
+    /// or this one's after Codex started again, came already greyed (BaudeInternal#686).
+    answered_asks: BTreeSet<(HostItem, String)>,
     /// The tools scene's ask (a Bash call waiting on the person's say), standing in for the chat's.
     scene_asks: Vec<client_core::wire::types::Ask>,
     /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
@@ -1365,6 +1367,7 @@ impl Shell {
             .and_then(|c| c.cwd.clone().flatten())
             .map(PathBuf::from);
         md_links::set_base(folder);
+        self.forget_answered_asks();
         self.open_asked_runs();
         self.keep_attached(cx);
         self.keep_draft(cx);
@@ -1923,8 +1926,9 @@ impl Shell {
             }
         }
         // (let go of once answered: another chat opened and this one again keeps what was picked)
+        let here = self.view.selected_chat.clone();
         let answered = &self.answered_asks;
-        self.questions.retain(|id, _| !answered.contains(id));
+        self.questions.retain(|id, _| !here.as_ref().is_some_and(|c| answered.contains(&(c.clone(), id.clone()))));
         for (id, n) in wanted {
             if self.questions.contains_key(&id) {
                 continue;
@@ -1945,6 +1949,29 @@ impl Shell {
         }
     }
 
+    /// Answers let go of once their asks are gone from their chats (any chat's, shown or not): an id asked again later
+    /// (Codex's start over) is a new ask, its buttons live.
+    fn forget_answered_asks(&mut self) {
+        if self.answered_asks.is_empty() {
+            return;
+        }
+        let still: BTreeSet<(HostItem, String)> = self.network.read(|app| {
+            self.answered_asks
+                .iter()
+                .filter(|(chat, id)| {
+                    app.hosts
+                        .remotes
+                        .get(&chat.host)
+                        .and_then(|r| r.chats.iter().find(|s| s.id == chat.id))
+                        .and_then(|s| s.asks.as_ref())
+                        .is_some_and(|asks| asks.iter().any(|a| &a.request_id == id))
+                })
+                .cloned()
+                .collect()
+        });
+        self.answered_asks = still;
+    }
+
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
         let list = if self.scene_asks.is_empty() {
@@ -1953,7 +1980,13 @@ impl Shell {
             self.scene_asks.clone()
         };
         // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
-        let answered = self.answered_asks.iter().filter(|id| list.iter().any(|a| &a.request_id == *id)).cloned().collect();
+        let here = self.view.selected_chat.as_ref();
+        let answered = self
+            .answered_asks
+            .iter()
+            .filter(|(chat, id)| Some(chat) == here && list.iter().any(|a| &a.request_id == id))
+            .map(|(_, id)| id.clone())
+            .collect();
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
         // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
         // Inbox once for all the cards, and only if there are any)
@@ -2097,8 +2130,8 @@ impl Shell {
     fn answer_ask(&mut self, chat: HostItem, request: String, how: tool_cards::AskHow, cx: &mut Context<Self>) {
         use client_core::inbox::PermissionAnswer;
         let Some(client) = self.network.client(&chat.host) else { return };
-        self.answered_asks.insert(request.clone());
-        let asked = request.clone();
+        self.answered_asks.insert((chat.clone(), request.clone()));
+        let (asked, asked_chat) = (request.clone(), chat.clone());
         let (answer, always) = match how {
             tool_cards::AskHow::Allow => (PermissionAnswer::Allow, None),
             tool_cards::AskHow::Always(tool) => (PermissionAnswer::Allow, Some(tool)),
@@ -2135,7 +2168,7 @@ impl Shell {
                 };
                 // (not answered after all: its buttons live again, what went wrong said)
                 if let Some(why) = failed {
-                    this.answered_asks.remove(&asked);
+                    this.answered_asks.remove(&(asked_chat, asked));
                     this.failure = Some(why);
                 }
                 this.refresh(cx);

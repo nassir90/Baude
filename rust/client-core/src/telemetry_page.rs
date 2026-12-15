@@ -826,7 +826,7 @@ impl Telemetry {
             }
             rows.push(row);
         }
-        self.group("disk", Some(say("telemetry.disk_title", &[])), rows);
+        self.group("disk", Some(say("telemetry.disk", &[])), rows);
     }
 
     fn took_usage(&mut self, reply: &TelemetryReadReply) {

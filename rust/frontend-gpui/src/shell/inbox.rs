@@ -1239,35 +1239,49 @@ fn picture_path(url: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The app's picture opener, set once (as a window's first drawn, and as an Inbox item's pictures are): an Inbox
+/// item's picture large among that item's; a picture a reply names on the web fetched and shown large.
+pub(super) fn install_picture_opener() {
+    thread_local! { static SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if SET.replace(true) {
+        return;
+    }
+
+    let among = |window: Option<gpui::WindowId>, path: &str| {
+        ASK_PICTURES.with_borrow(|all| {
+            all.iter()
+                .filter(|(w, _)| window.is_none_or(|id| **w == id))
+                .find_map(|(_, (shell, asks))| asks.values().find(|p| p.iter().any(|q| q == path)).map(|p| (shell.clone(), p.clone())))
+        })
+    };
+    gpui_kit::text::set_picture_opener(
+        // (a picture a reply names on the web, one the app fetches: viewed large too, Open in Browser among its
+        // buttons (imageviews.make_image_interactive's url))
+        move |url| client_core::links::web_image_ok(url) || picture_path(url).is_some_and(|path| among(None, &path).is_some()),
+        move |url, window, cx| {
+            if client_core::links::web_image_ok(url) {
+                let Some(shell) = super::md_links::shell_of(window.window_handle().window_id()) else { return false };
+                return shell.update(cx, |this, cx| this.open_web_picture(url.to_owned(), cx)).is_ok();
+            }
+            let Some(path) = picture_path(url) else { return false };
+            let Some((shell, paths)) = among(Some(window.window_handle().window_id()), &path) else { return false };
+            let at = paths.iter().position(|p| *p == path).unwrap_or(0);
+            shell
+                .update(cx, |this, cx| {
+                    let items = super::lightbox::files(&paths);
+                    if let Some(me) = items.get(at).cloned() {
+                        this.open_picture_among(&me, Some(items), None, window, cx);
+                    }
+                })
+                .is_ok()
+        },
+    );
+}
+
 /// An Inbox item's pictures noted for this window, and the app's picture opener set (once): a picture of an item
 /// clicked opens large among that item's, ← → through them (inboxview's lightbox).
 fn ask_pictures(window: &Window, shell: gpui::WeakEntity<Shell>, ask: &str, pictures: Vec<String>) {
-    thread_local! { static SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    if !SET.replace(true) {
-        let among = |window: Option<gpui::WindowId>, path: &str| {
-            ASK_PICTURES.with_borrow(|all| {
-                all.iter()
-                    .filter(|(w, _)| window.is_none_or(|id| **w == id))
-                    .find_map(|(_, (shell, asks))| asks.values().find(|p| p.iter().any(|q| q == path)).map(|p| (shell.clone(), p.clone())))
-            })
-        };
-        gpui_kit::text::set_picture_opener(
-            move |url| picture_path(url).is_some_and(|path| among(None, &path).is_some()),
-            move |url, window, cx| {
-                let Some(path) = picture_path(url) else { return false };
-                let Some((shell, paths)) = among(Some(window.window_handle().window_id()), &path) else { return false };
-                let at = paths.iter().position(|p| *p == path).unwrap_or(0);
-                shell
-                    .update(cx, |this, cx| {
-                        let items = super::lightbox::files(&paths);
-                        if let Some(me) = items.get(at).cloned() {
-                            this.open_picture_among(&me, Some(items), None, window, cx);
-                        }
-                    })
-                    .is_ok()
-            },
-        );
-    }
+    install_picture_opener();
     ASK_PICTURES.with_borrow_mut(|all| {
         let entry = all.entry(window.window_handle().window_id()).or_insert_with(|| (shell.clone(), BTreeMap::new()));
         entry.0 = shell;

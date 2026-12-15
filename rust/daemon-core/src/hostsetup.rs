@@ -261,6 +261,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     });
     refresh_providers(host);
     crate::codex::start(host);
+    crate::waits::start(host);
     crate::antigravity::start(host);
     crate::hostresume::watch(host);
 }

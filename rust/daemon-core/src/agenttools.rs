@@ -30,6 +30,11 @@ pub(crate) const ASKED: [&str; 4] = [
 
 static SOCKET: OnceLock<PathBuf> = OnceLock::new();
 
+/// The host's socket, as its serve was given it (None before it's set).
+pub(crate) fn socket() -> Option<PathBuf> {
+    SOCKET.get().cloned()
+}
+
 /// The host's socket, as its serve was given it (what the tool servers connect to).
 pub(crate) fn set_socket(path: &Path) {
     let path = if path.is_absolute() {

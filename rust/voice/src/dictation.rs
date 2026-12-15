@@ -112,16 +112,40 @@ fn ending(text: &str) -> Ending {
     }
 }
 
-/// Hands-free: silence after a phrase before sending, counted from the phrase's end (the detector already
-/// waited out the pause before the phrase arrived).
-fn send_after(text: &str) -> Duration {
+/// Sent by itself (Dictate →, Call →): silence after a phrase before it goes, by how its words end, counted
+/// from the phrase's end: the detector already waited out its own `pause` before the phrase arrived. The one
+/// rule both use (dictation here, a call's turns in turns.rs).
+pub(crate) fn send_after(text: &str, pause: Duration) -> Duration {
     let t = timings();
     let wait = match ending(text) {
         Ending::Finished => t.finished,
         Ending::Unsure => t.unsure,
         Ending::Unfinished => t.unfinished,
     };
-    wait.saturating_sub(t.pause)
+    wait.saturating_sub(pause)
+}
+
+/// Space pressed to send (what's dictated, a call's turn): let go, it sends; held past hold.send-now, it sends
+/// at once (the queued message's Send now). The one timer both use.
+#[derive(Default)]
+pub(crate) struct SendKey(Option<Instant>);
+
+impl SendKey {
+    pub(crate) fn press(&mut self) {
+        self.0.get_or_insert_with(Instant::now);
+    }
+    /// Let go: whether it was still down (a tap: send).
+    pub(crate) fn release(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+    /// Held past hold.send-now: send at once (true once).
+    pub(crate) fn held(&mut self) -> bool {
+        if self.0.is_some_and(|at| at.elapsed() >= timings().send_now) {
+            self.0 = None;
+            return true;
+        }
+        false
+    }
 }
 
 /// Keep capture closed until release so choosing a call or opening settings
@@ -137,7 +161,7 @@ pub struct Dictation {
     /// Sending at once (Space held), not queued behind the turn going.
     now: bool,
     /// Space down while dictating, since when: let go, it sends; held past hold.send-now, it sends at once.
-    pressed: Option<Instant>,
+    pressed: SendKey,
     /// Hands-free: when what's in the box goes, unless speech starts again first.
     due: Option<Instant>,
     /// Hands-free: a phrase went into the box since the last send (a noise blip then re-arms `due`).
@@ -165,7 +189,7 @@ impl Dictation {
             hands_free: false,
             sending: false,
             now: false,
-            pressed: None,
+            pressed: SendKey::default(),
             due: None,
             spoke: false,
             edited_chars: 0,
@@ -223,7 +247,7 @@ impl Dictation {
         let Some(d) = slot else {
             return false;
         };
-        if d.pressed.take().is_some() {
+        if d.pressed.release() {
             d.send();
             return true;
         }
@@ -246,8 +270,8 @@ impl Dictation {
 
     /// Space down while dictating: a tap sends (Dictation::key_up), a hold past hold.send-now sends at once (poll).
     pub fn press_send(&mut self) {
-        if self.recording() && self.pressed.is_none() {
-            self.pressed = Some(Instant::now());
+        if self.recording() {
+            self.pressed.press();
         }
     }
 
@@ -440,8 +464,10 @@ impl Dictation {
                 let t = ((elapsed.as_millis().saturating_sub(dictate)) as f32 / 170.).min(1.);
                 self.expansion = t * t * (3. - 2. * t);
                 self.label = match level {
-                    Tier::Dictate if self.hands_free => "Dictate · auto-send",
+                    // (→: sends by itself after a pause; without it, Space or Enter sends)
+                    Tier::Dictate if self.hands_free => "Dictate →",
                     Tier::Dictate => "Dictate",
+                    Tier::Call if self.hands_free => "Call →",
                     Tier::Call => "Call",
                     Tier::Configure => "Configure",
                     Tier::Tap => "",
@@ -456,8 +482,7 @@ impl Dictation {
             };
         };
         // (Space held while dictating: sent at once, without waiting to be let go)
-        if self.pressed.is_some_and(|at| at.elapsed() >= timings().send_now) {
-            self.pressed = None;
+        if self.pressed.held() {
             self.now = !self.input_only;
             self.send();
         }
@@ -480,7 +505,7 @@ impl Dictation {
                         }
                         // (noise, or words typed over: the pause before sending starts again)
                         if self.spoke {
-                            self.due = Some(Instant::now() + send_after(&self.prefix));
+                            self.due = Some(Instant::now() + send_after(&self.prefix, timings().pause));
                         }
                         continue;
                     }
@@ -491,7 +516,7 @@ impl Dictation {
                     // A phrase goes into the box. Only Space or Enter sends it, or, hands-free, a long
                     // enough pause after it. Slash commands stay editable and are never auto-run.
                     if self.hands_free && !self.input_only && !text.trim_start().starts_with('/') {
-                        self.due = Some(Instant::now() + send_after(&text));
+                        self.due = Some(Instant::now() + send_after(&text, timings().pause));
                         self.spoke = true;
                     }
                     self.prefix = text;
@@ -807,7 +832,7 @@ fn endings_set_the_hands_free_wait() {
     let t = timings();
     assert!(t.finished < t.unsure && t.unsure < t.unfinished);
     assert_eq!(t.unfinished, Duration::from_secs(12));
-    assert_eq!(send_after("fix the"), t.unfinished - t.pause);
+    assert_eq!(send_after("fix the", t.pause), t.unfinished - t.pause);
 }
 
 #[test]
@@ -865,7 +890,7 @@ fn space_tapped_sends_and_held_sends_now() {
     tx.send(Event::Said("held".into())).unwrap();
     assert_eq!(d.poll_editor(""), None);
     d.press_send();
-    d.pressed = d.pressed.map(|at| at - timings().send_now);
+    d.pressed.0 = d.pressed.0.map(|at| at - timings().send_now);
     drop(tx);
     assert_eq!(d.poll_editor("held"), Some(Ok(SpaceAction::SendNow("held".into()))));
     // (let go after: nothing more)
@@ -879,7 +904,10 @@ fn hold_hint_names_hands_free() {
     let mut d = Dictation::hands_free("");
     d.started -= Duration::from_millis(400);
     assert!(d.poll_editor("").is_none());
-    assert_eq!(d.label, "Dictate · auto-send");
+    assert_eq!(d.label, "Dictate →");
+    d.started -= Duration::from_millis(700);
+    assert!(d.poll_editor("").is_none());
+    assert_eq!(d.label, "Call →");
 }
 
 #[test]

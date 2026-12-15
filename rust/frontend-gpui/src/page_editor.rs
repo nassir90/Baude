@@ -18,6 +18,8 @@ pub fn new_input<T>(text: &str, window: &mut Window, cx: &mut Context<T>) -> Ent
     cx.new(|cx| {
         InputState::new(window, cx)
             .auto_grow(1, 1_000_000)
+            // (⌘F / Ctrl+F in it: its find, matches lit, ↑ ↓ through them (diaryfind's bar on Record's pages))
+            .searchable(true)
             .styled(crate::markdown_style::page_styler())
             .default_value(shown)
     })

@@ -27,6 +27,7 @@ members = [
     "sitefeed",
     "telemetry",
     "theme",
+    "toolnames",
     "web",
     "web/fuzz",
 ]
@@ -41,6 +42,7 @@ publish = false
 [workspace.dependencies]
 baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
+baude-toolnames = { path = "toolnames" }
 baude-sitefeed = { path = "sitefeed" }
 baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }

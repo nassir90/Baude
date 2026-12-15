@@ -1823,13 +1823,35 @@ fn input(
                 }
                 return Ok(());
             }
+            // A model of another program picked: a Bot is rotated onto it (its conversation archived as a past thread,
+            // as rotate_to does; nothing said in it: just moved), and a chat with nothing said in it is moved onto it.
+            // A chat with a conversation can't be carried on by another kind of model.
             if kind == "set_model"
-                && text(&req["model"]).is_some()
-                && program(req["model"].as_str()) != program(session.meta.model.as_deref())
+                && let Some(model) = text(&req["model"]).map(str::to_owned)
+                && program(Some(&model)) != program(session.meta.model.as_deref())
             {
-                server.send(conn, crate::server::claude(&sid, &json!({"type":"control_response","response":{
-                    "subtype":"error","request_id":rid,"error":"another kind of model can't carry this conversation on: start a session with it"
-                }})));
+                let moved = if session.meta.bot.is_some() {
+                    crate::rotate::rotate_to(server, session, &model, None).map(|_| ())
+                } else if session.transcript(&server.dir).is_none() {
+                    crate::rotate::move_fresh(server, session, &model)
+                } else {
+                    Err(crate::wording::say("host_errors.other_model", &[]))
+                };
+                match moved {
+                    Ok(()) => {
+                        server.dirty = true;
+                        server.send(conn, crate::server::claude(&sid, &control(&rid, json!({}))));
+                        // (heads waiting on its initialize: the new program started for them)
+                        if !session.init.is_empty() {
+                            ensure(server, session)?;
+                        }
+                    }
+                    Err(error) => {
+                        server.send(conn, crate::server::claude(&sid, &json!({"type":"control_response","response":{
+                            "subtype":"error","request_id":rid,"error":error
+                        }})));
+                    }
+                }
                 return Ok(());
             }
             let set = |field: &str| text(&req[field]).map(str::to_owned);

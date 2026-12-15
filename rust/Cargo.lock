@@ -1215,6 +1215,13 @@ name = "baude-tokens"
 version = "0.1.0"
 
 [[package]]
+name = "baude-toolnames"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "baude-voice"
 version = "0.1.0"
 dependencies = [
@@ -1906,6 +1913,7 @@ dependencies = [
  "baude-pipe",
  "baude-sitefeed",
  "baude-tokens",
+ "baude-toolnames",
  "baude-wire",
  "cbc 0.1.2",
  "crc32fast",
@@ -2674,6 +2682,7 @@ dependencies = [
  "baude-notesync",
  "baude-pipe",
  "baude-sitefeed",
+ "baude-toolnames",
  "baude-voice",
  "baude-wire",
  "bytes",

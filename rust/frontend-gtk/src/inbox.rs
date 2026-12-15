@@ -64,6 +64,8 @@ pub struct InboxPage {
     bots_menu: gtk::MenuButton,
     hosts_menu: gtk::MenuButton,
     wired: std::cell::Cell<bool>,
+    /// The asks picked to be dismissed together (Shift/⌘-click on one's title: BaudeInternal#665).
+    picked: RefCell<Vec<HostItem>>,
     /// The words the list is shaded for.
     shaded: RefCell<String>,
     filters_for: RefCell<Option<(Vec<String>, Vec<(String, String)>, Vec<String>, Vec<String>)>>,
@@ -134,6 +136,7 @@ impl InboxPage {
             bots_menu,
             hosts_menu,
             wired: std::cell::Cell::new(false),
+            picked: RefCell::default(),
             shaded: RefCell::default(),
             filters_for: RefCell::default(),
         });
@@ -368,8 +371,18 @@ impl InboxPage {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
+        // (the picks of asks no longer listed let go of; a bar over them to dismiss them, all or those picked)
+        self.picked.borrow_mut().retain(|p| inbox.asks.iter().any(|a| a.item() == *p && !a.stopped() && a.ask.status == InboxAskStatus::Waiting));
+        let dismissable = inbox.asks.iter().filter(|a| !a.stopped()).count();
+        if dismissable > 1 || !self.picked.borrow().is_empty() {
+            self.list.append(&self.dismiss_bar(shell, inbox));
+        }
         for ask in &inbox.asks {
-            self.list.append(&self.ask_card(shell, ask, false));
+            let card = self.ask_card(shell, ask, false);
+            if self.picked.borrow().contains(&ask.item()) {
+                card.add_css_class("picked");
+            }
+            self.list.append(&card);
         }
         if !inbox.replied.is_empty() {
             self.list.append(&heading(&say("inbox.comment_pending", &[])));
@@ -523,10 +536,32 @@ impl InboxPage {
             head.set_cursor_from_name(Some("pointer"));
             let click = gtk::GestureClick::new();
             let (page, weak, item) = (Rc::downgrade(self), Rc::downgrade(shell), ask.item());
-            click.connect_released(move |_, _, _, _| {
-                if let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) {
-                    page.open_ask(&shell, item.clone());
+            // (only one still waiting can be dismissed, so picked)
+            let pickable = !ask.stopped() && ask.ask.status == InboxAskStatus::Waiting;
+            click.connect_released(move |g, _, _, _| {
+                let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
+                // (Shift/⌘/Ctrl-click: picked, or not, to be dismissed with others; a plain click opens it)
+                let picking = g.current_event_state().intersects(gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::META_MASK | gdk::ModifierType::CONTROL_MASK);
+                if picking {
+                    if !pickable {
+                        return;
+                    }
+                    {
+                        let mut picked = page.picked.borrow_mut();
+                        match picked.iter().position(|p| *p == item) {
+                            Some(at) => {
+                                picked.remove(at);
+                            }
+                            None => picked.push(item.clone()),
+                        }
+                    }
+                    let shown = page.shown.borrow().clone();
+                    if let Some(inbox) = shown {
+                        page.draw(&shell, &inbox);
+                    }
+                    return;
                 }
+                page.open_ask(&shell, item.clone());
             });
             head.add_controller(click);
         }
@@ -594,7 +629,12 @@ impl InboxPage {
         for name in missing {
             self.fetch_picture(shell, &ask.host, &ask.ask.id, number, name);
         }
-        card.append(&crate::chat::markdown(&body));
+        let shown_body = crate::chat::markdown(&body);
+        if full {
+            card.append(&shown_body);
+        } else {
+            card.append(&self.cut_body(shell, ask, shown_body.upcast()));
+        }
         // (what Send to model now says if it can't)
         let queued_note = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).css_classes(["error", "caption"]).build();
         // (its thread since: what you wrote back, as bubbles on your side; the asker's follow-ups (reply_ask), its name
@@ -815,6 +855,197 @@ impl InboxPage {
         }
         card.append(&write);
         frame.upcast()
+    }
+
+    /// Over the asks: Dismiss All (its menu: without telling), and with some picked, how many and Dismiss Selected (its
+    /// menu: without telling) and × to let them go. Each asks first (BaudeInternal#665).
+    fn dismiss_bar(self: &Rc<Self>, shell: &Rc<Shell>, inbox: &Inbox) -> gtk::Widget {
+        let bar = gtk::Box::builder().spacing(8).halign(gtk::Align::End).css_classes(["inbox-dismiss-bar"]).build();
+        let picked = self.picked.borrow().clone();
+        let all: Vec<HostItem> = inbox.asks.iter().filter(|a| !a.stopped()).map(|a| a.item()).collect();
+        let split = |label: String, tip: Option<String>, items: Vec<HostItem>| {
+            let button = adw::SplitButton::builder().label(&label).css_classes(["flat"]).build();
+            if let Some(tip) = tip {
+                button.set_tooltip_text(Some(&tip));
+            }
+            let go = {
+                let (page, weak, items) = (Rc::downgrade(self), Rc::downgrade(shell), items.clone());
+                Rc::new(move |quiet: bool| {
+                    if let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) {
+                        page.ask_dismiss_many(&shell, items.clone(), quiet);
+                    }
+                })
+            };
+            let loud = Rc::clone(&go);
+            button.connect_clicked(move |_| loud(false));
+            let pop = gtk::Popover::new();
+            let quietly = gtk::Button::builder().label(say("inbox.dismiss_quietly", &[])).css_classes(["flat"]).build();
+            let p = pop.downgrade();
+            quietly.connect_clicked(move |_| {
+                if let Some(p) = p.upgrade() {
+                    p.popdown();
+                }
+                go(true);
+            });
+            pop.set_child(Some(&quietly));
+            button.set_popover(Some(&pop));
+            button
+        };
+        if !picked.is_empty() {
+            bar.append(&gtk::Label::builder().label(say("inbox.picked_count", &[("n", (picked.len() as i64).into())])).css_classes(["dim-label", "caption"]).build());
+            let off = gtk::Button::builder().icon_name("window-close-symbolic").css_classes(["flat", "circular"]).build();
+            let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+            off.connect_clicked(move |_| {
+                let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
+                page.picked.borrow_mut().clear();
+                let shown = page.shown.borrow().clone();
+                if let Some(inbox) = shown {
+                    page.draw(&shell, &inbox);
+                }
+            });
+            bar.append(&off);
+            bar.append(&split(say("inbox.dismiss_picked", &[]), None, picked));
+        }
+        if all.len() > 1 {
+            bar.append(&split(say("inbox.dismiss_all", &[]), Some(say("inbox.dismiss_all_tip", &[])), all));
+        }
+        bar.upcast()
+    }
+
+    /// items dismissed together (quiet: their askers not told), asked first: how many, and what it does.
+    fn ask_dismiss_many(self: &Rc<Self>, shell: &Rc<Shell>, items: Vec<HostItem>, quiet: bool) {
+        if items.is_empty() {
+            return;
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading(say("inbox.dismiss_all_heading", &[("n", (items.len() as i64).into())]))
+            .body(say(if quiet { "inbox.dismiss_all_quietly_body" } else { "inbox.dismiss_all_body" }, &[]))
+            .build();
+        dialog.add_response("cancel", &say("common.cancel", &[]));
+        dialog.add_response("dismiss", &say(if quiet { "inbox.dismiss_quietly" } else { "code_apart.dismiss" }, &[]));
+        dialog.set_response_appearance("dismiss", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        let (page, weak) = (Rc::downgrade(self), Rc::downgrade(shell));
+        dialog.connect_response(None, move |_, response| {
+            if response != "dismiss" {
+                return;
+            }
+            let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) else { return };
+            page.picked.borrow_mut().retain(|p| !items.contains(p));
+            let network = shell.network.clone();
+            let items = items.clone();
+            let task = tokio::spawn(async move { Ok::<_, client_core::connection::Error>(client_core::inbox::dismiss_many(&network, &items, quiet).await) });
+            shell.finish(task, |shell, done| {
+                if let Err((n, why)) = done {
+                    shell.noted(say("inbox.dismiss_many_failed", &[("n", (n as i64).into()), ("why", why.into())]));
+                }
+                shell.refresh();
+            });
+        });
+        dialog.present(Some(&shell.window));
+    }
+
+    /// A listed ask's body (BaudeInternal#682, inboxview.Cut): at most CUT tall, fading over its last FADE, with Show
+    /// more / Show less under it, only when the cut hides something; a click on it (not a link's, not a selection's)
+    /// opens the ask on its own page (#675).
+    fn cut_body(self: &Rc<Self>, shell: &Rc<Shell>, ask: &AskRef, body: gtk::Widget) -> gtk::Widget {
+        const CUT: i32 = 160;
+        const FADE: i32 = 48;
+        let column = column(4);
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vscrollbar_policy(gtk::PolicyType::External)
+            .propagate_natural_height(true)
+            .max_content_height(CUT)
+            .child(&body)
+            .build();
+        let fade = gtk::Box::builder().height_request(FADE).valign(gtk::Align::End).can_target(false).css_classes(["ask-fade"]).visible(false).build();
+        let over = gtk::Overlay::builder().child(&scroller).build();
+        over.add_overlay(&fade);
+        column.append(&over);
+        let more = gtk::Button::builder().label(say("git.show_more", &[])).halign(gtk::Align::Start).css_classes(["flat", "ask-more"]).visible(false).build();
+        column.append(&more);
+        // (the cut only where it hides something: as its scroller says, again as its width or its content (a picture
+        // come in) changes; nothing done each frame)
+        let whole = Rc::new(std::cell::Cell::new(false));
+        {
+            let (fade, more, whole) = (fade.downgrade(), more.downgrade(), Rc::clone(&whole));
+            scroller.vadjustment().connect_changed(move |adj| {
+                let long = adj.upper() > f64::from(CUT) + 1.;
+                if let Some(m) = more.upgrade() {
+                    m.set_visible(long);
+                }
+                if let Some(f) = fade.upgrade() {
+                    f.set_visible(long && !whole.get());
+                }
+            });
+        }
+        // (the wheel over it scrolls what it's in, never its own hidden rest)
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let sc = scroller.downgrade();
+            wheel.connect_scroll(move |c, _, dy| {
+                let outer = sc.upgrade().and_then(|sc| sc.parent()).and_then(|p| p.ancestor(gtk::ScrolledWindow::static_type())).and_downcast::<gtk::ScrolledWindow>();
+                if let Some(outer) = outer {
+                    let adj = outer.vadjustment();
+                    let step = if c.unit() == gtk::gdk::ScrollUnit::Surface { dy } else { dy * 60. };
+                    adj.set_value((adj.value() + step).clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
+                }
+                glib::Propagation::Stop
+            });
+        }
+        scroller.add_controller(wheel);
+        {
+            let (sc, fade, whole) = (scroller.downgrade(), fade.downgrade(), Rc::clone(&whole));
+            more.connect_clicked(move |b| {
+                let open = !whole.get();
+                whole.set(open);
+                if let Some(sc) = sc.upgrade() {
+                    sc.set_max_content_height(if open { -1 } else { CUT });
+                    // (the fade only over what's cut: none once it's whole, or if it fits now)
+                    if let Some(f) = fade.upgrade() {
+                        f.set_visible(!open && sc.vadjustment().upper() > f64::from(CUT) + 1.);
+                    }
+                }
+                b.set_label(&say(if open { "inbox.show_less" } else { "git.show_more" }, &[]));
+            });
+        }
+        // (a plain click on it: its page; one on a link, or that's left a selection, the text's own)
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let pressed_at = Rc::new(std::cell::Cell::new((0., 0.)));
+        {
+            let pressed_at = Rc::clone(&pressed_at);
+            click.connect_pressed(move |_, _, x, y| pressed_at.set((x, y)));
+        }
+        let (page, weak, item) = (Rc::downgrade(self), Rc::downgrade(shell), ask.item());
+        click.connect_released(move |g, n, x, y| {
+            // (a click, not a drag; not on a button (a code block's Copy) or anything else of its own)
+            let (px, py) = pressed_at.get();
+            if n != 1 || (x - px).hypot(y - py) > 4. {
+                return;
+            }
+            let on_button = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT)).is_some_and(|p| p.is::<gtk::Button>() || p.ancestor(gtk::Button::static_type()).is_some());
+            if on_button {
+                return;
+            }
+            let Some(w) = g.widget() else { return };
+            let picked = w.pick(x, y, gtk::PickFlags::DEFAULT);
+            let label = picked.as_ref().and_then(|p| p.downcast_ref::<gtk::Label>().cloned().or_else(|| p.ancestor(gtk::Label::static_type()).and_downcast()));
+            if label.as_ref().is_some_and(|l| l.current_uri().is_some() || l.selection_bounds().is_some()) {
+                return;
+            }
+            let (page, weak, item) = (page.clone(), weak.clone(), item.clone());
+            // (after the press is done with: the text's own handling first)
+            glib::idle_add_local_once(move || {
+                if let (Some(page), Some(shell)) = (page.upgrade(), weak.upgrade()) {
+                    page.open_ask(&shell, item);
+                }
+            });
+        });
+        over.add_controller(click);
+        column.upcast()
     }
 
     /// An ask's form: each field a row of its kind, what's typed kept by the page.

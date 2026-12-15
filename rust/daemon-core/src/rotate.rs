@@ -302,8 +302,72 @@ fn launch(model: &str, mode: Option<&str>, effort: Option<String>) -> (&'static 
     (p, mode, effort.filter(|_| efforts))
 }
 
+/// A session moved onto model (of whatever program), at effort if its program has one: a new program starts a new
+/// native conversation, so what ties it to the old one is dropped.
+pub(crate) fn move_onto(session: &mut Session, name: &str, effort: Option<String>) {
+    let was = program(session.meta.model.as_deref());
+    let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
+    session.meta.model = Some(name.to_owned());
+    session.meta.mode = Some(mode);
+    session.meta.effort = effort;
+    if now_on == "codex" {
+        // (Codex's effort: its model's own where the one kept isn't one it has; codex.rs)
+        let catalog = crate::codex::catalog(Some(&crate::accounts::profile(&session.meta)));
+        session.meta.effort = crate::codex::effort_of(
+            &catalog,
+            name,
+            session.meta.effort.as_deref().filter(|s| !s.is_empty()).map(str::to_owned),
+        );
+    }
+    if now_on != was {
+        let m = &mut session.meta;
+        m.cli_id = None;
+        m.path = None;
+        m.codex_started = false;
+        m.context_usage = None;
+        m.init = None;
+        if !matches!(now_on, "codex" | "antigravity") {
+            m.cli_id = Some(uuid::Uuid::new_v4().to_string());
+        }
+    }
+}
+
 /// The Bot moved onto model: rotated if anything's been said in it, and carried on afresh on it. Its past thread.
-fn rotate_to(
+/// Err: why not, in words (what it's running in the background listed).
+pub(crate) fn rotate_to(
+    server: &mut Server,
+    session: &mut Session,
+    model: &str,
+    effort: Option<&str>,
+) -> Result<Option<String>, String> {
+    rotate_onto(server, session, model, effort).map_err(|e| match e {
+        Refused::Plain(e) => e,
+        Refused::Background(whats) => {
+            let whats: Vec<String> = whats.into_iter().filter(|w| !w.is_empty()).collect();
+            let said = say("host_errors.background_running", &[]);
+            if whats.is_empty() { said } else { format!("{said}: {}", whats.join(", ")) }
+        }
+    })
+}
+
+/// A chat with nothing said in it moved onto model (of whatever program), its agent, if one's starting, let go of.
+pub(crate) fn move_fresh(server: &mut Server, session: &mut Session, model: &str) -> Result<(), String> {
+    if !crate::sessions::can_run(server, Some(model)) {
+        return Err(say_with(
+            "host_errors.cant_run",
+            &[("host", server.name().into()), ("model", model.into())],
+        ));
+    }
+    move_onto(session, model, session.meta.effort.clone());
+    session
+        .save(&server.dir)
+        .map_err(|e| crate::state::os_text(&e, Some(&session_file(&server.dir, session.session_id()))))?;
+    let_go(session);
+    eprintln!("baude-server: moved {} onto {model}", session.session_id());
+    Ok(())
+}
+
+fn rotate_onto(
     server: &mut Server,
     session: &mut Session,
     model: &str,
@@ -329,23 +393,8 @@ fn rotate_to(
     } else {
         None
     };
-    let was = program(session.meta.model.as_deref());
     let effort = effort.filter(|e| !e.is_empty()).map(str::to_owned).or_else(|| session.meta.effort.clone());
-    let (now_on, mode, effort) = launch(name, session.meta.mode.as_deref(), effort);
-    session.meta.model = Some(name.to_owned());
-    session.meta.mode = Some(mode);
-    session.meta.effort = effort;
-    if now_on != was {
-        let m = &mut session.meta;
-        m.cli_id = None;
-        m.path = None;
-        m.codex_started = false;
-        m.context_usage = None;
-        m.init = None;
-        if !matches!(now_on, "codex" | "antigravity") {
-            m.cli_id = Some(uuid::Uuid::new_v4().to_string());
-        }
-    }
+    move_onto(session, name, effort);
     session
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, session.session_id())))?;
@@ -361,7 +410,7 @@ pub(crate) fn op(server: &mut Server, session: &mut Session, asked: &wire::Rotat
     let done = if asked.demote.flatten() == Some(true) {
         demote(server, session, anyway).map(Some)
     } else if let Some(model) = asked.model.clone().flatten() {
-        rotate_to(server, session, &model, asked.effort.clone().flatten().as_deref())
+        rotate_onto(server, session, &model, asked.effort.clone().flatten().as_deref())
     } else {
         rotate(server, session, anyway).map(Some)
     };

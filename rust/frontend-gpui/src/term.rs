@@ -130,6 +130,11 @@ pub struct Terminal {
     selecting: bool,
     /// Focused as last drawn: a change told the program, if it asked (focus reporting, CSI ?1004h: vim, tmux).
     was_focused: bool,
+    /// A press given to the program (its mouse mode on): which button (0 left, 1 middle, 2 right), and the cell it's
+    /// last been reported at, a move reported only as it reaches another.
+    reporting: Option<(u8, (usize, usize))>,
+    /// The cell the pointer was last reported over, no button held (motion mode).
+    hover_cell: std::cell::Cell<Option<(usize, usize)>>,
 }
 
 impl EventEmitter<Emitted> for Terminal {}
@@ -205,6 +210,8 @@ impl Terminal {
             layout: Default::default(),
             selecting: false,
             was_focused: false,
+            reporting: None,
+            hover_cell: std::cell::Cell::new(None),
         };
         // (a terminal never laid out is started a moment on anyway)
         cx.spawn(async move |this, cx| {
@@ -339,6 +346,14 @@ impl Terminal {
         }
         self.status = Some(status);
         cx.emit(Emitted::Exited);
+    }
+
+    /// Out of sight (its pane's tab left for another): focus-out told now, as its draw no longer will (focus
+    /// reporting: the program, vim or tmux, not left thinking it's focused).
+    pub fn hidden(&mut self) {
+        if std::mem::take(&mut self.was_focused) && self.term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.send_input(b"\x1b[O");
+        }
     }
 
     fn send_input(&self, data: &[u8]) {
@@ -557,8 +572,69 @@ impl Terminal {
         (GridPoint::new(Line(line), Column(col)), side)
     }
 
+    // ---- the mouse given to the program (its mouse mode on, Shift not held: xterm's reports, as VTE sends)
+
+    /// Whether the program asks for the mouse and Shift isn't held (Shift: the terminal's own selection, as VTE's).
+    fn reports(&self, mods: gpui::Modifiers) -> bool {
+        self.term.mode().intersects(TermMode::MOUSE_MODE) && !mods.shift
+    }
+
+    /// The cell under at on the screen, 1-based (column, row).
+    fn screen_cell(&self, at: gpui::Point<Pixels>) -> (usize, usize) {
+        let layout = self.layout.get();
+        let cw = f32::from(layout.cell.width).max(1.0);
+        let ch = f32::from(layout.cell.height).max(1.0);
+        let x = (f32::from(at.x - layout.origin.x)).max(0.0);
+        let y = (f32::from(at.y - layout.origin.y)).max(0.0);
+        let col = ((x / cw) as usize).min(self.term.columns().saturating_sub(1));
+        let row = ((y / ch) as usize).min(self.term.screen_lines().saturating_sub(1));
+        (col + 1, row + 1)
+    }
+
+    /// A report sent: button (0-2, +32 a move, 64/65 the wheel) with the keys held, at cell; released: its letting go.
+    fn report(&mut self, button: u8, (x, y): (usize, usize), mods: gpui::Modifiers, released: bool) {
+        let held = u8::from(mods.shift) * 4 + u8::from(mods.alt) * 8 + u8::from(mods.control) * 16;
+        if self.term.mode().contains(TermMode::SGR_MOUSE) {
+            let end = if released { 'm' } else { 'M' };
+            self.send_input(format!("\x1b[<{};{x};{y}{end}", button + held).as_bytes());
+        } else if x <= 223 && y <= 223 {
+            // (X10's: one byte each, 32 on; a release is button 3)
+            let b = if released { 3 } else { button } + held;
+            self.send_input(&[0x1b, b'[', b'M', 32 + b, 32 + x as u8, 32 + y as u8]);
+        }
+    }
+
+    fn mouse_press(&mut self, event: &MouseDownEvent, button: u8, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if !self.reports(event.modifiers) {
+            return;
+        }
+        let cell = self.screen_cell(event.position);
+        self.reporting = Some((button, cell));
+        self.report(button, cell, event.modifiers, false);
+        cx.stop_propagation();
+    }
+
+    /// button let go: its press's release told the program (another button's release lets this one's be).
+    fn mouse_release(&mut self, button: u8, at: gpui::Point<Pixels>, mods: gpui::Modifiers, cx: &mut Context<Self>) {
+        if self.reporting.is_some_and(|(held, _)| held == button) {
+            self.reporting = None;
+            // (the program's mouse mode since turned off (it quit): nothing told, no stray report into a shell)
+            if self.term.mode().intersects(TermMode::MOUSE_MODE) {
+                let cell = self.screen_cell(at);
+                self.report(button, cell, mods, true);
+            }
+            cx.stop_propagation();
+        }
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // (a press still held from before (its release missed): let go of)
+        self.reporting = None;
+        if self.reports(event.modifiers) {
+            return self.mouse_press(event, 0, window, cx);
+        }
         let (at, side) = self.grid_point(event.position);
         let kind = match event.click_count {
             2 => SelectionType::Semantic,
@@ -571,6 +647,27 @@ impl Terminal {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // (to the program: a held button's drag (its drag or motion mode), or the pointer's moves (motion mode))
+        let mode = self.term.mode();
+        // (no button held now: a press whose release was missed let go of)
+        if self.reporting.is_some() && event.pressed_button.is_none() {
+            self.reporting = None;
+        }
+        if let Some((button, last)) = self.reporting {
+            let cell = self.screen_cell(event.position);
+            if cell != last && mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+                self.reporting = Some((button, cell));
+                self.report(button + 32, cell, event.modifiers, false);
+            }
+            return;
+        }
+        if mode.contains(TermMode::MOUSE_MOTION) && event.pressed_button.is_none() && !event.modifiers.shift {
+            let cell = self.screen_cell(event.position);
+            if self.hover_cell.replace(Some(cell)) != Some(cell) {
+                self.report(35, cell, event.modifiers, false);
+            }
+            return;
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -581,7 +678,10 @@ impl Terminal {
         cx.notify();
     }
 
-    fn mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.reporting.is_some() {
+            return self.mouse_release(0, event.position, event.modifiers, cx);
+        }
         self.selecting = false;
         if self.term.selection.as_ref().is_some_and(|s| s.is_empty()) {
             self.term.selection = None;
@@ -601,10 +701,34 @@ impl Terminal {
             gpui::ScrollDelta::Pixels(d) => f32::from(d.y) / ch,
         };
         let lines = lines.round() as i32;
-        if lines != 0 {
-            self.term.scroll_display(Scroll::Delta(lines));
-            cx.notify();
+        if lines == 0 {
+            return;
         }
+        let mode = self.term.mode();
+        // (the program asks for the mouse: the wheel's turns to it, a report a line; full-screen with alternate scroll
+        // (less, a pager): arrows; else the scrollback, as VTE)
+        if self.reports(event.modifiers) {
+            let cell = self.screen_cell(event.position);
+            for _ in 0..lines.unsigned_abs() {
+                self.report(if lines > 0 { 64 } else { 65 }, cell, event.modifiers, false);
+            }
+            return;
+        }
+        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            let key = if mode.contains(TermMode::APP_CURSOR) {
+                if lines > 0 { "\x1bOA" } else { "\x1bOB" }
+            } else if lines > 0 {
+                "\x1b[A"
+            } else {
+                "\x1b[B"
+            };
+            for _ in 0..lines.unsigned_abs() {
+                self.send_input(key.as_bytes());
+            }
+            return;
+        }
+        self.term.scroll_display(Scroll::Delta(lines));
+        cx.notify();
     }
 
 
@@ -613,6 +737,18 @@ impl Terminal {
 /// A key as the terminal's program gets it.
 fn key_bytes(ks: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     let m = ks.modifiers;
+    // (an arrow, Home, End, Page Up/Down, Insert, Delete or an F key with Shift, Alt or Ctrl: xterm's parameter in its
+    // escape, as VTE sends (client_core's: what a Bot's key tool sends too))
+    let escaped = matches!(ks.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "insert" | "delete")
+        || (ks.key.len() >= 2 && ks.key.starts_with('f') && ks.key[1..].parse::<u8>().is_ok());
+    if escaped && (m.shift || m.alt || m.control) {
+        let held = [(m.control, "ctrl+"), (m.alt, "alt+"), (m.shift, "shift+")]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, s)| s)
+            .collect::<String>();
+        return client_core::terminal::keys::key_bytes(&format!("{held}{}", ks.key)).ok().map(String::into_bytes);
+    }
     let arrow = |c: char| if app_cursor { format!("\x1bO{c}") } else { format!("\x1b[{c}") };
     let named: Option<String> = match ks.key.as_str() {
         "enter" => Some("\r".into()),
@@ -911,6 +1047,15 @@ impl Render for Terminal {
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            // (the middle and right buttons given to a program that asks for the mouse (vim, htop), as VTE does)
+            .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_press(ev, 1, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.mouse_press(ev, 2, window, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(1, ev.position, ev.modifiers, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(2, ev.position, ev.modifiers, cx)))
+            // (let go of outside it (over another pane, a popup): the program told so too, the press not left held)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(0, ev.position, ev.modifiers, cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(1, ev.position, ev.modifiers, cx)))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(|this, ev: &MouseUpEvent, _, cx| this.mouse_release(2, ev.position, ev.modifiers, cx)))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))

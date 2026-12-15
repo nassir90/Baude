@@ -691,9 +691,9 @@ fun TelemetryPage() {
             // (what Baude takes of the disk, BaudeInternal#620: its total, then its folders and the agents' transcripts,
             // the largest first, as the host measured them at most an hour ago; with telemetry on or off)
             Heading(Wording.Telemetry.baudeDisk)
-            BoxedList(listOf<@Composable () -> Unit>(valueRow(Wording.Telemetry.total, saidSize(d.total?.toLong()), ago = d.at?.let { ago(it.toLong()) })) +
+            BoxedList(listOf<@Composable () -> Unit>(valueRow(Wording.Telemetry.total, formatBytes(d.total), ago = d.at?.let { ago(it.toLong()) })) +
                 d.parts.orEmpty().map { p -> valueRow(if (p.what == "transcripts") Wording.Telemetry.diskTranscripts else p.path.orEmpty(),
-                    Wording.Telemetry.diskFiles(size = saidSize(p.bytes?.toLong()), n = p.files?.toLong() ?: 0L)) }, "") { it() }
+                    Wording.Telemetry.diskFiles(size = formatBytes(p.bytes), n = p.files?.toLong() ?: 0L)) }, "") { it() }
         }
         val shown = if (state?.on == true) MemorySnap.byProcess(snaps) else emptyList()
         if (shown.isNotEmpty()) {

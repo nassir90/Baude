@@ -501,6 +501,14 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                     hub.borrow_mut().kick();
                     // (what the Bot's to be told of its browser (opened again, on a phone till now): with this reply,
                     // once; not to the person's Browser page)
+                    let req: ControlRequest = match asked.parse() {
+                        Ok(r) => r,
+                        Err(e) => {
+                            asked.fail(format!("bad request: {e}"));
+                            continue;
+                        }
+                    };
+                    // (taken only by a request that's run: one that couldn't be read leaves them for the next)
                     let told: Vec<String> =
                         [model.reopened.borrow().clone(), model.note.borrow().clone()].into_iter().flatten().collect();
                     let note = (!told.is_empty() && !head.from_pane).then(|| {
@@ -510,13 +518,6 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         profiles::pending_note(&pid_here, Some(""), "reopen");
                         told.join(" ")
                     });
-                    let req: ControlRequest = match asked.parse() {
-                        Ok(r) => r,
-                        Err(e) => {
-                            asked.fail(format!("bad request: {e}"));
-                            continue;
-                        }
-                    };
                     let mut reply = control.run(req).await;
                     if let Some(note) = note {
                         reply.set_note(note);
@@ -644,6 +645,17 @@ impl Model {
         }
         if self.released.borrow().is_some() {
             return self.let_go();
+        }
+        // (the person's own browser hosted in Baude (its Browser page): its pages let go of, never Baude quit, as GTK's
+        // leave only destroys a hosted window)
+        if self.hosted {
+            self.keep(true);
+            self.done.set(true);
+            self.listener.take();
+            for tab in self.tabs.take() {
+                tab.web.close();
+            }
+            return;
         }
         self.keep(true);
         self.done.set(true);
@@ -2045,6 +2057,8 @@ impl EmissionView {
 
     /// Let go of by Baude (idle, out of sight): as it'd go itself, asked to quit.
     pub fn let_go(&self) {
+        // (idle and out of sight: said so, for the next browser on its profile to tell its Bot)
+        *self.model.leaving.borrow_mut() = Some("idle".into());
         self.model.let_go();
     }
 

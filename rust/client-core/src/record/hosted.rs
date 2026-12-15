@@ -1,0 +1,490 @@
+//! A host's notebooks as Record lists them (recordhosts.py): any host's, through its connection (op notes), and its
+//! Bots' docs among them, each a notebook of its own (ids "bot:SESSION", shown under the left bar's Bots tab apart from
+//! the notebooks; this machine's own notebooks are records.json's, and only its Bots' docs come from its host). A
+//! change goes back through the same op, each page with its text as it was, so one made there meanwhile is merged
+//! rather than overwritten.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use baude_wire::types::{Notebook as WireNotebook, NotebookChange, Notes, NotesOp, NotesReply, Session};
+
+use super::store::Notebook;
+use crate::connection::Client;
+
+/// A Bot's docs' notebook's id: then its session's.
+pub const BOT_BOOK: &str = "bot:";
+/// The Shared notebook's (the host's Shared docs): listed among the notebooks, not the Bots.
+pub const SHARED_BOOK: &str = "bot:shared";
+
+/// Is this notebook a Bot's docs (its host process's)?
+pub fn is_bot_book(id: &str) -> bool {
+    id.starts_with(BOT_BOOK)
+}
+
+/// A Bot's docs' notebook by its Bot's name: under Bots, the host's " (Bot)" says nothing more.
+pub fn bot_name(notebook: &Notebook) -> String {
+    let name = notebook.full_name();
+    name.strip_suffix(" (Bot)").map(str::to_owned).unwrap_or(name)
+}
+
+fn notebook(book: WireNotebook) -> Option<Notebook> {
+    let id = book.id.flatten().filter(|id| !id.is_empty())?;
+    Some(Notebook {
+        id,
+        name: book.name.unwrap_or_default(),
+        pages: book.pages.unwrap_or_default(),
+        fresh: false,
+        host: None,
+        page: None,
+        open: Vec::new(),
+        created: None,
+        messages: Vec::new(),
+        rest: Default::default(),
+    })
+}
+
+async fn ask(client: &Client, request: Notes) -> Result<NotesReply, String> {
+    let reply: NotesReply = crate::host_ask::call(Some(client.clone()), &request).await?;
+    match reply.error.clone() {
+        Some(error) => Err(error),
+        None => Ok(reply),
+    }
+}
+
+/// A Bot as the Bots tab lists it: its docs' notebook, its name, how far it's nested (a sub-Bot under the Bot that
+/// started it, as Baude's left bar has it) and its picture's stamp, if it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotRow {
+    pub book: String,
+    pub session: String,
+    pub name: String,
+    pub depth: usize,
+    pub picture: Option<String>,
+}
+
+/// What a host gave: its notebooks (its Bots' docs among them), its Bots in tree order, and the pictures asked for
+/// (session, stamp, PNG).
+#[derive(Default)]
+pub struct Listing {
+    pub books: Vec<Notebook>,
+    pub rows: Vec<BotRow>,
+    pub pictures: Vec<(String, String, Vec<u8>)>,
+}
+
+/// A Bot session as the tree's built from it: its id, name, picture stamp and the chat that started it.
+pub struct BotSession {
+    pub id: String,
+    pub name: String,
+    pub picture: Option<String>,
+    pub parent: Option<String>,
+}
+
+/// Every Bot in tree order: each under the Bot that started it (spawned_by), at its depth; one whose starter isn't a
+/// Bot here at the top. Those with docs in the order their books came, then those with none yet (a sub-Bot that
+/// hasn't written any: its notebook empty till something's written in it).
+pub fn tree(books: &[Notebook], sessions: &[BotSession]) -> Vec<BotRow> {
+    let by_id: BTreeMap<&str, &BotSession> = sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut listed: Vec<&BotSession> = books
+        .iter()
+        .filter(|b| is_bot_book(&b.id) && b.id != SHARED_BOOK)
+        .filter_map(|b| by_id.get(&b.id[BOT_BOOK.len()..]).copied())
+        .collect();
+    let with_books: BTreeSet<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+    listed.extend(sessions.iter().filter(|s| !with_books.contains(s.id.as_str())));
+    let ids: BTreeSet<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+    // (each Bot's starter, if it's a Bot listed here)
+    let parents: BTreeMap<&str, &str> = listed
+        .iter()
+        .filter_map(|s| s.parent.as_deref().filter(|p| *p != s.id && ids.contains(p)).map(|p| (s.id.as_str(), p)))
+        .collect();
+    fn walk(
+        at: &BotSession,
+        depth: usize,
+        listed: &[&BotSession],
+        parents: &BTreeMap<&str, &str>,
+        seen: &mut BTreeSet<String>,
+        out: &mut Vec<BotRow>,
+    ) {
+        if !seen.insert(at.id.clone()) {
+            return;
+        }
+        out.push(BotRow {
+            book: format!("{BOT_BOOK}{}", at.id),
+            session: at.id.clone(),
+            name: at.name.clone(),
+            depth,
+            picture: at.picture.clone(),
+        });
+        for child in listed.iter().filter(|c| parents.get(c.id.as_str()) == Some(&at.id.as_str())) {
+            walk(child, depth + 1, listed, parents, seen, out);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for root in listed.iter().filter(|s| !parents.contains_key(s.id.as_str())) {
+        walk(root, 0, &listed, &parents, &mut seen, &mut out);
+    }
+    out
+}
+
+/// A host's notebooks (its Bots' docs among them), its Bots' tree from its chats (sessions: as the network lists
+/// them), and the pictures whose (session, stamp) isn't among those already had.
+pub async fn list(client: &Client, sessions: &[Session], had: BTreeSet<(String, String)>) -> Result<Listing, String> {
+    let reply = ask(
+        client,
+        Notes {
+            op: NotesOp::Value,
+            req: None,
+            trace: None,
+            action: None,
+            have: Some(BTreeMap::new()),
+            changes: None,
+            moved: None,
+        },
+    )
+    .await?;
+    let books: Vec<Notebook> = reply.notebooks.unwrap_or_default().into_iter().filter_map(notebook).collect();
+    let bots: Vec<BotSession> = sessions
+        .iter()
+        .filter(|s| s.archived != Some(true))
+        .filter_map(|s| {
+            let bot = s.bot.clone().flatten()?;
+            Some(BotSession {
+                id: s.id.clone(),
+                name: bot.name,
+                picture: bot.picture.flatten().map(|n| n.to_string()),
+                parent: s.spawned_by.clone().flatten(),
+            })
+        })
+        .collect();
+    let rows = tree(&books, &bots);
+    let mut pictures = Vec::new();
+    for row in &rows {
+        if let Some(stamp) = &row.picture
+            && !had.contains(&(row.session.clone(), stamp.clone()))
+            && let Ok(Some(png)) = client.bot_picture(&row.session).await
+        {
+            pictures.push((row.session.clone(), stamp.clone(), png));
+        }
+    }
+    Ok(Listing { books, rows, pictures })
+}
+
+/// A change to one of a host's notebooks: pages written ({name: text}, None: deleted) with each one's text as it was
+/// there (was).
+pub fn pages_change(id: String, pages: BTreeMap<String, Option<String>>, was: BTreeMap<String, String>) -> NotebookChange {
+    NotebookChange { id, name: None, pages: Some(Some(pages)), was: Some(Some(was)), new: None, drop: None }
+}
+
+/// A change written to a host's notebooks.
+pub async fn write(client: &Client, change: NotebookChange) -> Result<(), String> {
+    ask(
+        client,
+        Notes {
+            op: NotesOp::Value,
+            req: None,
+            trace: None,
+            action: Some("write".into()),
+            have: None,
+            changes: Some(vec![change]),
+            moved: None,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+/// One host's notebooks as Record holds them while it shows them (and after, till what was written in them is sent):
+/// each as the host last had it (was), the writes on their way, those deleted here still to be deleted there, and how
+/// many writes have come back, so a listing asked for before a write came back isn't taken over what was written.
+#[derive(Debug, Default)]
+pub struct Books {
+    /// The host's key (HERE for this machine's own host process).
+    pub key: String,
+    pub books: Vec<Notebook>,
+    was: BTreeMap<String, (String, BTreeMap<String, String>)>,
+    sending: BTreeSet<String>,
+    dropping: BTreeSet<String>,
+    writes: u64,
+}
+
+/// A change to send, the notebook's id, and what it'll be once the host's taken it (its name and pages).
+pub struct Outgoing {
+    pub id: String,
+    pub change: NotebookChange,
+    pub now: Option<(String, BTreeMap<String, String>)>,
+}
+
+impl Books {
+    pub fn new(key: &str) -> Self {
+        Self { key: key.to_owned(), ..Default::default() }
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Notebook> {
+        self.books.iter().find(|n| n.id == id)
+    }
+
+    pub fn find_mut(&mut self, id: &str) -> Option<&mut Notebook> {
+        self.books.iter_mut().find(|n| n.id == id)
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.find(id).is_some()
+    }
+
+    /// What a listing asked for now is stamped with (took drops it if a write came back meanwhile).
+    pub fn stamp(&self) -> u64 {
+        self.writes
+    }
+
+    /// A page made empty here only (a link's page opened): not a change, as it's never sent.
+    fn same(was: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> bool {
+        let kept = |p: &BTreeMap<String, String>, other: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+            p.iter().filter(|(k, v)| !v.is_empty() || other.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        kept(was, now) == kept(now, was)
+    }
+
+    /// Made here and not yet named (New, its name being asked): not sent till it is.
+    fn unnamed(n: &Notebook) -> bool {
+        n.fresh && n.pages.values().all(|t| t.trim().is_empty())
+    }
+
+    /// Whether a notebook has anything here its host hasn't taken.
+    pub fn dirty(&self, id: &str) -> bool {
+        if self.sending.contains(id) || self.dropping.contains(id) {
+            return true;
+        }
+        let Some(n) = self.find(id) else { return false };
+        match self.was.get(id) {
+            None => !Self::unnamed(n),
+            Some((name, pages)) => *name != n.name || !Self::same(pages, &n.pages),
+        }
+    }
+
+    /// Whether anything here is still to reach the host.
+    pub fn unsent(&self) -> bool {
+        !self.dropping.is_empty() || !self.sending.is_empty() || self.books.iter().any(|n| self.dirty(&n.id))
+    }
+
+    /// The host's listing taken in, unless a write came back since it was asked for (stamp: then false, and it's
+    /// to be asked for again). A notebook with changes here not yet taken there keeps them; one deleted here stays
+    /// gone; one made here, or the one shown (keep), stays though the host doesn't list it.
+    pub fn took(&mut self, listed: Vec<Notebook>, stamp: u64, keep: Option<&str>) -> bool {
+        if stamp != self.writes {
+            return false;
+        }
+        let mut books = Vec::new();
+        for b in listed.into_iter().filter(|b| !self.dropping.contains(&b.id)) {
+            if self.dirty(&b.id) {
+                if let Some(local) = self.find(&b.id) {
+                    books.push(Notebook { pages: local.pages.clone(), name: local.name.clone(), ..b });
+                    continue;
+                }
+            }
+            self.was.insert(b.id.clone(), (b.name.clone(), b.pages.clone()));
+            books.push(b);
+        }
+        for o in &self.books {
+            let mine = !self.was.contains_key(&o.id) || keep == Some(o.id.as_str());
+            if mine && !books.iter().any(|b| b.id == o.id) && !self.dropping.contains(&o.id) {
+                books.push(o.clone());
+            }
+        }
+        self.books = books;
+        true
+    }
+
+    /// A notebook its host has (as listed) with nothing in it yet: a Bot's with no docs.
+    pub fn known_empty(&mut self, n: Notebook) {
+        if !self.has(&n.id) {
+            self.was.insert(n.id.clone(), (n.name.clone(), BTreeMap::new()));
+            self.books.push(n);
+        }
+    }
+
+    /// The changes to send now, each marked on its way: a notebook deleted, made (once named), renamed, its pages
+    /// written, added and deleted, each page with its text as the host had it.
+    pub fn outgoing(&mut self) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        for id in self.dropping.clone() {
+            if self.sending.insert(id.clone()) {
+                let change =
+                    NotebookChange { id: id.clone(), name: None, pages: None, was: None, new: None, drop: Some(Some(true)) };
+                out.push(Outgoing { id, change, now: None });
+            }
+        }
+        for n in &self.books {
+            if self.sending.contains(&n.id) || !self.dirty(&n.id) {
+                continue;
+            }
+            let had = self.was.get(&n.id);
+            let (was_name, was) = had.cloned().unwrap_or_default();
+            let mut pages: BTreeMap<String, Option<String>> = n
+                .pages
+                .iter()
+                .filter(|(k, v)| was.get(*k).map_or(!v.is_empty(), |w| w != *v))
+                .map(|(k, v)| (k.clone(), Some(v.clone())))
+                .collect();
+            pages.extend(was.keys().filter(|k| !n.pages.contains_key(*k)).map(|k| (k.clone(), None)));
+            let before: BTreeMap<String, String> =
+                pages.keys().filter_map(|k| was.get(k).map(|w| (k.clone(), w.clone()))).collect();
+            let mut change = pages_change(n.id.clone(), pages, before);
+            if had.is_none() || was_name != n.name {
+                change.name = Some(Some(n.name.clone()));
+            }
+            if had.is_none() {
+                change.new = Some(Some(true));
+            }
+            out.push(Outgoing { id: n.id.clone(), change, now: Some((n.name.clone(), n.pages.clone())) });
+        }
+        for o in &out {
+            self.sending.insert(o.id.clone());
+        }
+        out
+    }
+
+    /// A write's come back: taken (the host's copy is what was sent; a delete's done), or not (sent again next time).
+    pub fn wrote(&mut self, id: &str, now: Option<(String, BTreeMap<String, String>)>, ok: bool) {
+        self.sending.remove(id);
+        self.writes += 1;
+        if !ok {
+            return;
+        }
+        match now {
+            Some(now) => {
+                self.was.insert(id.to_owned(), now);
+            }
+            None => {
+                self.dropping.remove(id);
+                self.was.remove(id);
+            }
+        }
+    }
+
+    /// A notebook deleted here: gone from the list, and from its host once it's had it (a delete of one never sent
+    /// sends nothing; one whose first write is on its way is deleted once that's come back).
+    pub fn delete(&mut self, id: &str) {
+        self.books.retain(|n| n.id != id);
+        if self.was.contains_key(id) || self.sending.contains(id) {
+            self.dropping.insert(id.to_owned());
+        }
+    }
+
+    /// The notebooks made here and never named (New, then its name not given): let go of.
+    pub fn forget_unnamed(&mut self, except: Option<&str>) {
+        let was = &self.was;
+        self.books.retain(|n| was.contains_key(&n.id) || !Self::unnamed(n) || except == Some(n.id.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_name_without_its_suffix() {
+        let book = |id: &str| WireNotebook { id: Some(Some(id.into())), name: Some("Juniper (Bot)".into()), pages: None };
+        assert!(notebook(WireNotebook { id: None, name: None, pages: None }).is_none());
+        let n = notebook(book("bot:abc")).unwrap();
+        assert_eq!(bot_name(&n), "Juniper");
+        assert!(is_bot_book(&n.id) && !is_bot_book("acme"));
+    }
+
+    #[test]
+    fn sub_bots_under_their_starter() {
+        let book = |id: &str| notebook(WireNotebook { id: Some(Some(format!("bot:{id}"))), name: None, pages: None }).unwrap();
+        // (e has no docs yet: listed after those that have, under its starter)
+        let mut books = vec![book("a"), book("b"), book("c"), book("d")];
+        // (a host's own notebook: not a Bot's)
+        books.push(notebook(WireNotebook { id: Some(Some("acme".into())), name: None, pages: None }).unwrap());
+        let s = |id: &str, parent: Option<&str>| BotSession {
+            id: id.into(),
+            name: id.to_uppercase(),
+            picture: None,
+            parent: parent.map(String::from),
+        };
+        // (c under a, b under c; d's starter isn't a Bot here: at the top)
+        let rows =
+            tree(&books, &[s("a", None), s("b", Some("c")), s("c", Some("a")), s("d", Some("zz")), s("e", Some("a"))]);
+        let got: Vec<(&str, usize)> = rows.iter().map(|r| (r.session.as_str(), r.depth)).collect();
+        assert_eq!(got, vec![("a", 0), ("c", 1), ("b", 2), ("e", 1), ("d", 0)]);
+    }
+
+    fn nb(id: &str, pages: &[(&str, &str)]) -> Notebook {
+        let mut n = Notebook::new(id);
+        n.id = id.into();
+        n.fresh = false;
+        n.pages = pages.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        n
+    }
+
+    #[test]
+    fn listing_alone_sends_nothing_and_an_empty_opened_page_isnt_a_change() {
+        let mut b = Books::new("h");
+        assert!(b.took(vec![nb("a", &[("Home", "hi")])], 0, None));
+        assert!(b.outgoing().is_empty());
+        b.find_mut("a").unwrap().pages.insert("Link".into(), String::new());
+        assert!(!b.dirty("a") && b.outgoing().is_empty());
+        // (the host's change taken, as nothing's waiting here)
+        assert!(b.took(vec![nb("a", &[("Home", "bye")])], 0, None));
+        assert_eq!(b.find("a").unwrap().pages["Home"], "bye");
+    }
+
+    #[test]
+    fn a_listing_asked_before_a_write_came_back_isnt_taken() {
+        let mut b = Books::new("h");
+        b.took(vec![nb("a", &[("Home", "hi")])], 0, None);
+        let stamp = b.stamp();
+        b.find_mut("a").unwrap().pages.insert("Home".into(), "typed".into());
+        let out = b.outgoing();
+        assert_eq!(out.len(), 1);
+        b.wrote("a", out[0].now.clone(), true);
+        assert!(!b.took(vec![nb("a", &[("Home", "hi")])], stamp, None));
+        assert_eq!(b.find("a").unwrap().pages["Home"], "typed");
+    }
+
+    #[test]
+    fn a_failed_write_is_sent_again_and_typing_kept_over_a_listing() {
+        let mut b = Books::new("h");
+        b.took(vec![nb("a", &[("Home", "hi")])], 0, None);
+        b.find_mut("a").unwrap().pages.insert("Home".into(), "typed".into());
+        let out = b.outgoing();
+        b.wrote("a", out[0].now.clone(), false);
+        let s = b.stamp();
+        assert!(b.took(vec![nb("a", &[("Home", "hi")])], s, None));
+        assert_eq!(b.find("a").unwrap().pages["Home"], "typed");
+        let again = b.outgoing();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].change.was.clone().flatten().unwrap()["Home"], "hi");
+    }
+
+    #[test]
+    fn a_new_notebook_waits_for_its_name_and_a_delete_follows_its_first_write() {
+        let mut b = Books::new("h");
+        let mut n = Notebook::new("Untitled");
+        let id = n.id.clone();
+        n.pages.clear();
+        b.books.push(n);
+        assert!(b.outgoing().is_empty());
+        b.find_mut(&id).unwrap().fresh = false;
+        let out = b.outgoing();
+        assert_eq!(out[0].change.new, Some(Some(true)));
+        // (deleted while its first write's on its way: deleted there once it's come back)
+        b.delete(&id);
+        b.wrote(&id, out[0].now.clone(), true);
+        let out = b.outgoing();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].change.drop, Some(Some(true)));
+        b.wrote(&id, None, true);
+        assert!(!b.unsent());
+        // (a listing still with it doesn't bring it back while it's being deleted)
+        let mut c = Books::new("h");
+        c.took(vec![nb("x", &[])], 0, None);
+        c.delete("x");
+        let s = c.stamp();
+        c.took(vec![nb("x", &[])], s, None);
+        assert!(!c.has("x"));
+    }
+}
+

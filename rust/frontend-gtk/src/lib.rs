@@ -77,7 +77,7 @@ pub mod scene;
 #[cfg(feature = "gtk")]
 mod settings;
 #[cfg(feature = "gtk")]
-mod side_panel;
+pub mod side_panel;
 #[cfg(feature = "gtk")]
 pub mod sidebar;
 #[cfg(feature = "gtk")]

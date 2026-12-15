@@ -111,8 +111,9 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
         if (granted) afterMic?.invoke() else toast(Wording.Voice.microphoneDenied)
         afterMic = null
     }
+    val sendRef = remember { arrayOf<() -> Unit>({}) } // (send, made below: dictation's, hands-free)
     fun dictate() {
-        val go: () -> Unit = { Dictation(ctx, MetaShell, text = { text }, write = { text = it }) { why -> why?.let { toast(it) } }.start(); focus.requestFocus() }
+        val go: () -> Unit = { Dictation(ctx, MetaShell, text = { text }, write = { text = it }, send = { sendRef[0]() }) { why -> why?.let { toast(it) } }.start(); focus.requestFocus() }
         if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED) go()
         else { afterMic = go; mic.launch(android.Manifest.permission.RECORD_AUDIO) }
@@ -128,6 +129,7 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
             more = false
         }
     }
+    sendRef[0] = send
     // (as GPUI's: no card over the page, nothing greyed, no rounded corners: the foot of the screen, on the frame, the
     // page lifted above it; the keyboard's or the navigation bar's room taken here, whichever's more)
     // (no handle: a drag up anywhere on it, as a scroll up, grows it under the finger into Meta in full; down, away)
@@ -183,7 +185,8 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
             }
             HoldSend(enabled = text.isNotBlank() && Meta.host.value != null, tint = c.fg, fill = c.fg.copy(alpha = 0.10f),
                 dictating = Dictating.now.value != null, send = { send() }, stopDictating = { Dictating.now.value?.stop() },
-                canCall = false, released = { tier -> if (tier == Hold.Dictate) dictate() })
+                canCall = false, released = { tier -> if (tier == Hold.Dictate) dictate() },
+                sendDictated = { _ -> Dictating.now.value?.finish { send() } })
         }
     }
 }

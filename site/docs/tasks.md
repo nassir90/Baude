@@ -872,6 +872,33 @@ Besides the generated calls below:
 - `sessions.start(prompt, *, host=None, model=None, cwd=None, title=None, mode='auto', wait=True, timeout_s=3600, account=None)`: A session started on host (this one if none's given) with model (a Model, or its value), given prompt: an Obj with session, host, text (what it said as its first turn ended; None if not wait) and failed. account: the subscription it runs on (a Subscription, or an id or name of one of host's, "" for its CLI's own sign-in), in place of the one it'd take. On this host it's baudetask.agent's: nested under the Bot, kept with the run.
 - `sessions.list(*, host=None)`: The Bot's sessions on host (the chats it, or its tasks' runs, started there), each a Session.
 
+## `baudetask.mcp`
+
+The MCP servers a host's Claude Code is set up with (its user settings' and each project's, in `.claude.json`), reached by a script code-mode style: each started for a call and stopped after it. Only servers run as a command; one reached by URL needs a sign-in this doesn't do. Needs the shell rule on the host (wire's `mcp_servers` and `mcp_call`).
+
+```python
+from baudetask import mcp
+
+for s in mcp.servers():
+    print(s.name, s.project, s.command)
+for t in mcp.tools("linear"):
+    print(t.name, t.description)
+issues = mcp.call("linear", "list_issues", {"assignee": "me"})
+print(issues.content[0]["text"])
+```
+
+### `mcp.servers(*, host=None)`
+
+Its servers, each an Obj: name, project (None: the user's), command, url.
+
+### `mcp.tools(server, *, project=None, host=None, timeout=60)`
+
+server's tools, each an Obj as the server gives it: name, description, inputSchema.
+
+### `mcp.call(server, tool, arguments=None, *, project=None, host=None, timeout=60, **more)`
+
+server's tool called with arguments (a dict, or keywords): its result as the server gives it (content, structuredContent, isError). Refused if the server refused it or said it's an error.
+
 ## `baudetask.ops`
 
 Every request a host takes, as the schema has it: one method each, named as its op, its fields its keyword arguments, to host (this one if none's given). What a request answers with more than once (a terminal's output, a log followed) is a connection's own: these give its first answer only.

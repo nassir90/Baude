@@ -10,6 +10,7 @@
     "lost": "Lost the connection to its host before it answered.",
     "nothing": "It answered with nothing.",
     "permission": "It's waiting for its user to allow {$tool}.",
-    "question": "It's waiting for its user to answer its question."
+    "question": "It's waiting for its user to answer its question.",
+    "told": "(Your mcp__mesh__{$call} call, waiting on chat {$session}, was cut short as this chat's host process restarted. It was followed up once the host was back: this is what the call would have given.)\n\n{$answer}"
   }
 }

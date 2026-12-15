@@ -58,7 +58,8 @@ fn answer_wait(sid: &str, mut w: WaitOn) {
         let got = mesh.follow(&w, w.notify && !w.asked);
         let Some(host) = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return done() };
         let mut server = host.lock().unwrap();
-        if !server.sessions.contains_key(sid) {
+        // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone or going)
+        if server.stopped || server.sessions.get(sid).is_none_or(|s| s.deleting.is_some()) {
             drop(server);
             return done();
         }
@@ -90,14 +91,46 @@ fn answer_wait(sid: &str, mut w: WaitOn) {
             continue;
         }
         let dir = server.dir.clone();
-        if let Some(s) = server.sessions.get_mut(sid) {
-            s.meta.waits_on.retain(|x| !same(x, &w));
+        let Some(s) = server.sessions.get_mut(sid) else { return done() };
+        s.meta.waits_on.retain(|x| !same(x, &w));
+        if w.notify {
+            let _ = s.save(&dir);
+            crate::reports::add(&mut server, sid, &got.text, sender, None);
+        } else {
+            // (a wait its own call was at, cut short by the host's stop: held for it, what the call would have given,
+            // till a head sends it or drops it; its agent isn't woken for it)
+            let call = if w.kind == crate::meta::WaitKind::Chat { "message_chat" } else { "start_session" };
+            let told = crate::wording::say_with(
+                "held_answer.told",
+                &[("call", call.into()), ("session", w.session.as_str().into()), ("answer", got.text.as_str().into())],
+            );
+            // (the same sender, as a held message names it: the wire's Sender, its fields the same)
+            let sender: Option<wire::Sender> = serde_json::to_value(&sender).ok().and_then(|v| serde_json::from_value(v).ok());
+            s.meta.held.push(wire::HeldMessage {
+                id: crate::state::new_id(),
+                text: Some(told),
+                shown: Some(got.text.clone()),
+                sender: Some(sender),
+                at: Some(Some(crate::state::number(crate::state::now()))),
+            });
             let _ = s.save(&dir);
         }
-        crate::reports::add(&mut server, sid, &got.text, sender, None);
         server.dirty = true;
         eprintln!("baude-server: {sid}: the answer of {} to be sent it", w.session);
         drop(server);
         return done();
     }
+}
+
+/// Whether the host follows this wait of sid's now.
+fn is_followed(sid: &str, w: &WaitOn) -> bool {
+    FOLLOWING.lock().unwrap().contains(&followed(sid, w))
+}
+
+/// A turn of sid's over (or its agent gone otherwise than by the host's stop): its agent's own waits let go of (its
+/// calls are over), but those the host follows and those it's to be sent (notify): serverrun's drop_waits.
+pub(crate) fn drop_waits(sid: &str, waits: &mut Vec<WaitOn>) -> bool {
+    let before = waits.len();
+    waits.retain(|w| w.notify || is_followed(sid, w));
+    waits.len() != before
 }

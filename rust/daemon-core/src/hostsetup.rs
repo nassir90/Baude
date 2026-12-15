@@ -406,6 +406,11 @@ pub(crate) fn turn_ended(
             None,
         );
     }
+    // (its agent's own waits over with its turn: let go of, but those followed or to be sent: waits::drop_waits)
+    let sid = session.session_id().to_owned();
+    if crate::waits::drop_waits(&sid, &mut session.meta.waits_on) {
+        let _ = session.save(&server.dir);
+    }
     // (a usage limit stopped it: resumed as it resets, if it's to be; the reset its agent said, this turn's only)
     let reset = server.setup.limit_resets.remove(session.session_id());
     crate::hostresume::turn_over(server, session, reset, said);

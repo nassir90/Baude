@@ -79,8 +79,10 @@ pub fn make_bullets(input: &Entity<InputState>, window: &mut Window, cx: &mut Ap
     }
     let line = value[..caret.min(value.len())].matches('\n').count();
     let starts: Vec<usize> = std::iter::once(0).chain(value.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    // (on the line being typed only: the rest of the page stays as it's written)
     let mut changes: Vec<(usize, usize, String)> = client_core::markdown_box::bullets_to_make(&value, Some(line))
         .into_iter()
+        .filter(|(n, ..)| *n == line)
         .filter_map(|(line, byte, glyph)| {
             let at = starts.get(line)? + byte;
             let len = value.get(at..)?.chars().next()?.len_utf8();

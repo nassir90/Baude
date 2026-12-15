@@ -1,0 +1,24 @@
+#!/bin/bash
+# Starts one of Baude's apps from Windows:  wslg.exe -d Baude --cd <folder> -- /usr/local/bin/baude-launch [app] [args]
+# The folder is the one Windows gave (wsl translates C:\... to /mnt/c/...), so the chat opens there.
+export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+
+app="${1:-baude}"
+[ $# -gt 0 ] && shift
+case "$app" in
+  baude|record|emission|multiplex) ;;
+  *) echo "baude-launch: unknown app '$app'" >&2; exit 2 ;;
+esac
+
+# On a cold start the user's session bus comes up a moment after the distro does.
+n=0
+while [ ! -S "$XDG_RUNTIME_DIR/bus" ] && [ $n -lt 50 ]; do
+  n=$((n + 1))
+  sleep 0.2
+done
+
+log="$HOME/.local/state/baude"
+mkdir -p "$log"
+exec "$HOME/.local/bin/$app" "$@" >>"$log/windows-launch.log" 2>&1

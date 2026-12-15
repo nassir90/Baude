@@ -178,6 +178,9 @@ your Mac, so the notifiers keep the same signature from one build to the next an
 how to check and remove it, and how to sign with your own Apple Developer ID instead. Until then notifications come
 from Script Editor.
 
+On Windows, Baude runs in a WSL distro of its own, its windows on the Windows desktop: `windows\install.ps1` makes
+it, with Start Menu shortcuts and Explorer's Open in Baude ([windows/](windows/README.md)).
+
 Record, the second app, keeps notebooks of wiki pages in your own words, with Meta beside them, and reads a Claude
 Code chat beside your notes.
 

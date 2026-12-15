@@ -104,7 +104,7 @@ impl Metrics {
         };
         // (text at the size GTK's is on this desktop, every size in proportion: 12 on a Mac, not the tokens' 15)
         let body = n("font.body", 15.);
-        let scale = frontend_gpui::theme::desktop_size().map_or(1., |size| size / body);
+        let scale = frontend_gpui::theme::text_scale(theme);
         Self {
             body: body * scale,
             caption: n("font.caption", 12.5) * scale,

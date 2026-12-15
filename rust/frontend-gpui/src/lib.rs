@@ -43,6 +43,8 @@ pub mod host_list;
 #[cfg(feature = "gpui")]
 pub mod markdown_style;
 #[cfg(feature = "gpui")]
+pub mod page_editor;
+#[cfg(feature = "gpui")]
 pub mod page_lines;
 
 /// The keys GPUI's again (macOS), a click having come to GPUI's own content: a native page (a WKWebView laid over

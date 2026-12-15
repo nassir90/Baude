@@ -1,0 +1,178 @@
+//! A page of notes written in one box, its Markdown formatted as it's typed, as every message box of Baude's is
+//! (markdown_style's styler): Record's notes and the side panel's Memory and docs pages. Nothing is swapped as it's
+//! clicked, so nothing jumps; its keys are a text box's own (Backspace joining lines, selection across them); Enter on
+//! a list item starts the next (client_core::composer::continue_list, as the chat's box); ⌘-click (Ctrl elsewhere)
+//! on a link follows it.
+
+use client_core::markdown_page::{self as page, LinkTo};
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Styled, Window, div, px,
+};
+use gpui_kit::input::{Enter, Input, InputState};
+
+/// A page's box: multi-line, wrapping, growing with what's written (the page scrolls, not the box), formatted, its
+/// lists' bullets real ones (as a message box's; text_of gives Markdown back).
+pub fn new_input<T>(text: &str, window: &mut Window, cx: &mut Context<T>) -> Entity<InputState> {
+    let shown = client_core::markdown_box::with_bullets(text);
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .auto_grow(1, 1_000_000)
+            .styled(crate::markdown_style::page_styler())
+            .default_value(shown)
+    })
+}
+
+/// A page's box's text as Markdown (its bullets "-" again).
+pub fn text_of(input: &Entity<InputState>, cx: &App) -> String {
+    client_core::markdown_box::to_markdown(&input.read(cx).value())
+}
+
+/// A page's box given its Markdown again (changed elsewhere), unless that's what it has.
+pub fn set_text(input: &Entity<InputState>, text: &str, window: &mut Window, cx: &mut App) {
+    if text_of(input, cx) != text {
+        let shown = client_core::markdown_box::with_bullets(text);
+        input.update(cx, |t, cx| t.set_value(shown, window, cx));
+    }
+}
+
+/// A page's box watched: each change, its "- " made a real bullet as it's written (as a message box's: a character
+/// for a character, the caret kept), and its Markdown handed to changed.
+pub fn watch<T: 'static>(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    changed: impl Fn(&mut T, &Entity<InputState>, String, &mut Context<T>) + 'static,
+) -> gpui::Subscription {
+    cx.subscribe_in(input, window, move |this, input, event: &gpui_kit::input::InputEvent, window, cx| {
+        if let gpui_kit::input::InputEvent::Change = event {
+            let text = text_of(input, cx);
+            changed(this, input, text, cx);
+            let input = input.clone();
+            window.defer(cx, move |window, cx| make_bullets(&input, window, cx));
+        }
+    })
+}
+
+/// "- " made a real bullet where it's been written (client_core::markdown_box::bullets_to_make on the caret's line and
+/// the rest), the caret where it was. Not while an input method composes or text's selected.
+pub fn make_bullets(input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    let (value, caret, busy) = {
+        let i = input.read(cx);
+        (i.value().to_string(), i.cursor(), i.is_composing() || i.has_selection())
+    };
+    if busy {
+        return;
+    }
+    let line = value[..caret.min(value.len())].matches('\n').count();
+    let starts: Vec<usize> = std::iter::once(0).chain(value.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    let mut changes: Vec<(usize, usize, String)> = client_core::markdown_box::bullets_to_make(&value, Some(line))
+        .into_iter()
+        .filter_map(|(line, byte, glyph)| {
+            let at = starts.get(line)? + byte;
+            let len = value.get(at..)?.chars().next()?.len_utf8();
+            Some((at, len, glyph.to_string()))
+        })
+        .collect();
+    if changes.is_empty() {
+        return;
+    }
+    // (from the end, so each edit's place is as it was found)
+    changes.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let moved: isize =
+        changes.iter().filter(|(at, ..)| *at < caret).map(|(_, len, g)| g.len() as isize - *len as isize).sum();
+    input.update(cx, |i, cx| {
+        for (at, len, glyph) in &changes {
+            i.replace_range(*at..at + len, glyph.clone(), window, cx);
+        }
+        i.set_cursor((caret as isize + moved).max(0) as usize, window, cx);
+    });
+}
+
+/// Enter on a list item in a box: the next item, its number the next, a task's box empty; on an empty item, its
+/// marker taken away (client_core::composer::continue_list), put in as an edit so undo has it. Whether it did so (if
+/// not, Enter's the box's own new line). Not while an input method composes, nor over a selection.
+pub fn enter_continues_list(input: &Entity<InputState>, window: &mut Window, cx: &mut App) -> bool {
+    let busy = input.read(cx).is_composing() || input.read(cx).has_selection();
+    if busy {
+        return false;
+    }
+    let (value, cursor) = {
+        let c = input.read(cx);
+        (c.value().to_string(), c.cursor())
+    };
+    let caret = value[..cursor.min(value.len())].chars().count();
+    let Some((text, at)) = client_core::composer::continue_list(&value, caret) else {
+        return false;
+    };
+    // (only what differs between the two (the next item's marker, or the empty one taken away))
+    let head = value.bytes().zip(text.bytes()).take_while(|(a, b)| a == b).count();
+    let head = (0..=head).rev().find(|&h| value.is_char_boundary(h) && text.is_char_boundary(h)).unwrap_or(0);
+    let tail = value[head..].bytes().rev().zip(text[head..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let tail = (0..=tail)
+        .rev()
+        .find(|&t| value.is_char_boundary(value.len() - t) && text.is_char_boundary(text.len() - t))
+        .unwrap_or(0);
+    let put = text[head..text.len() - tail].to_owned();
+    let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
+    input.update(cx, |c, cx| {
+        c.replace_range(head..value.len() - tail, put, window, cx);
+        c.set_cursor(byte, window, cx);
+    });
+    true
+}
+
+/// The link, if any, at byte `at` of a page's text.
+pub fn link_at(text: &str, at: usize) -> Option<LinkTo> {
+    let start = text[..at.min(text.len())].rfind('\n').map_or(0, |i| i + 1);
+    let line = text[start..].split('\n').next().unwrap_or("");
+    page::links(line).into_iter().find(|(r, _)| r.contains(&(at - start))).map(|(_, to)| to)
+}
+
+/// A page's box drawn: its text at `size` in the window's font, no frame or padding of its own (the page is its
+/// frame), Enter continuing lists, ⌘-click following a link (to `follow`).
+pub fn view(
+    id: impl Into<gpui::ElementId>,
+    input: &Entity<InputState>,
+    size: f32,
+    follow: impl Fn(LinkTo, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (enter_input, click_input) = (input.clone(), input.clone());
+    div()
+        .id(id)
+        .w_full()
+        .capture_action(move |e: &Enter, window, cx| {
+            if !e.secondary && enter_continues_list(&enter_input, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+        .capture_any_mouse_down(move |e: &MouseDownEvent, window, cx| {
+            let follows = if cfg!(target_os = "macos") { e.modifiers.platform } else { e.modifiers.control };
+            if e.button != MouseButton::Left || !follows {
+                return;
+            }
+            let (text, at) = {
+                let s = click_input.read(cx);
+                (s.value().to_string(), s.index_for_mouse_position(e.position))
+            };
+            if let Some(to) = link_at(&text, at) {
+                cx.stop_propagation();
+                follow(to, window, cx);
+            }
+        })
+        .child(Input::new(input).appearance(false).px_0().py_0().text_size(px(size)))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_found_where_it_is() {
+        let text = "one\nsee [[Checkout]] now";
+        let at = text.find("Checkout").unwrap();
+        assert!(matches!(link_at(text, at), Some(LinkTo::Page(p)) if p == "Checkout"));
+        assert!(link_at(text, 1).is_none());
+    }
+}

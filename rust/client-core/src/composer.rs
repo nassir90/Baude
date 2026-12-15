@@ -84,7 +84,10 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
         return None;
     }
     let item = ITEM.captures(before)?;
-    if item[3].trim().is_empty() {
+    // (a task item's box: the next item an empty one, and an item with only its box empty too)
+    let boxed = ["[ ] ", "[x] ", "[X] "].iter().any(|b| item[3].starts_with(b)) || ["[ ]", "[x]", "[X]"].contains(&&item[3]);
+    let words = if boxed { item[3].get(4..).unwrap_or("") } else { &item[3] };
+    if words.trim().is_empty() {
         let kept = format!("{}{}", &text[..line_start], &text[byte..]);
         return Some((kept, text[..line_start].chars().count()));
     }
@@ -96,7 +99,7 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
         }
         _ => marker.to_owned(),
     };
-    let put = format!("\n{}{next} ", &item[1]);
+    let put = format!("\n{}{next} {}", &item[1], if boxed { "[ ] " } else { "" });
     let caret = caret + put.chars().count();
     Some((format!("{}{put}{}", &text[..byte], &text[byte..]), caret))
 }
@@ -116,6 +119,9 @@ mod continue_list_tests {
         assert_eq!(continue_list("• milk\n• ", 9), Some(("• milk\n".into(), 7)));
         // (not a list item, or inside code: a plain new line)
         assert_eq!(continue_list("milk", 4), None);
+        // (a task item: the next an empty box; an item with only its box, the list ended)
+        assert_eq!(continue_list("- [x] milk", 10), Some(("- [x] milk\n- [ ] ".into(), 17)));
+        assert_eq!(continue_list("- [x] milk\n- [ ] ", 17), Some(("- [x] milk\n".into(), 11)));
         assert_eq!(continue_list("```\n- not a list", 16), None);
     }
 }

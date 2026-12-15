@@ -65,3 +65,34 @@ pub fn styler() -> Styler {
     })
 }
 
+
+/// A page's styler (page_editor): a message box's, and its [[links]] to other pages in the accent's words, underlined,
+/// as a page draws its links (their brackets faint).
+pub fn page_styler() -> Styler {
+    let base = styler();
+    Rc::new(move |text, cx| {
+        let mut out = base(text, cx);
+        let theme = cx.theme();
+        let (fg, bg) = (theme.foreground, theme.background);
+        let faint = HighlightStyle { color: Some(bg.blend(fg.opacity(0.35))), ..Default::default() };
+        let accent = crate::theme::accent_text(cx);
+        let link = HighlightStyle {
+            color: Some(accent),
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(accent), wavy: false }),
+            ..Default::default()
+        };
+        let mut at = 0;
+        for line in text.split('\n') {
+            for (range, to) in client_core::markdown_page::links(line) {
+                if matches!(to, client_core::markdown_page::LinkTo::Page(_)) && line[range.clone()].starts_with("[[") {
+                    let (s, e) = (at + range.start, at + range.end);
+                    out.push((s..s + 2, faint));
+                    out.push((s + 2..e.saturating_sub(2).max(s + 2), link));
+                    out.push((e.saturating_sub(2)..e, faint));
+                }
+            }
+            at += line.len() + 1;
+        }
+        out
+    })
+}

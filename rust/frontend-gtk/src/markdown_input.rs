@@ -42,10 +42,24 @@ struct Dressed {
     undoing: Cell<bool>,
     /// The colours the tags were given for (the view's text colour, the accent).
     inked: RefCell<Option<(gdk::RGBA, gdk::RGBA)>>,
+    /// A page's box (dress_page): its markup faint on every line, never hidden, so nothing moves as the caret does;
+    /// its [[links]] to other pages in the accent, their brackets faint.
+    page: bool,
 }
 
 /// view's text styled as it's typed, from now on.
 pub fn dress(view: &gtk::TextView) {
+    dress_as(view, false);
+}
+
+/// A page of notes' box styled as a message box is (Record's notes, a Bot's Memory and docs): the same looks, but its
+/// markup faint on every line rather than hidden off the caret's (a click never reflows the page), and its [[links]]
+/// drawn as links.
+pub fn dress_page(view: &gtk::TextView) {
+    dress_as(view, true);
+}
+
+fn dress_as(view: &gtk::TextView, page: bool) {
     let buffer = view.buffer();
     let left = view.left_margin();
     let table = buffer.tag_table();
@@ -82,6 +96,7 @@ pub fn dress(view: &gtk::TextView) {
         styling: Cell::new(false),
         undoing: Cell::new(false),
         inked: RefCell::default(),
+        page,
     });
     let held = Rc::clone(&me);
     // (bullets made once what was typed is in, not while GTK's still putting it in: an edit inside its insert left the
@@ -193,7 +208,7 @@ pub fn dress(view: &gtk::TextView) {
 }
 
 /// buffer's text made new, from old, by taking out and putting in only what differs (one user action: one undo).
-fn replace_changed(buffer: &gtk::TextBuffer, old: &str, new: &str) {
+pub(crate) fn replace_changed(buffer: &gtk::TextBuffer, old: &str, new: &str) {
     let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
     let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let room = a.len().min(b.len()) - start;
@@ -229,7 +244,12 @@ impl Dressed {
         let Some(view) = self.view.upgrade() else { return };
         let buffer = view.buffer();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
-        let edits = md::bullets_to_make(&text, Some(self.caret_line().max(0) as usize));
+        let caret = self.caret_line().max(0) as usize;
+        let mut edits = md::bullets_to_make(&text, Some(caret));
+        // (a page's: on the line being typed only, the rest of the page staying as it's written (a "* " item kept))
+        if self.page {
+            edits.retain(|(n, ..)| *n == caret);
+        }
         if edits.is_empty() {
             return;
         }
@@ -341,6 +361,7 @@ impl Dressed {
                 Mark::Link => "link",
                 Mark::Mention => "mention",
                 Mark::Marker => "marker",
+                Mark::Markup | Mark::QuoteMarker if self.page => "syntax",
                 Mark::Markup if caret => "syntax",
                 Mark::Markup | Mark::QuoteMarker => "hidden",
             };
@@ -351,6 +372,21 @@ impl Dressed {
                 continue;
             };
             buffer.apply_tag_by_name(name, &a, &b);
+        }
+        // (a page's [[links]] to its other pages: their words a link's, their brackets faint)
+        if self.page && marks.look != Some(LineLook::Code) && marks.look != Some(LineLook::Fence) {
+            for (range, to) in client_core::markdown_page::links(line) {
+                if !matches!(to, client_core::markdown_page::LinkTo::Page(_)) || !line[range.clone()].starts_with("[[") {
+                    continue;
+                }
+                let at = |byte: usize| buffer.iter_at_line_index(n as i32, byte.min(line.len()) as i32);
+                let (s, e) = (range.start, range.end);
+                for (a, b, name) in [(s, s + 2, "syntax"), (s + 2, e.saturating_sub(2).max(s + 2), "link"), (e.saturating_sub(2), e, "syntax")] {
+                    if let (Some(a), Some(b)) = (at(a), at(b)) {
+                        buffer.apply_tag_by_name(name, &a, &b);
+                    }
+                }
+            }
         }
     }
 }

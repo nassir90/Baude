@@ -64,6 +64,8 @@ mod markdown_input;
 #[cfg(feature = "gtk")]
 mod page_editor;
 #[cfg(feature = "gtk")]
+pub mod page_box;
+#[cfg(feature = "gtk")]
 mod review_bar;
 #[cfg(feature = "gtk")]
 mod draft_voice;
@@ -77,7 +79,7 @@ mod settings;
 #[cfg(feature = "gtk")]
 mod side_panel;
 #[cfg(feature = "gtk")]
-mod sidebar;
+pub mod sidebar;
 #[cfg(feature = "gtk")]
 pub mod skin;
 #[cfg(feature = "gtk")]

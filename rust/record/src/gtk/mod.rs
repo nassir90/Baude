@@ -9,7 +9,7 @@ mod reader;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     process::ExitCode,
     rc::{Rc, Weak},
@@ -21,13 +21,14 @@ use client_core::{
     copy::say,
     record::{
         BACKUP_EVERY_S, HOME, SAVE_MS, backup_zip, book,
-        markdown::Markup,
         pages::{LINK_RE, page_target, short_page},
-        store::{OpenChat, Store},
+        hosted,
+        store::{Notebook, OpenChat, Store},
         transcripts::session_facts,
     },
 };
-use frontend_gtk::style::Style;
+use client_core::desktop::Dot;
+use frontend_gtk::{sidebar::TreeRow, style::Style};
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
@@ -48,6 +49,9 @@ entry.diary-title, entry.diary-title:focus-within { outline: none; box-shadow: n
 dropdown.notes-host > button { padding: 2px 1px 2px 4px; min-height: 24px; }
 dropdown.notes-host > button > box { border-spacing: 2px; }
 .page-placeholder { font-style: italic; }
+tabbar.record-tabs tab { background: none; box-shadow: none; }
+tabbar.record-tabs tab:hover { background: alpha(@window_fg_color, 0.07); }
+tabbar.record-tabs tab:selected { background: alpha(@window_fg_color, 0.10); }
 .books-tabs { border-top: 1px solid alpha(@window_fg_color, 0.08); padding-top: 6px; padding-bottom: 2px; }
 .books-tabs button.folder-arrow { min-width: 18px; min-height: 20px; padding: 0; opacity: 0.55; }
 .books-tabs button.folder-arrow:hover { opacity: 0.9; }
@@ -106,7 +110,39 @@ pub struct Win {
     menu_page: RefCell<Option<adw::TabPage>>,
     tab_actions: gio::SimpleActionGroup,
     me: RefCell<Weak<Win>>,
+    /// The page list's and the notebooks' tree lines (Baude's left bar's), and the rows they're drawn from.
+    pages_lines: gtk::DrawingArea,
+    pages_tree: Rc<RefCell<Vec<TreeRow>>>,
+    books_lines: gtk::DrawingArea,
+    books_tree: Rc<RefCell<Vec<TreeRow>>>,
+    books_tab: gtk::Button,
+    bots_tab: gtk::Button,
+    books_plus: gtk::Button,
+    /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
+    /// notebooks and its Bots' docs, with what's written in them still to send.
+    hosted: RefCell<hosted::Books>,
+    /// Hosts left with writes not yet taken there: sent on with each save, let go of once they're all in.
+    parked: RefCell<Vec<hosted::Books>>,
+    /// The Bots as Baude's left bar has them: each under the Bot that started it.
+    bot_rows: RefCell<Vec<hosted::BotRow>>,
+    /// Their pictures, by (session, stamp).
+    bot_faces: RefCell<HashMap<(String, String), gdk::Texture>>,
+    /// A read of the host's notebooks on its way (one at a time); read at least once since it was picked; its first
+    /// notebook to be opened once they're in (picked from the dropdown).
+    reading: Cell<bool>,
+    read_once: Cell<bool>,
+    open_first: Cell<bool>,
+    /// Every host the app knows, reached as Baude reaches them (client_core::network, read-only: Baude keeps its list).
+    network: client_core::network::Network,
+    /// The bar's host dropdown, and the hosts it lists (key, name, reachable); set from here, not picked.
+    host_pick: gtk::DropDown,
+    host_list: RefCell<Vec<(String, String, bool)>>,
+    host_setting: Cell<bool>,
 }
+
+/// What this machine's records.json calls this machine, as the host picked (recordstore.HERE_HOST).
+const HERE_HOST: &str = "here";
+
 
 pub fn run(launch: Launch) -> ExitCode {
     let app = adw::Application::builder()
@@ -191,15 +227,6 @@ impl Pages for Host {
             .unwrap_or_default()
     }
 
-    fn has_words(&self, page: &str) -> bool {
-        self.0
-            .upgrade()
-            .and_then(|w| {
-                w.with_current(|n| n.pages.get(page).is_some_and(|t| !t.trim().is_empty()))
-            })
-            .unwrap_or(false)
-    }
-
     fn write(&self, page: &str, text: &str) {
         if let Some(w) = self.0.upgrade() {
             w.write_page(page, text);
@@ -223,40 +250,22 @@ impl Pages for Host {
         }
     }
 
-    fn markup(&self) -> Markup {
-        self.0
-            .upgrade()
-            .map_or(Markup::Line, |w| Markup::from_key(&w.store.borrow().markup))
+    fn open_citation(&self, url: &str) {
+        let Some(w) = self.0.upgrade() else { return };
+        use client_core::record::transcripts::{parse_citation, session_path};
+        let Some((cite, path)) = parse_citation(url).and_then(|c| session_path(&c.session).map(|p| (c, p))) else {
+            return w.toast("That chat isn't on this computer", 4);
+        };
+        let reader = w.open_chat(&path.to_string_lossy(), true);
+        reader.show_message(&cite.message);
     }
 }
 
-/// A list's header as Baude's sessions have them (markdownview.group_header): its name small and faint, an arrow that
-/// folds it, a + at its end.
-fn group_header(label: &str, plus_tip: &str) -> (gtk::Box, gtk::Button, gtk::Button) {
-    let px = frontend_gtk::widgets::px;
-    let head = gtk::Box::builder()
-        .spacing(2)
-        .css_classes(["sidebar-header"])
-        .build();
-    let name = gtk::Label::builder()
-        .label(label)
-        .xalign(0.0)
-        .css_classes(["sidebar-folder"])
-        .build();
-    head.append(&name);
-    let arrow = gtk::Button::builder()
-        .valign(gtk::Align::Center)
-        .icon_name("pan-down-symbolic")
-        .css_classes(["flat", "folder-arrow"])
-        .build();
-    head.append(&arrow);
-    head.append(&gtk::Box::builder().hexpand(true).build());
-    let near = gtk::EventControllerMotion::new();
-    let h = head.clone();
-    near.connect_enter(move |_, _, _| h.add_css_class("hover"));
-    let h = head.clone();
-    near.connect_leave(move |_| h.remove_css_class("hover"));
-    head.add_controller(near);
+/// A list's heading drawn by Baude's left bar's own code (frontend_gtk::sidebar::group_header): its name small, bold
+/// and faint, an arrow that folds it, a + at its end; in a row of a list as Baude's headings are, so its padding is
+/// theirs.
+fn group_header(label: &str, plus_tip: &str) -> (gtk::ListBox, gtk::Button, gtk::Button) {
+    let (head, arrow) = frontend_gtk::sidebar::group_header(label, "", false, false);
     let plus = gtk::Button::builder()
         .icon_name("list-add-symbolic")
         .tooltip_text(plus_tip)
@@ -264,12 +273,35 @@ fn group_header(label: &str, plus_tip: &str) -> (gtk::Box, gtk::Button, gtk::But
         .css_classes(["flat", "sidebar-plus"])
         .build();
     head.append(&plus);
-    // (as a header in Baude's sessions list: pickers.headed)
-    head.set_margin_start(px("rows.margin") + px("rows.pad-h") + px("rows.header-start"));
-    head.set_margin_end(px("rows.margin") + px("rows.pad-h"));
-    head.set_margin_top(px("rows.space") + px("rows.pad") + px("rows.header-top"));
-    head.set_margin_bottom(px("rows.pad"));
-    (head, arrow, plus)
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    list.append(&gtk::ListBoxRow::builder().child(&head).activatable(false).selectable(false).build());
+    (list, arrow, plus)
+}
+
+/// A list with Baude's tree lines drawn over it (frontend_gtk::sidebar::draw_tree), from the rows it's given.
+fn tree_overlay(list: &gtk::ListBox) -> (gtk::Overlay, gtk::DrawingArea, Rc<RefCell<Vec<TreeRow>>>) {
+    let rows: Rc<RefCell<Vec<TreeRow>>> = Rc::default();
+    let lines = gtk::DrawingArea::builder().can_target(false).build();
+    let held = Rc::clone(&rows);
+    lines.set_draw_func(move |area, cr, _, _| frontend_gtk::sidebar::draw_tree(&held.borrow(), area, cr));
+    let over = gtk::Overlay::builder().child(list).build();
+    over.add_overlay(&lines);
+    (over, lines, rows)
+}
+
+/// The runtime the host's connections run on (the Bots' docs, ☰ → Terminal's).
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime for the host's connections")
+    })
 }
 
 impl Win {
@@ -282,6 +314,7 @@ impl Win {
             .default_height(h)
             .build();
         let store = Store::open();
+        let store_host = store.host.clone();
         // ---- the left bar: the pages, and under them the notebooks
         let books = gtk::Box::new(gtk::Orientation::Vertical, 0);
         books.add_css_class("session-sidebar");
@@ -293,12 +326,13 @@ impl Win {
             .selection_mode(gtk::SelectionMode::Single)
             .css_classes(["navigation-sidebar", "headed"])
             .build();
+        let (pages_over, pages_lines, pages_tree) = tree_overlay(&pages_list);
         let pages_reveal = gtk::Revealer::builder()
             .child(
                 &gtk::ScrolledWindow::builder()
                     .vexpand(true)
                     .hscrollbar_policy(gtk::PolicyType::Never)
-                    .child(&pages_list)
+                    .child(&pages_over)
                     .build(),
             )
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -318,6 +352,8 @@ impl Win {
             .css_classes(["flat", "folder-arrow"])
             .build();
         books_head.append(&books_arrow);
+        // (Notebooks, and Bots beside it while this machine has any: each Bot's docs a notebook of its own, as
+        // recordwindow's books tabs)
         let books_tab = gtk::Button::builder()
             .child(
                 &gtk::Label::builder()
@@ -330,6 +366,14 @@ impl Win {
             .css_classes(["flat", "books-tab", "solo"])
             .build();
         books_head.append(&books_tab);
+        let bots_tab = gtk::Button::builder()
+            .child(&gtk::Label::builder().label(say("common.bots", &[])).build())
+            .valign(gtk::Align::Center)
+            .tooltip_text(say("common.bots", &[]))
+            .css_classes(["flat", "books-tab"])
+            .visible(false)
+            .build();
+        books_head.append(&bots_tab);
         books_head.append(&gtk::Box::builder().hexpand(true).build());
         let books_plus = gtk::Button::builder()
             .icon_name("list-add-symbolic")
@@ -351,12 +395,14 @@ impl Win {
         let notebook_list = gtk::ListBox::builder()
             .css_classes(["navigation-sidebar", "notebook-sidebar", "headed"])
             .build();
+        let (books_over, books_lines, books_tree) = tree_overlay(&notebook_list);
         let books_reveal = gtk::Revealer::builder()
             .child(
                 &gtk::ScrolledWindow::builder()
                     .hscrollbar_policy(gtk::PolicyType::Never)
                     .propagate_natural_height(true)
-                    .child(&notebook_list)
+                    .max_content_height(320)
+                    .child(&books_over)
                     .build(),
             )
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -377,6 +423,7 @@ impl Win {
         let tabs = adw::TabView::new();
         let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).build();
         tab_bar.add_css_class("inline");
+        tab_bar.add_css_class("record-tabs");
         let tab_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         tab_box.append(&tab_bar);
         tab_box.append(&tabs);
@@ -395,7 +442,8 @@ impl Win {
         inside_none.append(&none);
         none.set_vexpand(true);
         frontend_gtk::widgets::inside(&inside_none);
-        frontend_gtk::widgets::inside(&tab_box);
+        // (the tabs on the window's colour over the page, as embedded Emission's in Baude's window: only the page set in)
+        frontend_gtk::widgets::inside(&tabs);
         content.add_named(&inside_none, Some("none"));
         content.add_named(&tab_box, Some("tabs"));
         let main = adw::ToolbarView::builder()
@@ -414,14 +462,13 @@ impl Win {
             .build();
         head.pack_start(&side_toggle);
         let here = say("senders.local", &[]);
-        let host = gtk::DropDown::from_strings(&[here.as_str()]);
+        let host = gtk::DropDown::new(Some(gtk::StringList::new(&[here.as_str()])), None::<gtk::Expression>);
         host.set_tooltip_text(Some(&format!(
             "The host whose {} are listed",
             book(true).to_lowercase()
         )));
         host.add_css_class("flat");
         host.add_css_class("notes-host");
-        host.add_css_class("one-provider"); // (dimmed: no other host to pick)
         host.set_valign(gtk::Align::Center);
         head.pack_start(&host);
         let title = gtk::Label::builder()
@@ -529,6 +576,32 @@ impl Win {
             menu_page: RefCell::new(None),
             tab_actions: gio::SimpleActionGroup::new(),
             me: RefCell::new(Weak::new()),
+            pages_lines,
+            pages_tree,
+            books_lines,
+            books_tree,
+            books_tab: books_tab.clone(),
+            bots_tab: bots_tab.clone(),
+            books_plus: books_plus.clone(),
+            hosted: RefCell::new(hosted::Books::new(&store_host)),
+            parked: RefCell::default(),
+            bot_rows: RefCell::default(),
+            bot_faces: RefCell::default(),
+            reading: Cell::new(false),
+            read_once: Cell::new(false),
+            open_first: Cell::new(false),
+            network: {
+                let _inside = runtime().enter();
+                client_core::network::Network::start(client_core::network::NetworkOptions {
+                    readonly: true,
+                    identity: client_core::connection::Identity { client: "record".into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .unwrap_or_else(|_| client_core::network::Network::in_browser(Default::default()))
+            },
+            host_pick: host.clone(),
+            host_list: RefCell::default(),
+            host_setting: Cell::new(false),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
         me.sync_arrows();
@@ -566,13 +639,14 @@ impl Win {
                 me.fold_pages(folded);
             }
         });
-        let weak = Rc::downgrade(&me);
-        books_tab.connect_clicked(move |_| {
-            if let Some(me) = weak.upgrade() {
-                let folded = me.books_reveal.reveals_child();
-                me.fold_books(folded);
-            }
-        });
+        for (button, tab) in [(&books_tab, "notebooks"), (&bots_tab, "bots")] {
+            let weak = Rc::downgrade(&me);
+            button.connect_clicked(move |_| {
+                if let Some(me) = weak.upgrade() {
+                    me.pick_books_tab(tab);
+                }
+            });
+        }
         let weak = Rc::downgrade(&me);
         me.books_arrow.connect_clicked(move |_| {
             if let Some(me) = weak.upgrade() {
@@ -674,10 +748,24 @@ impl Win {
                     .filter(|id| me.store.borrow().find(id).is_some())
             })
             .or(first)
+            .filter(|_| me.here())
         {
             Some(id) => me.select(&id),
             None => me.show(None),
         }
+        // (the host dropdown: picked, that host's notebooks and Bots' docs)
+        me.fill_hosts();
+        let weak = Rc::downgrade(&me);
+        me.host_pick.connect_selected_notify(move |pick| {
+            if let Some(me) = weak.upgrade()
+                && !me.host_setting.get()
+            {
+                let key = me.host_list.borrow().get(pick.selected() as usize).map(|(k, ..)| k.clone());
+                if let Some(key) = key {
+                    me.pick_host(key);
+                }
+            }
+        });
         for chat in chats {
             if Path::new(&chat.path).exists() {
                 me.open_chat(&chat.path, false);
@@ -701,6 +789,24 @@ impl Win {
             }
             Err(e) => eprintln!("record: record.sock: {e}"),
         }
+        // (the host picked's notebooks: as soon as it's reached, and again every 20 s, as its Bots write; the dropdown's
+        // hosts as they are, one come or gone)
+        me.open_first.set(!me.here());
+        let weak = Rc::downgrade(&me);
+        let tick = Cell::new(0u32);
+        glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            Some(me) => {
+                tick.set(tick.get() + 1);
+                if !me.read_once.get() || tick.get() % 20 == 0 {
+                    me.read_host();
+                }
+                if tick.get() % 5 == 0 {
+                    me.fill_hosts();
+                }
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
         // (the notebooks rolled into the one zip every 10 minutes, if they've changed: roll_backup)
         let weak = Rc::downgrade(&me);
         glib::timeout_add_seconds_local(BACKUP_EVERY_S as u32, move || match weak.upgrade() {
@@ -759,7 +865,28 @@ impl Win {
         f: impl FnOnce(&client_core::record::store::Notebook) -> T,
     ) -> Option<T> {
         let id = self.current.borrow().clone()?;
-        self.store.borrow().find(&id).map(f)
+        self.book(&id, f)
+    }
+
+    /// A notebook by its id: records.json's, or a Bot's docs.
+    fn book<T>(&self, id: &str, f: impl FnOnce(&Notebook) -> T) -> Option<T> {
+        if let Some(n) = self.hosted.borrow().find(id) {
+            return Some(f(n));
+        }
+        if !self.here() {
+            return None;
+        }
+        self.store.borrow().find(id).map(f)
+    }
+
+    fn book_mut<T>(&self, id: &str, f: impl FnOnce(&mut Notebook) -> T) -> Option<T> {
+        if let Some(n) = self.hosted.borrow_mut().find_mut(id) {
+            return Some(f(n));
+        }
+        if !self.here() {
+            return None;
+        }
+        self.store.borrow_mut().find_mut(id).map(f)
     }
 
     /// ☰ → Terminal's view over the window (terminalpane.TerminalView, Baude's): terminals run by this machine's host
@@ -770,17 +897,7 @@ impl Win {
             return Rc::clone(view);
         }
         frontend_gtk::terminal::bots::terminals().set_app("record", None);
-        static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-        let runtime = RUNTIME
-            .get_or_init(|| {
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .enable_all()
-                    .build()
-                    .expect("a runtime for the terminals' connections")
-            })
-            .handle()
-            .clone();
+        let runtime = runtime().handle().clone();
         const HERE: &str = "here";
         let hosts = Hosts {
             picked: Box::new(|| Some(HERE.to_owned())),
@@ -906,41 +1023,91 @@ impl Win {
 
     // ---- the notebooks
 
+    /// The foot's list: the notebooks (the Shared one among them), or under Bots each Bot as Baude's left bar draws it
+    /// (its picture shaded into the page, a sub-Bot's smaller under the Bot that started it, the tree's lines joining
+    /// them). Rows drawn by Baude's left bar's own code.
     fn fill_sidebar(&self) {
         while let Some(row) = self.notebook_list.row_at_index(0) {
             self.notebook_list.remove(&row);
         }
         let current = self.current.borrow().clone();
-        let names: Vec<(String, String)> = self
-            .store
-            .borrow()
-            .notebooks
-            .iter()
-            .map(|n| (n.id.clone(), n.full_name()))
-            .collect();
-        for (id, name) in names {
-            let label = gtk::Label::builder()
-                .label(&name)
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            let row = gtk::ListBoxRow::builder().child(&label).name(&id).build();
-            let click = gtk::GestureClick::builder()
-                .button(gdk::BUTTON_SECONDARY)
-                .build();
-            let weak = self.weak();
-            let r = row.clone();
-            click.connect_pressed(move |_, _, x, y| {
-                if let Some(me) = weak.upgrade() {
-                    me.notebook_list.select_row(Some(&r));
-                    let menu = gio::Menu::new();
-                    menu.append(Some(&say("common.rename", &[])), Some("win.rename"));
-                    menu.append(Some(&say("common.delete", &[])), Some("win.delete"));
-                    popup_menu(&menu, &r, x, y);
+        let has_bots = self.hosted.borrow().books.iter().any(|b| hosted::is_bot_book(&b.id) && b.id != hosted::SHARED_BOOK);
+        let on_bots = has_bots && self.store.borrow().books_tab == "bots";
+        self.bots_tab.set_visible(has_bots);
+        for (tab, on) in [(&self.books_tab, !on_bots), (&self.bots_tab, on_bots)] {
+            if on && has_bots {
+                tab.add_css_class("active");
+            } else {
+                tab.remove_css_class("active");
+            }
+        }
+        if has_bots {
+            self.books_tab.remove_css_class("solo");
+        } else {
+            self.books_tab.add_css_class("solo");
+        }
+        self.books_plus.set_visible(!on_bots);
+        let mut tree = Vec::new();
+        let mut rows: Vec<(String, gtk::ListBoxRow)> = Vec::new();
+        if on_bots {
+            let listed: Vec<hosted::BotRow> = {
+                let books = self.hosted.borrow();
+                self.bot_rows.borrow().iter().filter(|r| books.has(&r.book)).cloned().collect()
+            };
+            for r in listed {
+                let (row, anchor, avatar): (gtk::ListBoxRow, gtk::Widget, adw::Avatar) = if r.depth == 0 {
+                    let (row, avatar, frame) = frontend_gtk::sidebar::bot_row(&r.name, Dot::Inactive, false);
+                    (row, frame.upcast(), avatar)
+                } else {
+                    frontend_gtk::sidebar::sub_bot_row(&r.name, r.depth, Dot::Inactive, false, false)
+                };
+                if let Some(stamp) = &r.picture
+                    && let Some(face) = self.bot_faces.borrow().get(&(r.session.clone(), stamp.clone()))
+                {
+                    avatar.set_custom_image(Some(face));
                 }
-            });
-            row.add_controller(click);
+                tree.push(TreeRow { depth: Some(r.depth), drawable: true, anchor: Some(anchor) });
+                rows.push((r.book, row));
+            }
+        } else {
+            // (this machine's: records.json's; another host's: its own, as it lists them)
+            let mut names: Vec<(String, String)> = if self.here() {
+                self.store.borrow().notebooks.iter().map(|n| (n.id.clone(), n.full_name())).collect()
+            } else {
+                self.hosted
+                    .borrow()
+                    .books
+                    .iter()
+                    .filter(|n| !hosted::is_bot_book(&n.id))
+                    .map(|n| (n.id.clone(), n.full_name()))
+                    .collect()
+            };
+            if let Some(shared) = self.hosted.borrow().find(hosted::SHARED_BOOK) {
+                names.push((shared.id.clone(), hosted::bot_name(shared)));
+            }
+            for (id, name) in names {
+                let (row, anchor) = frontend_gtk::sidebar::chat_row(&name, 0, Dot::Inactive, false, false);
+                if !hosted::is_bot_book(&id) {
+                    let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+                    let weak = self.weak();
+                    let r = row.clone();
+                    click.connect_pressed(move |_, _, x, y| {
+                        if let Some(me) = weak.upgrade() {
+                            me.notebook_list.select_row(Some(&r));
+                            let menu = gio::Menu::new();
+                            menu.append(Some(&say("common.rename", &[])), Some("win.rename"));
+                            menu.append(Some(&say("common.delete", &[])), Some("win.delete"));
+                            popup_menu(&menu, &r, x, y);
+                        }
+                    });
+                    row.add_controller(click);
+                }
+                tree.push(TreeRow { depth: Some(0), drawable: true, anchor: Some(anchor) });
+                rows.push((id, row));
+            }
+        }
+        for (id, row) in rows {
+            row.set_widget_name(&id);
             self.notebook_list.append(&row);
             if current.as_deref() == Some(id.as_str()) {
                 self.switching.set(true);
@@ -948,6 +1115,308 @@ impl Win {
                 self.switching.set(false);
             }
         }
+        *self.books_tree.borrow_mut() = tree;
+        let lines = self.books_lines.clone();
+        glib::idle_add_local_once(move || lines.queue_draw());
+    }
+
+    /// The foot's Notebooks or Bots tab picked (the one shown again folds the list, or unfolds it).
+    fn pick_books_tab(&self, tab: &str) {
+        let has_bots = self.hosted.borrow().books.iter().any(|b| hosted::is_bot_book(&b.id) && b.id != hosted::SHARED_BOOK);
+        let shown = if has_bots && self.store.borrow().books_tab == "bots" { "bots" } else { "notebooks" };
+        if tab == shown {
+            let folded = self.books_reveal.reveals_child();
+            self.fold_books(folded);
+            return;
+        }
+        self.store.borrow_mut().books_tab = tab.into();
+        if !self.books_reveal.reveals_child() {
+            self.fold_books(false);
+        }
+        if tab == "bots" {
+            self.read_host();
+        }
+        self.fill_sidebar();
+        self.save_soon();
+    }
+
+    // ---- the Bots' docs
+
+    /// Whether the host picked is this machine (its notebooks records.json's; only its Bots' docs from its host).
+    fn here(&self) -> bool {
+        self.store.borrow().host == HERE_HOST
+    }
+
+    /// Whether the notebook shown is a Bot's docs (or the Shared ones): not renamed or deleted from here.
+    fn on_bot_docs(&self) -> bool {
+        self.current.borrow().as_deref().is_some_and(hosted::is_bot_book)
+    }
+
+    /// The host picked's connection and chats (this machine's own host process for its Bots' docs), from the network.
+    fn host_link(&self) -> Option<(client_core::connection::Client, Vec<client_core::wire::types::Session>)> {
+        let here = self.here();
+        let key = self.store.borrow().host.clone();
+        self.network.read(|app| {
+            let remote =
+                if here { app.hosts.remotes.values().find(|r| r.mine()) } else { app.hosts.remotes.get(&key) }?;
+            Some((remote.client.clone()?, remote.chats.clone()))
+        })
+    }
+
+    /// The hosts the dropdown lists (recordhosts.note_hosts): this machine, then every other the network knows (not a
+    /// phone: it keeps none), by name; (key, name, reachable).
+    fn note_hosts(&self) -> Vec<(String, String, bool)> {
+        let mut out = vec![(HERE_HOST.to_owned(), say("senders.local", &[]), true)];
+        let mut others: Vec<(String, String, bool)> = self.network.read(|app| {
+            app.hosts
+                .remotes
+                .iter()
+                .filter(|(_, r)| !r.mine() && !r.phone())
+                .map(|(k, r)| (k.clone(), r.label().unwrap_or(k).to_owned(), r.alive()))
+                .collect()
+        });
+        others.sort_by_key(|(_, n, _)| n.to_lowercase());
+        out.extend(others);
+        out
+    }
+
+    /// The dropdown's hosts as the network has them now (one out of reach saying so), the one picked shown.
+    fn fill_hosts(&self) {
+        let mut hosts = self.note_hosts();
+        let picked = self.store.borrow().host.clone();
+        // (the one picked, while the network doesn't know it yet, still listed by its key)
+        if !hosts.iter().any(|(k, ..)| *k == picked) {
+            hosts.push((picked.clone(), picked.clone(), false));
+        }
+        if *self.host_list.borrow() == hosts {
+            return;
+        }
+        let names: Vec<String> = hosts
+            .iter()
+            .map(|(_, name, alive)| {
+                if *alive { name.clone() } else { format!("{name} ({})", say("host_status.no_answer", &[])) }
+            })
+            .collect();
+        let at = hosts.iter().position(|(k, ..)| *k == picked).unwrap_or(0);
+        self.host_setting.set(true);
+        self.host_pick.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+        self.host_pick.set_selected(at as u32);
+        self.host_setting.set(false);
+        *self.host_list.borrow_mut() = hosts;
+    }
+
+    /// Another host picked in the dropdown (recordhosts.pick_host): what's typed saved where it goes, its notebooks
+    /// and Bots' docs listed, its first notebook opened once they're in. The host left, with anything not yet taken
+    /// there, is kept and sent on; one parked before, picked again, taken back.
+    fn pick_host(&self, key: String) {
+        if key == self.store.borrow().host {
+            return;
+        }
+        self.save_now();
+        // (records.json's open notebook kept: it's this machine's to come back to)
+        let open = self.store.borrow().open.clone();
+        self.show(None);
+        self.store.borrow_mut().open = open;
+        let left = self.hosted.replace(hosted::Books::new(&key));
+        if left.unsent() {
+            self.parked.borrow_mut().push(left);
+        }
+        let back = {
+            let mut parked = self.parked.borrow_mut();
+            parked.iter().position(|b| b.key == key).map(|at| parked.remove(at))
+        };
+        if let Some(back) = back {
+            *self.hosted.borrow_mut() = back;
+        }
+        self.store.borrow_mut().host = key;
+        self.bot_rows.borrow_mut().clear();
+        self.read_once.set(false);
+        self.open_first.set(true);
+        self.save_now();
+        self.fill_sidebar();
+        self.fill_hosts();
+        if self.here() {
+            self.open_first.set(false);
+            self.open_first_book();
+        }
+        self.read_host();
+    }
+
+    /// The first notebook opened: this machine's, the one open last, else its first; another host's, its first, else
+    /// its first Bot's docs.
+    fn open_first_book(&self) {
+        let first = if self.here() {
+            let store = self.store.borrow();
+            store.open.clone().filter(|id| store.find(id).is_some()).or_else(|| store.notebooks.first().map(|n| n.id.clone()))
+        } else {
+            let hosted = self.hosted.borrow();
+            hosted.books.iter().find(|n| !hosted::is_bot_book(&n.id)).or_else(|| hosted.books.first()).map(|n| n.id.clone())
+        };
+        match first {
+            Some(id) => self.select(&id),
+            None => self.show(None),
+        }
+    }
+
+    /// The host picked's notebooks (this machine's: only its Bots' docs) read again, with its Bots' tree and the
+    /// pictures not had yet.
+    fn read_host(&self) {
+        if self.reading.get() {
+            return;
+        }
+        let Some((client, chats)) = self.host_link() else { return };
+        self.reading.set(true);
+        let had: BTreeSet<(String, String)> = self.bot_faces.borrow().keys().cloned().collect();
+        let picked = self.store.borrow().host.clone();
+        let stamp = self.hosted.borrow().stamp();
+        let task = runtime().spawn(async move { hosted::list(&client, &chats, had).await });
+        let weak = self.weak();
+        glib::spawn_future_local(async move {
+            let listed = task.await;
+            let Some(me) = weak.upgrade() else { return };
+            me.reading.set(false);
+            // (another host picked meanwhile: this one's list isn't the one shown)
+            if me.store.borrow().host != picked {
+                return;
+            }
+            match listed {
+                Ok(Ok(listing)) => me.took_host(listing, stamp),
+                Ok(Err(why)) => eprintln!("record: the host's notebooks couldn't be read: {why}"),
+                Err(_) => {}
+            }
+        });
+    }
+
+    /// The host's notebooks taken in (this machine's: only its Bots'), by hosted::Books' rules: one with changes here
+    /// its host hasn't taken yet keeps them; the one shown is kept if the host no longer lists it; a listing asked for
+    /// before a write came back is asked for again.
+    fn took_host(&self, listing: hosted::Listing, stamp: u64) {
+        let mut new_faces = false;
+        for (session, stamp, png) in listing.pictures {
+            if let Ok(face) = gdk::Texture::from_bytes(&glib::Bytes::from(&png)) {
+                self.bot_faces.borrow_mut().insert((session, stamp), face);
+                new_faces = true;
+            }
+        }
+        let here = self.here();
+        let listed: Vec<Notebook> = listing.books.into_iter().filter(|b| !here || hosted::is_bot_book(&b.id)).collect();
+        let summary = |books: &hosted::Books| -> Vec<(String, String, Vec<String>)> {
+            books.books.iter().map(|b| (b.id.clone(), b.name.clone(), b.pages.keys().cloned().collect())).collect()
+        };
+        let before = summary(&self.hosted.borrow());
+        // (where a notebook was open on a page, kept)
+        let places: Vec<(String, Option<String>, Vec<String>)> =
+            self.hosted.borrow().books.iter().map(|b| (b.id.clone(), b.page.clone(), b.open.clone())).collect();
+        let keep = self.current.borrow().clone();
+        if !self.hosted.borrow_mut().took(listed, stamp, keep.as_deref()) {
+            // (a write came back since it was asked for: asked for again)
+            self.read_once.set(false);
+            return;
+        }
+        self.read_once.set(true);
+        {
+            let mut hosted = self.hosted.borrow_mut();
+            // (a Bot with no docs yet (a sub-Bot that's written none): an empty notebook, its first page making them)
+            for r in &listing.rows {
+                let mut n = Notebook::new(&format!("{} (Bot)", r.name));
+                n.id = r.book.clone();
+                n.fresh = false;
+                n.pages.clear();
+                hosted.known_empty(n);
+            }
+            for (id, page, open) in places {
+                if let Some(b) = hosted.find_mut(&id) {
+                    b.page = page;
+                    b.open = open;
+                }
+            }
+        }
+        let rows_changed = *self.bot_rows.borrow() != listing.rows;
+        *self.bot_rows.borrow_mut() = listing.rows;
+        let now = summary(&self.hosted.borrow());
+        if rows_changed || new_faces || before != now {
+            self.fill_sidebar();
+        }
+        // (the host's notebook shown: its pages as the host has them now (a page box that says that already left as
+        // it is))
+        if let Some(id) = self.current.borrow().clone().filter(|id| self.hosted.borrow().has(id)) {
+            for (_, tab) in self.open.borrow().iter() {
+                if let Tab::Note(e) = tab {
+                    let page = e.page.borrow().clone();
+                    if let Some(text) = self.book(&id, |n| n.pages.get(&page).cloned()).flatten() {
+                        e.reload(&text);
+                    }
+                }
+            }
+            if before != now {
+                self.fill_pages();
+                self.show_title();
+            }
+        }
+        if self.open_first.take() && self.current.borrow().is_none() {
+            self.open_first_book();
+        }
+    }
+
+    /// What's been written in the host's notebooks (and the hosts left with some not yet taken) sent to each: a
+    /// notebook made once it's named, renamed, its pages written, added, deleted, a notebook deleted; each page with
+    /// its text as the host had it. One write a notebook at a time; one that fails is sent again with the next save.
+    fn save_hosted(&self) {
+        let mut all: Vec<(String, Vec<hosted::Outgoing>)> = vec![{
+            let mut hosted = self.hosted.borrow_mut();
+            (hosted.key.clone(), hosted.outgoing())
+        }];
+        for b in self.parked.borrow_mut().iter_mut() {
+            all.push((b.key.clone(), b.outgoing()));
+        }
+        for (key, outgoing) in all {
+            if outgoing.is_empty() {
+                continue;
+            }
+            let Some(client) = self.client_of(&key) else {
+                // (out of reach: each given back, sent again with the next save)
+                for o in outgoing {
+                    self.wrote(&key, &o.id, None, false);
+                }
+                continue;
+            };
+            for o in outgoing {
+                let client = client.clone();
+                let change = o.change;
+                let task = runtime().spawn(async move { hosted::write(&client, change).await });
+                let (weak, key, id, now) = (self.weak(), key.clone(), o.id, o.now);
+                glib::spawn_future_local(async move {
+                    let wrote = task.await.unwrap_or_else(|_| Err("stopped".into()));
+                    if let Err(e) = &wrote {
+                        eprintln!("record: a notebook couldn't be written to its host (sent again with the next save): {e}");
+                    }
+                    if let Some(me) = weak.upgrade() {
+                        me.wrote(&key, &id, now, wrote.is_ok());
+                    }
+                });
+            }
+        }
+    }
+
+    /// A write come back taken in (its host's copy moved on, or the change to send again); a host left with nothing
+    /// more to send let go of.
+    fn wrote(&self, key: &str, id: &str, now: Option<(String, BTreeMap<String, String>)>, ok: bool) {
+        if self.hosted.borrow().key == key {
+            self.hosted.borrow_mut().wrote(id, now, ok);
+        } else if let Some(b) = self.parked.borrow_mut().iter_mut().find(|b| b.key == key) {
+            b.wrote(id, now, ok);
+        }
+        self.parked.borrow_mut().retain(|b| b.unsent());
+    }
+
+    /// A host's connection, by its key (this machine's own host process for HERE), from the network.
+    fn client_of(&self, key: &str) -> Option<client_core::connection::Client> {
+        let key = key.to_owned();
+        self.network.read(|app| {
+            let remote =
+                if key == HERE_HOST { app.hosts.remotes.values().find(|r| r.mine()) } else { app.hosts.remotes.get(&key) }?;
+            remote.client.clone()
+        })
     }
 
     fn select(&self, id: &str) {
@@ -982,8 +1451,15 @@ impl Win {
                 }
             });
         }
+        // (a notebook made on another host and left unnamed: let go of, never sent)
+        if changed {
+            self.hosted.borrow_mut().forget_unnamed(id);
+        }
         *self.current.borrow_mut() = id.map(String::from);
-        self.store.borrow_mut().open = id.map(String::from);
+        // (a Bot's docs aren't records.json's: the notebook kept as open is the last of its own shown)
+        if self.here() && !id.is_some_and(|id| self.hosted.borrow().has(id)) {
+            self.store.borrow_mut().open = id.map(String::from);
+        }
         self.show_title();
         if changed {
             self.switching.set(true);
@@ -1008,10 +1484,7 @@ impl Win {
         self.content.set_visible_child_name("tabs");
         if changed {
             let (open, shown) = self
-                .store
-                .borrow()
-                .find(id)
-                .map(|n| {
+                .book(id, |n| {
                     let shown = n
                         .page
                         .as_deref()
@@ -1050,6 +1523,7 @@ impl Win {
             .borrow()
             .notebooks
             .iter()
+            .chain(self.hosted.borrow().books.iter())
             .map(|n| n.full_name().to_lowercase())
             .collect();
         let (mut name, mut n) = ("Untitled".to_string(), 2);
@@ -1062,6 +1536,17 @@ impl Win {
 
     /// New Notebook (Ctrl+N): a new one, to name; while one made with New is still blank, that one again.
     fn new_notebook(&self) {
+        if !self.here() {
+            // (another host's: made here, sent to it with its first save)
+            let n = Notebook::new(&self.free_name());
+            let id = n.id.clone();
+            self.hosted.borrow_mut().books.insert(0, n);
+            self.fill_sidebar();
+            self.select(&id);
+            self.fold_books(false);
+            self.ask_rename_with(&format!("New {}", book(false)), &say("common.create", &[]));
+            return;
+        }
         let blank = self
             .store
             .borrow()
@@ -1085,6 +1570,9 @@ impl Win {
     }
 
     fn ask_rename(&self) {
+        if self.on_bot_docs() {
+            return;
+        }
         self.ask_rename_with(&say("common.rename", &[]), &say("common.rename", &[]));
     }
 
@@ -1102,10 +1590,11 @@ impl Win {
             if typed.is_empty() {
                 return;
             }
-            if let Some(n) = me.store.borrow_mut().find_mut(&id) {
+            // (records.json's, or the host's: its new name sent with the next save)
+            me.book_mut(&id, |n| {
                 n.name = typed;
                 n.fresh = false;
-            }
+            });
             me.save_now();
             me.fill_sidebar();
             me.show_title();
@@ -1114,6 +1603,9 @@ impl Win {
 
     /// Delete {name}?: its notes go with it; then the first notebook or none opens.
     fn ask_delete(&self) {
+        if self.on_bot_docs() {
+            return;
+        }
         let Some((id, name, n)) =
             self.with_current(|n| (n.id.clone(), n.full_name(), n.pages.len()))
         else {
@@ -1127,15 +1619,15 @@ impl Win {
             &say("common.delete", &[]),
             move || {
                 let Some(me) = weak.upgrade() else { return };
-                me.store.borrow_mut().delete(&id);
+                if me.hosted.borrow().has(&id) {
+                    me.hosted.borrow_mut().delete(&id);
+                } else {
+                    me.store.borrow_mut().delete(&id);
+                }
                 *me.current.borrow_mut() = None;
                 me.save_now();
                 me.fill_sidebar();
-                let first = me.store.borrow().notebooks.first().map(|n| n.id.clone());
-                match first {
-                    Some(first) => me.select(&first),
-                    None => me.show(None),
-                }
+                me.open_first_book();
             },
         );
     }
@@ -1229,21 +1721,18 @@ impl Win {
         }
         let (order, grey) = self.page_rows();
         let shown = self.shown_editor().map(|e| e.page.borrow().clone());
-        let indent = frontend_gtk::widgets::px("rows.indent").max(12);
+        let mut tree = Vec::new();
         for name in order {
-            let depth = name.matches(':').count() as i32;
-            let label = gtk::Label::builder()
-                .label(short_page(&name))
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .margin_start(depth * indent)
-                .build();
+            let depth = name.matches(':').count();
+            // (a row of Baude's left bar, by its own code: its height, padding, size and weight, a sub-page indented
+            // as a chat another started, the tree's lines joining them)
+            let (row, anchor) = frontend_gtk::sidebar::chat_row(short_page(&name), depth, Dot::Inactive, false, false);
+            row.set_widget_name(&name);
             if grey.contains(&name) {
-                label.add_css_class("dim-label");
-                label.add_css_class("page-placeholder");
+                row.add_css_class("dim-label");
+                row.add_css_class("page-placeholder");
             }
-            let row = gtk::ListBoxRow::builder().child(&label).name(&name).build();
+            tree.push(TreeRow { depth: Some(depth), drawable: true, anchor: Some(anchor) });
             if depth > 0 {
                 row.set_tooltip_text(Some(&name));
             }
@@ -1263,6 +1752,9 @@ impl Win {
                 self.pages_list.select_row(Some(&row));
             }
         }
+        *self.pages_tree.borrow_mut() = tree;
+        let lines = self.pages_lines.clone();
+        glib::idle_add_local_once(move || lines.queue_draw());
     }
 
     /// A page's menu (right-click in the list): New Page… (one under it), then Rename… and Delete…; Home's has only
@@ -1357,13 +1849,8 @@ impl Win {
                     me.tabs.close_page(&tab);
                 }
                 let id = me.current.borrow().clone();
-                if let Some(n) = id.and_then(|id| {
-                    me.store
-                        .borrow_mut()
-                        .find_mut(&id)
-                        .map(|n| n.delete_page(&page))
-                }) {
-                    let _ = n;
+                if let Some(id) = id {
+                    me.book_mut(&id, |n| n.delete_page(&page));
                 }
                 me.save_now();
                 me.fill_pages();
@@ -1403,13 +1890,11 @@ impl Win {
     /// A page of the notebook's (made if there's none yet) in a tab of its own, shown (select); one open, shown.
     fn open_note(&self, name: &str, select: bool) -> Option<Rc<Editor>> {
         let id = self.current.borrow().clone()?;
-        let name = {
-            let mut store = self.store.borrow_mut();
-            let n = store.find_mut(&id)?;
+        let name = self.book_mut(&id, |n| {
             let name = client_core::record::pages::resolve_page(name, &n.page_names());
             n.pages.entry(name.clone()).or_default();
             name
-        };
+        })?;
         let open = self
             .open
             .borrow()
@@ -1422,12 +1907,7 @@ impl Win {
             }
             return Some(editor);
         }
-        let text = self
-            .store
-            .borrow()
-            .find(&id)
-            .and_then(|n| n.pages.get(&name).cloned())
-            .unwrap_or_default();
+        let text = self.book(&id, |n| n.pages.get(&name).cloned()).flatten().unwrap_or_default();
         let full = self.store.borrow().full_width;
         let editor = Editor::new(Rc::new(Host(self.weak())), &name, &text, full);
         let tab = Tab::Note(Rc::clone(&editor));
@@ -1440,7 +1920,7 @@ impl Win {
         self.open.borrow_mut().push((page.clone(), tab));
         if select {
             self.tabs.set_selected_page(&page);
-            editor.view.grab_focus();
+            editor.page_box.view.grab_focus();
         }
         self.keep_open();
         self.fill_pages();
@@ -1453,10 +1933,10 @@ impl Win {
             return;
         };
         let before = self.page_rows();
-        if let Some(n) = self.store.borrow_mut().find_mut(&id) {
+        self.book_mut(&id, |n| {
             n.pages.insert(page.into(), text.into());
             n.fresh = n.fresh && text.trim().is_empty();
-        }
+        });
         self.save_soon();
         if self.page_rows() != before {
             self.fill_pages();
@@ -1466,11 +1946,7 @@ impl Win {
     /// A page renamed from its title (with its sub-pages, every link following): its tabs with it.
     fn rename_page(&self, page: &str, to: &str) -> Result<String, String> {
         let id = self.current.borrow().clone().ok_or("no notebook")?;
-        let moved = {
-            let mut store = self.store.borrow_mut();
-            let n = store.find_mut(&id).ok_or("gone")?;
-            n.rename_page(page, to)
-        };
+        let moved = self.book_mut(&id, |n| n.rename_page(page, to)).ok_or("gone")?;
         let moved = match moved {
             Ok(m) => m,
             Err(why) => {
@@ -1489,14 +1965,9 @@ impl Win {
                 }
                 // (its links renamed too)
                 let page = e.page.borrow().clone();
-                let text = self
-                    .store
-                    .borrow()
-                    .find(&id)
-                    .and_then(|n| n.pages.get(&page).cloned())
-                    .unwrap_or_default();
+                let text = self.book(&id, |n| n.pages.get(&page).cloned()).flatten().unwrap_or_default();
                 if text != e.text() {
-                    e.load(&text);
+                    e.reload(&text);
                 }
             }
         }
@@ -1621,10 +2092,8 @@ impl Win {
         if let Some(e) = self.shown_editor() {
             let page = e.page.borrow().clone();
             let id = self.current.borrow().clone();
-            if let Some(id) = id
-                && let Some(n) = self.store.borrow_mut().find_mut(&id)
-            {
-                n.page = Some(page);
+            if let Some(id) = id {
+                self.book_mut(&id, |n| n.page = Some(page));
             }
             self.fill_pages();
             self.save_soon();
@@ -1666,13 +2135,10 @@ impl Win {
                 }
             })
             .collect();
-        let id = self.current.borrow().clone();
-        let mut store = self.store.borrow_mut();
-        if let Some(n) = id.and_then(|id| store.find_mut(&id)) {
-            n.open = pages;
+        if let Some(id) = self.current.borrow().clone() {
+            self.book_mut(&id, |n| n.open = pages);
         }
-        store.chats = chats;
-        drop(store);
+        self.store.borrow_mut().chats = chats;
         self.save_soon();
     }
 
@@ -1777,16 +2243,6 @@ impl Win {
         }
     }
 
-    fn set_markup(&self, mode: &str) {
-        self.store.borrow_mut().markup = mode.into();
-        self.save_now();
-        for (_, tab) in self.open.borrow().iter() {
-            if let Tab::Note(e) = tab {
-                e.highlight();
-            }
-        }
-    }
-
     // ---- saving
 
     fn save_soon(&self) {
@@ -1812,6 +2268,7 @@ impl Win {
         if let Err(e) = self.store.borrow_mut().save() {
             self.toast(&format!("Couldn't save the notes: {e}"), 6);
         }
+        self.save_hosted();
     }
 
     /// Every 10 minutes, all the notebooks in the one zip in place of the last, if they've changed (with nothing

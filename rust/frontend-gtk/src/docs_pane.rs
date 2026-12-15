@@ -438,7 +438,7 @@ impl DocsPane {
         }
         // (doc-write:TEXT: TEXT typed at the page's end, as it'd be typed, \n a new line)
         if let Some(text) = ask.strip_prefix("doc-write:") {
-            let buffer = self.editor.view.buffer();
+            let buffer = self.editor.text_view().buffer();
             let mut end = buffer.end_iter();
             buffer.insert(&mut end, &text.replace("\\n", "\n"));
             self.next_scene();
@@ -596,9 +596,7 @@ impl DocsPane {
         if let Some(review) = self.review.borrow().as_ref() {
             review.update(bar);
         }
-        self.editor
-            .view
-            .set_editable(core.editable && core.sensitive);
+        self.editor.set_editable(core.editable && core.sensitive);
         self.editor.root.set_sensitive(core.sensitive);
         match &core.offline {
             Some((line, tip)) => {

@@ -709,6 +709,14 @@ fn replaced_transcripts() -> HashSet<String> {
     out
 }
 
+/// A chat's transcript on this computer, by its session's id (a citation's): None if it isn't here
+/// (recordwindow's session_path).
+pub fn session_path(session: &str) -> Option<PathBuf> {
+    chat_transcripts()
+        .into_iter()
+        .find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(session))
+}
+
 /// The last `limit` chats by their files' times, newest typed in first (Open a Chat…).
 pub fn recent_sessions(limit: usize) -> Vec<Recent> {
     let mtime = |p: &Path| {

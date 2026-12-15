@@ -464,6 +464,7 @@ impl Render for Frame {
                     ),
             )
             .children(drawer)
+            .children(gpui_kit::Root::render_dialog_layer(window, cx))
     }
 }
 impl Shell {

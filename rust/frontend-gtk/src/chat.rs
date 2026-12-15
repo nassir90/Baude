@@ -251,7 +251,23 @@ impl TranscriptView {
     /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
     /// Whether its chat's thinking is folded under › N Thoughts (its model's: history::elides_thinking).
     pub fn set_elide_thinking(&self, elide: bool) {
-        self.scope.borrow_mut().elide_thinking = elide;
+        let was = std::mem::replace(&mut self.scope.borrow_mut().elide_thinking, elide);
+        if was == elide {
+            return;
+        }
+        // (its thinking already drawn the other way (its chat moved onto another kind of model): drawn again)
+        let start = self.window_start.get();
+        let thinking: Vec<usize> = self
+            .rows
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r.block.as_ref(), ChatBlock::Thinking(_)))
+            .map(|(i, _)| start + i)
+            .collect();
+        for index in thinking {
+            self.redraw_at(index);
+        }
     }
 
     pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {

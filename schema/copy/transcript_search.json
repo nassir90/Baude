@@ -1,9 +1,14 @@
 {
-  "description": "⌘⇧F / Ctrl+Shift+F: every chat's words on every host searched as it's typed, the best matches first.",
+  "description": "⌘⇧F / Ctrl+Shift+F (the phone: ☰ → Search every chat): every chat's words on every host searched as it's typed, the best matches first; on the phone, its hosts, a time period and Bots only picked over it.",
   "messages": {
-    "title": "Search every chat",
-    "placeholder": "Search every chat on every host",
+    "title": "Search all chats",
+    "placeholder": "Type to search all chats",
     "searching": "Searching…",
-    "you": "You"
+    "you": "You",
+    "any_time": "Any time",
+    "week": "Past 7 days",
+    "month": "Past 30 days",
+    "bots": "Bots only",
+    "in_words": "Search all chats for “{$query}”"
   }
 }

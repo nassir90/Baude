@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.unit.dp
@@ -223,13 +222,13 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             // (what's running, as the Processes page lists it, each with its Stop, BaudeInternal#616; the host's own words
             // where this phone doesn't know of them, its chat not read here)
             text = {
-                val chat = remember(item.hostId, item.s.id) { Mesh.openChat(item.hostId, item.s.id.orEmpty()) }
-                DisposableEffect(chat) { onDispose { Mesh.release(chat) } }
-                val rows = running(chat)
+                // (what's running, as the host lists it (its commands in the background), drawn as the Processes page's
+                // rows, each with its Stop; the host's own words where its listing has none)
+                val rows = Mesh.session(item.hostId, item.s.id.orEmpty())?.commands.orEmpty().filter { it.background == true }
                 if (rows.isEmpty()) Text(Wording.Sidebar.rotateAnywayBody(what = what), style = Type.body, color = c.fg)
                 else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(Wording.Sidebar.rotateAnywayStops, style = Type.body, color = c.fg)
-                    RunningRows(chat, rows)
+                    RunningRows(item.hostId, item.s.id.orEmpty(), rows)
                 }
             },
             confirmButton = { Button(Wording.Sidebar.rotateAnyway, destructive = true) {

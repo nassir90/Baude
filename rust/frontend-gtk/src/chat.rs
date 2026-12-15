@@ -166,7 +166,7 @@ fn row_of(block: &Arc<ChatBlock>, index: usize, full: bool, disclosed: &Disclose
         .tightening_threshold(tighten)
         .build();
     let linked_text = linked(block);
-    let drawn = render_linked_with(block, linked_text.as_deref(), disclosed);
+    let drawn = render_linked_with(block, linked_text.as_deref(), disclosed, index);
     let revert = scope.borrow().revert.clone();
     match (block.as_ref(), revert) {
         // (a message of yours (not another's said to this chat): ⟳ beside it, faded in with the pointer on its row)
@@ -249,6 +249,11 @@ impl TranscriptView {
     }
 
     /// The folder paths in its replies are linked against (its chat's, if it's on this machine).
+    /// Whether the chat's thinking traces are folded under "› N Thoughts" (a Gemini chat's) or shown (a Claude chat's).
+    pub fn set_elide_thinking(&self, on: bool) {
+        self.scope.borrow_mut().elide_thinking = on;
+    }
+
     pub fn set_link_base(&self, folder: Option<std::path::PathBuf>) {
         self.scope.borrow_mut().link_base = folder;
     }
@@ -600,7 +605,8 @@ impl TranscriptView {
 
     /// Only the replies drawn whose Signal links changed drawn again.
     pub fn relink(&self) {
-        for row in self.rows.borrow_mut().iter_mut() {
+        let start = self.window_start.get();
+        for (i, row) in self.rows.borrow_mut().iter_mut().enumerate() {
             let Some(now) = linked(&row.block) else {
                 continue;
             };
@@ -611,7 +617,7 @@ impl TranscriptView {
                 row.slot.remove(&child);
             }
             let _drawing = Drawing::of(&self.scope);
-            row.slot.append(&render_linked_with(&row.block, Some(&now), &self.disclosed));
+            row.slot.append(&render_linked_with(&row.block, Some(&now), &self.disclosed, start + i));
             row.linked = Some(now);
         }
     }
@@ -748,13 +754,14 @@ pub fn linked(block: &ChatBlock) -> Option<String> {
 /// A block drawn, a reply from its linked text (linked).
 pub fn render_linked(block: &ChatBlock, linked: Option<&str>) -> gtk::Widget {
     let empty: Disclosed = Rc::default();
-    render_linked_with(block, linked, &empty)
+    render_linked_with(block, linked, &empty, 0)
 }
 
 fn render_linked_with(
     block: &ChatBlock,
     linked: Option<&str>,
     disclosed: &Disclosed,
+    index: usize,
 ) -> gtk::Widget {
     match block {
         // (what a chat started from outside was first asked: a dim heading, the prompt in a box that scrolls once it's
@@ -811,6 +818,8 @@ fn render_linked_with(
         }
         ChatBlock::Pictures(images) => sent_pictures(images).upcast(),
         ChatBlock::Reply(text) => markdown(linked.unwrap_or(text)).upcast(),
+        // (Gemini's long reasoning traces folded, › N Thoughts, opened to the dimmed trace: toolcards.ThoughtGroup)
+        ChatBlock::Thinking(text) if with_scope(|s| s.elide_thinking) => thought_group(text, index, disclosed).upcast(),
         // (Claude's summarized narration between steps, in the conversation, dimmed: toolcards.ThinkingView)
         ChatBlock::Thinking(text) => {
             let view = markdown(text);
@@ -987,6 +996,8 @@ pub struct RenderScope {
     revert: Option<(RevertTurn, Rc<dyn Fn() -> bool>)>,
     /// The message a revert not sent yet takes back: it and every row after it hidden.
     hidden_from: Option<Arc<ChatBlock>>,
+    /// The chat's model thinks in long traces (Gemini's): each folded under "› N Thoughts" (history::elides_thinking).
+    elide_thinking: bool,
 }
 
 /// What ⟳ on a message of yours does, given its block.
@@ -2658,6 +2669,26 @@ fn tool_group(run: &client_core::history::ToolRun, disclosed: &Disclosed) -> gtk
     if tools.iter().any(|t| t.running()) {
         line.append(&gtk::Spinner::builder().spinning(true).width_request(16).height_request(16).valign(gtk::Align::Center).build());
     }
+    group
+}
+
+/// A Gemini chat's thinking trace folded into one line, › 1 Thought / › N Thoughts (its bold-headed sections
+/// counted: history::thought_count), opened to the trace dimmed under it, in a run's disclosure style
+/// (toolcards.ThoughtGroup). Its fold is kept by the block's place in the chat, not its words: a trace still coming
+/// in stays open as it grows.
+fn thought_group(text: &str, index: usize, disclosed: &Disclosed) -> gtk::Grid {
+    let group = gtk::Grid::new();
+    group.add_css_class("tool-group");
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    group.attach(&line, 0, 0, 1, 1);
+    let trace = text.to_owned();
+    let key = (format!("thoughts:{index}"), false);
+    group_disclosure(&line, &group, 1, &client_core::history::thoughts_said(text), key, disclosed, move || {
+        let view = markdown(&trace);
+        view.add_css_class("thinking");
+        view.set_margin_top(4);
+        view.upcast()
+    });
     group
 }
 

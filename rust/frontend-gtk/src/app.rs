@@ -1589,6 +1589,12 @@ impl Shell {
             None => Some(self.cwd.borrow().clone()),
         };
         self.chat().transcript.set_link_base(base);
+        // (a Gemini chat's thinking traces folded under › N Thoughts, a Claude chat's shown: history::elides_thinking)
+        let elide = self
+            .current_chat()
+            .and_then(|c| c.model.flatten())
+            .is_some_and(|m| client_core::history::elides_thinking(&m));
+        self.chat().transcript.set_elide_thinking(elide);
         // (the mesh calls' cards, as the chats they started or messaged change)
         chat::refresh_mesh_cards();
         self.refresh_width();
